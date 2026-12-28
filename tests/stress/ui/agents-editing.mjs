@@ -193,7 +193,9 @@ try {
   // Tables grow to fit what's written.
   const table = await codex.call('add_shape', { document: deck, slide: n, kind: 'table', rows: 2, columns: 2, x: 700, y: 480, width: 500, height: 160 })
   const t1 = idIn(table.text)
-  const cells = await codex.call('set_table_text', { document: deck, slide: n, shape: t1, cells: [['Dish', 'Price', 'Spicy'], ['Pad thai', '$12', 'No'], ['Green curry', '$14', 'Yes']] })
+  const cells = await codex.call('set_table_text', { document: deck, slide: n, shape: t1, cells: [['Dish', 'Price', 'Spicy'], ['Pad thai', '$12', 'No'], ['Green curry', '$14', 'Yes']], fill: '#12AB34' })
+  const shaded = await settled(() => a.page.evaluate((n) => window.__slides.html(n - 1).includes('#12ab34'), n), (is) => is)
+  check('and colors them', shaded)
   check('set_table_text fills cells and grows the table', !cells.error && /3 rows × 3 columns/.test(cells.text) && cells.text.includes('Green curry'), cells.text)
 
   // The agent sees the slide, with each shape's id on it.

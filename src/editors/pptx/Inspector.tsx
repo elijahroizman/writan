@@ -70,7 +70,7 @@ import { DIRECTIONS, TRANSITIONS, changeTransition } from './transitions'
 import { parseVideoLink } from './video'
 import type { Deck, Element, Transition } from './types'
 import type { FillLook, Looks, LooksPatch } from '../../engine/looks'
-import type { ChartInfo, ChartTable, DesignInfo, Footers, SlidesEngine, TextLook } from '../../engine/slides/engine'
+import type { CellsLook, ChartInfo, ChartTable, DesignInfo, Footers, SlidesEngine, TextLook } from '../../engine/slides/engine'
 import { DESIGNS } from '../../engine/slides/engine'
 import { DATE_FIELDS, dateField } from '../../engine/dates'
 import { languages } from '../../lib/region'
@@ -80,7 +80,7 @@ import { MathInspectorSection } from '../../math/MathInspectorSection'
 import { CHART_KINDS, pasted, tableOf, withoutRow, withRow, withSeries, type DataCell } from './chartKinds'
 import { EffectFields, FillFields, LineFields } from '../shapes/LookFields'
 import { ShapeMenu } from '../shapes/ShapeMenu'
-import { TableCells } from './TableCells'
+import { TableCells, useCells } from './TableCells'
 import { useThemeColors } from './themeColors'
 import { themeName } from '../../lib/themeColors'
 import { ACTION_BUTTONS, LINES, SHAPE_GROUPS } from '../shapes/shapes'
@@ -152,6 +152,7 @@ export function Inspector({
   const design = engine.designs[activeIndex - DESIGNS]
   const chart = count === 1 && el?.type === 'chart' ? engine.chartInfo(activeIndex, Number(el.id)) : null
 
+  const cells = useCells(engine, count === 1 && isTable(el))
   const dressed = pickedLooks(deck.elements, new Set(deck.selectedIds))
 
   const update = (patch: Partial<Element>) => el && engine.run({ cmd: 'setBox', id: Number(el.id), x: patch.x ?? el.x, y: patch.y ?? el.y, w: patch.width ?? el.width, h: patch.height ?? el.height, rot: patch.rotation ?? el.rotation })
@@ -175,15 +176,15 @@ export function Inspector({
           ),
           equation: count === 1 && el ? <MathInspectorSection mathTag={el.mathTag} onEdit={() => onEditMathModal(el.id)} /> : null,
           chart: el && chart ? <ChartSection key={`${activeIndex}:${el.id}`} engine={engine} id={Number(el.id)} chart={chart} /> : null,
-          table: count === 1 && el && isTable(el) ? <TableSection deck={deck} el={el} /> : null,
+          table: count === 1 && el && isTable(el) ? <TableSection deck={deck} el={el} cells={cells} /> : null,
           text:
             count > 1 ? (
               <GroupTextSection deck={deck} />
             ) : el ? (
               el.type === 'group' ? (
                 <GroupTextSection deck={deck} />
-              ) : !el.mathTag && hasText(el) ? (
-                <TextSection engine={engine} textStyle={el.textStyle} themeBody={engine.theme.body} themeHeading={engine.theme.heading} />
+              ) : !el.mathTag && (hasText(el) || cells) ? (
+                <TextSection engine={engine} textStyle={cells?.text ?? el.textStyle} themeBody={engine.theme.body} themeHeading={engine.theme.heading} />
               ) : null
             ) : null,
           fill: dressed.length > 0 ? <LooksSections key={`${activeIndex}:${deck.selectedIds.join()}`} engine={engine} elements={dressed} /> : null,
@@ -669,7 +670,7 @@ export function tableLooks(deck: Deck): TableLook[] {
   return theme ? [theme, ...TABLE_LOOKS] : TABLE_LOOKS
 }
 
-function TableSection({ deck, el }: { deck: Deck; el: Element }) {
+function TableSection({ deck, el, cells }: { deck: Deck; el: Element; cells: CellsLook | null }) {
   const { engine } = deck
   const data = el.table
   const looks = tableLooks(deck)
@@ -677,10 +678,7 @@ function TableSection({ deck, el }: { deck: Deck; el: Element }) {
   const look = looks.find((l) => l.style === data.style)
   const header = data.header
   const banded = data.banded
-  const first = data.textStyle
-  const fonts = Array.from(new Set([engine.theme.body, engine.theme.heading, ...FONTS].filter(Boolean)))
   const op = (op: string, value?: string | number) => engine.run({ cmd: 'table', op, value: value == null ? null : String(value) })
-  const style = (patch: TextStyle) => engine.run({ cmd: 'tableTextStyle', patch })
 
   return (
     <Section title="Table" actions={<span className="block-count">{`${data.rows} × ${data.columns}`}</span>}>
@@ -713,20 +711,7 @@ function TableSection({ deck, el }: { deck: Deck; el: Element }) {
         <Stepper label="Rows" value={data.rows} min={1} max={50} onChange={(n) => op('rows', n)} />
         <Stepper label="Columns" value={data.columns} min={1} max={20} onChange={(n) => op('cols', n)} />
       </div>
-      <TableCells engine={engine} />
-      <div className="ed-font-row">
-        <SelectField value={first?.fontFamily ?? null} placeholder="Theme font" options={fonts.map((f) => ({ value: f, label: f }))} onChange={(f) => style({ fontFamily: f })} />
-        <NumberField label={<span className="sr-label">Font size</span>} value={first?.fontSize ?? null} precision={1} min={4} max={200} onCommit={(v) => style({ fontSize: v })} />
-      </div>
-      <Segmented
-        value={first?.align === 'center' || first?.align === 'right' ? first.align : 'left'}
-        onChange={(a) => style({ align: a })}
-        options={[
-          { value: 'left', icon: <AlignLeft size={15} />, title: 'Align left' },
-          { value: 'center', icon: <AlignCenter size={15} />, title: 'Center' },
-          { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
-        ]}
-      />
+      <TableCells engine={engine} look={cells} />
     </Section>
   )
 }
@@ -863,7 +848,7 @@ function ArrangeSection({
         <NumberField label="H" value={el.height} min={1} onCommit={(height) => update(picture ? { height, width: Math.max(1, (el.width * height) / el.height) } : { height })} />
         <NumberField label="∠" value={el.rotation ?? 0} suffix="°" onCommit={(r) => update({ rotation: ((r % 360) + 360) % 360 })} />
         <div className="block-tools">
-          {(el.type === 'image' || el.type === 'connector' || el.type === 'table') && <FormatPainter engine={engine} />}
+          {(el.type === 'image' || el.type === 'connector') && <FormatPainter engine={engine} />}
           <IconButton label="Flip horizontally" onClick={() => engine.run({ cmd: 'flip', horizontal: true })}>
             <FlipHorizontal2 size={15} />
           </IconButton>

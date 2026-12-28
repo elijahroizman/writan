@@ -454,6 +454,12 @@ pub fn inherited(paint: &Paint, t: &Table, style: &TableStyle, r: usize, c: usiz
     out
 }
 
+/// The paragraphs before one in its cell.
+pub fn above<'a>(t: &'a Table, para: &office_engine::pos::Path) -> &'a [office_core::model::Block] {
+    let place = para.cell().and_then(|(_, r, c)| t.rows.get(r as usize)?.cells.get(c as usize));
+    place.and_then(|cell| cell.blocks.get(..para.block() as usize)).unwrap_or_default()
+}
+
 /// The borders a style's part gives a cell: top, right, bottom and left.
 fn sides_of<'a>(t: &Table, tc: &'a Element, part: &str, cell: &Cell, r: usize, c: usize) -> [Option<&'a Element>; 4] {
     let ncols = t.columns.len().max(t.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0)).max(1);
