@@ -304,6 +304,39 @@ export interface IndexLook {
   headings: boolean
 }
 
+/** A source citations are made from. */
+export interface Source {
+  tag: string
+  /** Word's name for what it is, like `Book`. */
+  kind: string
+  /** What's known of it, by Word's names. */
+  fields: Record<string, string>
+  /** Who did what: people, by last, first and middle name, or an organization. */
+  names: Record<string, [last: string, first: string, middle: string][] | string>
+}
+
+/** A source in a citation, and what the citation says of it. */
+export interface Cited {
+  tag: string
+  pages: string
+  volume: string
+  prefix: string
+  suffix: string
+  noAuthor: boolean
+  noYear: boolean
+  noTitle: boolean
+}
+
+export interface Cites {
+  /** Each with its entry in a bibliography. */
+  sources: (Source & { cited: boolean; text: string })[]
+  /** Null for one of Word's styles that isn't followed here. */
+  style: string | null
+  styles: string[]
+  /** The citation the caret is at. */
+  citation: Cited[] | null
+}
+
 /** What there is to refer to, and what the caret is in (`WordEngine.references`). */
 export interface References {
   /** Word's own labels and the document's, each with its captions. */
@@ -324,6 +357,7 @@ export interface References {
   index: { look: IndexLook; block: number } | null
   /** The text that's selected. */
   selected: string
+  cites: Cites
 }
 
 /** The selected paragraphs' borders, tab stops and the like (`paraFormat`); null where they differ. To change some, only those. */

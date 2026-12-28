@@ -769,10 +769,10 @@ impl WordDoc {
         self.view.table_at(page, x, y)
     }
 
-    /// Whether the table that starts at or holds a block of the body is an index.
-    #[wasm_bindgen(js_name = isIndex)]
-    pub fn is_index(&self, block: usize) -> bool {
-        self.view.is_index(block)
+    /// What the table `contentsAt` found is: `index`, `bibliography` or `table`.
+    #[wasm_bindgen(js_name = contentsKind)]
+    pub fn contents_kind(&self, block: usize) -> String {
+        self.view.table_kind(block).to_string()
     }
 
     /// The line at the side of a table's columns within `near` pixels of a point on a page (a `TableEdge`), as JSON.

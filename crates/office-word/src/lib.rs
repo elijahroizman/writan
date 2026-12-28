@@ -12,9 +12,12 @@
 //! Add [`Words`] to a compiler to have it read and write all this.
 
 mod cells;
+pub mod cite;
+mod collate;
 pub mod numbering;
 pub mod revisions;
 pub mod sections;
+mod sources;
 pub mod stories;
 pub mod styles;
 pub mod view;
@@ -55,6 +58,8 @@ pub struct Word {
     track_changed: bool,
     /// Even pages have headers and footers of their own, once that's changed here.
     pub(crate) even_headers: Option<bool>,
+    /// The sources citations are made from (`b:Sources`), once they're changed here.
+    pub(crate) sources: Option<Element>,
 }
 
 const SETTINGS_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml";
@@ -238,6 +243,7 @@ impl Layer for Words {
                 }
             })?;
         }
+        sources::write(doc, pkg)?;
         // Word wants each revision element's id to be its own. Copies sharing a document can
         // happen on the same id, and text and links split one change in two elements.
         if !revisions::list(doc).is_empty() {
@@ -375,6 +381,7 @@ pub(crate) fn is_named(el: &Element, id: &str) -> bool {
     match id {
         EVEN_HEADERS => return el.is(ns::W, "evenAndOddHeaders"),
         SECTION => return el.is(ns::W, "sectPr"),
+        _ if id.starts_with(sources::SOURCE) => return sources::is_named(el, id),
         _ => {}
     }
     match list_id(id) {
@@ -392,6 +399,7 @@ pub(crate) fn style_markup(doc: &Document, id: &str) -> Option<(usize, Element)>
             let sect = doc.origin.get().and_then(|o| o.path(ns::W, &["body", "sectPr"])).cloned();
             return Some((0, styles::plain(sect.unwrap_or_else(|| Element::new(ns::W, "sectPr")))));
         }
+        _ if id.starts_with(sources::SOURCE) => return sources::source_markup(doc, id),
         _ => {}
     }
     if list_id(id).is_some() {
@@ -434,6 +442,7 @@ pub(crate) fn put_style(doc: &mut Document, id: &str, at: usize, markup: Option<
             doc.origin = Origin::new(o);
             return;
         }
+        _ if id.starts_with(sources::SOURCE) => return sources::put_source(doc, id, at, markup),
         _ => {}
     }
     if list_id(id).is_some() {

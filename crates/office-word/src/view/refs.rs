@@ -14,6 +14,7 @@ use office_engine::text;
 use serde::{Deserialize, Serialize};
 
 use super::box_text::BoxPlace;
+use super::cites::{CitedDraft, SourceDraft};
 use super::drawing_edit::DrawingId;
 use super::fields::{self, chapter_field, fields, same_sequence, sequence, FieldsUpdated, Reference, Shows, Spot};
 use super::index::{EntryAt, EntryDraft, IndexLook};
@@ -108,6 +109,34 @@ pub enum RefDraft {
         change: bool,
     },
     RemoveIndex,
+    /// A citation at the caret, or with `change`, in place of the one there. `source` is one to add first, which the
+    /// cited one without a tag is.
+    Cite {
+        cited: Vec<CitedDraft>,
+        source: Option<SourceDraft>,
+        /// The style to write them all in from now on.
+        style: Option<String>,
+        #[serde(default)]
+        change: bool,
+    },
+    RemoveCitation,
+    /// A source, or with `change`, how the one with that tag is.
+    Source {
+        source: SourceDraft,
+        change: Option<String>,
+    },
+    RemoveSource {
+        tag: String,
+    },
+    CiteStyle {
+        name: String,
+    },
+    Bibliography {
+        #[serde(default)]
+        title: String,
+        style: Option<String>,
+    },
+    RemoveBibliography,
 }
 
 /// How a label's captions are numbered.
@@ -222,6 +251,8 @@ struct References {
     index: Option<serde_json::Value>,
     /// The text that's selected.
     selected: String,
+    /// The sources, and how they're cited.
+    cites: serde_json::Value,
 }
 
 /// Where a caption's label, number and text are in its paragraph.
@@ -314,6 +345,19 @@ impl WordView {
             RefDraft::IndexEntry { entry, all, change: None } => self.add_entry(entry, *all),
             RefDraft::RemoveIndexEntry { entry } => self.change_entry(entry, None),
             RefDraft::Index { look, change } => self.save_index(host, look, *change),
+            RefDraft::Cite { cited, source, style, change } => {
+                let styled = style.as_ref().is_none_or(|s| self.set_cite_style(host, s).is_some());
+                styled.then(|| self.save_citation(host, cited, source.as_ref(), *change)).flatten()
+            }
+            RefDraft::RemoveCitation => self.remove_citation(host),
+            RefDraft::Source { source, change } => self.save_source(host, source, change.as_deref()),
+            RefDraft::RemoveSource { tag } => self.remove_source(host, tag),
+            RefDraft::CiteStyle { name } => self.set_cite_style(host, name),
+            RefDraft::Bibliography { title, style } => {
+                let styled = style.as_ref().is_none_or(|s| self.set_cite_style(host, s).is_some());
+                styled.then(|| self.add_bibliography(host, title)).flatten()
+            }
+            RefDraft::RemoveBibliography => self.bibliography_here().and_then(|nth| self.take_table(host, nth)),
             RefDraft::RemoveIndex => self.index_here().and_then(|nth| self.take_table(host, nth)),
         };
         // Where the caret ends up, for redo.
@@ -971,6 +1015,7 @@ impl WordView {
         out.entries = self.entries_said();
         out.entry = self.entry_here();
         out.selected = self.selected_words();
+        out.cites = self.sources_said();
         out.index = self.index_look().map(|(look, block)| serde_json::json!({ "look": look, "block": block }));
         serde_json::to_string(&out).ok()
     }
