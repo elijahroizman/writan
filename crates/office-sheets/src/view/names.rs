@@ -64,12 +64,18 @@ pub(super) fn follow(names: &mut Vec<DefinedName>, moved: &Moved) {
 fn wrong_cells(e: &Expr) -> Option<&'static str> {
     match e {
         Expr::Ref(r) if r.sheet.is_none() => Some("Say which sheet the cells are on, like Sheet1!$A$1"),
-        Expr::Name(_, name) if CellRef::parse(name).is_some() => Some(PAST_END),
+        Expr::Name(_, name) if is_cell(name) => Some(PAST_END),
         Expr::Neg(a) | Expr::Percent(a) => wrong_cells(a),
         Expr::Binary(_, a, b) => wrong_cells(a).or_else(|| wrong_cells(b)),
         Expr::Call(_, args) => args.iter().find_map(wrong_cells),
         _ => None,
     }
+}
+
+/// Whether it's written as a cell is, on the sheet or not.
+fn is_cell(name: &str) -> bool {
+    let row = name.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    (1..=3).contains(&(name.len() - row.len())) && !row.is_empty() && row.bytes().all(|b| b.is_ascii_digit())
 }
 
 const PAST_END: &str = "Those cells are past the end of the sheet";
@@ -387,7 +393,9 @@ mod tests {
         for (called, refers) in [("A1", "A1"), ("two words", "A1"), ("Sales", "A1"), ("Ok", ""), ("Ok", "SUM("), ("Ok", "SUM(A1:A2)")] {
             assert!(v.set_name(None, Some(name(called, None, refers)), 0).is_err(), "{called} {refers}");
         }
-        for (called, refers) in [("true", "A1"), ("Writan.SheetSize", "A1"), ("Ok", "A1048577"), ("Ok", "SUM(Sheet1!A1048577)")] {
+        for (called, refers) in
+            [("true", "A1"), ("Writan.SheetSize", "A1"), ("Ok", "A1048577"), ("Ok", "SUM(Sheet1!A1048577)"), ("Ok", "Sheet1!A10000000")]
+        {
             assert!(v.set_name(None, Some(name(called, None, refers)), 0).is_err(), "{called} {refers}");
         }
         v.set_name(None, Some(name("Ok", None, "=SUM(Sheet1!A1:A2)")), 0).unwrap();

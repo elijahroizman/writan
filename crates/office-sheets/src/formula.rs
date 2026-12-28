@@ -1624,7 +1624,7 @@ pub(crate) fn rename_word(src: &str, old: &str, new: &str, is_it: impl Fn(Option
                     sheet = src[start..i].to_string();
                 } else if !matches!(before, Some(b']' | b'$'))
                     && src[start..i].to_uppercase() == old
-                    && is_it((before == Some(b'!')).then_some(sheet.as_str()), after)
+                    && is_it((before == Some(b'!')).then_some(sheet.as_str()), src[i..].trim_start().bytes().next())
                 {
                     hits.push(start..i);
                 }
