@@ -218,15 +218,20 @@ mod tests {
 
     #[test]
     fn a_new_pictures_click_is_saved_and_the_picture_whole() {
-        let mut v = SlidesView::open(&deck(&[&["One"], &["Two"]])).unwrap();
-        let id = v.insert_image(vec![0x89, 0x50, 0x4E, 0x47, 1], "image/png", 10.0, 10.0, "Picture");
-        assert!(v.set_jump(id, None, Some(1)));
-        let bytes = v.save().unwrap();
-        let xml = slide_xml(&bytes, 0);
-        let parts = ["<a:picLocks noChangeAspect=\"1\"/>", "<a:stretch><a:fillRect/></a:stretch>", "ppaction://hlinksldjump"];
-        assert!(parts.iter().all(|p| xml.contains(p)), "{xml}");
-        let mut back = SlidesView::open(&bytes).unwrap();
-        assert!(jump(&mut back, 0, id).unwrap().starts_with("slide:"));
+        for cropped in [false, true] {
+            let mut v = SlidesView::open(&deck(&[&["One"], &["Two"]])).unwrap();
+            let id = v.insert_image(vec![0x89, 0x50, 0x4E, 0x47, 1], "image/png", 10.0, 10.0, "Picture");
+            assert!(v.set_jump(id, None, Some(1)));
+            if cropped {
+                v.crop_picture(id, [0.0, 0.0, 0.5, 0.0], super::super::Boxed { w: 5.0, h: 10.0, ..Default::default() });
+            }
+            let bytes = v.save().unwrap();
+            let xml = slide_xml(&bytes, 0);
+            let parts = ["<a:picLocks noChangeAspect=\"1\"/>", "<a:stretch><a:fillRect/></a:stretch>", "ppaction://hlinksldjump"];
+            assert!(parts.iter().all(|p| xml.contains(p)) && xml.contains("r=\"50000\"") == cropped, "{xml}");
+            let mut back = SlidesView::open(&bytes).unwrap();
+            assert!(jump(&mut back, 0, id).unwrap().starts_with("slide:"));
+        }
     }
 
     #[test]
