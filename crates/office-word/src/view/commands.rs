@@ -229,6 +229,7 @@ impl WordView {
                 }
                 self.set_selection(Selection::caret(at));
                 self.caret_near = Some((page, x));
+                self.pick_prompt();
             }
         }
         self.pressed = Some(Press::new(self.sel.clone(), count));
@@ -501,8 +502,11 @@ impl WordView {
 
     // ---- applying changes ----
 
-    pub(crate) fn record(&mut self, splices: Vec<Splice>, selection: Option<Selection>, kind: Option<&'static str>) {
+    pub(crate) fn record(&mut self, mut splices: Vec<Splice>, selection: Option<Selection>, kind: Option<&'static str>) {
         if let StoryId::Box(_) = self.story {
+            if self.refuse(self.story, &mut splices) {
+                return;
+            }
             return if splices.is_empty() { self.sel = selection.unwrap_or(self.sel.clone()) } else { self.record_in_box(selection, kind) };
         }
         let before = (self.story, self.sel.clone());
@@ -513,15 +517,39 @@ impl WordView {
     }
 
     /// Records what was changed in a story, with where the caret was before.
-    pub(super) fn record_as(&mut self, story: StoryId, splices: Vec<Splice>, before: (StoryId, Selection), kind: Option<&'static str>) {
+    pub(super) fn record_as(&mut self, story: StoryId, mut splices: Vec<Splice>, before: (StoryId, Selection), kind: Option<&'static str>) {
+        if self.refuse(story, &mut splices) {
+            (self.story, self.sel) = before;
+            return;
+        }
         let steps = self.made(story, splices);
         self.history.record(steps, before, (self.story, self.sel.clone()), kind);
     }
 
     /// Records it as more of the last change.
-    pub(super) fn record_more(&mut self, story: StoryId, splices: Vec<Splice>) {
+    pub(super) fn record_more(&mut self, story: StoryId, mut splices: Vec<Splice>) {
+        if self.refuse(story, &mut splices) {
+            return;
+        }
         let steps = self.made(story, splices);
         self.history.join(steps);
+    }
+
+    /// Takes back an edit that what it's in doesn't allow. Answers whether it did. If not, the edit keeps the controls
+    /// it's in right.
+    fn refuse(&mut self, story: StoryId, splices: &mut Vec<Splice>) -> bool {
+        if !self.locked_out(story, splices) {
+            return false;
+        }
+        let root = self.blocks_mut(story);
+        splices.iter().rev().for_each(|s| s.undo(root));
+        self.refused += 1;
+        true
+    }
+
+    /// Goes up when an edit isn't made because what it's in doesn't allow it.
+    pub fn refused(&self) -> u32 {
+        self.refused
     }
 
     /// Notes what was changed in a story everywhere but in the history.
@@ -818,6 +846,13 @@ impl WordView {
         if s.is_empty() || self.held_drawing().is_some() && !self.open_selected() {
             return;
         }
+        if self.leave_prompt() {
+            self.insert_text(s);
+            return self.end_group();
+        }
+        let breaks = if s.contains('\n') { self.breaks_line() } else { None };
+        let flat = (breaks == Some(false)).then(|| s.replace('\n', " "));
+        let s = flat.as_deref().unwrap_or(s);
         let pending = self.pending.take();
         let sel = self.sel.clone();
         let props = pending.or_else(|| {
@@ -839,7 +874,16 @@ impl WordView {
             self.begin_group();
             self.para_change(&|p| p.props.rtl = Some(true));
         }
-        let e = self.replace_sel(&sel, |root, at| edit::insert_text(root, at, s, props.as_ref()));
+        let e = self.replace_sel(&sel, |root, at| {
+            if breaks.is_none() {
+                return edit::insert_text(root, at, s, props.as_ref());
+            }
+            // (A line feed in a run is a line break.)
+            let at = &at.focus;
+            let made = edit::change_para(root, &at.path, |p| text::insert_text(p, at.offset, s, props.as_ref()));
+            let end = Pos::new(at.path.clone(), at.offset + s.len() as u32);
+            Edit { splices: made.into_iter().collect(), selection: Some(Selection::caret(end)) }
+        });
         let typing = s.chars().count() == 1 && sel.is_collapsed() && !s.contains('\n') && !turn_rtl;
         if s == " " {
             self.history.seal();
@@ -954,16 +998,18 @@ impl WordView {
 
     /// [`Self::delete_sel`]; with tracking on, the text is marked deleted and the caret goes to
     /// its end with `to_end` (typing over a selection, Delete), or its start.
-    fn delete_sel_to(&mut self, sel: &Selection, to_end: bool) -> Edit {
+    pub(super) fn delete_sel_to(&mut self, sel: &Selection, to_end: bool) -> Edit {
         // What's put in while a drawing is selected goes next to its anchor.
         if *sel == self.sel && self.held_drawing().is_some() {
             return Edit { splices: Vec::new(), selection: Some(Selection::caret(sel.ordered().1)) };
         }
         if self.tracking() {
             let e = self.tracked_delete(sel, to_end);
+            let e = self.keep_marks(e);
             return self.keep_section_end(e);
         }
         let e = self.delete_exactly(sel);
+        let e = self.keep_marks(e);
         let e = self.keep_section_end(e);
         self.keep_floating(e)
     }
@@ -1156,8 +1202,29 @@ impl WordView {
             /// Takes out the section break at the end of this block.
             Unbreak(usize),
             Range(Pos),
+            /// Takes out this paragraph, an empty one beside the edge of a control, which leaves the caret there.
+            Drop(Path, Pos),
             Nothing,
         }
+        // The text on the two sides of a control's edge can't be joined.
+        let beside = |blocks: &[Block], other: Path, offset: u32| {
+            let list = pos::blocks_at(blocks, at.path.container()).unwrap_or(&[]);
+            let [here, there] = [&at.path, &other].map(|p| &list[p.block() as usize]);
+            let empty = |path: &Path| pos::para(blocks, path).is_some_and(|p| p.content.is_empty());
+            if super::controls::same_controls(here, there) {
+                Plan::Range(Pos::new(other, offset))
+            } else if self.tracking() {
+                Plan::Nothing
+            } else if empty(&at.path) {
+                let caret = if forward { at.clone() } else { Pos::new(other, offset) };
+                Plan::Drop(at.path.clone(), caret)
+            } else if empty(&other) {
+                let caret = if forward { at.clone() } else { Pos::new(other.clone(), 0) };
+                Plan::Drop(other, caret)
+            } else {
+                Plan::Nothing
+            }
+        };
         let plan = {
             let blocks = self.blocks(self.story);
             match pos::para(blocks, &at.path) {
@@ -1180,7 +1247,7 @@ impl WordView {
                         match pos::next_para(blocks, &at.path)
                             .filter(|n| n.container() == at.path.container() && n.block() == at.path.block() + 1)
                         {
-                            Some(n) => Plan::Range(Pos::new(n, 0)),
+                            Some(n) => beside(blocks, n, 0),
                             None => Plan::Nothing,
                         }
                     } else if !forward && at.offset == 0 {
@@ -1189,7 +1256,7 @@ impl WordView {
                         {
                             Some(n) => {
                                 let l = pos::para(blocks, &n).map(text::len).unwrap_or(0);
-                                Plan::Range(Pos::new(n, l))
+                                beside(blocks, n, l)
                             }
                             None => Plan::Nothing,
                         }
@@ -1208,6 +1275,12 @@ impl WordView {
         match plan {
             Plan::Unlist => self.list(None),
             Plan::Unbreak(at) => self.remove_break(at),
+            Plan::Drop(path, caret) => {
+                let root = self.blocks_mut(self.story);
+                let s = edit::replace(root, path.container(), path.block(), 1, Vec::new());
+                let e = Edit { splices: vec![s], selection: Some(Selection::caret(caret)) };
+                self.apply_nonempty(e, None);
+            }
             Plan::Range(other) if other != at => {
                 let other = self.off_field(other, forward);
                 let range = Selection { anchor: at, focus: other };
@@ -1224,6 +1297,15 @@ impl WordView {
         if self.held_drawing().is_some() {
             self.open_selected();
             return;
+        }
+        match self.breaks_line() {
+            Some(true) => return self.line_break(),
+            Some(false) => return,
+            None => {}
+        }
+        if self.leave_prompt() {
+            self.enter();
+            return self.end_group();
         }
         let blocks = self.blocks(self.story);
         if let Some(p) = pos::para(blocks, &self.sel.focus.path) {
@@ -1290,6 +1372,10 @@ impl WordView {
     pub fn line_break(&mut self) {
         if self.held_drawing().is_some() {
             return;
+        }
+        if self.leave_prompt() {
+            self.line_break();
+            return self.end_group();
         }
         let sel = self.sel.clone();
         let props = self.pending.take();
@@ -1955,13 +2041,22 @@ impl WordView {
         if !self.picked_in.is_empty() {
             self.open_selected();
         }
-        let blocks: Option<Vec<Block>> = json.and_then(|j| serde_json::from_str(j).ok());
+        if self.leave_prompt() {
+            self.paste(text, json);
+            return self.end_group();
+        }
+        let mut blocks: Option<Vec<Block>> = json.and_then(|j| serde_json::from_str(j).ok());
+        // Only one paragraph's text can go in a control in a line.
+        if blocks.as_ref().is_some_and(|b| !matches!(&b[..], [Block::Paragraph(_)])) && self.breaks_line().is_some() {
+            blocks = None;
+        }
         match blocks {
             Some(mut blocks) if !blocks.is_empty() => {
                 blocks = blocks.into_iter().map(edit::strip_origins).collect();
                 Self::without_changes(&mut blocks);
                 self.paste_notes(&mut blocks);
                 self.paste_parts(&mut blocks);
+                self.own_controls(&mut blocks);
                 let one = self.settle_pasted(&mut blocks);
                 // One paragraph pastes into the text; more become paragraphs of their own.
                 if let [Block::Paragraph(p)] = blocks.as_slice() {
@@ -2261,6 +2356,7 @@ impl WordView {
             }
             count += done.count;
             let before = self.blocks(story);
+            self.settle_reviewed(&before[start..end], &mut after, accept);
             if !done.breaks.is_empty() {
                 let next = before[end..].iter().position(|b| ends_section(b).is_some());
                 breaks = (done.breaks, next.map(|i| start + after.len() + i));

@@ -202,6 +202,25 @@
   z-index: 3;
 }
 
+/* The content control the caret is in, and the button that opens its choices. */
+.wp-control {
+  position: absolute;
+  margin: -1px;
+  padding: 1px;
+  box-sizing: content-box;
+  border-radius: 3px;
+  outline: 1px solid color-mix(in srgb, var(--ws-accent, #4f8cff) 60%, transparent);
+}
+
+.wp-control-open {
+  position: absolute;
+  z-index: 3;
+  margin: -2px 0 0 4px;
+  border-radius: 6px;
+  background: var(--ws-panel, #fff);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 25%);
+}
+
 /* A selected drawing's, which can be turned. */
 .wp-drawing-frame {
   position: absolute;
@@ -387,6 +406,7 @@
   .docx-overlay,
   .wp-input,
   .wp-image-frame,
+  .wp-control-open,
   .wp-drawing-frame {
     display: none;
   }

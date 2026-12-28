@@ -422,6 +422,7 @@ pub(super) fn whole_fields(p: &Paragraph, mut a: u32, mut b: u32) -> (u32, u32) 
 pub(super) fn is_mark(i: &Inline) -> bool {
     let Inline::Raw { xml } = i else { return false };
     match xml.local.as_str() {
+        "sdt" | "sdtEnd" => office_core::formats::docx::controls::is_mark(xml),
         "r" => xml.child(ns::W, "instrText").is_some() || xml.child(ns::W, "fldChar").is_some_and(|f| f.child(ns::W, "ffData").is_none()),
         "bookmarkStart" | "bookmarkEnd" | "proofErr" | "commentRangeStart" | "commentRangeEnd" => xml.in_ns(ns::W),
         _ => false,

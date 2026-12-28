@@ -75,7 +75,37 @@ export interface WordState {
   unsigned: boolean
   /** Tracked changes show with their marks, not as the text would be with them accepted. */
   markup: boolean
+  /** The content control the caret is in. */
+  control?: { kind: ControlKind; key: string; locked: boolean }
+  /** Goes up when an edit isn't made because the document doesn't allow it there. */
+  refused: number
   page: { current: number; total: number }
+}
+
+/** `other`: one whose text can be edited, and that isn't one of the kinds here. */
+export type ControlKind = 'text' | 'checkBox' | 'dropDown' | 'comboBox' | 'date' | 'picture' | 'other'
+
+/** A content control (`doc.controls`). */
+export interface ControlInfo {
+  /** What it goes by while the document is open. */
+  key: string
+  kind: ControlKind
+  title: string
+  placeholder: string
+  /** It shows its placeholder. */
+  empty: boolean
+  text: string
+  checked: boolean
+  choices: string[]
+  /** `2026-12-28`, or '' for none. */
+  date: string
+  /** As Word writes one: `d MMMM yyyy`. */
+  format: string
+  lang: string
+  noDelete: boolean
+  noEdit: boolean
+  /** The paragraph it starts in. */
+  path: number[]
 }
 
 /** A style to choose from. */
@@ -432,6 +462,7 @@ class OverlayView implements Overlay {
   editing?: DrawingBox
   turned?: [number, number, number, number, number]
   paragraph?: [number, number, number, number, number][]
+  control?: [number, number, number, number, number][]
   private readonly readMarks: () => OverlayMark[] | undefined
 
   constructor(raw: Omit<Overlay, 'marks'>, readMarks: () => OverlayMark[] | undefined) {
@@ -443,6 +474,7 @@ class OverlayView implements Overlay {
     this.editing = raw.editing
     this.turned = raw.turned
     this.paragraph = raw.paragraph
+    this.control = raw.control
     this.readMarks = readMarks
   }
 
@@ -468,6 +500,8 @@ export interface Overlay {
   marks?: OverlayMark[]
   /** The paragraph holding the caret, one box per page: (page, x, y, width, height). */
   paragraph?: [number, number, number, number, number][]
+  /** The content control the caret is in: a box for each of its lines, or one a page for one around paragraphs. */
+  control?: [number, number, number, number, number][]
 }
 
 /** A drawing's page and box there before it's turned, and by how many degrees it is. `floating`: it can
@@ -510,6 +544,7 @@ const EMPTY_STATE: WordState = {
   tracking: false,
   unsigned: false,
   markup: true,
+  refused: 0,
   page: { current: 1, total: 1 },
 }
 
@@ -650,6 +685,23 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   references(): References | null {
     const found = this.doc.references()
     return found ? (JSON.parse(found) as References) : null
+  }
+
+  /** Opens what the content control the caret is in is picked from, at a place on screen. Set by the document editor. */
+  openControl: ((at: { x: number; y: number }) => void) | null = null
+
+  /** Checks or unchecks the check box the caret is in. */
+  async toggleCheckBox() {
+    const key = this.state.control?.key
+    await this.loadCommands()
+    if (this.disposed || !key || this.state.control?.key !== key) return
+    const now = JSON.parse(this.doc.controls(false) ?? 'null') as ControlInfo | null
+    this.run({ cmd: 'control', draft: { do: 'check', key, on: !now?.checked } })
+  }
+
+  /** Puts a picture in a picture control: the one with `key`, or the caret's. */
+  fillPicture(key: string | undefined, bytes: Uint8Array, contentType: string, width: number, height: number): boolean {
+    return this.refreshIf(this.doc.fillPicture(key, bytes, contentType, width, height))
   }
 
   subscribeVisiblePage = (f: () => void) => {

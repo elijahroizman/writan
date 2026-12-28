@@ -39,6 +39,7 @@ import {
   RemoveFormatting,
   SeparatorHorizontal,
   TableOfContents,
+  TextCursorInput,
   Sigma,
   Square,
   SquareDashed,
@@ -57,19 +58,21 @@ import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
 import { CanvasBar, FindBar, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
-import { Button, IconButton, NumberField, Section, SelectField, TableSizePicker } from '../../components/ui'
+import { Button, IconButton, NumberField, PopoverMenu, Section, SelectField, TableSizePicker } from '../../components/ui'
 import { Act, ActGrid, ColorDots, FormatPainter, InspectorBlocks, painterActions, TEXT_COLORS, Tools } from '../blocks'
 import { AltTextSection, finishAltText } from '../AltText'
 import { CheckSection } from '../../check/CheckSection'
 import type { CommentEditor } from '../../engine/word/comments'
 import { commentEditor } from '../../engine/word/comments'
-import type { WordEngine } from '../../engine/word/engine'
+import type { ControlKind, WordEngine } from '../../engine/word/engine'
 import { wordPdfSnapshot } from '../../engine/word/pdf'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { LinkExcelModal } from '../../links/LinkExcelModal'
 import { LinkedExcelSection } from '../../links/LinkedExcelSection'
 import type { ExcelLink, ExcelLinksController, LinkedDocumentTarget } from '../../links/excelLinks'
 import { findOpenWorkbook, useExcelLinks } from '../../links/excelLinks'
+const ControlSections = lazy(() => import('./Controls'))
+const ControlChoices = lazy(() => import('./Controls').then((m) => ({ default: m.ControlChoices })))
 const WatermarkDialog = lazy(() => import('./WatermarkDialog').then((m) => ({ default: m.WatermarkDialog })))
 const ReferenceDialogs = lazy(() => import('./References').then((m) => ({ default: m.ReferenceDialogs })))
 const LatexMathModal = lazy(() => import('../../math/LatexMathModal').then((m) => ({ default: m.LatexMathModal })))
@@ -106,10 +109,11 @@ import { withKeys } from '../../state/shortcuts'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { useShared } from '../../collab/useShared'
-import { useCollab } from '../../collab/state'
+import { noteLeft, useCollab } from '../../collab/state'
 import { followSharedEdits } from '../../lib/partHistory'
 import { CommentPeek, CommentStore, CommentsSection } from './Comments'
 import { askName, personName, useName } from '../../state/name'
+import { CONTROLS } from './controlKinds'
 import { TableCells } from './TableCells'
 import { TableStyles } from './TableStyles'
 import { changeLayout, useCommands, withCommands } from './useCommands'
@@ -179,6 +183,9 @@ export default function DocxTab({ tab, active }: EditorProps) {
   )
 }
 
+/** What to do instead of typing in what's picked. */
+const PICKED: Partial<Record<ControlKind, string>> = { checkBox: 'Click the box to check it.', dropDown: 'Pick one of its choices instead.', picture: 'Choose another picture in the inspector.' }
+
 /** Whether they'd rather not give a name for tracked changes: then opening another tracked document doesn't ask again until Writan restarts. */
 let declinedName = false
 /** What tracked changes are signed when they'd rather not. */
@@ -239,6 +246,13 @@ function DocxWorkbench({
       stop?.()
     }
   }, [shared, editor, tab.id])
+  // An edit the document doesn't allow says so.
+  const refused = useWordSelector((e) => e.state.refused, 0)
+  const refusals = useRef(refused)
+  useEffect(() => {
+    if (refused > refusals.current) noteLeft(tab.id, 'That can’t be changed', (editor?.state.control && PICKED[editor.state.control.kind]) || 'It’s locked in this document.')
+    refusals.current = refused
+  }, [refused, tab.id, editor])
   const totalPages = useEditorState((s) => s.page?.total ?? 0)
   const zoom = useZoom()
   const search = useDocumentSearch()
@@ -281,6 +295,17 @@ function DocxWorkbench({
   const rightOpen = useWorkspace((s) => (s.split?.includes(tab.id) ? !!s.splitPanels[tab.id]?.right : s.rightOpen.docx))
   const rightOpenRef = useRef(rightOpen)
   rightOpenRef.current = rightOpen
+  const [choices, setChoices] = useState<{ x: number; y: number } | null>(null)
+  useEffect(() => {
+    if (!editor) return
+    editor.openControl = (at) => {
+      if (editor.state.control?.kind !== 'date') return void withCommands(editor, 'Writan couldn’t open the choices', () => setChoices(at))
+      // A day is picked in the inspector.
+      if (!rightOpenRef.current) useWorkspace.getState().toggleRight('docx', tab.id)
+      void openDay()
+    }
+    return () => void (editor.openControl = null)
+  }, [editor, tab.id])
   const markDirty = useWorkspace((s) => s.markDirty)
   const [excelModalOpen, setExcelModalOpen] = useState(false)
   const excelTarget = useMemo<LinkedDocumentTarget | null>(
@@ -606,6 +631,11 @@ function DocxWorkbench({
       {peek && <CommentPeek store={comments} id={peek.id} at={peek.at} />}
       {crop && <CropOverlay src={crop.src} frame={crop.frame} image={crop.image} onDone={endCrop} onCancel={() => endCrop()} />}
       <LinkExcelModal open={excelModalOpen} onClose={() => setExcelModalOpen(false)} controller={excelLinks} targetLabel="Word" />
+      {choices && editor && (
+        <Suspense fallback={null}>
+          <ControlChoices editor={editor} anchor={choices} onClose={() => setChoices(null)} />
+        </Suspense>
+      )}
       {watermark && editor && (
         <Suspense fallback={null}>
           <WatermarkDialog
@@ -705,6 +735,23 @@ function runSlot(editor: WordEngine | null, slot: Parameters<typeof slotCommand>
   const command = slotCommand(editor, slot)
   if (!editor || !command.isEnabled) return false
   command.execute()
+}
+
+/** Opens the calendar of the date control the caret is in, once its field is in the inspector. */
+async function openDay() {
+  for (let i = 0; i < 40; i++) {
+    const field = document.querySelector<HTMLInputElement>('[data-control-day]')
+    if (field) {
+      field.focus()
+      try {
+        field.showPicker()
+      } catch {
+        // Too long after the click, or not here: the day can be typed.
+      }
+      return
+    }
+    await new Promise((done) => setTimeout(done, 50))
+  }
 }
 
 /** Whether text is selected, kept current as the selection moves. */
@@ -880,6 +927,7 @@ function Inspector({
   const hasSelection = useHasSelectedText()
   const headerFooter = useHeaderFooterState()
   const inBox = useWordSelector((e) => e.state.textBox, false)
+  const inControl = useWordSelector((e) => !!e.state.control, false)
   const mathTag = useEditorState((s) => s.mathTag)
   const indents = useParaIndents()
   const letters = useEditorValueCommand('text.spacing')
@@ -898,85 +946,92 @@ function Inspector({
       kind="docx"
       blocks={{
         text: (
-          <Section title="Text">
-            <div className="ed-style-row">
-              <SelectField value={style.value} options={styleOptions} onChange={style.setValue} onPicked={backToDocument} disabled={!style.isEnabled} placeholder="Style" />
-              <StyleMenu value={style.value} options={style.options} />
-            </div>
-            <div className="ed-font-row">
-              <SelectField value={family.value} options={family.options.map((f) => ({ value: f, label: f }))} onChange={family.setValue} onPicked={backToDocument} disabled={!family.isEnabled} placeholder="Font" />
-              <NumberField
-                label={<span className="sr-label">Font size</span>}
-                // The editor speaks half-points (Word's unit); show points.
-                value={size.value != null ? Number(size.value) / 2 : null}
-                precision={1}
-                step={1}
-                min={1}
-                max={400}
-                disabled={!size.isEnabled}
-                onCommit={(v) => size.execute(Math.round(v * 2))}
-                onEnter={backToDocument}
-              />
-            </div>
-            <Tools>
-              <FormatPainter engine={editor} />
-              <CommandButton slot="text.bold" label={`Bold (${keyLabel('Mod+B')})`}>
-                <Bold size={15} />
-              </CommandButton>
-              <CommandButton slot="text.italic" label={`Italic (${keyLabel('Mod+I')})`}>
-                <Italic size={15} />
-              </CommandButton>
-              <CommandButton slot="text.underline" label={`Underline (${keyLabel('Mod+U')})`}>
-                <Underline size={15} />
-              </CommandButton>
-              <CommandButton slot="text.strike" label="Strikethrough">
-                <Strikethrough size={15} />
-              </CommandButton>
-              <CommandButton slot="text.smallCaps" label="Small caps">
-                <CaseUpper size={15} />
-              </CommandButton>
-              <CommandButton slot="script.super" label="Superscript">
-                <Superscript size={15} />
-              </CommandButton>
-              <CommandButton slot="script.sub" label="Subscript">
-                <Subscript size={15} />
-              </CommandButton>
-              <CommandButton slot="format.clear" label="Clear formatting">
-                <RemoveFormatting size={15} />
-              </CommandButton>
-            </Tools>
-            <ColorDots value={color.value} colors={TEXT_COLORS} onChange={(hex) => color.execute(hex)} disabled={!color.isEnabled} label="Text color">
-              <IconButton
-                label="Highlight"
-                size="sm"
-                active={highlightOpen || (!!highlight.value && highlight.value !== 'none')}
-                aria-expanded={highlightOpen}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setHighlightOpen(!highlightOpen)}
-              >
-                <Highlighter size={14} />
-              </IconButton>
-            </ColorDots>
-            {highlightOpen && (
-              <div className="color-dots highlight-dots" role="group" aria-label="Highlight">
-                {HIGHLIGHTS.map((h) => (
-                  <button
-                    key={h.value}
-                    type="button"
-                    aria-label={`${h.name} highlight`}
-                    aria-pressed={highlight.value === h.value}
-                    title={highlight.value === h.value ? `${h.name} highlight (click to remove)` : `${h.name} highlight`}
-                    className={`color-dot ${highlight.value === h.value ? 'on' : ''}`}
-                    style={{ background: h.color }}
-                    disabled={!highlight.isEnabled}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => highlight.execute(highlight.value === h.value ? 'none' : h.value)}
-                  />
-                ))}
-              </div>
+          <>
+            {inControl && (
+              <Suspense fallback={null}>
+                <ControlSections />
+              </Suspense>
             )}
-            <LetterSpacing value={letters.value} onCommit={letters.execute} onEnter={backToDocument} disabled={!letters.isEnabled} />
-          </Section>
+            <Section title="Text">
+              <div className="ed-style-row">
+                <SelectField value={style.value} options={styleOptions} onChange={style.setValue} onPicked={backToDocument} disabled={!style.isEnabled} placeholder="Style" />
+                <StyleMenu value={style.value} options={style.options} />
+              </div>
+              <div className="ed-font-row">
+                <SelectField value={family.value} options={family.options.map((f) => ({ value: f, label: f }))} onChange={family.setValue} onPicked={backToDocument} disabled={!family.isEnabled} placeholder="Font" />
+                <NumberField
+                  label={<span className="sr-label">Font size</span>}
+                  // The editor speaks half-points (Word's unit); show points.
+                  value={size.value != null ? Number(size.value) / 2 : null}
+                  precision={1}
+                  step={1}
+                  min={1}
+                  max={400}
+                  disabled={!size.isEnabled}
+                  onCommit={(v) => size.execute(Math.round(v * 2))}
+                  onEnter={backToDocument}
+                />
+              </div>
+              <Tools>
+                <FormatPainter engine={editor} />
+                <CommandButton slot="text.bold" label={`Bold (${keyLabel('Mod+B')})`}>
+                  <Bold size={15} />
+                </CommandButton>
+                <CommandButton slot="text.italic" label={`Italic (${keyLabel('Mod+I')})`}>
+                  <Italic size={15} />
+                </CommandButton>
+                <CommandButton slot="text.underline" label={`Underline (${keyLabel('Mod+U')})`}>
+                  <Underline size={15} />
+                </CommandButton>
+                <CommandButton slot="text.strike" label="Strikethrough">
+                  <Strikethrough size={15} />
+                </CommandButton>
+                <CommandButton slot="text.smallCaps" label="Small caps">
+                  <CaseUpper size={15} />
+                </CommandButton>
+                <CommandButton slot="script.super" label="Superscript">
+                  <Superscript size={15} />
+                </CommandButton>
+                <CommandButton slot="script.sub" label="Subscript">
+                  <Subscript size={15} />
+                </CommandButton>
+                <CommandButton slot="format.clear" label="Clear formatting">
+                  <RemoveFormatting size={15} />
+                </CommandButton>
+              </Tools>
+              <ColorDots value={color.value} colors={TEXT_COLORS} onChange={(hex) => color.execute(hex)} disabled={!color.isEnabled} label="Text color">
+                <IconButton
+                  label="Highlight"
+                  size="sm"
+                  active={highlightOpen || (!!highlight.value && highlight.value !== 'none')}
+                  aria-expanded={highlightOpen}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setHighlightOpen(!highlightOpen)}
+                >
+                  <Highlighter size={14} />
+                </IconButton>
+              </ColorDots>
+              {highlightOpen && (
+                <div className="color-dots highlight-dots" role="group" aria-label="Highlight">
+                  {HIGHLIGHTS.map((h) => (
+                    <button
+                      key={h.value}
+                      type="button"
+                      aria-label={`${h.name} highlight`}
+                      aria-pressed={highlight.value === h.value}
+                      title={highlight.value === h.value ? `${h.name} highlight (click to remove)` : `${h.name} highlight`}
+                      className={`color-dot ${highlight.value === h.value ? 'on' : ''}`}
+                      style={{ background: h.color }}
+                      disabled={!highlight.isEnabled}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => highlight.execute(highlight.value === h.value ? 'none' : h.value)}
+                    />
+                  ))}
+                </div>
+              )}
+              <LetterSpacing value={letters.value} onCommit={letters.execute} onEnter={backToDocument} disabled={!letters.isEnabled} />
+            </Section>
+          </>
         ),
         paragraph: (
           <Section title="Paragraph">
@@ -1046,6 +1101,7 @@ function Inspector({
               </ImageInsertTrigger>
               <LinkButton />
               <NewShapes editor={editor} />
+              <NewControl />
               <Act
                 icon={<Sigma size={15} />}
                 label="Equation"
@@ -1233,6 +1289,35 @@ function Inspector({
         ),
       }}
     />
+  )
+}
+
+/** The button for a new content control. */
+function NewControl() {
+  const editor = useDocxEditor()
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  const ready = useCommands('Writan couldn’t add the form control')
+  return (
+    <>
+      <Act
+        icon={<TextCursorInput size={15} />}
+        label="Form control"
+        title="Something to fill in, at the caret or around the selected text"
+        disabled={!editor}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={(e) => {
+          const { left, bottom } = e.currentTarget.getBoundingClientRect()
+          ready(() => setMenu({ x: left, y: bottom + 4 }))
+        }}
+      />
+      {menu && editor && (
+        <PopoverMenu
+          anchor={menu}
+          onClose={() => setMenu(null)}
+          items={(Object.keys(CONTROLS) as (keyof typeof CONTROLS)[]).map((kind) => ({ label: CONTROLS[kind], onSelect: () => void import('./Controls').then((m) => m.insertControl(editor, kind)) }))}
+        />
+      )}
+    </>
   )
 }
 

@@ -5,14 +5,16 @@
 use std::rc::Rc;
 
 use office_core::formats::{diagram, pptx};
-use office_core::model::{Block, Body, Document, Inline};
+use office_core::model::{Block, Body, Document, Inline, Paragraph};
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::display::{r, Item};
+use office_engine::edit::{Edit, Splice};
 use office_engine::measure::Measurer;
 use office_engine::on_demand;
 pub use office_engine::on_demand::{arrived, is_here, wanted};
 use office_engine::para::Ctx;
+use office_engine::pos::Selection;
 use office_slides::view::{Boxed, Graphics, ShapeArt};
 use serde_json::Value;
 
@@ -22,7 +24,8 @@ use super::resolve::resolved_latex_spec;
 use super::shape_make::ShapeDraft;
 use super::vml;
 use super::{
-    CellsDraft, FieldsUpdated, LayoutDraft, ListDraft, ParaFormat, RefDraft, StoryId, StyleDraft, TableOp, TableStyleDraft, WordView,
+    CellsDraft, ControlDraft, ControlState, FieldsUpdated, LayoutDraft, ListDraft, ParaFormat, RefDraft, StoryId, StyleDraft, TableOp,
+    TableStyleDraft, WordView,
 };
 
 on_demand! {
@@ -109,6 +112,73 @@ on_demand! {
     {
         let math = office_math::omml::read(eq)?;
         Some((office_math::omml::to_tex(&math), math.display))
+    }
+
+    /// What the page has to know of the control the caret is in (`control_edit`).
+    fn control_state(view: &WordView) -> Option<ControlState>, else None;
+    {
+        view.control_said_here()
+    }
+
+    fn control_outline(view: &WordView) -> Option<(Selection, bool)>, else None;
+    {
+        view.control_outline()
+    }
+
+    fn drop_prompt(view: &mut WordView) -> bool, else false;
+    {
+        view.drop_prompt()
+    }
+
+    fn select_prompt(view: &mut WordView) -> (), else ();
+    {
+        view.select_prompt()
+    }
+
+    fn line_ends(view: &WordView) -> Option<bool>, else None;
+    {
+        view.line_ends()
+    }
+
+    fn guard_controls(view: &mut WordView, story: StoryId, splices: &mut Vec<Splice>) -> bool, else false;
+    {
+        view.guard_controls(story, splices)
+    }
+
+    fn put_marks_back(view: &mut WordView, e: Edit) -> Edit, else e;
+    {
+        view.put_marks_back(e)
+    }
+
+    fn rekey_pasted(view: &WordView, blocks: &mut [Block]) -> (), else ();
+    {
+        view.rekey_pasted(blocks)
+    }
+
+    fn rekey_version(view: &WordView, p: &Paragraph, now: &Paragraph) -> Paragraph, else p.clone();
+    {
+        view.rekey_version(p, now)
+    }
+
+    /// Fills, makes, changes or takes away a content control as `draft` (a [`ControlDraft`]) says.
+    fn edit_control(view: &mut WordView, draft: &Value) -> bool, else false;
+    {
+        serde_json::from_value(draft.clone()).is_ok_and(|draft: ControlDraft| view.change_control(&draft))
+    }
+
+    /// The control the caret is in, or with `all` every one in the story being edited, as JSON.
+    fn read_controls(view: &WordView, all: bool) -> Option<String>, else None;
+    {
+        if all {
+            return serde_json::to_string(&view.controls_said()).ok();
+        }
+        serde_json::to_string(&view.control_info()?).ok()
+    }
+
+    /// Puts a picture in a picture control: the one with `key`, or the caret's.
+    fn picture_control(view: &mut WordView, key: Option<&str>, bytes: Vec<u8>, kind: &str, size: (f64, f64)) -> bool, else false;
+    {
+        view.fill_picture(key, bytes, kind, size)
     }
 
     /// Makes, changes or deletes a style as `draft` (a [`StyleDraft`]) says: its id, or why not. The page loads this
@@ -373,6 +443,19 @@ pub fn add_bullet_picture(view: &mut WordView, bytes: Vec<u8>, kind: &str) -> Op
     add_bullet(view, bytes, kind)
 }
 
+/// The same for content controls.
+pub fn change_control(view: &mut WordView, draft: &Value) -> bool {
+    edit_control(view, draft)
+}
+
+pub fn controls(view: &WordView, all: bool) -> Option<String> {
+    read_controls(view, all)
+}
+
+pub fn fill_picture(view: &mut WordView, key: Option<&str>, bytes: Vec<u8>, kind: &str, size: (f64, f64)) -> bool {
+    picture_control(view, key, bytes, kind, size)
+}
+
 /// The same for table styles.
 pub fn table_styles(view: &WordView) -> Option<String> {
     read_table_styles(view)
@@ -462,7 +545,11 @@ pub(super) fn placeholder(w: f64, h: f64) -> Vec<Item> {
 /// It may say yes to a document that turns out not to.
 pub fn needed(doc: &Document) -> bool {
     let body = match &doc.body {
-        Body::Flow { blocks } => any(blocks) || blocks.iter().any(|b| matches!(b, Block::Paragraph(p) if framed(p.origin.get(), "pPr"))),
+        Body::Flow { blocks } => {
+            any(blocks)
+                || super::controls::fillable(blocks)
+                || blocks.iter().any(|b| matches!(b, Block::Paragraph(p) if framed(p.origin.get(), "pPr")))
+        }
         _ => false,
     } || framed(doc.origin.get(), "body");
     body || crate::word(doc).is_some_and(|w| w.headers.iter().any(|s| any(&s.blocks)) || w.notes.iter().any(|n| any(&n.blocks)))
