@@ -77,6 +77,7 @@ import type { SheetFunction } from '../../engine/sheets/functions'
 import { COMMON, FUNCTIONS, functionByName } from '../../engine/sheets/functions'
 import type { CellParts, EditorHooks } from '../../engine/sheets/Grid'
 import { letterPatch, lookAt, relook, retyped, sameLook, textOf, type TextLook, type TextRun } from '../../engine/sheets/runs'
+import { SLIDES_CLIPBOARD } from '../../engine/shapeClipboard'
 import { Grid, LOOK_KEYS, SHEETS_CLIPBOARD } from '../../engine/sheets/Grid'
 import type { ShapeOp, ShapeView } from '../../engine/sheets/shapes'
 import type { ShapeWriting } from '../../engine/sheets/ShapeText'
@@ -950,13 +951,14 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const insertPictures = async (files: readonly File[]) => {
     flushDraft()
     // They go where they were put in, though someone goes elsewhere while they're read.
-    const { sheet } = engine.state
+    const { name } = engine.sheets[engine.state.sheet]
     const { r0, c0 } = engine.range
     await engine.loadCommands()
     const ids: number[] = []
     for (const file of files) {
       const added = await addPicture(file)
-      if (!added) return
+      const sheet = engine.sheets.findIndex((s) => s.name === name)
+      if (!added || sheet < 0) return
       const g = engine.geometryOf(sheet)
       const view = gridRef.current
       const k = Math.min(1, ((view?.clientWidth ?? 800) * 0.8) / zoom / added.width, ((view?.clientHeight ?? 600) * 0.8) / zoom / added.height)
@@ -964,7 +966,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       const id = changeShapes({ shape: 'picture', media: added.media, name: file.name.replace(/\.\w+$/, ''), x: g.x(c0) + by, y: g.y(r0) + by, w: added.width * k, h: added.height * k }, sheet)
       if (id !== null) ids.push(id)
     }
-    if (ids.length && engine.state.sheet === sheet) selectShapes(ids)
+    if (ids.length && engine.sheets[engine.state.sheet]?.name === name) selectShapes(ids)
   }
   const cantInsert = () => say('Can’t insert that picture', 'It couldn’t be read. Check your internet connection, or try another file.')
   const pickPictures = () => void pickImages({ multiple: true }).then((files) => (files.length ? insertPictures(files) : undefined)).catch(cantInsert)
@@ -980,7 +982,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       const on = e.target as HTMLElement | null
       if (on && !on.closest('.sheet-grid') && on !== document.body) return
       // Cells copied from a spreadsheet can come with a picture of themselves.
-      if (e.clipboardData?.getData('text/plain') || engine.readOnly) return
+      if (e.clipboardData?.getData('text/plain') || e.clipboardData?.getData(SLIDES_CLIPBOARD) || engine.readOnly) return
       const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'))
       const missing = files.length ? null : missingPicture(e.clipboardData, SHEETS_CLIPBOARD)
       if (!files.length && !missing) return
