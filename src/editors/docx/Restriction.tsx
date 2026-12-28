@@ -2,10 +2,11 @@
 // section, under Track changes.
 
 import { useState } from 'react'
-import { Button, Checkbox, Hint, Modal, SelectField, TextField } from '../../components/ui'
+import { Checkbox, Hint, SelectField, TextField } from '../../components/ui'
 import type { Restriction as Kind, WordEngine } from '../../engine/word/engine'
 import { useDocxEditor, useWordSelector } from '../../engine/word/react'
 import { base64ToBytes, bytesToBase64 } from '../../lib/base64'
+import { Dialog } from './Dialog'
 import { useCommands } from './useCommands'
 
 const KINDS: { value: Kind | ''; label: string }[] = [
@@ -77,39 +78,23 @@ function RestrictionDialog({ editor, to, onClose }: { editor: WordEngine; to: Ki
   }
 
   return (
-    <Modal dim="light" layer="dialog" closeOnEscape onClose={onClose}>
-      <form
-        className="dialog style-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="restriction-title"
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (!busy) void save()
-        }}
-      >
-        <div className="dialog-text">
-          <h2 id="restriction-title">{to ? KINDS.find((k) => k.value === to)?.label : 'Remove editing restrictions'}</h2>
-          {to && <p>Restricting edits doesn’t encrypt the file. Other apps may ignore these limits.</p>}
-        </div>
-        <div className="style-fields">
-          {locked && <TextField type="password" label="Current password" autoFocus autoComplete="off" maxLength={255} value={old} onChange={typing(setOld)} />}
-          {to && (
-            <>
-              <TextField type="password" label="Password (optional)" autoFocus={!locked} autoComplete="new-password" maxLength={255} value={password} onChange={typing(setPassword)} />
-              {password && <TextField type="password" label="Type it again" autoComplete="new-password" maxLength={255} value={again} onChange={typing(setAgain)} />}
-            </>
-          )}
-          {canExcept && <Checkbox label="The selected text can still be edited" checked={except} onChange={setExcept} />}
-          {wrong && <Hint as="p">{wrong}</Hint>}
-        </div>
-        <div className="dialog-actions">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit" disabled={busy || (locked && !old)}>
-            {to ? 'Restrict' : 'Remove'}
-          </Button>
-        </div>
-      </form>
-    </Modal>
+    <Dialog
+      title={KINDS.find((k) => k.value === to && to)?.label ?? 'Remove editing restrictions'}
+      hint={to ? 'Restricting edits doesn’t encrypt the file. Other apps may ignore these limits.' : undefined}
+      save={to ? 'Restrict' : 'Remove'}
+      ready={!busy && (!locked || !!old)}
+      onClose={onClose}
+      onSave={() => void save()}
+    >
+      {locked && <TextField type="password" label="Current password" autoFocus autoComplete="off" maxLength={255} value={old} onChange={typing(setOld)} />}
+      {to && (
+        <>
+          <TextField type="password" label="Password (optional)" autoFocus={!locked} autoComplete="new-password" maxLength={255} value={password} onChange={typing(setPassword)} />
+          {password && <TextField type="password" label="Type it again" autoComplete="new-password" maxLength={255} value={again} onChange={typing(setAgain)} />}
+        </>
+      )}
+      {canExcept && <Checkbox label="The selected text can still be edited" checked={except} onChange={setExcept} />}
+      {wrong && <Hint as="p">{wrong}</Hint>}
+    </Dialog>
   )
 }
