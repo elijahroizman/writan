@@ -249,7 +249,11 @@ impl SheetsView {
             return Err("The sheet has no room for more rows.".into());
         }
         // Rows go in and out all the way across.
-        if crate::pivots::on_sheet(&self.doc, sheet).iter().flatten().any(|r| r.start.row <= list.end.row && r.end.row >= first) {
+        let split = |areas: &Vec<Range>| {
+            let (top, bottom) = (areas.iter().map(|r| r.start.row).min(), areas.iter().map(|r| r.end.row).max());
+            top.is_some_and(|t| t <= list.end.row) && bottom.is_some_and(|b| b >= first)
+        };
+        if crate::pivots::on_sheet(&self.doc, sheet).iter().any(split) {
             return Err("A PivotTable is in these rows. Move it first.".into());
         }
         let row_of = |i: usize| first + i as u32;

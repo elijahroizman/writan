@@ -99,6 +99,8 @@ pub struct Measures {
     pub columns: Vec<usize>,
     /// For each value: its column, or its calculation.
     values: Vec<Result<usize, Rc<Calculated>>>,
+    /// For a column of groups, which each record is in.
+    grouped: Vec<Option<Vec<u32>>>,
 }
 
 /// The longest chain of calculated fields that use others.
@@ -106,7 +108,7 @@ const MAX_DEPTH: usize = 16;
 
 impl Measures {
     pub fn new(cache: &Cache, def: &Def) -> Measures {
-        let mut out = Measures { columns: Vec::new(), values: Vec::new() };
+        let mut out = Measures { columns: Vec::new(), values: Vec::new(), grouped: Vec::new() };
         for v in &def.values {
             let one = match cache.fields.get(v.field).and_then(|f| f.formula.as_deref()) {
                 Some(formula) => {
@@ -119,6 +121,8 @@ impl Measures {
             };
             out.values.push(one);
         }
+        let groups = |f: &usize| matches!(cache.fields[*f].column, Column::None);
+        out.grouped = out.columns.iter().map(|f| groups(f).then(|| cache.places(*f))).collect();
         out
     }
 
@@ -177,11 +181,10 @@ impl Measures {
 
     /// Takes a record's values into `tallies`.
     pub fn add(&self, cache: &Cache, record: usize, tallies: &mut [Tally]) {
-        for (t, field) in tallies.iter_mut().zip(&self.columns) {
-            let field_of = &cache.fields[*field];
-            match &field_of.column {
-                Column::None => t.add(cache.listed(*field).first().unwrap_or(&Item::Blank)),
-                _ => t.add(cache.value(*field, record)),
+        for ((t, field), groups) in tallies.iter_mut().zip(&self.columns).zip(&self.grouped) {
+            match groups {
+                Some(places) => t.add(places.get(record).and_then(|p| cache.listed(*field).get(*p as usize)).unwrap_or(&Item::Blank)),
+                None => t.add(cache.value(*field, record)),
             }
         }
     }

@@ -1,19 +1,26 @@
 //! Slicers and timelines, as shapes: a caption over a button for each item, or over a bar of dates. The
 //! file has no picture of them, only what they're made of, in parts of their own: how one looks
 //! (`xl/slicers`, `xl/timelines`), and its items and which are picked (`xl/slicerCaches`,
-//! `xl/timelineCaches`). They show as the file has them, and can't be used.
+//! `xl/timelineCaches`). `edit` uses and changes them. Where each is, is in its sheet's markup
+//! (`office_core::formats::xlsx::frames`).
 
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use office_core::drawing::Color;
-use office_core::formats::xlsx::{drawings, read_color};
-use office_core::model::{Body, Document, Value};
+use office_core::formats::xlsx::{drawings, frames, read_color};
+use office_core::model::{Body, Document, Sheet, Value};
 use office_core::opc::Package;
 use office_core::units::parse_bool;
 use office_core::xml::{ns, Element, XmlDoc};
 use office_engine::para::Ctx;
+
+mod ask;
+mod edit;
+mod make;
+pub(super) use ask::{answer, iso, Ask};
+pub(super) use edit::{Held, X15};
 
 use super::controls::{bar, body, group, Font, Parts, BUTTON};
 use super::filter;
@@ -35,7 +42,7 @@ const MAX_LABELS: usize = 200_000;
 const MAX_LABEL: usize = 500;
 
 /// What the slicers of pivot tables list, read from the workbook's pivot caches the first time one is drawn.
-/// Those can be big, and Writan doesn't change them, so only the labels of the fields that have a slicer stay.
+/// Those can be big, so only the labels of the fields that have a slicer stay, until something changes.
 #[derive(Default)]
 pub struct Labels(Option<Vec<PivotLabels>>);
 
@@ -90,29 +97,77 @@ pub(super) fn shape(
     (w, h): (f64, f64),
 ) -> Option<Element> {
     let named = drawings::slicer_of(frame)?;
-    let (kind, name) = (if named.local == "slicer" { "slicer" } else { "timeline" }, named.attr("name")?);
+    self::named(doc, ctx, labels, sheet, named.attr("name")?, named.local == "timeslicer", None, (w, h))
+}
+
+/// A sheet's slicers and timelines, back to front.
+pub(super) fn frames_of(s: &Sheet) -> Vec<frames::Frame> {
+    s.origin.get().map(frames::all).unwrap_or_default()
+}
+
+/// What a slicer is made of: how it looks, and its cache, each with the part it's in.
+#[derive(Clone)]
+pub(super) struct Made {
+    views: Arc<XmlDoc>,
+    view_part: String,
+    /// Its place in `views`.
+    at: usize,
+    pub cache: Arc<XmlDoc>,
+    pub cache_part: String,
+}
+
+impl Made {
+    pub fn find(doc: &Document, sheet: usize, name: &str, timeline: bool) -> Option<Made> {
+        let kind = if timeline { "timeline" } else { "slicer" };
+        let pkg = doc.package.as_ref()?;
+        let Body::Workbook { sheets } = &doc.body else { return None };
+        let is = |e: &Element, name: &str| e.attr("name").is_some_and(|n| n.to_lowercase() == name.to_lowercase());
+        let (view_part, views) = find(pkg, sheets.get(sheet)?.part.as_deref()?, kind, |root| root.elements().any(|e| is(e, name)))?;
+        let (at, view) = views.root.elements().enumerate().find(|(_, e)| is(e, name))?;
+        let own = view.attr("cache")?.to_string();
+        let (cache_part, cache) = find(pkg, &pkg.main_part().ok()?, &format!("{kind}Cache"), |root| is(root, &own))?;
+        Some(Made { views, view_part, at, cache, cache_part })
+    }
+
+    fn view(&self) -> &Element {
+        self.views.root.elements().nth(self.at).expect("found there")
+    }
+}
+
+/// The slicer or timeline called `name` on sheet `sheet`, as a slide's group `w` by `h` pixels, scrolled to
+/// `from` if someone did.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn named(
+    doc: &Document,
+    ctx: &mut Ctx,
+    labels: &mut Labels,
+    sheet: usize,
+    name: &str,
+    timeline: bool,
+    from: Option<u32>,
+    (w, h): (f64, f64),
+) -> Option<Element> {
+    let made = Made::find(doc, sheet, name, timeline)?;
+    let (view, cache) = (made.view(), &made.cache);
     let pkg = doc.package.as_ref()?;
-    let Body::Workbook { sheets } = &doc.body else { return None };
-    let is = |e: &Element, name: &str| e.attr("name").is_some_and(|n| n.to_lowercase() == name.to_lowercase());
-    let views = find(pkg, sheets.get(sheet)?.part.as_deref()?, kind, |root| root.elements().any(|e| is(e, name)))?;
-    let view = views.root.elements().find(|e| is(e, name))?;
-    let cache = find(pkg, &pkg.main_part().ok()?, &format!("{kind}Cache"), |root| view.attr("cache").is_some_and(|c| is(root, c)))?;
+    let kind = if timeline { "timeline" } else { "slicer" };
     let looks = Looks::read(doc, kind, view.attr("style"));
     let mut parts = Parts(Vec::new());
     let d = &mut Drawer { doc, ctx, parts: &mut parts, looks };
     if w > 2.0 * PAD && h > 2.0 * PAD {
         if kind == "slicer" {
-            d.slicer(view, items(doc, pkg, labels, &cache.root, view).unwrap_or_default(), (w, h));
+            d.slicer(view, items(doc, pkg, labels, &cache.root, view).unwrap_or_default(), from, (w, h));
         } else {
-            d.timeline(view, &cache.root, (w, h));
+            d.timeline(view, &cache.root, from, (w, h));
         }
     }
     Some(group(parts, (w, h)))
 }
 
 /// The first of a part's related parts of one kind that `is` it.
-fn find(pkg: &Package, source: &str, kind: &str, is: impl Fn(&Element) -> bool) -> Option<Arc<XmlDoc>> {
-    pkg.related(source, kind).ok()?.iter().find_map(|(_, part)| pkg.xml_shared(part).ok().filter(|xml| is(&xml.root)))
+fn find(pkg: &Package, source: &str, kind: &str, is: impl Fn(&Element) -> bool) -> Option<(String, Arc<XmlDoc>)> {
+    let parts = pkg.related(source, kind).ok()?;
+    parts.into_iter().find_map(|(_, part)| pkg.xml_shared(&part).ok().filter(|xml| is(&xml.root)).map(|xml| (part, xml)))
 }
 
 /// The first element called `local`, in any namespace, in `el`.
@@ -133,6 +188,8 @@ fn number(el: &Element, k: &str) -> Option<u32> {
 /// One of a slicer's buttons.
 struct Item<'a> {
     label: Cow<'a, str>,
+    /// What tells it from the others: its label in a table, and its place in a pivot cache.
+    key: Cow<'a, str>,
     picked: bool,
     /// Whether anything has it in what the other slicers and filters leave.
     data: bool,
@@ -174,7 +231,7 @@ fn table_items(doc: &Document, pkg: &Package, of: &Element) -> Option<Vec<Item<'
             filter::column_values(doc, s, &xml.root, index as u32, desc)
         })
     })?;
-    Some(values.into_iter().map(|v| Item { label: v.label.into(), picked: v.on, data: v.left }).collect())
+    Some(values.into_iter().map(|v| Item { key: v.label.clone().into(), label: v.label.into(), picked: v.on, data: v.left }).collect())
 }
 
 /// The items of a pivot table's field. The slicer has them in order, each by its place in the pivot cache.
@@ -182,7 +239,7 @@ fn pivot_items<'a>(labels: &'a [String], tabular: &Element) -> Option<Vec<Item<'
     let items = tabular.elements().find(|e| e.local == "items")?.elements();
     let one = |i: &Element| {
         let label = Cow::Borrowed(labels.get(number(i, "x")? as usize)?.as_str());
-        Some(Item { label, picked: on(i, "s", false), data: !on(i, "nd", false) })
+        Some(Item { key: i.attr("x")?.to_string().into(), label, picked: on(i, "s", false), data: !on(i, "nd", false) })
     };
     Some(items.filter_map(one).collect())
 }
@@ -255,8 +312,12 @@ fn olap_items(olap: &Element, level: Option<u32>) -> Option<(Vec<Item<'_>>, &Ele
     let chosen = |i: &Element| i.attr("n").is_some_and(|n| picked.contains(n));
     // Everything is picked as the one member they're all in, which has a name and no key (`[Date].[Year].[All]`).
     let all = picked.iter().all(|n| !n.contains("&[")) && !items().any(chosen);
-    let items =
-        items().map(|i| Item { label: i.attr("c").unwrap_or_default().into(), picked: all || chosen(i), data: !on(i, "nd", false) });
+    let items = items().map(|i| Item {
+        key: i.attr("n").unwrap_or_default().into(),
+        label: i.attr("c").unwrap_or_default().into(),
+        picked: all || chosen(i),
+        data: !on(i, "nd", false),
+    });
     Some((items.collect(), level))
 }
 
@@ -489,39 +550,26 @@ impl Drawer<'_, '_> {
         self.parts.text(at, body(&[vec![(shown, font.clone())]], font, align, "ctr", if align == "l" { INSET } else { 0.0 }));
     }
 
-    fn slicer(&mut self, view: &Element, items: Vec<Item<'_>>, (w, h): (f64, f64)) {
-        let top = self.frame(view, on(view, "showCaption", true), true, (w, h));
-        let row = (number(view, "rowHeight").unwrap_or(241_300) as f64 / EMU_PX).clamp(4.0, 1000.0);
-        let columns = number(view, "columnCount").unwrap_or(1).clamp(1, 1000) as usize;
-        let rows = items.len().div_ceil(columns);
-        let shown = (((h - top - PAD + GAP) / (row + GAP)) as usize).max(1);
-        let past = rows.saturating_sub(shown);
-        let first = (number(view, "startItem").unwrap_or(0) as usize / columns).min(past);
-        let right = w - PAD - if past > 0 { BUTTON } else { 0.0 };
-        let wide = (right - PAD - GAP * (columns - 1) as f64) / columns as f64;
-        if wide < 4.0 {
-            return;
-        }
+    fn slicer(&mut self, view: &Element, items: Vec<Item<'_>>, from: Option<u32>, (w, h): (f64, f64)) {
+        self.frame(view, on(view, "showCaption", true), true, (w, h));
+        let Some(b) = Buttons::of(view, items.len(), from, (w, h)) else { return };
         let looks = ["selectedItemWithData", "selectedItemWithNoData", "unselectedItemWithData", "unselectedItemWithNoData"]
             .map(|part| self.looks.get(part));
-        for (i, item) in items.iter().skip(first * columns).take((shown.saturating_mul(columns)).min(MAX_BUTTONS)).enumerate() {
+        for (i, item) in items.iter().enumerate().skip(b.first * b.columns).take(b.shown.saturating_mul(b.columns).min(MAX_BUTTONS)) {
             let look = &looks[usize::from(!item.picked) * 2 + usize::from(!item.data)];
-            let (x, y) = (PAD + (i % columns) as f64 * (wide + GAP), top + (i / columns) as f64 * (row + GAP));
+            let (x, y, wide, row) = b.at(i);
             self.parts.preset((x + 0.5, y + 0.5, wide - 1.0, row - 1.0), "rect", look.fill.as_deref(), look.line.as_deref());
             self.text(&item.label, &look.font, "l", (x, y, wide, row));
         }
-        if past > 0 {
-            bar(self.parts, (w - BUTTON - 2.0, top, BUTTON - 2.0, h - top - PAD), Some(first as f64 / past as f64));
+        if b.past > 0 {
+            let along = b.first as f64 / b.past as f64;
+            bar(self.parts, (w - BUTTON - 2.0, b.top, BUTTON - 2.0, h - b.top - PAD), Some(along));
         }
     }
 
-    fn timeline(&mut self, view: &Element, cache: &Element, (w, h): (f64, f64)) {
-        let mut top = self.frame(view, on(view, "showHeader", true), false, (w, h));
-        let range = |local: &str| {
-            let e = within(cache, local)?;
-            Some((date(e.attr("startDate")?)?, date(e.attr("endDate")?)?))
-        };
-        let picked = range("selection");
+    fn timeline(&mut self, view: &Element, cache: &Element, from: Option<u32>, (w, h): (f64, f64)) {
+        let top = self.frame(view, on(view, "showHeader", true), false, (w, h));
+        let picked = dates_in(cache, "selection");
         let level = |k: &str| Level::of(number(view, k).unwrap_or(2));
         let shown = level("level");
         let labels = [("selectionLabel", on(view, "showSelectionLabel", true)), ("timeLevel", on(view, "showTimeLevel", true))];
@@ -535,36 +583,136 @@ impl Drawer<'_, '_> {
             self.text(shown.name(), &look.font, "r", (w * 0.6, top, w * 0.4 - PAD - 12.0, 18.0));
             self.parts.pointer((w - PAD - 5.0, top + 9.0), 8.0, 2, &look.font.color);
         }
-        if labels.iter().any(|l| l.1) {
-            top += 22.0;
-        }
-        let Some((from, to)) = range("bounds").or(picked) else { return };
-        let (from, end) = (shown.index(from), shown.index(to));
-        // The bounds end where the first period after them starts.
-        let end = if shown.start(end) == (to.year, to.month, to.day) { end } else { end + 1 }.max(from + 1);
-        const WIDE: f64 = 48.0;
-        let fits = ((w - 2.0 * PAD) / WIDE).clamp(1.0, MAX_PERIODS) as i64;
-        let scrolled = view.attr("scrollPosition").and_then(date).or(picked.map(|p| p.0)).map_or(from, |d| shown.index(d));
-        let first = scrolled.min(end - fits).max(from);
+        let Some(p) = Periods::of(view, cache, from, (w, h)) else { return };
         let (one, two) = (self.looks.get("periodLabel1"), self.looks.get("periodLabel2"));
         let blocks = ["selectedTimeBlock", "unselectedTimeBlock"].map(|part| self.looks.get(part));
         let picked = picked.map(|(a, b)| shown.index(a)..=shown.index(b));
-        let tall = (h - top - 32.0 - PAD - BUTTON).clamp(8.0, 24.0);
-        for i in first..(first + fits).min(end) {
-            let x = PAD + (i - first) as f64 * WIDE;
-            let (over, own) = shown.labels(i, i == first);
+        for i in p.first..(p.first + p.fits).min(p.end) {
+            let (x, y, wide, tall) = p.at(i);
+            let (over, own) = shown.labels(i, i == p.first);
             // Over the periods in it, so it can be longer than one of them.
-            self.text(&over, &one.font, "l", (x - 4.0, top, (w - PAD - x).min(WIDE * 2.0), 16.0));
-            self.text(&own, &two.font, "l", (x - 4.0, top + 15.0, WIDE + 4.0, 16.0));
+            self.text(&over, &one.font, "l", (x - 4.0, p.top, (w - PAD - x).min(WIDE * 2.0), 16.0));
+            self.text(&own, &two.font, "l", (x - 4.0, p.top + 15.0, WIDE + 4.0, 16.0));
             let look = &blocks[usize::from(!picked.as_ref().is_some_and(|p| p.contains(&i)))];
-            self.parts.preset((x, top + 32.0, WIDE - 1.0, tall), "rect", look.fill.as_deref(), look.line.as_deref());
+            self.parts.preset((x, y, wide, tall), "rect", look.fill.as_deref(), look.line.as_deref());
         }
-        let below = top + 32.0 + tall;
-        if on(view, "showHorizontalScrollbar", true) && end - from > fits && h - below > BUTTON {
-            let along = (first - from) as f64 / (end - from - fits) as f64;
+        let below = p.top + 32.0 + p.tall;
+        let more = p.end - p.from - p.fits;
+        if on(view, "showHorizontalScrollbar", true) && more > 0 && h - below > BUTTON {
+            let along = (p.first - p.from) as f64 / more as f64;
             bar(self.parts, (PAD, h - BUTTON - 2.0, w - 2.0 * PAD, BUTTON - 2.0), Some(along));
         }
     }
+}
+
+// ---- where things are in one ----
+
+/// Where a slicer's buttons are.
+struct Buttons {
+    top: f64,
+    row: f64,
+    wide: f64,
+    columns: usize,
+    /// The rows of them that fit, the first that shows, and how many more there are than fit.
+    shown: usize,
+    first: usize,
+    past: usize,
+}
+
+impl Buttons {
+    fn of(view: &Element, items: usize, from: Option<u32>, (w, h): (f64, f64)) -> Option<Buttons> {
+        let top = if on(view, "showCaption", true) { CAPTION } else { PAD };
+        let row = (number(view, "rowHeight").unwrap_or(241_300) as f64 / EMU_PX).clamp(4.0, 1000.0);
+        let columns = number(view, "columnCount").unwrap_or(1).clamp(1, 1000) as usize;
+        let shown = (((h - top - PAD + GAP) / (row + GAP)) as usize).max(1);
+        let past = items.div_ceil(columns).saturating_sub(shown);
+        let first = from.map_or_else(|| number(view, "startItem").unwrap_or(0) as usize / columns, |n| n as usize).min(past);
+        let right = w - PAD - if past > 0 { BUTTON } else { 0.0 };
+        let wide = (right - PAD - GAP * (columns - 1) as f64) / columns as f64;
+        (wide >= 4.0).then_some(Buttons { top, row, wide, columns, shown, first, past })
+    }
+
+    /// The box of the button for item `i`.
+    fn at(&self, i: usize) -> (f64, f64, f64, f64) {
+        let line = i / self.columns - self.first;
+        let x = PAD + (i % self.columns) as f64 * (self.wide + GAP);
+        (x, self.top + line as f64 * (self.row + GAP), self.wide, self.row)
+    }
+}
+
+/// How wide each of a timeline's periods is.
+const WIDE: f64 = 48.0;
+
+/// Where a timeline's periods are.
+struct Periods {
+    level: Level,
+    /// The first there is, and the one after the last.
+    from: i64,
+    end: i64,
+    /// How many fit, and the first that shows.
+    fits: i64,
+    first: i64,
+    /// Where their labels start, and how tall their blocks are.
+    top: f64,
+    tall: f64,
+}
+
+impl Periods {
+    fn of(view: &Element, cache: &Element, scrolled: Option<u32>, (w, h): (f64, f64)) -> Option<Periods> {
+        let level = Level::of(number(view, "level").unwrap_or(2));
+        let mut top = if on(view, "showHeader", true) { CAPTION } else { PAD };
+        if on(view, "showSelectionLabel", true) || on(view, "showTimeLevel", true) {
+            top += 22.0;
+        }
+        let picked = dates_in(cache, "selection");
+        let (a, b) = dates_in(cache, "bounds").or(picked)?;
+        let (from, end) = (level.index(a), level.index(b));
+        // The bounds end where the first period after them starts.
+        let end = if level.start(end) == (b.year, b.month, b.day) { end } else { end + 1 }.max(from + 1);
+        let fits = ((w - 2.0 * PAD) / WIDE).clamp(1.0, MAX_PERIODS) as i64;
+        let saved = || view.attr("scrollPosition").and_then(date).or(picked.map(|p| p.0)).map_or(from, |d| level.index(d));
+        let first = scrolled.map_or_else(saved, |n| from + i64::from(n)).min(end - fits).max(from);
+        Some(Periods { level, from, end, fits, first, top, tall: (h - top - 32.0 - PAD - BUTTON).clamp(8.0, 24.0) })
+    }
+
+    /// The box of a period's block.
+    fn at(&self, i: i64) -> (f64, f64, f64, f64) {
+        (PAD + (i - self.first) as f64 * WIDE, self.top + 32.0, WIDE - 1.0, self.tall)
+    }
+}
+
+/// What a slicer's cache says is picked: the places of items in the pivot cache, or the first and last day.
+pub(super) enum Picked {
+    All,
+    Items(Vec<u32>),
+    Days(Option<(String, String)>),
+}
+
+pub(super) fn picked(cache: &Element) -> Picked {
+    if cache.local == "timelineCacheDefinition" {
+        return Picked::Days(dates_in(cache, "selection").map(|(a, b)| (iso(a), iso(b))));
+    }
+    let items = within(cache, "items").into_iter().flat_map(Element::elements);
+    Picked::Items(items.filter(|i| on(i, "s", false)).filter_map(|i| number(i, "x")).collect())
+}
+
+/// The names of the styles there are for slicers or timelines: the workbook's own, then Excel's.
+fn style_names(doc: &Document, kind: &str) -> Vec<String> {
+    let root = crate::excel(doc).map(|x| x.styles.root());
+    let lists = root.and_then(|r| within(r.child(ns::X, "extLst")?, &format!("{kind}Styles")));
+    let own = lists.into_iter().flat_map(Element::elements).filter_map(|s| s.attr("name").map(str::to_string));
+    let prefix = if kind == "timeline" { "TimeSlicerStyle" } else { "SlicerStyle" };
+    let mut out: Vec<String> = own.collect();
+    for (shade, count) in [("Light", 6), ("Dark", 6), ("Other", if kind == "timeline" { 0 } else { 2 })] {
+        out.extend((1..=count).map(|n| format!("{prefix}{shade}{n}")).filter(|n| !out.contains(n)).collect::<Vec<_>>());
+    }
+    out
+}
+
+/// A timeline's `selection`, or its `bounds`.
+fn dates_in(cache: &Element, local: &str) -> Option<(DateTime, DateTime)> {
+    let e = within(cache, local)?;
+    Some((date(e.attr("startDate")?)?, date(e.attr("endDate")?)?))
 }
 
 // ---- dates ----
@@ -624,6 +772,14 @@ impl Level {
             }
         };
         ((month / 12) as i32, (month % 12) as u32 + 1, 1)
+    }
+
+    /// A period's first day and its last.
+    fn days(self, i: i64) -> (DateTime, DateTime) {
+        let day = |(y, m, d): (i32, u32, u32)| DateTime::date(y, m, d);
+        let (first, next) = (day(self.start(i)), day(self.start(i + 1)));
+        let last = dates::from_serial(dates::to_serial(next, DateSystem::From1900) - 1.0, DateSystem::From1900);
+        (first, last.unwrap_or(first))
     }
 
     /// What's written over a period: what it's in, where that starts or is the `first` shown, and its own name.

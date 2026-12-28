@@ -12,6 +12,7 @@ import { useEngineSelector } from '../selector'
 import { darkHtml, useDarkPage } from '../pageColors'
 import { ChartSvg } from './Chart'
 import type { PivotMark } from './pivot'
+import { SlicerBox, type SlicerActions } from './Slicers'
 import type { ChartView, Geometry, GridCell, GridNode, PictureView, SheetsEngine } from './engine'
 import { columnName, HEAD_H, HEAD_W } from './engine'
 import { Outline, outlineRoom } from './Outline'
@@ -62,6 +63,9 @@ interface Props {
   onPivotFold?: (mark: PivotMark) => void
   /** A double-click on a cell of a PivotTable. True when it did something, so that the cell isn't edited. */
   onOpenPivot?: (row: number, col: number) => boolean
+  /** The slicer or timeline that's selected, and what using one does. */
+  selectedSlicer?: string | null
+  slicerActions?: SlicerActions
   charts?: ChartView[]
   selectedChart?: number | null
   onSelectChart?: (index: number | null) => void
@@ -229,7 +233,7 @@ const GridPictures = memo(function GridPictures({
   return (
     <>
       {pictures.map((p, i) => {
-        if (p.front !== front) return null
+        if (p.front !== front || p.slicer) return null
         if (!p.media) {
           if (!p.html) return null
           return (
@@ -278,6 +282,8 @@ export const Grid = memo(function Grid({
   ends,
   onHoverCell,
   onOpenCell,
+  selectedSlicer = null,
+  slicerActions,
   charts = [],
   selectedChart = null,
   onSelectChart,
@@ -503,6 +509,7 @@ export const Grid = memo(function Grid({
       return
     }
     onSelectChart?.(null)
+    slicerActions?.select(null)
     inputRef.current?.focus({ preventScroll: true })
     const at = cellAt(e)
     if (e.detail >= 2 && !isPainting(engine)) {
@@ -555,6 +562,7 @@ export const Grid = memo(function Grid({
     e.preventDefault()
     e.stopPropagation()
     onSelectChart?.(null)
+    slicerActions?.select(null)
     inputRef.current?.focus({ preventScroll: true })
     const source = { ...engine.range }
     if (e.detail >= 2) {
@@ -1160,6 +1168,15 @@ export const Grid = memo(function Grid({
         )
       })}
       {picturesIn(part, true)}
+      {slicerActions &&
+        pictures.map(
+          (p) =>
+            p.slicer &&
+            p.html !== undefined &&
+            reaches(p, part) && (
+              <SlicerBox key={p.slicer} engine={engine} sheet={sheet} picture={p} html={darkHtml(p.html, dark, 'ink')} z={z} rtl={!!g.rtl} selected={selectedSlicer === p.slicer} copy={!!part} actions={slicerActions} />
+            ),
+        )}
       {notes.length > 0 && (
         <SheetNotes
           engine={engine}

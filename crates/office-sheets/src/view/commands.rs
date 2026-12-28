@@ -7,7 +7,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use office_core::drawing::{Color, Rgb};
-use office_core::model::{quote_sheet, Body, CellRef, Origin, Range, Sheet, SheetCell, SheetRow, Spilled, Value};
+use office_core::formats::xlsx::frames;
+use office_core::model::{quote_sheet, AnchorPoint, Body, CellRef, Origin, Range, Sheet, SheetCell, SheetRow, Spilled, Value};
 use office_core::xml::{ns, Element, Node};
 use office_engine::collab::{self, Stays};
 use serde::{Deserialize, Serialize};
@@ -1294,8 +1295,6 @@ impl SheetsView {
         });
     }
 
-    /// Empties what a sheet's dynamic arrays fill. It looks at every cell, so it's done once before
-    /// any number of rows or columns move.
     /// Whether inserting rows or columns at `at`, or deleting them for less than 0, would change part of a
     /// pivot table, which only the table itself can.
     pub fn splits_pivot(&self, sheet: usize, rows: bool, at: u32, n: i64) -> bool {
@@ -1312,6 +1311,15 @@ impl SheetsView {
         })
     }
 
+    /// Whether the workbook has slicers or timelines.
+    pub fn has_slicers(&self) -> bool {
+        let related = |kind: &str| {
+            let pkg = self.doc.package.as_ref()?;
+            Some(!pkg.related(&pkg.main_part().ok()?, kind).ok()?.is_empty())
+        };
+        ["slicerCache", "timelineCache"].into_iter().any(|kind| related(kind) == Some(true))
+    }
+
     /// Whether `range` has some of a pivot table's cells (1) or all of one's and part of none (2), or none (0).
     pub fn pivot_in(&self, sheet: usize, range: Range) -> u8 {
         let all = |r: &Range| range.contains(r.start) && range.contains(r.end);
@@ -1324,6 +1332,8 @@ impl SheetsView {
         }
     }
 
+    /// Empties what a sheet's dynamic arrays fill. It looks at every cell, so it's done once before
+    /// any number of rows or columns move.
     pub(super) fn fold_arrays(&mut self, sheet: usize) {
         self.sheets_mut().get_mut(sheet).into_iter().for_each(crate::spill::fold);
     }
@@ -3033,6 +3043,10 @@ fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n:
         }
         changed = true;
     }
+    if local && root.child(ns::X, frames::LIST).is_some() {
+        shift_frames(&mut root, rows, at, n);
+        changed = true;
+    }
     changed |= local && !rows && shift_columns(&mut root, at, n);
     changed |= local && shift_breaks(&mut root, if rows { "rowBreaks" } else { "colBreaks" }, at, n, max);
     for el in root.elements_mut().filter(|e| matches!(e.local.as_str(), "conditionalFormatting" | "dataValidations" | "extLst")) {
@@ -3045,6 +3059,25 @@ fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n:
     if changed {
         crate::rules::prune_ext(&mut root);
         s.origin = office_core::model::Origin::new(root);
+    }
+}
+
+/// Moves the slicers and timelines that go with the cells under them.
+fn shift_frames(root: &mut Element, rows: bool, at: u32, n: i64) {
+    for f in frames::all(root).into_iter().filter(|f| f.moves != frames::Moves::Not) {
+        let mut now = f.clone();
+        let line = |p: &AnchorPoint| if rows { p.row } else { p.col };
+        let shift = |i: u32| if i < at { i } else { (i64::from(i) + n).max(i64::from(at.min(i))) as u32 };
+        let from = shift(line(&f.at.from));
+        // One that keeps its size goes all the same way.
+        let by = i64::from(from) - i64::from(line(&f.at.from));
+        let set = |p: &mut AnchorPoint, to: u32| if rows { p.row = to } else { p.col = to };
+        set(&mut now.at.from, from);
+        if let Some(to) = &mut now.at.to {
+            let end = if f.moves == frames::Moves::ButKeepsSize { (i64::from(line(to)) + by).max(0) as u32 } else { shift(line(to)) };
+            set(to, end);
+        }
+        frames::set(root, &f.name, Some(&now));
     }
 }
 

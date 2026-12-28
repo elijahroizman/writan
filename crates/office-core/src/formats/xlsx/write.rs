@@ -1054,6 +1054,7 @@ fn write_sheet(
         None => {}
     }
     super::comments::take(&mut root);
+    super::frames::take(&mut root);
     super::header_pictures::take(&mut root);
     super::links::write(&mut root, part, &mut out.pkg)?;
     match notes {

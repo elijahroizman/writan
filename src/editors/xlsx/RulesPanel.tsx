@@ -1,4 +1,4 @@
-import { Baseline, Bold, PaintBucket, Pencil, Plus, Sheet, Table2, Trash2 } from 'lucide-react'
+import { Baseline, Bold, Funnel, PaintBucket, Pencil, Plus, Sheet, Table2, Trash2 } from 'lucide-react'
 import { memo, useState } from 'react'
 import type React from 'react'
 import { AltTextSection } from '../AltText'
@@ -45,7 +45,7 @@ function rangesOf(text: string) {
 
 /* ───────────── Tables ───────────── */
 
-export const TableSection = memo(function TableSection({ engine, onRun, onPivot }: { engine: SheetsEngine; onRun: Run; onPivot: () => void }) {
+export const TableSection = memo(function TableSection({ engine, onRun, onPivot, onSlicers }: { engine: SheetsEngine; onRun: Run; onPivot: () => void; onSlicers: () => void }) {
   const { table, csv, sheet } = useEngineSelector(
     engine,
     (e) => ({ table: e.cell?.table ?? null, csv: e.state.csv, sheet: e.state.sheet }),
@@ -86,6 +86,7 @@ export const TableSection = memo(function TableSection({ engine, onRun, onPivot 
               onClick={() => setNote(refusal(onRun({ cmd: 'createTable', sheet, range: engine.range })))}
             />
           )}
+          {table && <Act icon={<Funnel size={15} />} label="Insert slicers…" title="Filter the table with buttons" onClick={onSlicers} />}
           <Act icon={<Sheet size={15} />} label="Make PivotTable…" disabled={csv} title={csv ? 'CSV files hold only cells. Save as an Excel workbook to make a PivotTable.' : 'Sum a list up by the values in its columns'} onClick={onPivot} />
         </ActGrid>
         {note && <p className="ed-empty">{note}</p>}

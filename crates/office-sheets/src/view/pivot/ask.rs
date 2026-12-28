@@ -24,9 +24,20 @@ enum Ask {
         sheet: usize,
         name: String,
     },
+    /// Something of slicers or timelines.
+    Slicers {
+        #[serde(flatten)]
+        of: crate::view::slicers::Ask,
+    },
     /// A sheet's tables, as `[name, range]`.
     List {
         sheet: usize,
+    },
+    /// Makes a chart of a table, beside it: its place among the sheet's.
+    Chart {
+        sheet: usize,
+        name: String,
+        kind: office_core::model::ChartKind,
     },
     /// The buttons on a sheet's tables.
     Marks {
@@ -94,7 +105,9 @@ fn reply(v: &mut SheetsView, host: &mut dyn Measurer, ask: Ask) -> Result<Value,
             to_json(&view)
         }
         Ask::View { sheet, name } => to_json(&v.pivot_view(sheet, &name, None)),
+        Ask::Slicers { of } => crate::view::slicers::answer(v, host, of)?,
         Ask::List { sheet } => to_json(&v.pivot_list(sheet)),
+        Ask::Chart { sheet, name, kind } => json!({ "chart": v.chart_pivot(sheet, &name, kind)? }),
         Ask::Marks { sheet } => to_json(&v.pivot_marks(sheet)),
         Ask::Styles => to_json(&v.pivot_styles()),
         Ask::Items { sheet, name, field } => to_json(&v.pivot_items(sheet, &name, field)),
@@ -107,7 +120,9 @@ fn reply(v: &mut SheetsView, host: &mut dyn Measurer, ask: Ask) -> Result<Value,
                 _ => {}
             }
             v.begin_group();
+            v.hold_slicers();
             let done = v.edit_pivot(sheet, &name, &op, over).map(|()| v.fit_pivots(host, on, Some(&named)));
+            v.settle_slicers();
             v.end_group();
             done.map(|()| Value::Null)?
         }
@@ -122,11 +137,13 @@ fn reply(v: &mut SheetsView, host: &mut dyn Measurer, ask: Ask) -> Result<Value,
         }
         Ask::RefreshAll { over, opening } => {
             v.begin_group();
+            v.hold_slicers();
             let done = v.refresh_pivots(over, opening).inspect(|done| {
                 for sheet in &done.sheets {
                     v.fit_pivots(host, *sheet, None);
                 }
             });
+            v.settle_slicers();
             v.end_group();
             json!({ "left": done?.left })
         }
@@ -157,7 +174,7 @@ mod erased {
 
 impl SheetsView {
     /// Fits the columns of a sheet's pivot tables to them, for those that are to.
-    fn fit_pivots(&mut self, host: &mut dyn Measurer, sheet: usize, name: Option<&str>) {
+    pub(in crate::view) fn fit_pivots(&mut self, host: &mut dyn Measurer, sheet: usize, name: Option<&str>) {
         let fit: Vec<Range> = self
             .pivot_list(sheet)
             .into_iter()

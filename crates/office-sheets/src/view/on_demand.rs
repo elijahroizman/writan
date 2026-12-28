@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use office_core::formats::diagram::as_slide_shape;
 use office_core::formats::xlsx::drawings;
+use office_core::formats::xlsx::frames::{Frame, Holds};
 use office_core::model::{Document, Range, Sheet, SheetPicture};
 use office_core::units::Emu;
 use office_core::xml::{ns, Element, Node, XmlDoc};
@@ -32,6 +33,17 @@ on_demand! {
     ) -> Vec<Item>, else Vec::new();
     {
         paint(doc, ctx, drawn, labels, sheet, picture, size).unwrap_or_default()
+    }
+
+    /// What a slicer or timeline shows: scrolled to `from` if someone did, in a box `size` pixels big.
+    fn slicer(
+        doc: &Document, ctx: &mut Ctx, drawn: &mut Graphics, labels: &mut Labels, sheet: usize, frame: &Frame,
+        shown: (Option<u32>, (f64, f64)),
+    ) -> Vec<Item>, else Vec::new();
+    {
+        let (from, size) = shown;
+        let el = slicers::named(doc, ctx, labels, sheet, &frame.name, frame.holds == Holds::Timeline, from, size);
+        el.and_then(|el| placed(doc, ctx, drawn, "", el, size)).unwrap_or_default()
     }
 
     /// What the format painter copies, and painting it.
@@ -106,7 +118,7 @@ fn paint(
 ) -> Option<Vec<Item>> {
     let source = picture.source.as_ref()?;
     let xml = doc.package.as_ref()?.xml_shared(&source.part).ok()?;
-    let mut el = if source.is_legacy() {
+    let el = if source.is_legacy() {
         controls::shape(doc, ctx, sheet, xml.root.elements().nth(source.index as usize)?, (w, h))
     } else {
         let el = drawings::drawn_shape(&xml.root, source)?;
@@ -122,6 +134,11 @@ fn paint(
             el
         }
     };
+    placed(doc, ctx, drawn, &source.part, el, (w, h))
+}
+
+/// Draws a shape of the drawing `part` in a box of its own.
+fn placed(doc: &Document, ctx: &mut Ctx, drawn: &mut Graphics, part: &str, mut el: Element, (w, h): (f64, f64)) -> Option<Vec<Item>> {
     // Where it is comes from the cells it's anchored to, not from the place saved with it.
     let props = el.child_mut(ns::P, if el.local == "grpSp" { "grpSpPr" } else { "spPr" })?;
     if props.child(ns::A, "xfrm").is_none() {
@@ -137,5 +154,5 @@ fn paint(
     let off = Element::new(ns::A, "off").with_attr("", "x", emu((w - own_w) / 2.0)).with_attr("", "y", emu((h - own_h) / 2.0));
     let ext = Element::new(ns::A, "ext").with_attr("", "cx", emu(own_w)).with_attr("", "cy", emu(own_h));
     xfrm.children.splice(0..0, [Node::Element(off), Node::Element(ext)]);
-    office_slides::view::paint_drawing(doc, ctx, drawn, &source.part, &el)
+    office_slides::view::paint_drawing(doc, ctx, drawn, part, &el)
 }
