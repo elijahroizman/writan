@@ -262,9 +262,11 @@ export function referenceTool(e: WordEngine, name: string, args: Args, paras: Pa
       const first = str(args, 'entry')?.trim() || now?.levels[0] || words
       const under = str(args, 'subentry')
       const levels = [need(first, 'entry, or text'), ...(under === undefined ? (now?.levels.slice(1) ?? []) : under.split(':').map((l) => l.trim()).filter(Boolean))]
-      const range = str(args, 'bookmark') ?? now?.range ?? null
+      // It says one or the other: what's asked for takes the place of what it said.
+      const see = str(args, 'see') ?? (str(args, 'bookmark') ? null : (now?.see ?? null))
+      const range = str(args, 'bookmark') ?? (see ? null : (now?.range ?? null))
       if (range && !found.bookmarks.some((b) => 'mark' in b.to && b.to.mark.toLowerCase() === range.toLowerCase())) throw new ToolError(`There’s no bookmark “${range}”. edit_bookmark makes one.`)
-      const draft = { do: 'indexEntry', levels, see: str(args, 'see') ?? now?.see ?? null, range, bold: bool(args, 'bold') ?? now?.bold ?? false, italic: bool(args, 'italic') ?? now?.italic ?? false }
+      const draft = { do: 'indexEntry', levels, see, range, bold: bool(args, 'bold') ?? now?.bold ?? false, italic: bool(args, 'italic') ?? now?.italic ?? false }
       if (now) {
         change({ ...draft, change: spot }, 'That entry can’t be changed.')
         return { text: 'Changed the entry.' }

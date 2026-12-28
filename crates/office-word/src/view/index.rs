@@ -601,6 +601,13 @@ fn section_of(p: &Element) -> Option<&Element> {
     p.path(ns::W, &["pPr", "sectPr"])
 }
 
+fn without_section(mut p: Element) -> Element {
+    if let Some(ppr) = p.child_mut(ns::W, "pPr") {
+        ppr.remove_children(ns::W, "sectPr");
+    }
+    p
+}
+
 /// A paragraph with some of its children, and what it's set to.
 fn part(p: &Element, range: std::ops::Range<usize>) -> Element {
     let mut out = p.clone();
@@ -726,7 +733,7 @@ impl WordView {
             }
             return Some(());
         }
-        let wanted = Some(selected).filter(|s| !s.is_empty()).or_else(|| draft.levels.first().cloned())?;
+        let wanted = Some(selected).filter(|s| !s.is_empty()).unwrap_or_else(|| entry.levels[0].text());
         let made = tables(self.blocks(StoryId::Body));
         let mut places = Vec::new();
         for (path, p, raw) in self.body_paras().0 {
@@ -938,7 +945,11 @@ impl WordView {
             .iter()
             .any(|n| matches!(n, Node::Element(e) if !e.is(ns::W, "pPr") && !e.is(ns::W, "bookmarkStart")));
         let mut opening: Vec<Element> = Vec::new();
+        let tail = part(&markup[last], end..markup[last].children.len());
+        // (A section that ends where all of it is ends after it.)
+        let ends = section_of(&tail).is_some();
         let head = part(&markup[first], 0..start);
+        let head = if ends && first == last { without_section(head) } else { head };
         let own = above || !breaks(0..from.min(old.len())).is_empty();
         if own {
             opening.push(head.clone());
@@ -957,8 +968,7 @@ impl WordView {
                 p
             })
             .collect();
-        let tail = part(&markup[last], end..markup[last].children.len());
-        let apart = old.len() > 1 && (to + first < last || section_of(&tail).is_some());
+        let apart = ends || (old.len() > 1 && to + first < last);
         if apart {
             closing.push(tail.clone());
         }
@@ -1097,18 +1107,15 @@ impl WordView {
         let ends: Vec<usize> =
             (now.first..now.last).filter(|i| plain && self.blocks(StoryId::Body).get(*i).and_then(ends_section).is_some()).collect();
         for at in ends.into_iter().rev() {
-            self.remove_break(at);
+            self.clear_break(at);
         }
         let done = toc(self).and_then(|now| {
             let mut markup = self.table_markup(&now)?;
             let Span { first, last, begin, end, .. } = Span::find(&markup)?;
-            let head = start(part(&markup[first], 0..begin), &index);
+            let head = part(&markup[first], 0..begin);
+            let head = start(if first == last { without_section(head) } else { head }, &index);
             let tail = markup[last].clone();
-            let mut new = skeleton(head, part(&tail, end..tail.children.len()), leader);
-            if first == last {
-                new[2].children.retain(|n| !is_ppr(n));
-            }
-            markup.splice(first..=last, new);
+            markup.splice(first..=last, skeleton(head, part(&tail, end..tail.children.len()), leader));
             self.put_table(&now, markup);
             if plain {
                 self.index_columns(now.first + first, columns);

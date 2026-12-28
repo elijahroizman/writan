@@ -140,7 +140,7 @@ Numbers in cross-references change when you use **Update fields**, as in Word. W
 - To mark a word everywhere, select it and check **Mark … in every paragraph**. The first place in each paragraph is marked, where the capital letters are the same.
 - Pick an entry in the list to change or remove it.
 
-**Index** puts the index in at the caret, sorted, in up to 4 columns. It can have a letter above each group of entries, subentries on the line of their entry, and page numbers at the right after dots, dashes or a line. With the caret in an index, the same button changes or removes it. New entries go in when you use **Update fields**.
+**Index** puts the index in at the caret, sorted, in up to 4 columns. It can have a letter above each group of entries, subentries on the line of their entry, and page numbers at the right after a line of dots. With the caret in an index, the same button changes or removes it. New entries go in when you use **Update fields**.
 
 ## Headers and footers in Word
 
