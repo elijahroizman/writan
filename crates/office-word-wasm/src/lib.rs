@@ -144,10 +144,6 @@ commands! {
         #[serde(default)]
         at: Option<u32>,
     },
-    /// Makes, changes or deletes a table style.
-    SaveTableStyle {
-        draft: serde_json::Value,
-    },
     /// Merges or splits a table's cells, or changes its columns' widths or header rows.
     TableCells {
         set: serde_json::Value,
@@ -683,12 +679,6 @@ impl WordDoc {
         on_demand::table_styles(&self.view)
     }
 
-    /// What a table style would be like as a draft in JSON says, as JSON.
-    #[wasm_bindgen(js_name = tableStyleInfo)]
-    pub fn table_style_info(&self, draft: &str) -> Option<String> {
-        on_demand::table_style_info(&self.view, draft)
-    }
-
     /// Adds a picture for bullets, and returns its id for `saveList`.
     #[wasm_bindgen(js_name = addBulletPicture)]
     pub fn add_bullet_picture(&mut self, bytes: Vec<u8>, content_type: &str) -> Option<String> {
@@ -1157,7 +1147,6 @@ impl WordDoc {
             Cmd::ParaFormat { set } => out = serde_json::json!(on_demand::set_para_format(v, &set)),
             Cmd::SaveList { draft } => out = serde_json::json!(on_demand::save_list(v, &draft)),
             Cmd::RestartList { at } => out = serde_json::json!(on_demand::restart_list(v, at)),
-            Cmd::SaveTableStyle { draft } => out = styled(on_demand::save_table_style(v, &draft)),
             Cmd::TableCells { set } => out = serde_json::json!(on_demand::change_cells(v, &mut m, &set)),
             Cmd::TableLook { style, part, on } => {
                 out = serde_json::json!(on_demand::set_table_look(v, style.as_deref(), part.as_deref().map(|p| (p, on))))

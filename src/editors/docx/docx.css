@@ -284,22 +284,12 @@
 }
 
 /* The table style's name, which opens the ones there are. */
-.ed-style-row > .btn {
+.ed-table-style {
   justify-content: space-between;
   min-width: 0;
 }
 
-.ed-style-row .btn-label {
+.ed-table-style .btn-label {
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.ed-table-picture.large {
-  height: auto;
-}
-
-.ed-table-picture.large td {
-  padding: 3px 6px;
-  font-size: 11px;
-  line-height: 14px;
 }

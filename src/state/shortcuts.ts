@@ -141,8 +141,6 @@ const DEFAULTS: ShortcutDef[] = [
   { id: 'docx.figures', label: 'Table of figures', group: 'Document', scope: 'docx', keys: '' },
   { id: 'docx.citation', label: 'Citation', group: 'Document', scope: 'docx', keys: '' },
   { id: 'docx.bibliography', label: 'Bibliography', group: 'Document', scope: 'docx', keys: '' },
-  { id: 'docx.index-entry', label: 'Index entry', group: 'Document', scope: 'docx', keys: '' },
-  { id: 'docx.index', label: 'Index', group: 'Document', scope: 'docx', keys: '' },
   { id: 'docx.update-fields', label: 'Update fields (table of contents, cross-references, captions, indexes, citations)', group: 'Document', scope: 'docx', keys: '' },
   { id: 'docx.math', label: 'Insert LaTeX math', group: 'Document', scope: 'docx', keys: 'Alt+=' },
   // Word's ⇧⌘E is Show or hide the folder here.

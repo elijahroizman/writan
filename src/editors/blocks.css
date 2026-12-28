@@ -393,6 +393,6 @@
 }
 
 /* Rows with nothing in them would share the height unevenly. */
-.ed-table-picture:not(.large) tr {
+.ed-table-picture tr {
   height: 25%;
 }
