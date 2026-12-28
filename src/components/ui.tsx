@@ -450,7 +450,7 @@ function nextRow(items: HTMLElement[], at: number, down: boolean) {
   const order = items.map((_, i) => i)
   if (!down) order.reverse()
   const row = order.map((i) => ({ i, r: items[i].getBoundingClientRect() })).filter(({ r }) => (down ? r.top > from.top + 1 : r.top < from.top - 1))
-  return row.filter(({ r }) => r.top === row[0].r.top).sort((a, b) => Math.abs(a.r.left - from.left) - Math.abs(b.r.left - from.left))[0]?.i ?? at
+  return row.filter(({ r }) => Math.abs(r.top - row[0].r.top) < 1).sort((a, b) => Math.abs(a.r.left - from.left) - Math.abs(b.r.left - from.left))[0]?.i ?? at
 }
 
 /**

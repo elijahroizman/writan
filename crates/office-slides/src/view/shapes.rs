@@ -54,8 +54,11 @@ pub(super) fn preset_of(f: &Frame) -> Option<String> {
 
 const JUMP: &str = "ppaction://hlinkshowjump?jump=";
 
-/// Where a click on a frame goes in a slideshow, if it goes somewhere in it.
+/// Where a click on a frame goes in a slideshow, if it goes somewhere in it. A link it was given since is in its place.
 pub(super) fn jump_of(f: &Frame) -> Option<String> {
+    if f.link.is_some() {
+        return None;
+    }
     let nv = f.origin.get()?.elements().find(|e| e.local.starts_with("nv"))?;
     nv.path(ns::P, &["cNvPr"])?.child(ns::A, "hlinkClick")?.attr("action")?.strip_prefix(JUMP).map(str::to_string)
 }

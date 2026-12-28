@@ -247,7 +247,7 @@ fn a_shape_of_its_own_can_have_handles() {
     let mut shape = custom_xml(
         r#"<a:avLst><a:gd name="adj" fmla="val 25000"/></a:avLst>
         <a:gdLst><a:gd name="x1" fmla="*/ w adj 100000"/></a:gdLst>
-        <a:ahLst><a:ahXY gdRefX="adj" minX="0" maxX="50000"><a:pos x="x1" y="t"/></a:ahXY></a:ahLst>
+        <a:ahLst><a:ahXY gdRefX="adj" minX="0" maxX="50000"><a:pos x="x1" y="t"/></a:ahXY><a:ahXY><a:pos x="r" y="b"/></a:ahXY></a:ahLst>
         <a:rect l="l" t="t" r="r" b="b"/>
         <a:pathLst><a:path><a:moveTo><a:pt x="x1" y="t"/></a:moveTo><a:lnTo><a:pt x="r" y="b"/></a:lnTo></a:path></a:pathLst>"#,
     );
@@ -256,4 +256,9 @@ fn a_shape_of_its_own_can_have_handles() {
     adjust(&mut shape, &values);
     assert_eq!(handles(&shape, 100.0, 100.0), [(50.0, 0.0)]);
     assert!(of(&shape, 100.0, 100.0).unwrap().paths[0].d.starts_with("M50,0"));
+    // Without a least and a most, it goes anywhere.
+    let handle = shape.child_mut(ns::A, "ahLst").unwrap().elements_mut().next().unwrap();
+    handle.attrs.retain(|a| a.local.starts_with("gdRef"));
+    let values = drag(&shape, 100.0, 100.0, 0, (-90.0, 40.0)).unwrap();
+    assert_eq!(values, [("adj".to_string(), -90_000.0)]);
 }

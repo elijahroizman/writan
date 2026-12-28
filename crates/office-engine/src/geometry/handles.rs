@@ -124,12 +124,14 @@ impl Handle {
     }
 
     fn from_xml(el: &Element, def: &Definition) -> Option<Handle> {
+        // Without an end, it goes as far as it can.
         let change = |of: &str| {
             let end = |k: &str| el.attr(&format!("{k}{of}"));
-            Some([end("gdRef")?, end("min")?, end("max")?])
+            let (least, most) = if of == "Ang" { ("0", "21599999") } else { ("-2147483647", "2147483647") };
+            Some([end("gdRef")?, end("min").unwrap_or(least), end("max").unwrap_or(most)])
         };
         let changes: Vec<_> = ["Ang", "R", "X", "Y"].into_iter().filter_map(change).collect();
-        let at = el.child(ns::A, "pos")?;
+        let at = el.child(ns::A, "pos").filter(|_| !changes.is_empty())?;
         Handle::new(&changes, [at.attr("x")?, at.attr("y")?], def)
     }
 }
