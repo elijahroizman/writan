@@ -49,15 +49,24 @@ pub struct RestrictionDraft {
 struct Open {
     /// In a form, where what's in controls and fields is.
     form: bool,
+    /// The section isn't part of the form.
+    left_out: bool,
     /// The ranges everyone may edit that have started, by id.
     ranges: Vec<String>,
-    /// The controls and fields, and whether each lets something be typed in it.
-    inside: Vec<(String, bool)>,
+    /// The controls it's in, and whether each lets something be put in it.
+    controls: Vec<(String, bool)>,
+    /// The fields it's in: whether each is an old text field, and whether it's past its code.
+    fields: Vec<(bool, bool)>,
 }
 
 impl Open {
     fn now(&self) -> bool {
-        !self.ranges.is_empty() || self.form && self.inside.last().is_some_and(|i| i.1)
+        self.around() || self.form && self.fields.last() == Some(&(true, true))
+    }
+
+    /// Whether it's open whatever field it's in.
+    fn around(&self) -> bool {
+        !self.ranges.is_empty() || self.left_out || self.form && self.controls.last().is_some_and(|c| c.1)
     }
 
     /// Goes past the start or the end of a range. Answers whether that's what `el` is.
@@ -77,18 +86,19 @@ impl Open {
     }
 
     fn enter(&mut self, control: &Element) {
-        self.inside.push((marks::key(control).unwrap_or("").to_string(), ControlKind::of(control) != ControlKind::Other));
+        self.controls.push((marks::key(control).unwrap_or("").to_string(), ControlKind::of(control) != ControlKind::Other));
     }
 
-    /// Goes past an inline that isn't text. Answers what it is when it stays, whatever's open: the edge of something.
+    /// Goes past an inline. Answers what it is when it has to stay, whatever's open: the edge of a control or a range, or of
+    /// a field that isn't in something open.
     fn past(&mut self, i: &Inline) -> Option<String> {
         if let Some(control) = marks::starts(i) {
             self.enter(control);
             return Some(format!("[{}", marks::key(control).unwrap_or("")));
         }
         if let Some(key) = marks::ends(i) {
-            if let Some(at) = self.inside.iter().rposition(|k| k.0 == key) {
-                self.inside.truncate(at);
+            if let Some(at) = self.controls.iter().rposition(|k| k.0 == key) {
+                self.controls.truncate(at);
             }
             return Some(format!("]{key}"));
         }
@@ -98,12 +108,11 @@ impl Open {
         }
         let mark = xml.child(ns::W, "fldChar").filter(|_| self.form)?;
         match mark.attr_ns(ns::W, "fldCharType") {
-            Some("begin") => self.inside.push((String::new(), false)),
-            // (What an old text field says can be typed over.)
-            Some("separate") => {}
-            _ => drop(self.inside.pop()),
+            Some("begin") => self.fields.push((mark.path(ns::W, &["ffData", "textInput"]).is_some(), false)),
+            Some("separate") => self.fields.last_mut().into_iter().for_each(|f| f.1 = true),
+            _ => _ = self.fields.pop(),
         }
-        Some(xml.to_xml_string())
+        (!self.around()).then(|| xml.to_xml_string())
     }
 }
 
@@ -125,19 +134,24 @@ impl Closed {
         super::fingerprint::run_props(&mut self.0, props);
     }
 
-    fn blocks(&mut self, blocks: &[Block], open: &mut Open) {
+    /// `beside` are the keys of the controls that go on past these blocks, and `left_out` says of each block whether its
+    /// section is left out of a form.
+    fn blocks(&mut self, blocks: &[Block], open: &mut Open, beside: &[String], left_out: &[bool]) {
         // The controls around the block before, so that one around several counts once.
-        let mut around: Vec<String> = Vec::new();
-        for b in blocks {
-            let outside = open.inside.len();
-            let now: Vec<String> = marks::held(b).filter_map(marks::key).map(str::to_string).collect();
-            for (i, control) in marks::held(b).enumerate() {
-                open.enter(control);
-                if around.get(i) != now.get(i) {
-                    self.add(&now[i]);
+        let mut around: Vec<String> = beside.to_vec();
+        for (n, b) in blocks.iter().enumerate() {
+            if let Some(out) = left_out.get(n) {
+                open.left_out = *out;
+                // Where a section ends decides what's in the form.
+                if let Some(end) = ends_section(b) {
+                    self.add(&end.to_xml_string());
                 }
             }
-            around = now;
+            let outside = open.controls.len();
+            let now: Vec<String> = marks::held(b).map(|c| marks::key(c).unwrap_or("").to_string()).collect();
+            marks::held(b).for_each(|c| open.enter(c));
+            now.iter().filter(|k| !around.contains(k)).for_each(|k| self.add(k));
+            around = [beside, &now[..]].concat();
             match b {
                 Block::Paragraph(p) => self.paragraph(p, open),
                 Block::Table(t) => {
@@ -160,7 +174,7 @@ impl Closed {
                     }
                 }
             }
-            open.inside.truncate(outside);
+            open.controls.truncate(outside);
         }
     }
 
@@ -169,21 +183,20 @@ impl Closed {
             self.add(&format!("{}{}{}{:?}", c.col_span, c.row_span, c.covered, c.fill));
             self.origin(&c.origin, "tcPr");
         }
-        let outside = open.inside.len();
+        let outside = open.controls.len();
         for control in marks::around(c) {
             open.enter(control);
             self.add(marks::key(control).unwrap_or(""));
         }
-        self.blocks(&c.blocks, open);
-        open.inside.truncate(outside);
+        self.blocks(&c.blocks, open, &[], &[]);
+        open.controls.truncate(outside);
     }
 
     fn paragraph(&mut self, p: &Paragraph, open: &mut Open) {
-        let outside = open.inside.len();
+        let outside = open.controls.len();
         for i in &p.content {
             if let Some(edge) = open.past(i) {
                 self.add(&edge);
-                field(i, open);
                 continue;
             }
             if open.now() {
@@ -211,7 +224,7 @@ impl Closed {
                 Inline::Raw { xml } => self.add(&xml.to_xml_string()),
             }
         }
-        open.inside.truncate(outside);
+        open.controls.truncate(outside);
         // Its end, which has how it looks.
         if !open.now() {
             super::fingerprint::para_props(&mut self.0, &p.props);
@@ -221,18 +234,6 @@ impl Closed {
             self.origin(&p.origin, "pPr");
             self.add("\n");
         }
-    }
-}
-
-/// Opens what an old text field says, once past its code.
-fn field(i: &Inline, open: &mut Open) {
-    let Inline::Raw { xml } = i else { return };
-    let Some(mark) = xml.child(ns::W, "fldChar").filter(|_| open.form) else { return };
-    let Some(field) = open.inside.last_mut() else { return };
-    if mark.path(ns::W, &["ffData", "textInput"]).is_some() {
-        field.0 = "text".into();
-    } else if mark.attr_ns(ns::W, "fldCharType") == Some("separate") && field.0 == "text" {
-        field.1 = true;
     }
 }
 
@@ -251,6 +252,25 @@ fn pass(blocks: &[Block], open: &mut Open) {
             Block::Raw { xml, .. } => _ = open.range(xml),
         }
     }
+}
+
+/// Changes to one list of blocks as one, from the list as they left it.
+fn together(list: &[Block], splices: &[Splice]) -> Option<Splice> {
+    let first = splices.first().filter(|f| splices.iter().all(|s| s.container == f.container))?;
+    let from = splices.iter().map(|s| s.index).min()?;
+    let to = splices.iter().fold(from as usize, |to, s| to.max(s.index as usize + s.removed.len()) + s.inserted.len() - s.removed.len());
+    let inserted = list.get(from as usize..to)?.to_vec();
+    let mut removed = inserted.clone();
+    for s in splices.iter().rev() {
+        let at = (s.index - from) as usize;
+        removed.splice(at..at + s.inserted.len(), s.removed.iter().cloned());
+    }
+    Some(Splice { container: first.container.clone(), index: from, removed, inserted, sides: None })
+}
+
+/// Whether a section's settings leave it out of a form.
+fn open_section(end: &Element) -> bool {
+    end.child(ns::W, "formProt").is_some_and(|f| !crate::on_off(f))
 }
 
 /// The ids of the ranges in some blocks, everyone's and others'.
@@ -350,25 +370,51 @@ impl WordView {
         }
         let mut open = Open { form: self.restriction() == Some(Restriction::Forms), ..Default::default() };
         walk(self.blocks(story), &[container, &[index]].concat(), &mut open);
-        // A form can leave out a section. (Its settings are where it ends.)
-        if open.form && story == StoryId::Body {
-            let top = container.first().copied().unwrap_or(index) as usize;
-            let end = self.blocks(story).get(top..).into_iter().flatten().find_map(ends_section).or(self.last_section());
-            let left_out = |s: &Element| s.child(ns::W, "formProt").is_some_and(|f| !crate::on_off(f));
-            if end.is_some_and(left_out) {
-                open.ranges.push("section".into());
-            }
+        // A form can leave out a section, and what's in a box goes with where that is.
+        if open.form {
+            let place = self.open.as_ref().map(|o| &o.place).filter(|_| matches!(story, StoryId::Box(_)));
+            let top = match (story, place) {
+                (StoryId::Body, _) => Some(container.first().copied().unwrap_or(index)),
+                (_, Some(place)) if place.story == StoryId::Body => place.id.path.0.first().copied(),
+                _ => None,
+            };
+            open.left_out = top.is_some_and(|top| self.left_out(top as usize));
         }
         open
     }
 
+    /// Whether the section the body's block `at` is in isn't part of the form.
+    fn left_out(&self, at: usize) -> bool {
+        // (Its settings are where it ends.)
+        let end = self.blocks(StoryId::Body).get(at..).into_iter().flatten().find_map(ends_section).or(self.last_section());
+        end.is_some_and(open_section)
+    }
+
     /// Whether some changes left everything that can't be changed as it was.
     pub(super) fn restriction_allows(&self, story: StoryId, splices: &[Splice]) -> bool {
+        // By what they come to together: a paragraph that's split off is put in its control after that.
+        let all = splices.first().and_then(|s| pos::blocks_at(self.blocks(story), &s.container)).and_then(|list| together(list, splices));
+        let splices = all.as_ref().map_or(splices, std::slice::from_ref);
         splices.iter().all(|s| {
             let open = self.open_at(story, &s.container, s.index);
+            let end = s.index as usize + s.inserted.len();
+            let list = pos::blocks_at(self.blocks(story), &s.container).unwrap_or(&[]);
+            // A control that goes on beside the blocks is still there without them.
+            let beside: Vec<String> = [(s.index as usize).checked_sub(1), Some(end)]
+                .into_iter()
+                .flatten()
+                .filter_map(|i| list.get(i))
+                .flat_map(|b| marks::held(b).filter_map(marks::key).map(str::to_string))
+                .collect();
+            let sections = open.form && story == StoryId::Body && s.container.is_empty();
+            let after = sections && self.left_out(end);
             let says = |blocks: &[Block]| {
+                let mut left_out = vec![after; if sections { blocks.len() } else { 0 }];
+                for i in (0..left_out.len()).rev() {
+                    left_out[i] = ends_section(&blocks[i]).map_or_else(|| left_out.get(i + 1).copied().unwrap_or(after), open_section);
+                }
                 let (mut open, mut closed) = (open.clone(), Closed(super::Fnv::default()));
-                closed.blocks(blocks, &mut open);
+                closed.blocks(blocks, &mut open, &beside, &left_out);
                 (closed.0.finish(), open.ranges)
             };
             says(&s.removed) == says(&s.inserted)
@@ -387,7 +433,6 @@ impl WordView {
                 break;
             }
             open.past(i);
-            field(i, &mut open);
         }
         open.now()
     }
@@ -471,6 +516,10 @@ impl WordView {
     pub(super) fn take_restriction(&mut self, to: Option<Element>) {
         set_protection(&mut self.doc, to);
         self.settings_changed = true;
+        // What was done before a restriction isn't undone past it.
+        if self.restriction().is_some() {
+            self.history.forget();
+        }
         self.history.seal();
         self.revision += 1;
     }

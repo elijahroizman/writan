@@ -376,6 +376,15 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         self.redo.iter_mut().filter(|_| self.undid).map(|e| &mut e.steps)
     }
 
+    /// Lets go of everything there is to undo and redo. What's there stays as it is.
+    pub fn forget(&mut self) {
+        self.floor = self.version();
+        self.undo.clear();
+        self.redo.clear();
+        self.undo_bytes = 0;
+        self.sealed = true;
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty() || self.group.as_ref().is_some_and(|g| !g.steps.is_empty())
     }
