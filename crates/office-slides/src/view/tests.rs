@@ -1,3 +1,4 @@
+use office_core::drawing::look::{FillLook, GradientLook};
 use office_core::drawing::Xfrm;
 use office_core::model::{Body, Document, Frame, Paragraph, Slide};
 use office_core::units::Emu;
@@ -1015,6 +1016,15 @@ fn text_runs_in_columns_and_is_edited_there() {
         assert_eq!(rects.iter().filter(|r| r.0 == first).count(), rows, "{rects:?}");
         assert_eq!(rects.len(), 5);
     }
+}
+
+pub(super) fn picture_look(media: &str) -> FillLook {
+    serde_json::from_value(serde_json::json!({ "kind": "picture", "media": media })).unwrap()
+}
+
+fn background_picture(v: &mut SlidesView, index: usize, bytes: Vec<u8>) {
+    let media = v.add_picture(bytes, "image/png");
+    v.set_background(&[index], Some(&picture_look(&media)));
 }
 
 /// `bytes` with `from` in slide 1 replaced by `to`.
@@ -2290,7 +2300,7 @@ pub(super) fn standard() -> Vec<u8> {
 }
 
 /// A themed deck, with its layouts read as slides.
-fn themed() -> SlidesView {
+pub(super) fn themed() -> SlidesView {
     let mut v = SlidesView::blank();
     v.apply_theme("Harbor").unwrap();
     let mut v = SlidesView::open(&v.save().unwrap()).unwrap();
@@ -2298,7 +2308,7 @@ fn themed() -> SlidesView {
     v
 }
 
-fn design(v: &SlidesView, name: &str) -> usize {
+pub(super) fn design(v: &SlidesView, name: &str) -> usize {
     v.design_infos().into_iter().find(|d| d.name == name && !d.master || name == "master" && d.master).unwrap().index
 }
 
@@ -2356,7 +2366,7 @@ fn a_layout_can_be_made_filled_and_used() {
     v.rename_design(quote + 1, "Two & more");
     v.insert_placeholder("body").unwrap();
     v.insert_placeholder("pic").unwrap();
-    v.set_background(&[quote + 1], Some(&Background::Color { hex: "#112233".into() }));
+    v.set_background(&[quote + 1], Some(&FillLook::Color { hex: "#112233".into() }));
     let layout = v.slide(quote + 1).unwrap().part.clone().unwrap();
     v.set_active(1);
     v.add_slide(1, Some(&layout));
@@ -2889,12 +2899,18 @@ fn backgrounds_of_every_kind_are_set_saved_and_undone() {
     v.set_active(1);
     let pictures = |b: &[u8]| office_core::opc::Package::read(b).unwrap().part_names().filter(|p| p.contains("/media/")).count();
     let kinds = [
-        Background::Color { hex: "#112233".into() },
-        Background::Gradient { from: "#FF0000".into(), to: "#0000FF".into(), angle: 90.0 },
-        Background::Pattern { preset: "wave".into(), fore: "#000000".into(), back: "#FFFF00".into() },
+        FillLook::Color { hex: "#112233".into() },
+        FillLook::Gradient(GradientLook {
+            stops: vec![(0.0, "#FF0000".into()), (30.0, "#FFFFFF80".into()), (100.0, "#0000FF".into())],
+            path: None,
+            angle: 90.0,
+            from: "center".into(),
+            turns: true,
+        }),
+        FillLook::Pattern { preset: "wave".into(), fore: "#000000".into(), back: "#FFFF00".into() },
     ];
     let fill = |v: &SlidesView, at| {
-        serde_json::from_value::<Option<Background>>(serde_json::to_value(v.background(at).unwrap()).unwrap()["fill"].clone()).unwrap()
+        serde_json::from_value::<Option<FillLook>>(serde_json::to_value(v.background(at).unwrap()).unwrap()["fill"].clone()).unwrap()
     };
     for index in [1, at] {
         let was = fill(&v, index);
@@ -2904,12 +2920,12 @@ fn backgrounds_of_every_kind_are_set_saved_and_undone() {
             again.load_designs();
             assert_eq!((fill(&v, index), fill(&again, index)), (Some(kind.clone()), Some(kind.clone())));
         }
-        v.set_background_picture(&[index], vec![0x89, 0x50, 0x4E, 0x47, 9], "image/png");
+        background_picture(&mut v, index, vec![0x89, 0x50, 0x4E, 0x47, 9]);
         let saved = v.save().unwrap();
         assert_eq!(pictures(&saved), 1);
         let mut again = SlidesView::open(&saved).unwrap();
         again.load_designs();
-        assert!(matches!(fill(&again, index), Some(Background::Picture { .. })));
+        assert!(matches!(fill(&again, index), Some(FillLook::Picture { .. })));
         assert_eq!(lists(&saved).1, Vec::<String>::new());
         v.show_master_shapes(&[index], false);
         assert_eq!(serde_json::to_value(v.background(index).unwrap()).unwrap()["master"], serde_json::json!(false));
@@ -2919,8 +2935,8 @@ fn backgrounds_of_every_kind_are_set_saved_and_undone() {
         assert_eq!(fill(&v, index), was);
     }
     // Not one that doesn't exist.
-    v.set_background(&[1], Some(&Background::Pattern { preset: "nope".into(), fore: "#000000".into(), back: "#ffffff".into() }));
-    v.set_background(&[1], Some(&Background::Picture { media: "nope".into() }));
+    v.set_background(&[1], Some(&FillLook::Pattern { preset: "nope".into(), fore: "#000000".into(), back: "#ffffff".into() }));
+    v.set_background(&[1], Some(&picture_look("nope")));
     assert!(!v.can_undo());
 }
 
@@ -2930,7 +2946,7 @@ fn slides_with_a_new_picture_are_there_after_a_crash() {
     let mut v = themed();
     v.set_active(1);
     let id = v.insert_image(vec![0x89, 0x50, 0x4E, 0x47, 1], "image/png", 10.0, 10.0, "One");
-    v.set_background_picture(&[0], vec![0x89, 0x50, 0x4E, 0x47, 2], "image/png");
+    background_picture(&mut v, 0, vec![0x89, 0x50, 0x4E, 0x47, 2]);
     let saved = v.save().unwrap();
     v.recovery_start();
     let mut copy = SlidesView::open(&saved).unwrap();

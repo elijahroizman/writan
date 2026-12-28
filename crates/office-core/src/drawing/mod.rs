@@ -3,6 +3,7 @@
 
 pub mod alt;
 pub mod color;
+pub mod look;
 pub mod shape;
 pub mod theme;
 

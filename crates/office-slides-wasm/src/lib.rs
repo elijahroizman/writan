@@ -50,6 +50,7 @@ enum Cmd {
     Bullets { kind: String },
     Fill { hex: Option<String> },
     Line { hex: Option<String>, width: Option<f64> },
+    Looks { patch: office_slides::view::LooksPatch },
     InsertTextBox,
     InsertShape { preset: String, square: Option<bool>, ends: Option<[bool; 2]> },
     ChangeShape { preset: String },
@@ -82,7 +83,7 @@ enum Cmd {
     ThemeFont { index: usize, which: String, name: String },
     MoveLayout { index: usize, to: usize },
     DeleteLayout { index: usize },
-    Background { indexes: Vec<usize>, fill: Option<office_slides::view::Background> },
+    Background { indexes: Vec<usize>, fill: Option<office_core::drawing::look::FillLook> },
     MasterShapes { indexes: Vec<usize>, show: bool },
     Notes { index: usize, text: String },
     SlideSize { width: i64, height: i64, fill: bool },
@@ -189,10 +190,16 @@ impl SlidesDoc {
         self.view.new_master(&bytes.to_vec()).map_err(err)
     }
 
-    /// Gives slides, layouts or masters a picture behind everything.
-    #[wasm_bindgen(js_name = backgroundPicture)]
-    pub fn background_picture(&mut self, indexes: Vec<usize>, bytes: &js_sys::Uint8Array, content_type: &str) {
-        self.view.set_background_picture(&indexes, shared_bytes(bytes), content_type);
+    /// Adds a picture to fill something with, and gives its media id.
+    #[wasm_bindgen(js_name = addPicture)]
+    pub fn add_picture(&mut self, bytes: &js_sys::Uint8Array, content_type: &str) -> String {
+        self.view.add_picture(shared_bytes(bytes), content_type)
+    }
+
+    /// The fill, line and effects of what's selected, each `null` where that's not alike.
+    #[wasm_bindgen(js_name = selectedLooks)]
+    pub fn selected_looks(&self) -> String {
+        json(&self.view.selected_looks())
     }
 
     /// Adds a sound (a WAV file) for an animation, and gives what it's called.
@@ -538,6 +545,7 @@ impl SlidesDoc {
             Cmd::Bullets { kind } => v.toggle_bullets(&kind),
             Cmd::Fill { hex } => v.set_fill(hex.as_deref()),
             Cmd::Line { hex, width } => v.set_line(hex.as_deref(), width),
+            Cmd::Looks { patch } => out = serde_json::json!(v.set_looks(&patch)),
             Cmd::InsertTextBox => out = serde_json::json!(v.insert_text_box().to_string()),
             Cmd::InsertShape { preset, square, ends } => {
                 out = serde_json::json!(v.insert_shape(&preset, square.unwrap_or(false), ends.unwrap_or_default()).to_string());

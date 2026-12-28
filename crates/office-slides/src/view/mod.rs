@@ -23,6 +23,7 @@ mod graphics;
 mod heads;
 pub mod history;
 mod letters;
+mod looks;
 mod masters;
 pub(crate) mod math;
 mod outline;
@@ -52,7 +53,6 @@ use office_engine::pos::{Press, Selection};
 use serde::Serialize;
 
 use crate::Decks;
-pub use background::Background;
 pub use blip::size as picture_size;
 pub use chart::data::ChartInfo;
 pub use commands::{LinkedCell, RangeBoxes, TextOverlay, TextPatch, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
@@ -62,6 +62,7 @@ pub use draw::{paint_chart, paint_diagram, paint_drawing, paint_shape, Boxed, Sh
 pub use elements::{Element, SlideInfo};
 pub use footers::{DateShown, Footers};
 pub use graphics::Graphics;
+pub use looks::{Looks, LooksPatch};
 pub use math::paint_equation;
 pub use shapes::Adjusting;
 pub use text::Body as ShapeText;
@@ -859,6 +860,8 @@ pub(crate) fn free_id(frames: &[Frame]) -> u32 {
 mod chart_tests;
 #[cfg(test)]
 mod look_tests;
+#[cfg(test)]
+mod looks_tests;
 #[cfg(test)]
 mod painter_tests;
 #[cfg(test)]

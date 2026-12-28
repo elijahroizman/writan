@@ -1,0 +1,98 @@
+// Fills, lines and effects: every kind from the inspector, on shapes and a slide's background, saved and opened
+// again. SHOTS=folder saves pictures.
+import { check, done, launch, shot, start } from './harness.mjs'
+
+const shots = process.env.SHOTS
+const { browser, page, logs } = await launch({ viewport: { width: 1280, height: 1000 } })
+try {
+  await start(page)
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('pptx'))
+  await page.getByRole('textbox', { name: 'Slide', exact: true }).waitFor()
+  await page.waitForFunction(() => window.__slides?.slides?.length === 2)
+  const run = (command) => page.evaluate((cmd) => window.__slides.run(cmd), command)
+  const looks = () => page.evaluate(() => window.__slides.looks)
+  const section = (name) => page.locator('.section').filter({ has: page.locator('.section-title').getByText(name, { exact: true }).or(page.locator('.section-title', { hasText: new RegExp(`^${name}$`) })) })
+  const field = (name, label) => section(name).locator('.field').filter({ has: page.locator('.field-label', { hasText: label }) }).first()
+  const choose = (name, label, option) => field(name, label).locator('select').selectOption({ label: option })
+  const type = async (name, label, value) => {
+    await field(name, label).locator('input').last().fill(String(value))
+    await page.keyboard.press('Enter')
+  }
+  await page.evaluate(() => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="#ffe"/><circle cx="20" cy="20" r="12" fill="#c33"/></svg>'
+    window.__fake.files.set('/dots.svg', new TextEncoder().encode(svg))
+    window.__fake.picked = ['/dots.svg']
+  })
+
+  await run({ cmd: 'insertShape', preset: 'roundRect' })
+  const fill = 'Fill & line'
+  await choose(fill, 'Fill', 'Gradient')
+  const stops = section(fill).locator('.stop')
+  check('a gradient starts with two colors', (await stops.count()) === 2)
+  const bar = await section(fill).locator('.stops').boundingBox()
+  await page.mouse.click(bar.x + bar.width / 2, bar.y + 4)
+  await section(fill).getByPlaceholder('Color', { exact: true }).fill('#FFD43B')
+  await page.keyboard.press('Enter')
+  let now = await looks()
+  check('a click on it adds one', now.fill.stops.length === 3 && now.fill.stops[1].join() === '50,#FFD43B', JSON.stringify(now.fill))
+  const stop = await stops.nth(1).boundingBox()
+  await page.mouse.move(stop.x + 9, stop.y + 9)
+  await page.mouse.down()
+  await page.mouse.move(stop.x + 9 + bar.width * 0.25, stop.y + 9, { steps: 3 })
+  await page.mouse.up()
+  now = await looks()
+  check('and dragging it moves it', now.fill.stops[1][0] === 75, JSON.stringify(now.fill.stops))
+  await type(fill, '∠', 45)
+  await choose('Effects', 'Shadow', 'Bottom right').catch(async () => {
+    await page.getByRole('button', { name: 'Effects' }).click()
+    await choose('Effects', 'Shadow', 'Bottom right')
+  })
+  await choose('Effects', 'Reflection', 'Half, touching')
+  await type('Effects', 'Glow', 8)
+  now = await looks()
+  check('effects add up', now.effects.shadow.angle === 45 && now.effects.shadow.color === '#00000066' && now.effects.reflection.size === 55 && now.effects.glow.size === 8, JSON.stringify(now.effects))
+  if (shots) {
+    await shot(page, `${shots}/fill-gradient.png`, section(fill))
+    await shot(page, `${shots}/fill-effects.png`, section('Effects'))
+    await shot(page, `${shots}/fill-slide.png`, '.view[data-active=true] .sc-slide')
+  }
+  await choose('Effects', 'Shadow', 'None')
+  check('one goes away alone', !(await looks()).effects.shadow && !!(await looks()).effects.glow)
+
+  await choose(fill, 'Fill', 'Pattern')
+  check('a pattern', (await looks()).fill.kind === 'pattern')
+  await choose(fill, 'Fill', 'Picture')
+  await page.waitForFunction(() => window.__slides.looks.fill.kind === 'picture')
+  await section(fill).getByRole('switch', { name: 'Tile' }).click()
+  await type(fill, 'Opacity', 60)
+  now = await looks()
+  check('a picture, in tiles and partly clear', now.fill.tile?.width === 100 && now.fill.alpha === 60, JSON.stringify(now.fill))
+  if (shots) await shot(page, `${shots}/fill-picture.png`, section(fill))
+
+  await run({ cmd: 'insertShape', preset: 'line' })
+  await choose('Line', 'End', 'Stealth arrow')
+  await section('Line').locator('select').filter({ hasText: 'Round dots' }).selectOption({ label: 'Dashes' })
+  now = await looks()
+  check('a line takes dashes and an arrowhead', now.line.end.kind === 'stealth' && now.line.dash === 'dash' && now.fill === null, JSON.stringify(now))
+  if (shots) await shot(page, `${shots}/line.png`, section('Line'))
+
+  await run({ cmd: 'selectFrames', ids: [] })
+  await choose('Slide', 'Background', 'Gradient')
+  await section('Slide').locator('select').filter({ hasText: 'Radial' }).selectOption({ label: 'Radial' })
+  const background = () => page.evaluate(() => window.__slides.background(0).fill)
+  check('a background takes the same fills', (await background()).path === 'circle', JSON.stringify(await background()))
+  if (shots) await shot(page, `${shots}/background.png`, section('Slide'))
+
+  // Saved and opened again, it's all there.
+  const [before, after] = await page.evaluate(async () => {
+    const e = window.__slides
+    const all = (e) => e.elements.filter((x) => x.preset && !x.placeholder).map((x) => (e.run({ cmd: 'selectFrames', ids: [Number(x.id)] }), { ...e.looks, fill: { ...e.looks.fill, media: null } }))
+    const back = await e.constructor.open(e.doc.save())
+    const out = [all(e), all(back)].map((x) => JSON.stringify(x))
+    back.dispose()
+    return out
+  })
+  check('it’s the same once saved and opened again', before === after && before.length > 200, `${before}\n${after}`)
+} finally {
+  await done(browser, logs)
+}

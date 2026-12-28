@@ -177,3 +177,22 @@ fn a_pasted_shape_keeps_the_picture_it_is_filled_with() {
     assert!(to.paste_frames(&old));
     assert_eq!(shows(&mut to), 3);
 }
+
+#[test]
+fn an_inner_shadow_is_on_the_side_its_angle_points_to() {
+    let inner = r#"<a:solidFill><a:srgbClr val="4472C4"/></a:solidFill><a:effectLst><a:innerShdw dist="95250" dir="0"><a:srgbClr val="000000"/></a:innerShdw></a:effectLst>"#;
+    fn shadow(items: &[Item]) -> Option<(f64, String)> {
+        items.iter().find_map(|i| match i {
+            Item::Layer(l) if l.tint.is_some() => match &l.items[0] {
+                Item::Path { d, .. } => Some((l.x, d.clone())),
+                _ => None,
+            },
+            Item::Layer(l) => shadow(&l.items),
+            _ => None,
+        })
+    }
+    let (x, d) = shadow(&frame(&deck("", &shape("rect", inner, "")))).unwrap();
+    // What casts it has a hole where the shape is, 10 pixels to the left: its right side is in the shadow.
+    let left: f64 = d.split('M').nth(2).unwrap().split([',', ' ']).next().unwrap().parse().unwrap();
+    assert_eq!(x + left, -10.0, "{d}");
+}
