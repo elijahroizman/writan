@@ -1043,21 +1043,18 @@ impl WordDoc {
         office_word::word(&self.view.doc).is_some_and(|w| !w.comments.is_empty())
     }
 
-    /// Says which paragraphs, by id, the copy recovery starts from has comment markers in that the
-    /// document hasn't: an edit to one of them, or to one with a marker of its own, takes a new
-    /// copy. After `recoveryStart`, once the comments have changed.
-    #[wasm_bindgen(js_name = recoveryMarked)]
-    pub fn recovery_marked(&mut self, ids: Vec<String>) {
-        self.view.recovery_marked(ids);
+    /// Starts keeping the file's comments, as the first new one does too.
+    #[wasm_bindgen(js_name = keepComments)]
+    pub fn keep_comments(&mut self) {
+        self.view.comments_start();
     }
 
-    /// The comments (see the view's `comments`), from when the document is first shared; until then
-    /// the page keeps them.
+    /// The comments (see the view's `comments`), once they're kept.
     pub fn comments(&self) -> Option<String> {
         self.view.comments().map(|c| json(&c))
     }
 
-    /// Does something to a comment, once `comments` keeps them (the view's `comment`): `op` is JSON.
+    /// Does something to a comment (the view's `comment`): `op` is JSON.
     /// Returns the comment's id, or nothing when it isn't there any more.
     pub fn comment(&mut self, op: &str) -> Option<String> {
         self.view.comment(serde_json::from_str(op).ok()?)

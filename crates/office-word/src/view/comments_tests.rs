@@ -14,7 +14,7 @@ use crate::Words;
 
 /// What the page asks for ([`WordView::comment`]).
 enum CommentCmd {
-    Post { path: Vec<u32>, start: u32, end: u32, author: String, date: String, text: String },
+    Post { at: Value, author: String, date: String, text: String },
     Reply { thread: String, author: String, date: String, text: String },
     Resolve { id: String, on: bool },
     Delete { id: String, undo: bool },
@@ -25,9 +25,9 @@ impl WordView {
     fn run(&mut self, cmd: CommentCmd) -> Option<String> {
         let said = |author, date, text| json!({ "do": "add", "author": author, "date": date, "text": text });
         let op = match cmd {
-            CommentCmd::Post { path, start, end, author, date, text } => {
+            CommentCmd::Post { at, author, date, text } => {
                 let mut op = said(author, date, text);
-                op["at"] = json!({ "path": path, "start": start, "end": end });
+                op["at"] = at;
                 op
             }
             CommentCmd::Reply { thread, author, date, text } => {
@@ -176,8 +176,25 @@ fn post(v: &mut WordView, block: u32, what: &str, author: &str, text: &str) -> S
     let start = said.find(what).unwrap();
     let units = |s: &str| s.encode_utf16().count() as u32;
     let (start, end) = (units(&said[..start]), units(&said[..start + what.len()]));
-    let cmd = CommentCmd::Post { path: vec![block], start, end, author: author.into(), date: DATE.into(), text: text.into() };
-    v.run(cmd).unwrap()
+    let at = json!({ "path": [block], "start": start, "end": end });
+    v.run(CommentCmd::Post { at, author: author.into(), date: DATE.into(), text: text.into() }).unwrap()
+}
+
+/// Where a comment from `from` to `to` (paragraph, byte) is, as the page says it.
+fn over(v: &WordView, from: (u32, u32), to: (u32, u32)) -> Value {
+    let all = texts(v);
+    let units = |(p, at): (u32, u32)| all[p as usize][..at as usize].encode_utf16().count();
+    let end = |p: u32| (p, all[p as usize].len() as u32);
+    if from.0 == to.0 {
+        return json!({ "path": [from.0], "start": units(from), "end": units(to) });
+    }
+    let last = json!({ "path": [to.0], "start": 0, "end": units(to) });
+    json!({ "path": [from.0], "start": units(from), "end": units(end(from.0)), "last": last })
+}
+
+fn post_over(v: &mut WordView, from: (u32, u32), to: (u32, u32), author: &str) -> String {
+    let at = over(v, from, to);
+    v.run(CommentCmd::Post { at, author: author.into(), date: DATE.into(), text: "Hm".into() }).unwrap()
 }
 
 fn reply(v: &mut WordView, thread: &str, author: &str, text: &str) -> Option<String> {
@@ -482,7 +499,7 @@ fn a_comment_in_a_table_and_past_characters_of_other_lengths() {
     let cell = Path(vec![table, 1, 1, 0]);
     room.v(0).set_selection(Selection::caret(Pos::new(cell.clone(), 0)));
     room.v(0).insert_text("in a cell");
-    let cmd = CommentCmd::Post { path: cell.0.clone(), start: 5, end: 9, author: "Ada".into(), date: DATE.into(), text: "Cell".into() };
+    let cmd = CommentCmd::Post { at: json!({ "path": cell.0, "start": 5, "end": 9 }), author: "Ada".into(), date: DATE.into(), text: "Cell".into() };
     let id = room.v(0).run(cmd).unwrap();
     room.sync();
     room.v(1).set_selection(Selection::caret(Pos::new(Path(vec![table, 0, 0, 0]), 0)));
@@ -608,6 +625,106 @@ fn recovery_after_sharing_takes_a_new_copy_when_a_comments_paragraph_changes() {
 }
 
 #[test]
+fn a_comment_over_several_paragraphs_stays_on_its_text() {
+    type Edit = fn(&mut WordView);
+    // It's from "quick" to "slow", with the paragraph between them.
+    let edits: [(&str, Edit, &str, &str); 8] = [
+        ("nothing", |_| {}, "quick fox\nIn between\nThe slow", "[[[0],4,13],[[1],0,10],[[2],0,8]]"),
+        (
+            "typing before, inside and after it",
+            |v| {
+                for (block, at) in [(0, 0), (1, 2), (2, 8)] {
+                    caret(v, block, at);
+                    v.insert_text("x");
+                }
+            },
+            "quick fox\nInx between\nThe slow",
+            "[[[0],5,14],[[1],0,11],[[2],0,8]]",
+        ),
+        (
+            "splitting it",
+            |v| {
+                caret(v, 1, 3);
+                v.enter()
+            },
+            "quick fox\nIn \nbetween\nThe slow",
+            "[[[0],4,13],[[1],0,3],[[2],0,7],[[3],0,8]]",
+        ),
+        (
+            "joining it",
+            |v| {
+                caret(v, 1, 0);
+                v.backspace(false)
+            },
+            "quick foxIn between\nThe slow",
+            "[[[0],4,23],[[1],0,8]]",
+        ),
+        ("deleting the middle", |v| v.delete_blocks(&[], 1, 1).unwrap(), "quick fox\nThe slow", "[[[0],4,13],[[1],0,8]]"),
+        ("deleting its start", |v| v.delete_blocks(&[], 0, 0).unwrap(), "In between\nThe slow", "[[[0],0,10],[[1],0,8]]"),
+        (
+            "a tracked delete over an end, accepted",
+            |v| {
+                v.set_author("Ada");
+                v.set_tracking(true);
+                select(v, (1, 3), (2, 4));
+                v.backspace(false);
+                v.resolve_revisions(true);
+            },
+            "quick fox\nIn slow",
+            "[[[0],4,13],[[1],0,7]]",
+        ),
+        (
+            "undoing a split",
+            |v| {
+                caret(v, 0, 6);
+                v.enter();
+                assert!(v.undo());
+            },
+            "quick fox\nIn between\nThe slow",
+            "[[[0],4,13],[[1],0,10],[[2],0,8]]",
+        ),
+    ];
+    for (what, edit, text, places) in edits {
+        // Not shared, so nothing keeps the comments until there's one.
+        let mut v = WordView::open(&write(&document(&["The quick fox", "In between", "The slow dog"]))).unwrap();
+        assert!(v.comments().is_none());
+        let id = post_over(&mut v, (0, 4), (2, 8), "Ada");
+        edit(&mut v);
+        assert_eq!(on(&v.all_comments().unwrap(), &id), (text, false, places.into()), "{what}");
+        let back = WordView::open(&v.save().unwrap()).unwrap();
+        let there = marks(&back);
+        assert!(there["0"].whole, "{what}");
+        assert_eq!(&*there["0"].place.quote, text, "{what}");
+    }
+}
+
+#[test]
+fn a_comment_over_several_paragraphs_finds_them_after_others_edit() {
+    let mut room = Room::new(&["The quick fox", "In between", "The slow dog"], 2);
+    let id = post_over(room.v(0), (0, 4), (2, 8), "Ada");
+    let v = room.v(1);
+    caret(v, 0, 0);
+    v.enter();
+    caret(v, 3, 2);
+    v.insert_text("en");
+    room.send(1);
+    room.sync();
+    let all = room.agree();
+    assert_eq!(on(&all, &id), ("quick fox\nIn between\nThene slow", false, "[[[1],4,13],[[2],0,10],[[3],0,10]]".into()));
+}
+
+#[test]
+fn a_comment_goes_where_its_put_when_paragraphs_have_no_ids() {
+    let mut v = WordView::open(&write(&document(&["Same", "Same", "Same"]))).unwrap();
+    for b in v.blocks_mut(StoryId::Body) {
+        let Block::Paragraph(p) = b else { continue };
+        p.origin = Default::default();
+    }
+    let id = post(&mut v, 1, "am", "Ada", "Hm");
+    assert_eq!(on(&v.all_comments().unwrap(), &id), ("am", false, "[[[1],1,3]]".into()));
+}
+
+#[test]
 fn a_new_comment_never_has_an_old_ones_id() {
     let mut room = Room::new(&["The quick brown fox"], 2);
     let old = post(room.v(0), 0, "quick", "Ada", "Hm");
@@ -699,16 +816,11 @@ fn random_edits_and_comments_converge() {
                 }
                 6 => drop(if next(3) == 0 { v.redo() } else { v.undo() }),
                 7 | 8 if a < b => {
-                    let units = |n: u32| all[p][..n as usize].encode_utf16().count() as u32;
-                    let (start, end) = (units(a), units(b));
-                    let cmd = CommentCmd::Post {
-                        path: vec![p as u32],
-                        start,
-                        end,
-                        author: format!("c{i}"),
-                        date: DATE.into(),
-                        text: step.to_string(),
-                    };
+                    // Some go on into a later paragraph.
+                    let q = p + next(3).min(all.len() - 1 - p);
+                    let to = if q > p { all[q].char_indices().nth(1).map_or(0, |(i, _)| i as u32) } else { b };
+                    let at = over(v, (p as u32, a), (q as u32, to));
+                    let cmd = CommentCmd::Post { at, author: format!("c{i}"), date: DATE.into(), text: step.to_string() };
                     let id = v.run(cmd).unwrap();
                     undos[i].push(CommentCmd::Delete { id: id.clone(), undo: true });
                     made.push(id);
