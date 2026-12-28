@@ -169,7 +169,7 @@ try {
   check('which the list says', /Assigned to Dee, due .*2027, done/.test(await view.locator('.comment-quote.task').textContent()))
   const tasks = await (await zipped(await page.evaluate(() => [...window.__slides.save()]))).file('ppt/comments/modernComment_100_0.xml').async('string')
   check('it’s saved where PowerPoint keeps it', /complete="100%"/.test(tasks) && /dueDate="2027-01-31T00:00:00.000"/.test(tasks) && /<p223:rxn type="👍"><p223:instance time="[\d-]+T[\d:.]+" authorId="\{/.test(tasks), tasks)
-  await view.locator('.comment').last().click()
+  await view.locator('.comment-author').last().click()
   await active.getByRole('button', { name: /^👍/ }).click()
   await active.getByLabel('Assigned to').selectOption({ label: 'Nobody' })
   await now('both can be taken back', [null, null])
