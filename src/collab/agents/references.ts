@@ -308,10 +308,10 @@ export function referenceTool(e: WordEngine, name: string, args: Args, paras: Pa
       if (words !== undefined && !at) throw new ToolError(`“${words}” isn’t in paragraph ${n}.`)
       const place = at ? at[1] : p.text.length
       if (bool(args, 'remove')) {
-        // It comes after a space, usually.
-        const mark = at ? p.text.indexOf('￼', place) : p.text.lastIndexOf('￼')
-        if (mark >= 0) select(p, mark + 1)
-        if (mark < 0 || !there().cites.citation) throw new ToolError(`There’s no citation there in paragraph ${n}.`)
+        // It comes after a space, usually, and before a full stop.
+        const mark = at ? place + /^\s*/.exec(p.text.slice(place))![0].length + 1 : p.text.replace(/[\s.,;:!?]+$/, '').length
+        select(p, Math.min(mark, p.text.length))
+        if (!there().cites.citation) throw new ToolError(`There’s no citation there in paragraph ${n}.`)
         change({ do: 'removeCitation' }, 'That citation can’t be taken out.')
         return { text: 'Took the citation out.', after: paras.after(n, n) }
       }

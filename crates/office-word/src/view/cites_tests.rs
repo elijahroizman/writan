@@ -218,3 +218,45 @@ fn people_cite_sources_at_once() {
         assert_eq!((&fields["Year"], &fields["City"]), (&json!("2001"), &json!("Rome")));
     }
 }
+
+#[test]
+fn citations_in_boxes_and_beside_text_are_told_apart() {
+    let of = |tag: &str| citation(&format!("CITATION {tag}"), "(old)");
+    let boxed = |tag: &str| {
+        let content = super::drawing_tests::shape(super::drawing_tests::BOX, &super::drawing_tests::boxed(&of(tag)), "");
+        super::drawing_tests::anchored("", &super::drawing_tests::at(("column", 20), ("paragraph", 0)), (100, 50), &content)
+    };
+    let mut v =
+        with_sources(r#"SelectedStyle="\APA.XSL" StyleName="APA""#, &(boxed("Ver70") + &boxed("Else99") + &para("Normal", &run("End"))));
+    let done = update(&mut v);
+    assert_eq!((done.citations, done.skipped), (1, 1));
+    let xml = saved(&mut v);
+    let (first, second) = xml.split_once("CITATION Else99").unwrap();
+    assert!(first.contains("(Verne, 1870)") && second.contains("(old)"), "{xml}");
+
+    // One that's in a longer insertion is brought up to date there, and isn't taken for all of it.
+    let inside = of("Ver70")
+        .replace("<w:sdt>", &format!(r#"<w:ins w:id="5" w:author="Bo">{}<w:sdt>"#, run("Before ")))
+        .replace("</w:sdt>", "</w:sdt></w:ins>");
+    let mut v = with_sources(r#"SelectedStyle="\APA.XSL" StyleName="APA""#, &inside);
+    v.set_selection(caret(0, office_engine::text::len(pos::para(v.body(), &Path::top(0)).unwrap())));
+    assert!(!act(&mut v, json!({ "do": "removeCitation" })));
+    assert_eq!(update(&mut v).citations, 1);
+    assert_eq!(shown(&v), ["Before (Verne, 1870)"]);
+}
+
+#[test]
+fn what_cant_be_cited_changes_nothing() {
+    let mut v = text();
+    let before = saved(&mut v);
+    let mut bad = baker();
+    bad["fields"]["Tag"] = "Other".into();
+    for draft in [
+        json!({ "do": "cite", "cited": [{ "tag": "None" }], "source": baker(), "style": "IEEE" }),
+        json!({ "do": "cite", "cited": [{}], "source": bad, "style": "IEEE" }),
+        json!({ "do": "cite", "cited": [{}], "source": baker(), "change": true, "style": "IEEE" }),
+    ] {
+        assert!(!act(&mut v, draft));
+        assert_eq!((saved(&mut v), &cites(&v)["style"]), (before.clone(), &json!("APA")));
+    }
+}

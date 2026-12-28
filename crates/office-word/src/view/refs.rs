@@ -266,6 +266,8 @@ struct CaptionParts {
     text: u32,
     bare: bool,
     numbers: Numbers,
+    /// It can be changed without what's around it.
+    alone: bool,
 }
 
 fn caption_in(p: &Paragraph) -> Option<CaptionParts> {
@@ -277,11 +279,14 @@ fn caption_in(p: &Paragraph) -> Option<CaptionParts> {
     let field = &found[at];
     let flat = text::flat(p).text;
     let before = at.checked_sub(1).map(|i| &found[i]).and_then(|f| Some((f, chapter_field(&f.instr)?)));
-    let says = |a: u32, b: u32| flat[a as usize..b as usize].replace(text::OBJECT, "");
     let numbers = Numbers {
         format: seq.format.unwrap_or("decimal").into(),
         chapter: before.as_ref().map(|(_, level)| *level as u8),
-        between: before.as_ref().map_or("-".into(), |(f, _)| says(f.end, field.begin).replace('\u{2011}', "-")),
+        // (Both are in one place in a tracked change that holds them.)
+        between: before
+            .as_ref()
+            .and_then(|(f, _)| flat.get(f.end as usize..field.begin as usize))
+            .map_or("-".into(), |s| s.replace(text::OBJECT, "").replace('\u{2011}', "-")),
     };
     let start = before.map_or(field.begin, |(f, _)| f.begin);
     // The label is what's right before the number, as the sequence is called.
@@ -300,6 +305,7 @@ fn caption_in(p: &Paragraph) -> Option<CaptionParts> {
         text,
         bare: from.is_none(),
         numbers,
+        alone: field.alone(p),
     })
 }
 
@@ -346,17 +352,15 @@ impl WordView {
             RefDraft::RemoveIndexEntry { entry } => self.change_entry(entry, None),
             RefDraft::Index { look, change } => self.save_index(host, look, *change),
             RefDraft::Cite { cited, source, style, change } => {
-                let styled = style.as_ref().is_none_or(|s| self.set_cite_style(host, s).is_some());
-                styled.then(|| self.save_citation(host, cited, source.as_ref(), *change)).flatten()
+                let named = style.as_ref().map(|s| super::cites::named(s));
+                let known = !matches!(named, Some(None));
+                known.then(|| self.save_citation(host, cited, source.as_ref(), named.flatten(), *change)).flatten()
             }
             RefDraft::RemoveCitation => self.remove_citation(host),
             RefDraft::Source { source, change } => self.save_source(host, source, change.as_deref()),
             RefDraft::RemoveSource { tag } => self.remove_source(host, tag),
             RefDraft::CiteStyle { name } => self.set_cite_style(host, name),
-            RefDraft::Bibliography { title, style } => {
-                let styled = style.as_ref().is_none_or(|s| self.set_cite_style(host, s).is_some());
-                styled.then(|| self.add_bibliography(host, title)).flatten()
-            }
+            RefDraft::Bibliography { title, style } => self.add_bibliography(host, title, style.as_deref()),
             RefDraft::RemoveBibliography => self.bibliography_here().and_then(|nth| self.take_table(host, nth)),
             RefDraft::RemoveIndex => self.index_here().and_then(|nth| self.take_table(host, nth)),
         };
@@ -435,7 +439,7 @@ impl WordView {
         if !matches!(self.story, StoryId::Body | StoryId::Box(_)) {
             return None;
         }
-        caption_in(pos::para(self.blocks(self.story), &self.sel.focus.path)?)
+        caption_in(pos::para(self.blocks(self.story), &self.sel.focus.path)?).filter(|c| c.alone)
     }
 
     /// What a caption put in now would be for, and the block that is.

@@ -254,6 +254,27 @@ fn holds_fields(xml: &Element) -> bool {
     !xml.is(ns::W, "r") && !xml.is(ns::W, "del") && !xml.is(ns::W, "moveFrom") && xml.descendant(ns::W, "instrText").is_some()
 }
 
+impl Field {
+    /// Whether it can be changed without what's around it. One in a longer insertion can't: that's one character here.
+    pub(super) fn alone(&self, p: &Paragraph) -> bool {
+        let Kept::Inside(i, _) = self.kept else { return true };
+        let Inline::Raw { xml } = &p.content[i] else { return true };
+        let mut said = String::new();
+        shown_text(xml, &mut said);
+        self.text.as_ref() == Some(&said)
+    }
+}
+
+fn shown_text(e: &Element, out: &mut String) {
+    for c in e.elements().filter(|c| !c.is(ns::W, "del")) {
+        if c.is(ns::W, "t") {
+            out.push_str(&c.text());
+        } else {
+            shown_text(c, out);
+        }
+    }
+}
+
 /// The fields in a paragraph that start and end in it, in order. Not those in its drawings' text.
 pub(super) fn fields(p: &Paragraph) -> Vec<Field> {
     let flat = text::flat(p);
@@ -791,6 +812,13 @@ impl WordView {
         true
     }
 
+    /// The same for one of [`Self::field_stories`]: only one box's text is open at a time.
+    pub(super) fn go_to(&mut self, story: StoryId) -> bool {
+        let place = if let StoryId::Box(n) = story { self.box_places.get(n as usize).cloned() } else { None };
+        self.story = story;
+        place.is_none_or(|b| self.box_story(&b).is_some())
+    }
+
     /// Back to where the caret was.
     pub(super) fn go_back(&mut self, kept: (StoryId, Selection)) {
         (self.story, self.sel) = kept;
@@ -933,12 +961,9 @@ impl WordView {
             let tables = super::toc::tables(self.blocks(StoryId::Body));
             let targets = self.targets();
             for (nth, story) in self.field_stories().into_iter().enumerate() {
-                if let StoryId::Box(n) = story {
-                    if !self.box_places.get(n as usize).cloned().is_some_and(|b| self.box_story(&b).is_some()) {
-                        continue;
-                    }
+                if !self.go_to(story) {
+                    continue;
                 }
-                self.story = story;
                 let mut at = pos::story_start(self.blocks(story)).map(|p| p.path);
                 while let Some(path) = at {
                     if story == StoryId::Body && tables.iter().any(|t| t.has(&path)) {
