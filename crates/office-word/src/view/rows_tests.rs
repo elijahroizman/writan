@@ -342,3 +342,23 @@ fn random_tables_lay_out_the_same_after_edits_and_lose_nothing() {
     );
     assert!(cuts > 300 || seeds != "1-300", "only {cuts} tables were cut");
 }
+
+#[test]
+fn a_row_is_as_tall_as_its_least_height_and_the_line_above_it() {
+    // 30 px at least (or exactly), a line 20 px tall, and lines 4 px and then 2 px thick above.
+    let line_above = |eighths: u32| format!(r#"<w:tcBorders><w:top w:val="single" w:sz="{eighths}" w:color="000000"/></w:tcBorders>"#);
+    let height = |rule: &str| format!(r#"<w:trHeight w:val="450"{rule}/>"#);
+    let rows =
+        |tr_pr: &str| [24, 12].iter().map(|e| row(tr_pr, &[cell(&line_above(*e), &line("a")), cell("", &line("b"))])).collect::<String>();
+    let heights = |tr_pr: &str| -> Vec<f64> {
+        let (v, _) = laid_out(&markup(&[table(2, &rows(tr_pr)), line("after.")].concat(), None));
+        let t = super::layout_tests::body_table(&v, 0);
+        // The text of every cell in the row is below the line.
+        let below: Vec<f64> = t.cells.iter().map(|c| c.content_y).collect();
+        assert_eq!(below, if tr_pr.contains("exact") { [0.0; 4] } else { [4.0, 4.0, 2.0, 2.0] }, "{tr_pr}");
+        t.rows.iter().map(|r| r.height).collect()
+    };
+    assert_eq!(heights(&height("")), [34.0, 32.0]);
+    assert_eq!(heights(""), [24.0, 22.0]);
+    assert_eq!(heights(&height(r#" w:hRule="exact""#)), [30.0, 30.0]);
+}
