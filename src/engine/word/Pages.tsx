@@ -392,6 +392,11 @@ export function Pages({ engine, zoom, scroller }: Props) {
     }
     // A drawing is clicked before the text or the header under it. Dragging moves it.
     const over = engine.doc.overDrawing(at.page, at.x, at.y)
+    // What's picked in a group goes on being that. One with text is held by its edge.
+    if (drawn?.[6].inside && drawn[0] === at.page && !e.shiftKey && holds(boxOf(drawn), at, 4 / zoom, over === 2)) {
+      setDrawing({ grip: null, from: drawn, startX: e.clientX, startY: e.clientY, page: drawn[0], box: boxOf(drawn), moved: false, again: true })
+      return
+    }
     if (over && (!e.shiftKey || engine.state.textBox)) {
       const was = engine.doc.selectedDrawing()
       run({ cmd: 'click', page: at.page, x: at.x, y: at.y, extend: e.shiftKey && over === 2, count: e.detail }, false)
@@ -453,12 +458,14 @@ export function Pages({ engine, zoom, scroller }: Props) {
       return { ...d, moved: true, box: { ...was, rot: turnedTo(was, p.x, y, e.shiftKey) } }
     }
     if (d.grip) return { ...d, moved: true, box: resized(was, d.grip, dx, dy, e.shiftKey || d.from[6].picture) }
+    // In a group it stays on the group's page.
+    if (d.from[6].inside) return { ...d, moved: true, box: { ...was, x: was.x + dx, y: was.y + dy } }
     const [start, now] = [pagePoint(d.startX, d.startY), pagePoint(e.clientX, e.clientY)]
     return { ...d, moved: true, page: now.page, box: { ...was, x: now.x - start.x + was.x, y: now.y - (start.y - was.y) } }
   }
   // The drawing itself goes along with its frame.
   useLayoutEffect(() => {
-    if (!drawing || drawing.grip || !drawing.moved) return
+    if (!drawing || drawing.grip || !drawing.moved || drawing.from[6].inside) return
     const { from, page, box } = drawing
     const id = engine.doc.selectedDrawing()
     const el = id ? pageContentEls.current.get(from[0])?.querySelector<HTMLElement>(`[data-id="${id}"]`) : null
@@ -533,10 +540,11 @@ export function Pages({ engine, zoom, scroller }: Props) {
         return
       }
       if (drawingRef.current) {
-        const { grip, page, box, moved, again } = pointer.current.dragged(drawingRef.current, e)
+        const { grip, page, box, moved, again, from } = pointer.current.dragged(drawingRef.current, e)
         drawingRef.current = null
         setDrawing(null)
         if (moved && grip === 'rot') run({ cmd: 'turnDrawing', rot: box.rot }, false)
+        else if (moved && from[6].inside) placeInside(engine, box)
         else if (moved) run({ cmd: 'placeDrawing', page, x: box.x, y: box.y, w: box.w, h: box.h }, false)
         else if (again) {
           // Another click on a group picks what's there in it.
@@ -626,9 +634,12 @@ export function Pages({ engine, zoom, scroller }: Props) {
     const mod = isMac ? e.metaKey : e.ctrlKey
     // As on a slide: the arrows move a selected drawing, and Escape goes back to the text it's in.
     const nudge = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]
-    if (engine.state.drawing && !mod && !e.altKey && (e.key === 'Escape' || (nudge && engine.overlay.drawing?.[6].floating))) {
+    if (engine.state.drawing && !mod && !e.altKey && (e.key === 'Escape' || (nudge && (engine.overlay.drawing?.[6].floating || engine.overlay.drawing?.[6].inside)))) {
       const by = e.shiftKey ? 10 : 1
-      if (nudge) run({ cmd: 'nudgeDrawing', dx: nudge[0] * by, dy: nudge[1] * by })
+      if (nudge && engine.overlay.drawing![6].inside) {
+        const box = boxOf(engine.overlay.drawing!)
+        placeInside(engine, { ...box, x: box.x + nudge[0] * by, y: box.y + nudge[1] * by })
+      } else if (nudge) run({ cmd: 'nudgeDrawing', dx: nudge[0] * by, dy: nudge[1] * by })
       else run({ cmd: 'move', to: 'left', extend: false })
       e.preventDefault()
       e.stopPropagation()
@@ -911,7 +922,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
       )}
       {frame && sizes[frame.page] && (
         <div className="wp-drawing-frame" style={{ ...place(frame.page, frame.box.x, frame.box.y, frame.box.w, frame.box.h), rotate: `${frame.box.rot}deg` }}>
-          {!overlay.drawing?.[6].inside && HANDLES.map((h) => (
+          {HANDLES.map((h) => (
             <div
               key={h}
               className="wp-handle"
@@ -1006,6 +1017,22 @@ interface DrawingDrag {
   /** It was selected already. */
   again?: boolean
 }
+
+/** Whether a point is in a frame, or with `edge` near its edge. */
+function holds({ x, y, w, h, rot }: FrameBox, at: { x: number; y: number }, near: number, edge: boolean) {
+  const [cx, cy, by] = [x + w / 2, y + h / 2, (-rot * Math.PI) / 180]
+  const [dx, dy] = [at.x - cx, at.y - cy]
+  const [across, down] = [Math.abs(dx * Math.cos(by) - dy * Math.sin(by)) - w / 2, Math.abs(dx * Math.sin(by) + dy * Math.cos(by)) - h / 2]
+  const out = Math.max(across, down)
+  return out <= near && (!edge || out >= -near)
+}
+
+/** Moves and sizes what's picked in a group. */
+const placeInside = (engine: WordEngine, { x, y, w, h }: FrameBox) =>
+  void engine.loadCommands().then(
+    () => engine.disposed || engine.run({ cmd: 'shape', draft: { do: 'place', x, y, w, h } }),
+    () => showError('Check your internet connection and try again.', 'Writan couldn’t move the shape'),
+  )
 
 const boxOf = ([, x, y, w, h, rot]: DrawingBox): FrameBox => ({ x, y, w, h, rot })
 
@@ -1145,13 +1172,18 @@ const PageFrame = memo(function PageFrame({ index, width, height, top, zoom, sha
  * photo) is scaled down to that, as on a slide: it still shows sharp on any screen, and it's a
  * fraction of the bytes to save, or to send to everyone in a shared document.
  */
-export async function insertImageFile(engine: WordEngine, file: File) {
+/** Reads a picture for the page. One far bigger than the text is wide is scaled down. */
+export async function loadImage(engine: WordEngine, file: File) {
   const bytes = new Uint8Array(await file.arrayBuffer())
   const type = file.type || 'image/png'
   const setup = JSON.parse(engine.doc.pageSetup()) as { pageWidthTwips: number; marginsTwips: { left: number; right: number } }
   // 15 twips to a pixel.
   const textWidth = (setup.pageWidthTwips - setup.marginsTwips.left - setup.marginsTwips.right) / 15
-  const pic = (await shrinkPicture(bytes, type, 2 * (textWidth > 0 ? textWidth : 624), Infinity)) ?? { bytes, type, width: 400, height: 300 }
+  return (await shrinkPicture(bytes, type, 2 * (textWidth > 0 ? textWidth : 624), Infinity)) ?? { bytes, type, width: 400, height: 300 }
+}
+
+export async function insertImageFile(engine: WordEngine, file: File) {
+  const pic = await loadImage(engine, file)
   engine.doc.insertImage(pic.bytes, pic.type, pic.width, pic.height)
   engine.refresh()
 }

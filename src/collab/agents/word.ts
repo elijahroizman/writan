@@ -1614,7 +1614,7 @@ export async function wordTool(e: WordEngine, name: string, args: Args, local: b
   // What an id that changed since is now, for the answer.
   const notes: string[] = []
   const at: At = (k, strict = false, now = paras) => paraNumber(now, args, k, history, notes, strict)
-  const drawing = name === 'edit_picture' || name === 'insert_shape' ? await drawingArgs(e, args) : { looks: null }
+  const drawing = name === 'edit_picture' || name === 'insert_shape' ? await drawingArgs(e, args, local) : { looks: null }
   const refused = e.state.refused
   const answer = await wordEdit(e, paras, at, name, args, local, pictures, drawing, history)
   if (e.state.refused > refused) {

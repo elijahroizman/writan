@@ -45,7 +45,7 @@ pub struct DrawingKind {
     pub floating: bool,
     /// A corner keeps its proportions, as a picture's does.
     pub picture: bool,
-    /// It's one of a group's, which stays where it is in that.
+    /// It's one of a group's.
     pub inside: bool,
 }
 
@@ -158,19 +158,19 @@ fn shown(alt: AltText) -> Option<AltText> {
 /// What to change about a drawing: how far it is from what it's placed from, across and down, and its
 /// size, in pixels, and how it's turned.
 #[derive(Copy, Clone, Default)]
-struct Change {
-    x: Option<f64>,
-    y: Option<f64>,
-    size: Option<(f64, f64)>,
+pub(super) struct Change {
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub size: Option<(f64, f64)>,
     /// How far it's turned, in degrees.
-    turn: Option<f64>,
+    pub turn: Option<f64>,
 }
 
 pub(super) fn emu(px: f64) -> String {
     ((px * 9525.0).round() as i64).to_string()
 }
 
-fn change_drawing(el: &mut Element, change: Change) {
+pub(super) fn change_drawing(el: &mut Element, change: Change) {
     if !el.in_ns(ns::WP) {
         return vml::change(el, change.x, change.y, change.size, change.turn);
     }
@@ -271,13 +271,13 @@ fn raw_at(p: &Paragraph, offset: u32) -> Option<(usize, &Element)> {
 }
 
 /// A point turned around another, by some degrees.
-fn turn((x, y): (f64, f64), (cx, cy): (f64, f64), degrees: f64) -> (f64, f64) {
+pub(super) fn turn((x, y): (f64, f64), (cx, cy): (f64, f64), degrees: f64) -> (f64, f64) {
     let (sin, cos) = degrees.to_radians().sin_cos();
     let (dx, dy) = (x - cx, y - cy);
     (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos)
 }
 
-fn props_of(el: &Element) -> Option<&Element> {
+pub(super) fn props_of(el: &Element) -> Option<&Element> {
     el.elements().find(|e| matches!(e.local.as_str(), "spPr" | "grpSpPr" | "xfrm"))
 }
 
@@ -311,16 +311,11 @@ fn find_member(group: &Element, name: &str) -> Option<Vec<usize>> {
     })
 }
 
-type Child<'a> = (usize, &'a Element, [f64; 5]);
+pub(super) type Child<'a> = (usize, &'a Element, [f64; 5]);
 
-/// What's in a group `w` by `h` pixels, from the bottom one up: which child each is, and its box there before it's
-/// turned, with by how many degrees that is. `mirrored` is whether what the group is in shows it so, across and down,
-/// and comes back with the group's own flips.
-fn children(group: &Element, (w, h): (f64, f64), mirrored: (bool, bool)) -> (Vec<Child<'_>>, (bool, bool)) {
-    if !matches!(group.local.as_str(), "wgp" | "wpc" | "grpSp") {
-        return (Vec::new(), mirrored);
-    }
-    // What it's measured in: a canvas's own measures are the page's.
+/// What a group `w` by `h` pixels measures what's in it in: where that starts, and how many pixels its units are.
+pub(super) fn units_of(group: &Element, (w, h): (f64, f64)) -> [f64; 4] {
+    // A canvas's own measures are the page's.
     let frame = group.elements().find(|e| e.local == "grpSpPr").and_then(|p| p.child(ns::A, "xfrm"));
     let pair = |local: &str, x: &str, y: &str| {
         let e = frame?.child(ns::A, local)?;
@@ -329,7 +324,18 @@ fn children(group: &Element, (w, h): (f64, f64), mirrored: (bool, bool)) -> (Vec
     let (ox, oy) = pair("chOff", "x", "y").unwrap_or_default();
     let scale = |size: f64, units: Option<f64>| units.filter(|u| *u > 0.0).map_or(1.0 / 9525.0, |u| size / u);
     let units = pair("chExt", "cx", "cy");
-    let (sx, sy) = (scale(w, units.map(|u| u.0)), scale(h, units.map(|u| u.1)));
+    [ox, oy, scale(w, units.map(|u| u.0)), scale(h, units.map(|u| u.1))]
+}
+
+/// What's in a group `w` by `h` pixels, from the bottom one up: which child each is, and its box there before it's
+/// turned, with by how many degrees that is. `mirrored` is whether what the group is in shows it so, across and down,
+/// and comes back with the group's own flips.
+pub(super) fn children(group: &Element, (w, h): (f64, f64), mirrored: (bool, bool)) -> (Vec<Child<'_>>, (bool, bool)) {
+    if !matches!(group.local.as_str(), "wgp" | "wpc" | "grpSp") {
+        return (Vec::new(), mirrored);
+    }
+    let [ox, oy, sx, sy] = units_of(group, (w, h));
+    let frame = group.elements().find(|e| e.local == "grpSpPr").and_then(|p| p.child(ns::A, "xfrm"));
     // A group that's flipped shows what's in it mirrored.
     let flips = |k: &str| frame.and_then(|f| f.attr(k)).is_some_and(|v| matches!(v, "1" | "true" | "on"));
     let (across, down) = (flips("flipH") != mirrored.0, flips("flipV") != mirrored.1);
@@ -435,7 +441,7 @@ impl WordView {
 
     /// The box of what's picked in a drawing, from the drawing's own.
     fn box_inside_of(&self, id: &DrawingId, whole: DrawingBox) -> DrawingBox {
-        let DrawingBox(page, mut x, mut y, mut w, mut h, mut rot, kind) = whole;
+        let DrawingBox(page, mut x, mut y, mut w, mut h, mut rot, _) = whole;
         let Some(mut el) = self.drawing_content(id).filter(|_| !self.picked_in.is_empty()) else { return whole };
         let mut mirrored = (false, false);
         for k in &self.picked_in {
@@ -448,7 +454,7 @@ impl WordView {
             rot = (rot + turned).rem_euclid(360.0);
             el = child;
         }
-        DrawingBox(page, x, y, w, h, rot, DrawingKind { floating: false, inside: true, ..kind })
+        DrawingBox(page, x, y, w, h, rot, DrawingKind { floating: false, inside: true, picture: el.local == "pic" })
     }
 
     /// Takes what's picked in a group out of it. `false` when that's all of it.
@@ -621,7 +627,7 @@ impl WordView {
         (drawings::count(xml) > 0).then_some(DrawingId { path: at.path.clone(), inline, nth: 0 })
     }
 
-    fn drawn(&mut self, host: &mut dyn Measurer, id: &DrawingId) -> Option<(usize, Drawn)> {
+    pub(super) fn drawn(&mut self, host: &mut dyn Measurer, id: &DrawingId) -> Option<(usize, Drawn)> {
         self.layout(host);
         let (from, page) = match self.story {
             StoryId::Story(_) => (self.story_page, self.story_page),

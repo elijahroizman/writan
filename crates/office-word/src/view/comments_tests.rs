@@ -499,7 +499,12 @@ fn a_comment_in_a_table_and_past_characters_of_other_lengths() {
     let cell = Path(vec![table, 1, 1, 0]);
     room.v(0).set_selection(Selection::caret(Pos::new(cell.clone(), 0)));
     room.v(0).insert_text("in a cell");
-    let cmd = CommentCmd::Post { at: json!({ "path": cell.0, "start": 5, "end": 9 }), author: "Ada".into(), date: DATE.into(), text: "Cell".into() };
+    let cmd = CommentCmd::Post {
+        at: json!({ "path": cell.0, "start": 5, "end": 9 }),
+        author: "Ada".into(),
+        date: DATE.into(),
+        text: "Cell".into(),
+    };
     let id = room.v(0).run(cmd).unwrap();
     room.sync();
     room.v(1).set_selection(Selection::caret(Pos::new(Path(vec![table, 0, 0, 0]), 0)));
