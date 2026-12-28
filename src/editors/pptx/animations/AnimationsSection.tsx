@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowLeftRight, ArrowUp, Clock, LogIn, LogOut, Music, Play, Plus, Sparkles, Spline, Trash2 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ColorField, Hint, IconButton, LinkButton, NumberField, PopoverMenu, Section, SelectField, Switch } from '../../../components/ui'
 import { useEngineSelector } from '../../../engine/selector'
 import type { AfterAnimation, AnimationBuild, AnimationOp, AnimationSequence, AnimationSound, EffectPlace, Element, SlideEffect, SlidesEngine } from '../../../engine/slides/engine'
@@ -51,9 +51,10 @@ export function AnimationsSection({ engine, state, onState }: AnimatingProps & {
   const row = pickedRow(rows, state.picked, frames)
   const els = new Map(elements.map((el) => [el.id, el]))
 
-  // The picked ones stay picked when the list changes under them.
+  // The picked ones stay picked when the list changes under them. In a layout effect, since a
+  // passive one from the render before can run after `change` sets `mine` and clear it too soon.
   const was = useRef({ index, list })
-  useEffect(() => {
+  useLayoutEffect(() => {
     const before = was.current
     was.current = { index, list }
     if (before.index === index && before.list !== list && state.picked.length && !mine.current) onState({ picked: placesAfter(before.list, list, state.picked) })
