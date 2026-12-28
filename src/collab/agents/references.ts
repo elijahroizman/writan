@@ -2,7 +2,7 @@
 
 import type { CaptionNumbers, IndexEntry, RefItem, RefPart, References, RefShow, RefTarget, WordEngine } from '../../engine/word/engine'
 import { personNamed } from '../../engine/word/names'
-import { type Answer, type Args, bool, clip, doc, int, need, paraRef, plural, str, type Tool, ToolError, wordsIn } from './common'
+import { type Answer, type Args, bool, clip, doc, int, MARK, need, paraRef, plural, str, type Tool, ToolError, wordsIn } from './common'
 
 /** Kinds of caption numbers, by an agent's names for them. */
 const FORMATS: Record<string, string> = { '1': 'decimal', a: 'lowerLetter', A: 'upperLetter', i: 'lowerRoman', I: 'upperRoman' }
@@ -310,8 +310,9 @@ export function referenceTool(e: WordEngine, name: string, args: Args, paras: Pa
       if (bool(args, 'remove')) {
         // It comes after a space, usually, and before a full stop.
         const mark = at ? place + /^\s*/.exec(p.text.slice(place))![0].length + 1 : p.text.replace(/[\s.,;:!?]+$/, '').length
+        const starts = !at || p.text[mark - 1] === '￼' || p.text[mark - 1] === MARK
         select(p, Math.min(mark, p.text.length))
-        if (!there().cites.citation) throw new ToolError(`There’s no citation there in paragraph ${n}.`)
+        if (!starts || !there().cites.citation) throw new ToolError(`There’s no citation there in paragraph ${n}.`)
         change({ do: 'removeCitation' }, 'That citation can’t be taken out.')
         return { text: 'Took the citation out.', after: paras.after(n, n) }
       }

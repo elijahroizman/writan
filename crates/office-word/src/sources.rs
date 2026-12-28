@@ -190,13 +190,9 @@ pub(crate) fn write_source(s: &Source, old: Option<&Element>) -> Element {
         set(&mut out, name, to.map(|t| text(name, t.trim())));
     }
     if known.names != s.names {
-        let mut all = Element::new(B, "Author");
-        for (role, names) in &s.names {
-            let same = old.and_then(|o| o.child(B, "Author")?.child(B, role)).filter(|_| known.names.get(role) == Some(names));
-            if let Some(same) = same {
-                all.push(same.clone());
-                continue;
-            }
+        let mut all = out.child(B, "Author").cloned().unwrap_or_else(|| Element::new(B, "Author"));
+        known.names.keys().filter(|role| !s.names.contains_key(*role)).for_each(|role| set(&mut all, role, None));
+        for (role, names) in s.names.iter().filter(|(role, names)| known.names.get(*role) != Some(names)) {
             let inside = match names {
                 Names::Group(name) if name.trim().is_empty() => continue,
                 Names::Group(name) => text("Corporate", name.trim()),
@@ -213,7 +209,7 @@ pub(crate) fn write_source(s: &Source, old: Option<&Element>) -> Element {
                     list
                 }
             };
-            all.push(Element::new(B, role).with_child(inside));
+            set(&mut all, role, Some(Element::new(B, role).with_child(inside)));
         }
         set(&mut out, "Author", Some(all).filter(|a| !a.children.is_empty()));
     }

@@ -479,7 +479,7 @@ impl WordView {
         let mut kept = (self.story, self.sel.clone());
         if let Some((name, numbers)) = alike {
             for (spot, c, _) in self.captions().into_iter().rev() {
-                if !same_sequence(&c.name, name) || c.numbers == *numbers || !self.go_in(&spot) {
+                if !same_sequence(&c.name, name) || c.numbers == *numbers || !c.alone || !self.go_in(&spot) {
                     continue;
                 }
                 let new = self.number_inlines(&c.name, numbers);
