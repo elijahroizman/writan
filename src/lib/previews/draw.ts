@@ -1,8 +1,8 @@
 // Draws Home's preview of an open document from what its editor already has: Word's first page
 // and the first slide from the engine's display list (the same items the editor shows, onto a
 // canvas with the fonts already loaded), the top left of the sheet on show, the PDF sidebar's
-// thumbnail of page 1 (a LaTeX file's compiled PDF too), and the first lines of a note or text file. Nothing here opens or
-// lays out a file. Loaded lazily, when a preview is due.
+// thumbnail of page 1 (a LaTeX file's compiled PDF too), the image viewer's canvas, and the first
+// lines of a note or text file. Nothing here opens or lays out a file. Loaded lazily, when a preview is due.
 
 import { draw } from '../../collab/agents/picture'
 import type { PaintItem, PaintStyle } from '../../engine/paint'
@@ -154,15 +154,24 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, x: number, y: number,
   return y
 }
 
-function paper(height: number) {
+function paper(height: number, width = PREVIEW_WIDTH) {
   const canvas = document.createElement('canvas')
-  canvas.width = PREVIEW_WIDTH
+  canvas.width = width
   canvas.height = height
   const ctx = canvas.getContext('2d')!
   ctx.fillStyle = '#ffffff'
   ctx.fillRect(0, 0, canvas.width, canvas.height)
   ctx.textBaseline = 'alphabetic'
   return { canvas, ctx }
+}
+
+/** Keep the whole picture and give transparent pixels a white background even when encoded as JPEG. */
+export function imagePreview(image: HTMLCanvasElement): HTMLCanvasElement {
+  const scale = Math.min(1, PREVIEW_WIDTH / Math.max(image.width, image.height))
+  const { canvas, ctx } = paper(Math.max(1, Math.round(image.height * scale)), Math.max(1, Math.round(image.width * scale)))
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
+  return canvas
 }
 
 const cssVar = (name: string, fallback: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback

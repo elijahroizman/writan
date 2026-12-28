@@ -275,8 +275,10 @@
   width: 168px;
 }
 
-.rt-shot-image {
-  width: 150px;
+.rt-shot-image img {
+  width: auto;
+  max-width: 150px;
+  max-height: 120px;
 }
 
 .rt-lines {
