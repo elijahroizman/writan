@@ -1115,6 +1115,14 @@ impl Walk {
                     }
                 }
                 _ if agent => {}
+                CStep::Shapes { sheet, shapes } => {
+                    let id = id(self, *sheet)?;
+                    if !self.shifts(id).is_empty() {
+                        self.adopt.insert(id);
+                    } else if let Some(at) = self.sheet(id) {
+                        self.without.put_shapes(at, shapes, super::shape_steps::With::Others);
+                    }
+                }
                 CStep::HideSheet { sheet, after, .. } => {
                     let id = id(self, *sheet)?;
                     if let Some(at) = self.sheet(id) {
@@ -1379,6 +1387,10 @@ impl Walk {
                 before_size: a.size,
                 after_size: b.size,
             });
+        }
+        let shapes = super::shape_steps::changes_between(&a.pictures, &b.pictures, &[]);
+        if !shapes.is_empty() {
+            out.push(CStep::Shapes { sheet, shapes });
         }
         if !same_charts(&a.charts, &b.charts) {
             out.push(CStep::Charts { sheet, before: a.charts.clone(), after: b.charts.clone() });

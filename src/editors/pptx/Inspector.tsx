@@ -12,7 +12,6 @@ import {
   ArrowDownToLine,
   ArrowUpToLine,
   Bold,
-  BringToFront,
   ChevronDown,
   ChartColumn,
   Copy,
@@ -31,11 +30,8 @@ import {
   ListOrdered,
   Minus,
   MonitorPlay,
-  MoveDown,
-  MoveUp,
   Play,
   Plus,
-  SendToBack,
   Shapes,
   Sigma,
   Strikethrough,
@@ -50,6 +46,7 @@ import type { ReactNode } from 'react'
 import { lazy, memo, Suspense, useEffect, useMemo, useState, type ComponentProps } from 'react'
 import { useCollab } from '../../collab/state'
 import { useEngineSelector } from '../../engine/selector'
+import { LayerButtons } from '../shapes/LayerButtons'
 import { loadImage } from './loadImage'
 import { pickImages, showError } from '../../lib/platform'
 import { Act, ActGrid, BlockRow, Count, FormatPainter, InspectorBlocks, NamedColors, Tools } from '../blocks'
@@ -858,7 +855,7 @@ function ArrangeSection({
         </div>
       </div>
       <AlignButtons engine={engine} toSlide />
-      <LayerButtons onArrange={onArrange} canArrange={canArrange} />
+      <LayerButtons onArrange={onArrange} canArrange={canArrange} keys={layerKeys} />
       <ActGrid>
         {el.type === 'image' && <Act icon={<Crop size={15} />} label="Crop" disabled={!onCrop} title={onCrop ? 'Crop' : 'A rotated or flipped picture can’t be cropped here'} onClick={() => onCrop?.()} />}
         {el.type === 'image' && el.media && !el.linkTag && !el.mathTag && <Act icon={<Pencil size={15} />} label="Edit" title="Edit in the Images editor" onClick={() => onEdit(el.id)} />}
@@ -902,21 +899,7 @@ function AlignButtons({ engine, toSlide }: { engine: SlidesEngine; toSlide: bool
 }
 
 /** Stacking order for the selected objects, as PowerPoint's Arrange menu. */
-function LayerButtons({ onArrange, canArrange }: { onArrange: (how: Restack) => void; canArrange: (how: Restack) => boolean }) {
-  const layer = (how: Restack, short: string, label: string, icon: ReactNode) => (
-    <Act icon={icon} label={short} disabled={!canArrange(how)} title={withKeys(label, `pptx.${how}`)} aria-label={label} onClick={() => onArrange(how)} />
-  )
-  return (
-    <>
-      <ActGrid>
-        {layer('front', 'To front', 'Bring to front', <BringToFront size={15} />)}
-        {layer('back', 'To back', 'Send to back', <SendToBack size={15} />)}
-        {layer('forward', 'Forward', 'Bring forward', <MoveUp size={15} />)}
-        {layer('backward', 'Backward', 'Send backward', <MoveDown size={15} />)}
-      </ActGrid>
-    </>
-  )
-}
+const layerKeys = (label: string, how: Restack) => withKeys(label, `pptx.${how}`)
 
 /** What a click on an object does in a slideshow, by PowerPoint's names for it. */
 const CLICKS = [
@@ -1004,7 +987,7 @@ function MultiObjectsSection({ deck, count, onArrange, canArrange }: { deck: Dec
           Space down
         </Button>
       </div>
-      <LayerButtons onArrange={onArrange} canArrange={canArrange} />
+      <LayerButtons onArrange={onArrange} canArrange={canArrange} keys={layerKeys} />
       {pickedShapes(deck.elements, new Set(deck.selectedIds)).some((el) => el.type !== 'connector') && (
         <ActGrid>
           <ChangeShape engine={engine} />

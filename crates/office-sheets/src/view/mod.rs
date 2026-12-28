@@ -35,6 +35,8 @@ mod print_comments;
 mod repeat;
 mod rich;
 mod rules;
+pub mod shape_edit;
+mod shape_steps;
 mod slicers;
 pub(crate) mod sort;
 pub mod spark_edit;
@@ -130,6 +132,8 @@ pub enum CStep {
     Book { before: Vec<Sheet>, after: Vec<Sheet>, shift: Option<Shift>, moved: Lines, stale: bool },
     /// A sheet's charts.
     Charts { sheet: usize, before: Vec<office_core::model::Chart>, after: Vec<office_core::model::Chart> },
+    /// Pictures and shapes on a sheet that changed, came or went. Each is changed beside what others did to it.
+    Shapes { sheet: usize, shapes: Vec<shape_steps::ShapeChange> },
     /// References in a sheet's charts that followed cells cut and pasted. One that no longer says what
     /// it did, since someone changed or deleted the chart, stays as it is.
     ChartRefs { sheet: usize, moves: Vec<charts::RefMove> },
@@ -266,6 +270,7 @@ impl Step for CStep {
                     before.iter().map(approx_sheet_bytes).sum::<usize>() + after.iter().map(approx_sheet_bytes).sum::<usize>()
                 }
                 CStep::Charts { before, after, .. } => (before.len() + after.len()) * 1024,
+                CStep::Shapes { shapes, .. } => shapes.iter().map(shape_steps::ShapeChange::approx_bytes).sum(),
                 CStep::ChartRefs { moves, .. } => moves.iter().map(|m| 64 + m.from.capacity() + m.to.capacity()).sum(),
                 CStep::Follow { names, rules, whole } => {
                     let text = |els: &[office_core::xml::Element]| els.iter().map(|e| e.to_xml_string().len() * 4).sum::<usize>();
@@ -642,6 +647,9 @@ pub struct SheetsView {
     whole: bool,
     /// A crash log for a copy that was written is being put back: what each step replaces is there, maybe written otherwise.
     rewritten: bool,
+    /// The last number a new picture or shape got here. Another one never gets it again: someone else may still change
+    /// the first.
+    last_shape: u32,
     pub(crate) replica: Option<office_engine::collab::Replica<CStep>>,
     /// The changes made since an agent's first, to undo the agent's (see `agents`).
     pub(crate) trail: Option<office_engine::trail::Trail<CStep>>,
@@ -820,6 +828,7 @@ impl SheetsView {
             others_changed: false,
             encoding_chosen: false,
             written: false,
+            last_shape: 0,
             whole: false,
             rewritten: false,
             replica: None,
@@ -1095,6 +1104,7 @@ impl SheetsView {
             | CStep::RenameSheet { .. }
             | CStep::Results(_)
             | CStep::ChartRefs { .. }
+            | CStep::Shapes { .. }
             | CStep::Charts { .. } => {}
         }
     }

@@ -3603,7 +3603,7 @@ pub(super) fn content_changed(was: &Frame, now: &Frame) -> bool {
 }
 
 /// Whether the frames (and everything inside them) still have the origins they had.
-fn same_origins(a: &[Frame], b: &[Frame]) -> bool {
+pub(super) fn same_origins(a: &[Frame], b: &[Frame]) -> bool {
     fn same_inline(x: &Inline, y: &Inline) -> bool {
         match (x, y) {
             (Inline::Text(a), Inline::Text(b)) => a.origin.id() == b.origin.id(),

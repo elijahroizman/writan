@@ -15,6 +15,7 @@ mod names;
 pub mod numfmt;
 pub mod props;
 mod read;
+pub mod shapes;
 mod write;
 
 pub use props::{escape, read_color, read_run_props, unescape, INDEXED, THEME_INDEX};

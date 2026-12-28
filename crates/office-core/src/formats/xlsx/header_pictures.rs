@@ -170,6 +170,11 @@ pub(super) fn write(doc: &Document, sheet: &Sheet, part: &str, own: bool, pkg: &
         write_drawing(doc, live, part, &id, pkg)?;
     }
     // Pictures nothing shows any more go with it.
+    remove_unused(images, pkg)
+}
+
+/// Removes those of `images` that nothing shows any more.
+pub(super) fn remove_unused(mut images: Vec<String>, pkg: &mut Package) -> Result<()> {
     let sources: Vec<String> = if images.is_empty() { Vec::new() } else { pkg.part_names().map(str::to_string).collect() };
     for source in &sources {
         let rels = pkg.rels_shared(source)?;

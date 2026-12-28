@@ -297,7 +297,12 @@ impl SheetsView {
                 }
                 None => plan.full |= self.has_formulas,
             },
-            CStep::SheetMeta { .. } | CStep::HideSheet { .. } | CStep::Charts { .. } | CStep::ChartRefs { .. } | CStep::Results(_) => {}
+            CStep::SheetMeta { .. }
+            | CStep::HideSheet { .. }
+            | CStep::Charts { .. }
+            | CStep::Shapes { .. }
+            | CStep::ChartRefs { .. }
+            | CStep::Results(_) => {}
             CStep::InsertSheet { index, sheet } if !undo => self.calc_after_insert_sheet(*index, sheet, plan),
             CStep::RemoveSheet { index, sheet } if undo => self.calc_after_insert_sheet(*index, sheet, plan),
             CStep::InsertSheet { index, sheet } => self.calc_after_remove_sheet(*index, sheet, plan),
@@ -849,6 +854,14 @@ impl SheetsView {
                 if let Some(s) = self.sheets_mut().get_mut(*sheet) {
                     s.charts = if undo { before.clone() } else { after.clone() };
                 }
+            }
+            CStep::Shapes { sheet, shapes } => {
+                let back: Vec<_> = if undo { shapes.iter().map(super::shape_steps::ShapeChange::inverse).collect() } else { Vec::new() };
+                self.put_shapes(
+                    *sheet,
+                    if undo { &back } else { shapes },
+                    if undo { super::shape_steps::With::Later } else { super::shape_steps::With::Others },
+                );
             }
             CStep::ChartRefs { sheet, moves } => {
                 if let Some(s) = self.sheets_mut().get_mut(*sheet) {
@@ -2118,6 +2131,7 @@ fn step_changes_values(step: &CStep) -> bool {
         | CStep::HideSheet { .. }
         | CStep::Results(_)
         | CStep::ChartRefs { .. }
+        | CStep::Shapes { .. }
         | CStep::Charts { .. } => false,
     }
 }

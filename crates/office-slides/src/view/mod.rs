@@ -8,6 +8,7 @@ mod art;
 mod autofit;
 mod background;
 mod blip;
+mod borrowed;
 mod chart;
 mod clicks;
 mod collab;
@@ -58,6 +59,7 @@ use serde::Serialize;
 
 use crate::Decks;
 pub use blip::size as picture_size;
+pub use borrowed::same_frame;
 pub use chart::data::ChartInfo;
 pub use commands::{LinkedCell, RangeBoxes, TextOverlay, TextPatch, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
 pub use comments::{CommentOp, CommentView};

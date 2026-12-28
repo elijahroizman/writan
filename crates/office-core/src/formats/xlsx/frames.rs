@@ -31,13 +31,7 @@ pub enum Holds {
     Timeline,
 }
 
-/// How a frame goes with the cells under it (`editAs`).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Moves {
-    WithCells,
-    ButKeepsSize,
-    Not,
-}
+pub use crate::model::Moves;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
