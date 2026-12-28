@@ -444,7 +444,7 @@ English is built in. If your scans are in other languages, choose them in **Sett
 
 Open as many files as you like and switch with ⌘1–⌘9 or ⇧⌘[ / ⇧⌘]. Drag tabs to reorder them. Right-click a tab to duplicate it (⇧⌘D), for example to keep a textbook's questions and answers side by side. Open tabs come back the next time you launch. A restored tab loads its document the first time you look at it.
 
-The Home tab's **Recent** list has the files and folders you've opened, and its filters show only Office files, notes (Markdown and text), PDFs, images or LaTeX. Each drops off 30 days after you last opened it, unless you pick 1, 3 or 7 in **Settings › General**. A card shows a small picture of the file's first page, slide or cells, drawn while you had it open and kept on this computer until the file leaves the list. Pictures and LaTeX files keep a plain outline.
+The Home tab's **Recent** list has the files and folders you've opened, and its filters show only Office files, notes (Markdown and text), PDFs, images or LaTeX. Each drops off 30 days after you last opened it, unless you pick 1, 3 or 7 in **Settings › General**. A card previews the first page, slide or cells of a document, or the whole image. For LaTeX, it shows the first page of the compiled PDF. Writan draws the preview while you have the file open and keeps it on this computer until the file leaves the list.
 
 ## Small windows
 

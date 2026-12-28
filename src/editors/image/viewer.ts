@@ -39,6 +39,7 @@ export interface ImageViewerOptions {
 
 export interface ImageViewer {
   getBytes(): Promise<Uint8Array>
+  preview(): Promise<HTMLCanvasElement | null>
   /** What the picture converts to: JPG, or PNG when it has see-through parts. Null when it's that already, or not shown yet. */
   pictureTarget(): 'jpg' | 'png' | null
   /** The picture, with its edits, as `format`. */
@@ -320,7 +321,8 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     overlay.height = Math.max(1, Math.round(rawH * cap))
     // Pixels stay sharp when zoomed in past 100%.
     work.style.imageRendering = scale > 2 ? 'pixelated' : ''
-    drawOverlay()
+    // Resizing clears the overlay. Leave its pixels unallocated while just browsing pictures.
+    if (matches.length || selection || drag) drawOverlay()
     updateStatus()
   }
 
@@ -1029,6 +1031,11 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
 
   return {
     pictureTarget,
+    async preview() {
+      await ready
+      const { imagePreview } = await import('../../lib/previews/draw')
+      return work && !destroyed ? imagePreview(work) : null
+    },
     async encodePicture(to) {
       await ready
       if (!work) throw new Error('This picture couldn’t be read.')

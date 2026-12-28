@@ -38,6 +38,7 @@ export default function ImageEditor({ tab, active }: EditorProps) {
     instance.current = viewer
     const unregister = registerEditor(tab.id, {
       getBytes: () => viewer.getBytes(),
+      preview: viewer.preview,
       pictureTarget: () => viewer.pictureTarget(),
       encodePicture: (format) => viewer.encodePicture(format),
       find: () => {
