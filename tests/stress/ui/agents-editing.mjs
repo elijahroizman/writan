@@ -389,6 +389,11 @@ try {
     for (let i = 0; i < 4; i++) await codex.call('undo', { document: docId })
     const whole = await layout({})
     check('undo takes each back', whole.text === asIs.text, whole.text)
+    // A section that starts with a table: a break at the paragraph after it is another one's start.
+    const wide = await layout({ from: cellPara - 2, to: cellPara + 2, orientation: 'landscape' })
+    const under = await layout({ from: cellPara + 2, section_break: 'new_page' })
+    check('…and a break after a table that starts a section makes another', /Section 2 of 2/.test(wide.text) && /Section 3 of 3/.test(under.text), `${wide.text}\n${under.text}`)
+    for (let i = 0; i < 2; i++) await codex.call('undo', { document: docId })
     await codex.call('set_header_footer', { document: docId, which: 'header', text: 'Every page' })
     await layout({ first_page_header: true })
     const cover = await codex.call('set_header_footer', { document: docId, which: 'header', text: 'Cover', page: 1 })

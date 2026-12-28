@@ -1543,10 +1543,11 @@ function pageLayout(e: WordEngine, paras: Para[], at: At, args: Args): Answer {
     if (joins) change({ change: 'removeBreak' }, `Paragraph ${from} is in the first section, which has no break before it.`)
     if (start) {
       const place = JSON.parse(e.doc.selection()) as { anchor: [number[], number] }
-      const [now, before] = [setup(), a!.path[0]]
-      // Where a section starts already, only how it does changes.
-      if (before > 0) e.run({ cmd: 'select', anchor: [[before - 1], 0], focus: [[before - 1], 0] })
-      const starts = before > 0 && setup().section < now.section
+      const now = setup()
+      // Where a section starts already, only how it does changes. (The one before may be in a table.)
+      const before = from! > 1 ? paras[from! - 2] : undefined
+      if (before) select(e, [before.path, 0])
+      const starts = !!before && setup().section < now.section
       e.run({ cmd: 'select', anchor: place.anchor, focus: place.anchor })
       change(starts ? { change: 'start', start } : { change: 'break', start }, `Paragraph ${from} is in a table, which is all in one section. Give the paragraph above it.`)
     }

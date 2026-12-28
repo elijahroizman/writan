@@ -922,7 +922,8 @@ fn columns_and_watermarks_a_file_or_agent_gets_wrong() {
 }
 
 /// A document of paragraphs and tables: `del:`, `ins:` and `end:` before a paragraph's text say its mark is deleted
-/// or put in by Ada, and that it ends a section. `T` is a table with `cell` in it.
+/// or put in by Ada, and that it ends a section. `T` is a table with `cell` in it, and `C` a content
+/// control.
 fn made_of(blocks: &[&str], cell: &str) -> WordView {
     fn para(said: &str) -> String {
         let (mut text, mut mark, mut end) = (said, "", "");
@@ -938,7 +939,13 @@ fn made_of(blocks: &[&str], cell: &str) -> WordView {
         format!("<w:p><w:pPr>{mark}{end}</w:pPr>{run}</w:p>")
     }
     let inside: String = cell.split('/').map(|b| if b == "T" { TABLE.replace("CELL", "<w:p/>") } else { para(b) }).collect();
-    let body: String = blocks.iter().map(|b| if *b == "T" { TABLE.replace("CELL", &inside) } else { para(b) }).collect();
+    let control = format!("<w:sdt><w:sdtPr/><w:sdtContent>{}</w:sdtContent></w:sdt>", para("in"));
+    let block = |b: &&str| match *b {
+        "T" => TABLE.replace("CELL", &inside),
+        "C" => control.clone(),
+        b => para(b),
+    };
+    let body: String = blocks.iter().map(block).collect();
     let mut pkg = Package::read(&open(&["x"]).save().unwrap()).unwrap();
     let ty = pkg.content_type("word/document.xml").unwrap().to_string();
     let xml = format!(r#"<w:document xmlns:w="{}"><w:body>{body}</w:body></w:document>"#, ns::W);
@@ -972,6 +979,11 @@ fn accepting_and_rejecting_leaves_a_paragraph_where_word_needs_one() {
         (&["del:end:One", "T", "End"], "x", true, "pOne [px] pEnd"),
         (&["One", "ins:end:", "T", "End"], "x", false, "pOne [px] pEnd"),
         (&["T", "ins:end:", "T", "End"], "x", false, "[px] [px] pEnd"),
+        // The same before a content control, whose text can't be joined to either.
+        (&["del:end:One", "C", "End"], "x", true, "pOne raw pEnd"),
+        (&["ins:end:One", "C", "End"], "x", false, "pOne raw pEnd"),
+        // Not when it's the only paragraph a cell has.
+        (&["One", "T", "End"], "ins:/T", false, "pOne [p [p]] pEnd"),
     ] {
         let mut v = made_of(blocks, cell);
         assert!(v.resolve_revisions(accept) > 0, "{blocks:?}");
