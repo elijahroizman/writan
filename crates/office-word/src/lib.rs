@@ -27,7 +27,7 @@ use office_core::{Layer, Result};
 
 pub use numbering::{ListKind, Numbering};
 pub use revisions::{Revision, RevisionKind};
-pub use sections::{PagePatch, Section};
+pub use sections::Section;
 pub use stories::{Comment, Note, NoteKind, Story, StoryKind};
 pub use styles::{Style, StyleKind, Styles};
 

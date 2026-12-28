@@ -5,7 +5,7 @@ mod command;
 
 use office_engine::pos::{Path, Pos, Selection};
 use office_word::view::{on_demand, BorderScope, Move, ParaIndents, SpellDelta, TableOp, Toggle, WordView};
-use office_word::{ListKind, NoteKind, PagePatch, StoryKind};
+use office_word::{ListKind, NoteKind, StoryKind};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
@@ -253,9 +253,6 @@ commands! {
     },
     /// From the text of a box back to the box.
     LeaveTextBox,
-    PageSetup {
-        page: PagePatch,
-    },
     /// Changes sections, columns, which headers there are, or the watermark, as a `LayoutDraft` says.
     Layout {
         draft: serde_json::Value,
@@ -1158,7 +1155,6 @@ impl WordDoc {
             Cmd::AltText { alt } => v.set_alt_text(&alt),
             Cmd::ResetImageSize => v.reset_image_size(),
             Cmd::Layout { draft } => out = serde_json::json!(on_demand::change_layout(v, &draft)),
-            Cmd::PageSetup { page } => v.set_page_setup(&page),
             Cmd::UpdateFields => out = serde_json::json!(v.update_fields(&mut m)),
             Cmd::InsertNote { kind } => out = serde_json::json!(v.insert_note(&mut m, kind)),
             Cmd::InsertContents => out = serde_json::json!(v.insert_table_of_contents(&mut m)),

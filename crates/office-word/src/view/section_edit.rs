@@ -8,13 +8,13 @@
 //! one, is written into it then.
 
 use office_core::model::{Block, Origin, Paragraph};
-use office_core::xml::{ns, Element, Node};
+use office_core::xml::{ns, Element};
 use office_engine::edit::{self, Edit, Splice};
 use office_engine::pos::{Path, Pos, Selection};
 
 use super::style_edit::StyleStep;
 use super::{StoryId, WStep, WordView};
-use crate::sections::{self, slot, PagePatch, Section};
+use crate::sections::{self, slot};
 use crate::{style_markup, StoryKind, SECTION};
 
 /// The section break a paragraph ends with.
@@ -38,13 +38,6 @@ pub(crate) fn set_section_end(p: &mut Paragraph, end: Option<Element>) {
         pr.place(end, office_core::formats::docx::PPR);
     }
     p.origin = Origin::new(origin);
-}
-
-/// Changes a section's settings by what they read as.
-pub(super) fn patch(sect: &mut Element, f: impl FnOnce(&mut Section)) {
-    let mut s = Section::parse(sect);
-    f(&mut s);
-    s.patch(sect);
 }
 
 impl WordView {
@@ -110,44 +103,6 @@ impl WordView {
             self.history.record(steps, here.clone(), here, None);
             self.stale = true;
         }
-    }
-
-    /// Changes the settings of the sections `f` changes any of, as one change.
-    pub(super) fn change_sections<F: FnMut(usize, &mut Element)>(&mut self, mut f: F) {
-        let mut steps = Vec::new();
-        for (i, place) in crate::section_places(&self.doc).into_iter().enumerate() {
-            let was = self.settings_at(place);
-            let mut to = was.clone();
-            f(i, &mut to);
-            if self.tracking() && !was.same_content(&to) {
-                self.mark_section(&was, &mut to);
-            }
-            steps.extend(self.section_step(place, to));
-        }
-        self.record_steps(steps);
-    }
-
-    /// Marks a section whose settings changed with how they were, as Word does. Its headers aren't among them.
-    fn mark_section(&self, was: &Element, to: &mut Element) {
-        let bare = |sect: &Element| {
-            let mut sect = sect.clone();
-            sect.children.retain(|n| !matches!(n, Node::Element(e) if e.local.ends_with("Reference") || e.local == "sectPrChange"));
-            sect
-        };
-        let old = bare(was);
-        // Only the first change to one says how it was.
-        if old.same_content(&bare(to)) || to.child(ns::W, "sectPrChange").is_some() {
-            return;
-        }
-        let mut ids = self.change_ids();
-        let change = super::track::change_element("sectPrChange", &ids.take()).with_child(old);
-        sections::put(to, ("sectPrChange", ""), Some(change));
-        self.ids_used(ids);
-    }
-
-    /// Changes every section's page setup.
-    pub fn set_page_setup(&mut self, page: &PagePatch) {
-        self.change_sections(|_, sect| patch(sect, |s| page.apply(s)));
     }
 
     /// What the sections whose breaks `splices` took out of the body said for the one after them goes into that one.
@@ -235,7 +190,8 @@ impl WordView {
     /// Takes out the section break at the end of the body's block `at`. The text before it goes on in the section after.
     pub(super) fn remove_break(&mut self, at: usize) {
         // Tracked, it's the end of the paragraph that's deleted.
-        let next = [at, at + 1].map(|i| self.blocks(StoryId::Body).get(i).and_then(|b| if let Block::Paragraph(p) = b { Some(p) } else { None }));
+        let next =
+            [at, at + 1].map(|i| self.blocks(StoryId::Body).get(i).and_then(|b| if let Block::Paragraph(p) = b { Some(p) } else { None }));
         if let (true, [Some(p), Some(_)]) = (self.tracking(), next) {
             let end = Pos::new(Path(vec![at as u32]), office_engine::text::len(p));
             let sel = Selection { anchor: end, focus: Pos::new(Path(vec![at as u32 + 1]), 0) };
@@ -313,7 +269,11 @@ impl WordView {
         let s = crate::word(&self.doc)?.headers.get(story)?;
         let pkg = self.doc.package.as_ref()?;
         let main = pkg.main_part().ok()?;
-        let (name, rel) = if s.kind == StoryKind::Header { ("headerReference", crate::stories::HEADER) } else { ("footerReference", crate::stories::FOOTER) };
+        let (name, rel) = if s.kind == StoryKind::Header {
+            ("headerReference", crate::stories::HEADER)
+        } else {
+            ("footerReference", crate::stories::FOOTER)
+        };
         let related = pkg.related(&main, rel).ok()?;
         let id = related.into_iter().find(|(_, part)| *part == s.part)?.0.id;
         Some(Element::new(ns::W, name).with_attr(ns::W, "type", kind).with_attr(ns::R, "id", id))
