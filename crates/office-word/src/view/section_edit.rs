@@ -221,6 +221,11 @@ impl WordView {
         if self.tracking() {
             return self.remove_tracked_break(at);
         }
+        self.clear_break(at);
+    }
+
+    /// The same, without tracking it.
+    pub(super) fn clear_break(&mut self, at: usize) {
         let root = self.blocks_mut(StoryId::Body);
         if let Some(s) = edit::change_para(root, &Path(vec![at as u32]), |p| set_section_end(p, None)) {
             self.history.seal();

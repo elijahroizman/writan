@@ -16,6 +16,7 @@ mod fields;
 mod fingerprint;
 pub(crate) mod floats;
 pub mod history;
+mod index;
 mod list_make;
 pub mod math;
 pub(crate) mod notes;
@@ -3488,6 +3489,8 @@ mod drawing_look_tests;
 mod drawing_tests;
 #[cfg(test)]
 mod frame_tests;
+#[cfg(test)]
+mod index_tests;
 #[cfg(test)]
 mod layout_tests;
 #[cfg(test)]
