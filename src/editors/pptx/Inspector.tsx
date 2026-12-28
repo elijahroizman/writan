@@ -1398,7 +1398,7 @@ function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number;
           const i = start + index
           return (
             <div key={i} className="row">
-              {groups.map((group, g) => (
+              {groups.map((group, g) => !chart.grows ? <span key={g}>{group[i] ?? ''}</span> : (
                 <TextEntry key={g} label={`Group ${i + 1}`} value={group[i] ?? ''} commit={(text) => setTable((t) => ({ ...t, groups: t.groups?.map((was, n) => (n === g ? was.map((old, r) => (r === i ? text : old)) : was)) }))} />
               ))}
               {i < current.categories.length ? (

@@ -470,8 +470,11 @@ fn series_in_rows_and_in_two_kinds_grow_in_place() {
     };
     let bars =
         format!(r#"<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{}{AXES}</c:barChart>"#, one(0, "Sales", &["1", "2"]));
-    let line = format!(r#"<c:lineChart><c:grouping val="standard"/>{}{AXES}</c:lineChart>"#, one(1, "Goal", &["3", "4"]));
-    let (mut v, id) = made(&format!("<c:layout/>{bars}{line}"), &[&["", "Jan", "Feb"], &["Sales", "1", "2"], &["Goal", "3", "4"]]);
+    let line = one(1, "Goal", &["3", "4"]);
+    let line = format!(r#"<c:lineChart><c:grouping val="standard"/>{line}<c:axId val="3"/><c:axId val="4"/></c:lineChart>"#);
+    let axis = |kind: &str, id: u32| format!(r#"<c:{kind}><c:axId val="{id}"/></c:{kind}>"#);
+    let axes = axis("catAx", 1) + &axis("valAx", 2) + &axis("catAx", 3) + &axis("valAx", 4);
+    let (mut v, id) = made(&format!("<c:layout/>{bars}{line}{axes}"), &[&["", "Jan", "Feb"], &["Sales", "1", "2"], &["Goal", "3", "4"]]);
     assert_eq!(info(&v, id)["grows"], true);
     let mut t = table_of(&v, id);
     add_row(&mut t, "Mar", &[5., 6.]);
@@ -490,6 +493,8 @@ fn series_in_rows_and_in_two_kinds_grow_in_place() {
     put(&mut v, id, &t);
     let xml = saved(&v.save().unwrap()).0;
     assert!(!xml.contains("<c:barChart>") && xml.matches("<c:ser>").count() == 2, "{xml}");
+    // And the axes that go with it.
+    assert!(xml.contains(r#"<c:catAx><c:axId val="3"/>"#) && !xml.contains(r#"<c:axId val="1"/>"#), "{xml}");
     // One of two kinds can be made one of another.
     assert!(v.undo());
     let all = ChartTable { kind: Some(ChartKind::Area), ..table_of(&v, id) };
@@ -539,6 +544,17 @@ fn data_all_over_the_place_goes_on_a_sheet_of_its_own() {
     add_row(&mut again, "5", &[9., 9.]);
     put(&mut v, id, &again);
     assert!(saved(&v.save().unwrap()).0.contains("<c:f>'Chart data'!$D$2:$D$6</c:f>"));
+    // As lines, they share the first one's x.
+    let lines = ChartTable { kind: Some(ChartKind::Line), ..t(&v) };
+    put(&mut v, id, &lines);
+    let xml = saved(&v.save().unwrap()).0;
+    assert_eq!(
+        xml.matches("<c:cat><c:numRef><c:f>'Chart data'!$A$2:$A$6</c:f>").count()
+            + xml.matches("<c:cat><c:strRef><c:f>'Chart data'!$A$2:$A$6</c:f>").count(),
+        2,
+        "{xml}"
+    );
+    assert_eq!(info(&v, id)["grows"], true);
 }
 
 #[test]

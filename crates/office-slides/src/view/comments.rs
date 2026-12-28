@@ -386,10 +386,11 @@ impl SlidesView {
                 let mut made = comments::new(id, author, date, text, on);
                 if let Some((t, (r, c))) = frame.and_then(table).zip(target.cell) {
                     let (rows, columns) = grid(t);
-                    if let (Some(y), Some(x), Some(end)) = (rows.get(r as usize), columns.get(c as usize), columns.get(c as usize + 1)) {
+                    let (r, c) = (r as usize, c as usize);
+                    if let (Some([y, bottom]), Some([x, end])) = (rows.get(r..r + 2), columns.get(c..c + 2)) {
                         // At the cell's right end, where there's most often room.
                         let x = (end - 44 * 9525).max(*x);
-                        comments::set_place(&mut made, (Emu(x), Emu(y + 2 * 9525)));
+                        comments::set_place(&mut made, (Emu(x), Emu((y + 2 * 9525).min((bottom - 1).max(*y)))));
                     }
                 }
                 all.push(made);
