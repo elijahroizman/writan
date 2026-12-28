@@ -169,32 +169,38 @@ pub(super) fn before_following(base: &[Frame], side: Vec<Frame>) -> Vec<Frame> {
     if !any_attached(base) {
         return side;
     }
-    let as_was = |f: &Frame| {
-        let b = base.iter().find(|b| b.id == f.id).filter(|b| is_line(f) && attached(b) != [None; 2] && !merge::same(*b, f))?;
-        let mut out = f.clone();
-        (out.shape.xfrm, out.shape.preset) = (b.shape.xfrm.clone(), b.shape.preset.clone());
-        // Its markup as well, which can have an older place in it.
-        if let Some(mut el) = f.origin.get().cloned() {
-            let was = b.origin.get().and_then(|o| o.child(ns::P, "spPr"));
-            if let Some(props) = el.child_mut(ns::P, "spPr") {
-                for names in [&["xfrm"][..], &["custGeom", "prstGeom"]] {
-                    props.clear(ns::A, names);
-                    if let Some(part) = was.and_then(|w| w.elements().find(|e| names.contains(&e.local.as_str()))) {
-                        props.place(part.clone(), office_core::drawing::shape::SP_PR);
-                    }
-                }
-            }
-            out.origin = Origin::new(el);
-        }
-        for (side, to) in attached(b).into_iter().enumerate().filter(|&(side, to)| to != attached(f)[side]) {
-            attach(&mut out, side, to);
-        }
-        Some(out)
+    let places: [Place; 2] = [&|f| f.shape.xfrm.clone(), &|f| f.shape.xfrm.clone()];
+    // Has the lines that come out the same again from `was` be that.
+    let undone = |side: Vec<Frame>, was: &dyn Fn(&Frame, &Frame) -> Frame| {
+        let from = |f: &Frame| base.iter().find(|b| b.id == f.id).filter(|b| is_line(f) && attached(b) != [None; 2] && !merge::same(*b, f));
+        let were: Vec<Frame> = side.iter().map(|f| from(f).map_or_else(|| f.clone(), |b| was(b, f))).collect();
+        let mut again = were.clone();
+        follow(base, &mut again, places);
+        side.into_iter().zip(were).zip(again).map(|((f, was), again)| if merge::same(&again, &f) { was } else { f }).collect()
     };
-    let were: Vec<Frame> = side.iter().map(|f| as_was(f).unwrap_or_else(|| f.clone())).collect();
-    let mut again = were.clone();
-    follow(base, &mut again, [&|f| f.shape.xfrm.clone(), &|f| f.shape.xfrm.clone()]);
-    side.into_iter().zip(were).zip(again).map(|((f, was), again)| if merge::same(&again, &f) { was } else { f }).collect()
+    // Those nobody changed, and then those with changes of their own as well.
+    undone(undone(side, &|b, _| b.clone()), &with_place_of)
+}
+
+/// The line `f` with the ends, place and geometry the line `b` has, in its markup too, which can have an older place in it.
+fn with_place_of(b: &Frame, f: &Frame) -> Frame {
+    let mut out = f.clone();
+    for (side, to) in attached(b).into_iter().enumerate().filter(|&(side, to)| to != attached(f)[side]) {
+        attach(&mut out, side, to);
+    }
+    (out.shape.xfrm, out.shape.preset) = (b.shape.xfrm.clone(), b.shape.preset.clone());
+    let Some(mut el) = out.origin.get().cloned() else { return out };
+    let was = b.origin.get().and_then(|o| o.child(ns::P, "spPr"));
+    if let Some(props) = el.child_mut(ns::P, "spPr") {
+        for names in [&["xfrm"][..], &["custGeom", "prstGeom"]] {
+            props.clear(ns::A, names);
+            if let Some(part) = was.and_then(|w| w.elements().find(|e| names.contains(&e.local.as_str()))) {
+                props.place(part.clone(), office_core::drawing::shape::SP_PR);
+            }
+        }
+    }
+    out.origin = Origin::new(el);
+    out
 }
 
 /// After a change from `before` to `after`: moves the ends of lines with what they're attached to, and lets go of what a
