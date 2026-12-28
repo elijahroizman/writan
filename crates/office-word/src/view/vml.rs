@@ -68,7 +68,7 @@ fn length(v: &str, unit: f64) -> Option<f64> {
 }
 
 /// A share written as a fraction, a percentage or in 65536ths (`.5`, `50%`, `32768f`).
-fn share(v: &str) -> Option<f64> {
+pub(super) fn share(v: &str) -> Option<f64> {
     let v = v.trim();
     if let Some(n) = v.strip_suffix('f') {
         return n.parse::<f64>().ok().map(|n| n / 65536.0);
@@ -84,7 +84,7 @@ fn off(v: Option<&str>) -> bool {
 }
 
 /// A color as `RRGGBB`: Word adds the theme color it came from after it (`#4f81bd [3204]`).
-fn color(v: &str) -> Option<String> {
+pub(super) fn color(v: &str) -> Option<String> {
     let v = v.split_whitespace().next()?.to_ascii_lowercase();
     if let Some(hex) = v.strip_prefix('#') {
         return match hex.len() {
@@ -117,19 +117,19 @@ fn color(v: &str) -> Option<String> {
 }
 
 /// A shape's `style`: CSS-like declarations.
-struct Style<'a>(Vec<(&'a str, &'a str)>);
+pub(super) struct Style<'a>(Vec<(&'a str, &'a str)>);
 
 impl<'a> Style<'a> {
-    fn of(el: &'a Element) -> Style<'a> {
+    pub(super) fn of(el: &'a Element) -> Style<'a> {
         let style = el.attr("style").unwrap_or("");
         Style(style.split(';').filter_map(|d| d.split_once(':')).map(|(k, v)| (k.trim(), v.trim())).collect())
     }
 
-    fn get(&self, key: &str) -> Option<&'a str> {
+    pub(super) fn get(&self, key: &str) -> Option<&'a str> {
         self.0.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
     }
 
-    fn px(&self, key: &str) -> Option<f64> {
+    pub(super) fn px(&self, key: &str) -> Option<f64> {
         length(self.get(key)?, 1.0)
     }
 }
@@ -578,7 +578,15 @@ fn graphic(shape: &Element, pict: &Element, style: &Style, xfrm: Element) -> Opt
         let rect = [("l", "cropleft"), ("t", "croptop"), ("r", "cropright"), ("b", "cropbottom")]
             .iter()
             .fold(a("srcRect"), |el, (side, k)| el.with_attr("", side, crop(k)));
-        let fill = Element::new(ns::PIC, "blipFill").with_child(a("blip").with_attr(ns::R, "embed", id)).with_child(rect);
+        let mut blip = a("blip").with_attr(ns::R, "embed", id);
+        // Its contrast and how light its black is, which a washed out picture has.
+        let light = |k: &str| data.attr(k).and_then(share);
+        let (contrast, black) = (light("gain").unwrap_or(1.0), light("blacklevel").unwrap_or(0.0));
+        if (contrast, black) != (1.0, 0.0) {
+            let share = |v: f64| ((v.clamp(-1.0, 1.0) * 100_000.0) as i64).to_string();
+            blip.push(a("lum").with_attr("", "bright", share(black * 2.0)).with_attr("", "contrast", share(contrast - 1.0)));
+        }
+        let fill = Element::new(ns::PIC, "blipFill").with_child(blip).with_child(rect);
         return Some(Element::new(ns::PIC, "pic").with_child(fill).with_child(Element::new(ns::PIC, "spPr").with_child(xfrm)));
     }
     let of_type = shape.attr("type").and_then(|t| t.strip_prefix('#'));

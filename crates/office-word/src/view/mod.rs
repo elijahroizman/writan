@@ -27,6 +27,8 @@ mod painter_shapes;
 mod para_make;
 pub mod parts;
 mod resolve;
+mod section_edit;
+mod section_make;
 mod state;
 mod style_edit;
 mod style_make;
@@ -38,6 +40,7 @@ mod toc;
 mod track;
 mod units;
 mod vml;
+mod watermark;
 
 use std::collections::HashMap;
 
@@ -67,10 +70,13 @@ pub use fields::FieldsUpdated;
 pub use list_make::{LevelDraft, ListDraft, ListLook};
 pub use para_make::{ParaFormat, Side, TabStop};
 use resolve::{emu_px, PageFields, WordResolver};
+pub(crate) use section_edit::{section_end, set_section_end};
+pub use section_make::{LayoutDraft, Scope};
 pub use state::*;
 pub use style_make::{StyleDraft, StyleInfo, StyleLook, Take};
 pub use table_cells::CellsDraft;
 pub use table_make::{PartDraft, TableStyleDraft, TableStyleInfo};
+pub use watermark::WatermarkDraft;
 
 /// Which story the caret is in.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -89,13 +95,8 @@ pub enum StoryId {
 #[derive(Clone, Debug)]
 pub enum WStep {
     Text(StoryId, Splice),
-    /// A body paragraph's origin (section settings live there) or, for `None`, the document's.
-    Origin {
-        block: Option<u32>,
-        before: office_core::model::Origin,
-        after: office_core::model::Origin,
-    },
-    /// A style added, changed or taken out.
+    /// A style added, changed or taken out, or something else that goes by an id as one does: a list, or the document's
+    /// last section ([`crate::SECTION`]).
     Style(Box<style_edit::StyleStep>),
     /// A change owned by the host rather than the document model (Word comments). The payload is
     /// opaque here; the host applies its inverse when undo returns it. These steps never sync.
@@ -121,10 +122,6 @@ impl Step for WStep {
         std::mem::size_of::<Self>()
             + match self {
                 WStep::Text(_, splice) => splice.approx_bytes(),
-                WStep::Origin { before, after, .. } => {
-                    let est = |o: &office_core::model::Origin| o.0.as_ref().map_or(0, |el| 128 + el.children.len() * 64);
-                    est(before) + est(after)
-                }
                 WStep::Style(s) => [&s.before, &s.after].into_iter().flatten().map(|e| e.approx_bytes()).sum(),
                 WStep::External(payload) => payload.capacity(),
             }
@@ -3423,6 +3420,7 @@ fn body_labels(doc: &Document, memo: &mut ListMemo, last: &mut Vec<Option<(Strin
 
 fn read_extras(doc: &Document) -> Extras {
     let mut out = read_parts_extras(doc);
+    out.even_headers = crate::even_headers(doc);
     // The document's last section sets note formats too, over the settings.
     if let Some(sect) = doc.origin.get().and_then(|o| o.path(ns::W, &["body", "sectPr"])) {
         for (pr, format) in [("footnotePr", &mut out.footnote_format), ("endnotePr", &mut out.endnote_format)] {
@@ -3498,6 +3496,8 @@ mod painter_tests;
 mod para_tests;
 #[cfg(test)]
 mod rows_tests;
+#[cfg(test)]
+mod section_tests;
 #[cfg(test)]
 mod style_tests;
 #[cfg(test)]

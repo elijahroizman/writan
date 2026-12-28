@@ -3,7 +3,7 @@
 
 use office_core::drawing::{Color, ColorBase, Rgb};
 use office_core::formats::docx::cell_mark;
-use office_core::model::{Block, Body, Cell, Image, Inline, Link, Origin, Paragraph, Row, RunProps, Strike, Table};
+use office_core::model::{Block, Cell, Image, Inline, Link, Origin, Paragraph, Row, RunProps, Strike, Table};
 use office_core::units::{Emu, FontSize, Percent};
 use office_core::xml::{ns, Element};
 use office_engine::collab::{self, Stays};
@@ -16,6 +16,7 @@ use office_engine::text;
 use serde::{Deserialize, Serialize};
 
 use super::resolve::emu_px;
+use super::section_edit::{ends_section, set_section_end};
 use super::{StoryId, WStep, WordView};
 use crate::{word, word_mut, ListKind, StoryKind};
 
@@ -538,7 +539,9 @@ impl WordView {
             self.note_revisions(s);
         }
         self.revisions_unchecked = false;
-        let steps: Vec<WStep> = splices.into_iter().map(|s| WStep::Text(story, s)).collect();
+        let sections = if story == StoryId::Body { self.keep_sections(&splices) } else { Vec::new() };
+        let mut steps: Vec<WStep> = splices.into_iter().map(|s| WStep::Text(story, s)).collect();
+        steps.extend(sections);
         self.shared_made(&steps);
         self.stale = true;
         self.goal_x = None;
@@ -560,9 +563,7 @@ impl WordView {
             return Err("missing");
         }
         // A paragraph that ends a section holds that section's page setup.
-        let ends_section =
-            |b: &Block| matches!(b, Block::Paragraph(p) if p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "sectPr"])).is_some());
-        if list[from as usize..=to as usize].iter().any(ends_section) {
+        if list[from as usize..=to as usize].iter().any(|b| ends_section(b).is_some()) {
             return Err("section");
         }
         if list.len() == (to - from + 1) as usize {
@@ -765,7 +766,6 @@ impl WordView {
     pub(crate) fn undo_step(&mut self, step: &WStep) {
         match step {
             WStep::Text(story, s) => s.undo(self.blocks_mut(*story)),
-            WStep::Origin { block, before, .. } => self.set_origin(*block, before.clone()),
             WStep::Style(s) => self.put_step(s, true),
             WStep::External(_) => {}
         }
@@ -774,7 +774,6 @@ impl WordView {
     pub(crate) fn redo_step(&mut self, step: &WStep) {
         match step {
             WStep::Text(story, s) => s.apply(self.blocks_mut(*story)),
-            WStep::Origin { block, after, .. } => self.set_origin(*block, after.clone()),
             WStep::Style(s) => self.put_step(s, false),
             WStep::External(_) => {}
         }
@@ -790,27 +789,7 @@ impl WordView {
                 }
                 self.note_revisions(s);
             }
-            WStep::Origin { .. } => {
-                self.dirty = super::Dirty::Full;
-                self.revisions_changed();
-            }
             WStep::Style(_) | WStep::External(_) => {}
-        }
-    }
-
-    fn set_origin(&mut self, block: Option<u32>, origin: Origin) {
-        self.stale = true;
-        self.dirty = super::Dirty::Full;
-        self.revisions_changed();
-        match block {
-            None => self.doc.origin = origin,
-            Some(i) => {
-                if let Body::Flow { blocks } = &mut self.doc.body {
-                    if let Some(Block::Paragraph(p)) = blocks.get_mut(i as usize) {
-                        p.origin = origin;
-                    }
-                }
-            }
         }
     }
 
@@ -959,28 +938,12 @@ impl WordView {
             return Edit { splices: Vec::new(), selection: Some(Selection::caret(sel.ordered().1)) };
         }
         if self.tracking() {
-            return self.tracked_delete(sel, to_end);
+            let e = self.tracked_delete(sel, to_end);
+            return self.keep_section_end(e);
         }
         let e = self.delete_exactly(sel);
         let e = self.keep_section_end(e);
         self.keep_floating(e)
-    }
-
-    /// Joining a paragraph that ends a section to the one before it keeps the section break, at
-    /// the end of the joined paragraph.
-    fn keep_section_end(&mut self, mut e: Edit) -> Edit {
-        let ends = |b: Option<&Block>| match b {
-            Some(Block::Paragraph(p)) => section_end(p).cloned(),
-            _ => None,
-        };
-        let end =
-            e.splices.iter().find_map(|s| ends(s.removed.last()).filter(|_| s.inserted.len() == 1 && ends(s.inserted.last()).is_none()));
-        let (Some(end), Some(at)) = (end, e.selection.as_ref().map(|s| s.focus.path.clone())) else { return e };
-        let root = self.blocks_mut(self.story);
-        if let Some(s) = edit::change_para(root, &at, |p| set_section_end(p, Some(end))) {
-            edit::push(&mut e.splices, s);
-        }
-        e
     }
 
     /// Puts back where `e` leaves the caret the floating drawings it took out with their text.
@@ -1151,6 +1114,8 @@ impl WordView {
         // What to delete, worked out from the story before changing it.
         enum Plan {
             Unlist,
+            /// Takes out the section break at the end of this block.
+            Unbreak(usize),
             Range(Pos),
             Nothing,
         }
@@ -1168,6 +1133,10 @@ impl WordView {
                     {
                         // Backspace at the start of a list item takes it out of the list first, as Word does.
                         Plan::Unlist
+                    } else if let (Some(end), false) =
+                        (self.break_beside(&at, len, forward), self.tracking() && !self.before_table(&at, forward))
+                    {
+                        Plan::Unbreak(end)
                     } else if forward && at.offset >= len {
                         match pos::next_para(blocks, &at.path)
                             .filter(|n| n.container() == at.path.container() && n.block() == at.path.block() + 1)
@@ -1199,6 +1168,7 @@ impl WordView {
         };
         match plan {
             Plan::Unlist => self.list(None),
+            Plan::Unbreak(at) => self.remove_break(at),
             Plan::Range(other) if other != at => {
                 let other = self.off_field(other, forward);
                 let range = Selection { anchor: at, focus: other };
@@ -1240,6 +1210,12 @@ impl WordView {
                 next
             }
         };
+        let e = self.split_here(Some(&next_style));
+        self.apply_edit(e, None);
+    }
+
+    /// Makes two paragraphs of the caret's, in place of what's selected. What `next` says is what the second is like.
+    pub(super) fn split_here(&mut self, next: Option<edit::NextProps>) -> Edit {
         let sel = self.sel.clone();
         let mut e = self.delete_sel(&sel);
         let at = e.selection.clone().map(|s| s.focus).unwrap_or(sel.focus);
@@ -1252,7 +1228,7 @@ impl WordView {
         let kept = kept.filter(|e| e.attr_ns(ns::W, "dropCap").is_none());
         let kept = kept.fold(Element::new(ns::W, "pPr"), |pr, e| pr.with_child(e.clone()));
         let ends_section = kept.child(ns::W, "sectPr").is_some();
-        let s = edit::split_para(root, &at, Some(&next_style));
+        let s = edit::split_para(root, &at, next);
         e.splices.extend(s.splices);
         e.selection = s.selection;
         if let Some(sel) = e.selection.as_ref().filter(|_| kept.elements().next().is_some()) {
@@ -1268,7 +1244,7 @@ impl WordView {
             }
         }
         self.mark_new(&mut e, &split_at);
-        self.apply_edit(e, None);
+        e
     }
 
     /// Shift-Enter: a line break in the paragraph.
@@ -1327,6 +1303,18 @@ impl WordView {
             }
         }
         self.end_group();
+    }
+
+    /// A column break: what follows it starts the next column.
+    pub fn column_break(&mut self) {
+        if self.story != StoryId::Body {
+            return;
+        }
+        self.history.seal();
+        let sel = self.sel.clone();
+        let column = Inline::Break { kind: office_core::model::BreakKind::Column, origin: Default::default() };
+        let e = self.replace_sel(&sel, |root, at| edit::insert_inline(root, at, column));
+        self.apply_edit(e, None);
     }
 
     /// Tab: the next cell in a table (a new row at the end), deeper in a list, or a tab character.
@@ -2117,7 +2105,7 @@ impl WordView {
 
     /// The tracked changes in all editable stories.
     pub fn revisions(&self) -> Vec<crate::Revision> {
-        self.stories().flat_map(|story| crate::revisions::list_in(self.blocks(story))).collect()
+        self.stories().flat_map(|story| self.story_revisions(story)).map(|(r, _)| r).collect()
     }
 
     /// Goes up whenever [`Self::revisions`] may list something different, so the host can keep
@@ -2182,9 +2170,19 @@ impl WordView {
     pub(super) fn review(&mut self, only: Option<(StoryId, usize)>, accept: bool) -> usize {
         let mut count = 0;
         let mut steps = Vec::new();
+        let mut section = None;
+        let mut breaks = (Vec::new(), None);
         for story in self.stories() {
             if only.is_some_and(|(s, _)| s != story) {
                 continue;
+            }
+            let only = only.map(|(_, i)| i);
+            if story == StoryId::Body {
+                section = self.settled_section(only, accept);
+                count += usize::from(section.is_some());
+                if only.is_some() && section.is_some() {
+                    break;
+                }
             }
             let blocks = self.blocks(story);
             let Some(start) = blocks.iter().position(review_candidate) else { continue };
@@ -2193,12 +2191,16 @@ impl WordView {
             let last = blocks.iter().rposition(review_candidate).unwrap();
             let end = (last + 2).min(blocks.len());
             let mut after = blocks[start..end].to_vec();
-            let Ok(n) = crate::revisions::resolve_in(&mut self.doc, story, &mut after, only.map(|(_, i)| i), accept) else { return 0 };
-            if n == 0 {
+            let Ok(done) = crate::revisions::resolve_in(&mut self.doc, story, &mut after, only, accept) else { return 0 };
+            if done.count == 0 {
                 continue;
             }
-            count += n;
+            count += done.count;
             let before = self.blocks(story);
+            if !done.breaks.is_empty() {
+                let next = before[end..].iter().position(|b| ends_section(b).is_some());
+                breaks = (done.breaks, next.map(|i| start + after.len() + i));
+            }
             // Only paragraphs were left out of the working copy.
             if start == 0 && end == before.len() && !after.iter().any(|b| matches!(b, Block::Paragraph(_))) {
                 after.push(Block::Paragraph(Paragraph::default()));
@@ -2209,7 +2211,8 @@ impl WordView {
             }
             steps.extend(changes.into_iter().map(|s| WStep::Text(story, s)));
         }
-        if !steps.is_empty() {
+        let mut sections = section.and_then(|sect| self.section_step(None, sect)).into_iter().collect::<Vec<_>>();
+        if !steps.is_empty() || !sections.is_empty() {
             let before = (self.story, self.sel.clone());
             for step in &mut steps {
                 self.redo_step(step);
@@ -2218,6 +2221,13 @@ impl WordView {
                 }
                 self.note_step(step, false);
             }
+            let (gone, next) = breaks;
+            if !gone.is_empty() {
+                let mut to = self.settings_at(next);
+                gone.iter().rev().for_each(|gone| crate::sections::take_over(&mut to, gone));
+                sections.extend(self.section_step(next, to));
+            }
+            steps.append(&mut sections);
             self.unrecorded = false;
             // Resolving can change the document's other parts too (see `resolve_in`).
             self.revisions_unchecked = false;
@@ -2415,7 +2425,7 @@ impl WordView {
     pub(super) fn take_back_merge(&mut self, table: &Path, cell: (u32, u32)) -> bool {
         let Some(i) = crate::revisions::merge_at(self.blocks(self.story), &table.0, cell) else { return false };
         let before = self.stories().take_while(|s| *s != self.story);
-        let before: usize = before.map(|s| crate::revisions::list_in(self.blocks(s)).len()).sum();
+        let before: usize = before.map(|s| self.story_revisions(s).len()).sum();
         self.resolve_revision(before + i, false) > 0
     }
 
@@ -3096,43 +3106,16 @@ impl WordView {
 
     /// The page setup of the caret's section.
     pub fn page_setup(&self) -> crate::sections::Section {
+        self.sections.get(self.section_shown()).map(|s| s.section.clone()).unwrap_or_default()
+    }
+
+    /// Which of the sections as they were last laid out that is.
+    pub(super) fn section_shown(&self) -> usize {
+        if !matches!(self.host_story(), StoryId::Body) {
+            return self.pages.get(self.story_page).map_or(0, |p| p.section);
+        }
         let at = self.open.as_ref().map_or(&self.sel.focus.path, |o| &o.place.id.path).0[0];
-        let i = self.sections.iter().position(|s| at >= s.first && at <= s.last).unwrap_or(0);
-        self.sections.get(i).map(|s| s.section.clone()).unwrap_or_default()
-    }
-
-    /// Changes every section's page setup through `f`.
-    pub fn set_page_setup(&mut self, f: &dyn Fn(&mut crate::sections::Section)) {
-        let places = crate::section_places(&self.doc);
-        let sections = crate::sections(&self.doc);
-        let mut steps = Vec::new();
-        for (i, (mut s, place)) in sections.into_iter().zip(places).enumerate() {
-            f(&mut s);
-            let block = place.map(|b| b as u32);
-            let before = self.origin_of(block);
-            crate::set_section(&mut self.doc, i, &s);
-            self.revisions_changed();
-            let after = self.origin_of(block);
-            steps.push(WStep::Origin { block, before, after });
-        }
-        let before = (self.story, self.sel.clone());
-        self.shared_made(&steps);
-        self.history.record(steps, before.clone(), before, None);
-        self.dirty = super::Dirty::Full;
-        self.stale = true;
-    }
-
-    pub(crate) fn origin_of(&self, block: Option<u32>) -> Origin {
-        match block {
-            None => self.doc.origin.clone(),
-            Some(i) => match &self.doc.body {
-                Body::Flow { blocks } => match blocks.get(i as usize) {
-                    Some(Block::Paragraph(p)) => p.origin.clone(),
-                    _ => Origin::default(),
-                },
-                _ => Origin::default(),
-            },
-        }
+        self.sections.iter().position(|s| at >= s.first && at <= s.last).unwrap_or(0)
     }
 
     // ---- headers and footers ----
@@ -3141,18 +3124,16 @@ impl WordView {
     pub fn edit_header_footer(&mut self, page: usize, kind: StoryKind) -> bool {
         let Some(p) = self.pages.get(page).cloned() else { return false };
         let existing = if kind == StoryKind::Header { p.header } else { p.footer };
-        let story = match existing {
+        // (A page left blank before a section that starts on an odd one doesn't show the one it has.)
+        let story = match existing.or_else(|| self.header_of(p.section, kind, self.page_kind(page))) {
             Some(i) => i,
             None => {
                 let mark = self.document_look();
-                match self.add_story(p.section, kind, mark.clone()) {
-                    Some(i) => {
-                        let name = if kind == StoryKind::Footer { "footer" } else { "header" };
-                        self.shared_extra(serde_json::json!({ "story": i, "section": p.section, "kind": name, "mark": mark }));
-                        i
-                    }
-                    None => return false,
+                let Some(i) = self.new_story(kind, mark) else { return false };
+                if self.give_header(p.section, self.page_kind(page), i).is_none() {
+                    return false;
                 }
+                i
             }
         };
         self.story = StoryId::Story(story);
@@ -3264,9 +3245,19 @@ impl WordView {
         self.end_group();
     }
 
-    /// Makes a header or footer for section `si`, referenced as its default one. `mark` is the
-    /// formatting its text starts with.
-    pub(crate) fn add_story(&mut self, si: usize, kind: StoryKind, mark: Option<Box<RunProps>>) -> Option<usize> {
+    /// Makes a header or footer that no section has yet. `mark` is the formatting its text starts with.
+    pub(super) fn new_story(&mut self, kind: StoryKind, mark: Option<Box<RunProps>>) -> Option<usize> {
+        let name = if kind == StoryKind::Footer { "footer" } else { "header" };
+        // (Two copies making one at once don't make the same one.)
+        let from = self.first_id().unwrap_or(1);
+        let pkg = self.doc.package.as_ref()?;
+        let part = (from..).map(|n| format!("word/{name}{n}.xml")).find(|p| !pkg.has(p))?;
+        self.shared_extra(serde_json::json!({ "story": part, "kind": name, "mark": mark }));
+        self.add_story(kind, mark, &part)
+    }
+
+    /// Makes the part for it, unless it's there.
+    pub(crate) fn add_story(&mut self, kind: StoryKind, mark: Option<Box<RunProps>>, part: &str) -> Option<usize> {
         let (local, rel_kind, ty) = match kind {
             StoryKind::Header => {
                 ("hdr", crate::stories::HEADER, "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml")
@@ -3275,51 +3266,28 @@ impl WordView {
                 ("ftr", crate::stories::FOOTER, "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml")
             }
         };
-        let pkg = self.doc.package.as_mut()?;
+        let pkg = self.doc.package.as_mut().filter(|p| !p.has(part))?;
         let main = pkg.main_part().ok()?;
-        let base = if kind == StoryKind::Header { "word/header" } else { "word/footer" };
-        let part = (1..).map(|n| format!("{base}{n}.xml")).find(|p| !pkg.has(p))?;
-        let root = Element::new(ns::W, local).with_child(Element::new(ns::W, "p"));
-        let mut root = root;
+        let mut root = Element::new(ns::W, local).with_child(Element::new(ns::W, "p"));
         root.declare(Some("w"), ns::W);
         root.declare(Some("r"), ns::R);
-        pkg.put_xml(&part, &office_core::xml::XmlDoc::new(root), ty);
-        let rid = pkg.relate(&main, rel_kind, &part).ok()?;
-        // The section's w:sectPr references the new part as its default header or footer.
-        let places = crate::section_places(&self.doc);
-        let block = places.get(si).copied().flatten();
-        let reference = Element::new(ns::W, if kind == StoryKind::Header { "headerReference" } else { "footerReference" })
-            .with_attr(ns::W, "type", "default")
-            .with_attr(ns::R, "id", rid);
-        let with_ref = |sect: &mut Element| {
-            let name = reference.local.clone();
-            sect.children.retain(|n| !matches!(n, office_core::xml::Node::Element(e) if e.is(ns::W, &name) && e.attr_ns(ns::W, "type").unwrap_or("default") == "default"));
-            sect.children.insert(0, office_core::xml::Node::Element(reference.clone()));
+        pkg.put_xml(part, &office_core::xml::XmlDoc::new(root), ty);
+        let name = part.rsplit('/').next()?.split('.').next()?;
+        let r = office_core::opc::rels::Relationship {
+            id: format!("rId_{name}"),
+            rel_type: format!("{}/{rel_kind}", ns::R),
+            target: office_core::opc::names::relative(&main, part),
+            external: false,
         };
-        match block {
-            None => {
-                let mut o =
-                    self.doc.origin.get().cloned().filter(|o| o.is(ns::W, "document")).unwrap_or_else(|| Element::new(ns::W, "document"));
-                with_ref(o.child_or_insert(ns::W, "body").child_or_insert(ns::W, "sectPr"));
-                self.doc.origin = Origin::new(o);
-            }
-            Some(i) => {
-                if let Body::Flow { blocks } = &mut self.doc.body {
-                    if let Some(Block::Paragraph(p)) = blocks.get_mut(i) {
-                        let mut o = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
-                        with_ref(o.child_or_insert(ns::W, "pPr").child_or_insert(ns::W, "sectPr"));
-                        p.origin = Origin::new(o);
-                    }
-                }
-            }
-        }
-        self.revisions_changed();
+        self.relate(&main, r);
+        let part = part.to_string();
         let w = word_mut(&mut self.doc);
         // The part was just written without the formatting, so saving writes it again with it.
         w.read.0.push(crate::Story { kind, part: part.clone(), blocks: vec![Block::Paragraph(Paragraph::default())] });
         w.headers.push(crate::Story { kind, part, blocks: vec![Block::Paragraph(Paragraph { mark, ..Default::default() })] });
         let story = w.headers.len() - 1;
         self.assign_story_ids(StoryId::Story(story), true);
+        self.revisions_changed();
         self.story_cache.clear();
         self.dirty = super::Dirty::Full;
         self.stale = true;
@@ -3695,21 +3663,6 @@ fn build_math_sdt(tag: &str, omml_xml: &str) -> Option<Element> {
     let sdt_pr = Element::new(ns::W, "sdtPr").with_child(tag_el);
     let sdt_content = Element::new(ns::W, "sdtContent").with_child(omml);
     Some(Element::new(ns::W, "sdt").with_child(sdt_pr).with_child(sdt_content))
-}
-
-/// The section break a paragraph ends with.
-fn section_end(p: &Paragraph) -> Option<&Element> {
-    p.origin.get()?.path(ns::W, &["pPr", "sectPr"])
-}
-
-fn set_section_end(p: &mut Paragraph, end: Option<Element>) {
-    let mut origin = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
-    let pr = origin.child_or_insert(ns::W, "pPr");
-    pr.remove_children(ns::W, "sectPr");
-    if let Some(end) = end {
-        pr.place(end, office_core::formats::docx::PPR);
-    }
-    p.origin = Origin::new(origin);
 }
 
 #[cfg(test)]

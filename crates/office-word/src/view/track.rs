@@ -138,7 +138,7 @@ fn mark_changes(p: &Paragraph) -> (Option<Change>, Option<Change>) {
 }
 
 /// Marks a paragraph's mark deleted, keeping another author's insertion of it.
-fn delete_mark(p: &mut Paragraph, c: &Change) {
+pub(super) fn delete_mark(p: &mut Paragraph, c: &Change) {
     let mut o = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
     let ppr = o.child_or_insert(ns::W, "pPr");
     if ppr.child(ns::W, "rPr").is_none() {
@@ -147,6 +147,11 @@ fn delete_mark(p: &mut Paragraph, c: &Change) {
     ppr.child_mut(ns::W, "rPr").unwrap().place(change_element("del", c), RPR);
     p.mark = Some(p.mark.clone().unwrap_or_default());
     p.origin = Origin::new(o);
+}
+
+/// Whether a paragraph's mark was put in by the author `ids` are for, and isn't accepted yet.
+pub(super) fn own_new_mark(p: &Paragraph, ids: &ChangeIds) -> bool {
+    p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "rPr", "ins"])).is_some_and(|m| ids.own_mark(m))
 }
 
 /// Sets (or with `None`, clears) the change on a paragraph's mark.
@@ -783,13 +788,24 @@ impl WordView {
             signing(self.blocks(story), &[], &signed(&ids, &self.author), &mut splices);
             steps.extend(splices.into_iter().map(|s| super::WStep::Text(story, s)));
         }
+        if let Some(mut to) = self.last_section().cloned() {
+            if restate_markup(&mut to, &signed(&ids, &self.author)) {
+                steps.extend(self.section_step(None, to));
+            }
+        }
         // It isn't a change of its own to undo: what undo and redo put back is signed too.
         let name = self.author.clone();
-        let mut sign = |step: &mut super::WStep| {
-            if let super::WStep::Text(_, s) = step {
+        let mut sign = |step: &mut super::WStep| match step {
+            super::WStep::Text(_, s) => {
                 restate_blocks(&mut s.removed, &signed(&ids, &name));
                 restate_blocks(&mut s.inserted, &signed(&ids, &name));
             }
+            super::WStep::Style(s) if s.id == crate::SECTION => {
+                for sect in s.before.iter_mut().chain(&mut s.after) {
+                    restate_markup(sect, &signed(&ids, &name));
+                }
+            }
+            _ => {}
         };
         self.history.each_step(&mut sign);
         // The agents' trail isn't changed: the signing goes on it below, after the changes it signs.
@@ -840,9 +856,20 @@ impl WordView {
         std::iter::once(StoryId::Body).chain((0..headers).map(StoryId::Story)).chain((0..notes).map(StoryId::Note))
     }
 
+    /// A story's tracked changes and where they are. The last section's are after the rest of the body's.
+    pub(super) fn story_revisions(&self, story: StoryId) -> Vec<(crate::Revision, Option<crate::revisions::Place>)> {
+        let blocks = self.blocks(story);
+        let mut out = crate::revisions::placed_in(blocks);
+        if let Some(r) = self.last_section().filter(|_| story == StoryId::Body).and_then(crate::revisions::section_change) {
+            let end = office_engine::pos::story_end(blocks);
+            out.push((r, end.map(|p| crate::revisions::Place { path: p.path.0, from: 0, to: p.offset })));
+        }
+        out
+    }
+
     pub(super) fn revision_at(&self, mut index: usize) -> Option<(StoryId, usize, Option<crate::revisions::Place>)> {
         for story in self.stories() {
-            let mut changes = crate::revisions::placed_in(self.blocks(story));
+            let mut changes = self.story_revisions(story);
             if index < changes.len() {
                 return Some((story, index, changes.swap_remove(index).1));
             }
@@ -899,6 +926,9 @@ impl WordView {
             let mut ids = Ids::default();
             for story in self.stories() {
                 ids.walk(self.blocks(story));
+            }
+            if let Some(sect) = self.last_section() {
+                ids.el(sect);
             }
             next = next.max(ids.max + 1);
             high = ids.high;

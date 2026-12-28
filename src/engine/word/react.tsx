@@ -669,6 +669,18 @@ export interface PageSetup {
   pageHeightTwips: number
   orientation: 'portrait' | 'landscape'
   marginsTwips: { top: number; bottom: number; left: number; right: number }
+  /** Which section the caret is in, from 0, and how many there are. */
+  section: number
+  sections: number
+  /** Where it starts: `nextPage`, `continuous` (on the same page), `evenPage`, `oddPage` or `nextColumn`. */
+  start: string
+  /** `widthsTwips` has each column's width and the space after it when they aren't alike. */
+  columns: { count: number; spaceTwips: number; line: boolean; widthsTwips: [number, number][] }
+  /** Whether the section's first page, and the document's even pages, have a header and footer of their own. */
+  firstPage: boolean
+  evenPages: boolean
+  /** The header or footer being edited: the pages it's on, and whether it's the one of the section before (null in the first). */
+  header: { pages: 'default' | 'first' | 'even'; linked: boolean | null } | null
 }
 
 export function usePageSetup() {
@@ -677,18 +689,7 @@ export function usePageSetup() {
   const pageSetup = useMemo(() => (pageSetupRaw ? (JSON.parse(pageSetupRaw) as PageSetup) : null), [pageSetupRaw])
   // Page setup belongs to the body's sections, so it waits while a header or footer is edited.
   const inBody = useWordSelector((e) => !e.state.headerFooter, false)
-  const apply = (p: { pageWidthTwips?: number; pageHeightTwips?: number; orientation?: 'portrait' | 'landscape'; marginTopTwips?: number; marginBottomTwips?: number; marginLeftTwips?: number; marginRightTwips?: number; scope?: string }) =>
-    engine?.run({
-      cmd: 'pageSetup',
-      widthTwips: p.pageWidthTwips ?? null,
-      heightTwips: p.pageHeightTwips ?? null,
-      landscape: p.orientation ? p.orientation === 'landscape' : null,
-      top: p.marginTopTwips ?? null,
-      bottom: p.marginBottomTwips ?? null,
-      left: p.marginLeftTwips ?? null,
-      right: p.marginRightTwips ?? null,
-    })
-  return { pageSetup, apply, isEnabled: !!engine && inBody }
+  return { pageSetup, isEnabled: !!engine && inBody }
 }
 
 export function useDocumentOutline() {

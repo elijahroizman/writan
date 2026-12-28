@@ -653,7 +653,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
         run({ cmd: 'delete', word: byWord })
         break
       case 'Enter':
-        if (mod) run({ cmd: 'pageBreak' })
+        if (mod) run({ cmd: e.shiftKey ? 'columnBreak' : 'pageBreak' })
         else run({ cmd: e.shiftKey ? 'lineBreak' : 'enter' })
         break
       case 'Tab':

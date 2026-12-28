@@ -4,7 +4,7 @@
 
 use office_core::formats::docx::val;
 use office_core::units::Emu;
-use office_core::xml::{ns, Element};
+use office_core::xml::{ns, Element, Node};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -104,7 +104,162 @@ impl Default for Section {
     }
 }
 
+/// A change to pages' size, direction and margins, in twips. What's not in it stays.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PagePatch {
+    pub width_twips: Option<i64>,
+    pub height_twips: Option<i64>,
+    pub landscape: Option<bool>,
+    pub top: Option<i64>,
+    pub bottom: Option<i64>,
+    pub left: Option<i64>,
+    pub right: Option<i64>,
+}
+
+impl PagePatch {
+    pub(crate) fn apply(&self, s: &mut Section) {
+        let room = s.text_width().0;
+        s.set_paper(self.width_twips.map(Emu::from_twips), self.height_twips.map(Emu::from_twips), self.landscape);
+        let sides = [
+            (&mut s.margin_top, self.top),
+            (&mut s.margin_bottom, self.bottom),
+            (&mut s.margin_left, self.left),
+            (&mut s.margin_right, self.right),
+        ];
+        for (margin, to) in sides {
+            *margin = to.map_or(*margin, Emu::from_twips);
+        }
+        // Columns with widths of their own fill the page as they did.
+        let now = s.text_width().0;
+        if now != room && now > 0 && room > 0 {
+            let scaled = |v: Emu| Emu::from_twips((v.twips() as f64 * now as f64 / room as f64).round() as i64);
+            s.column_widths.iter_mut().for_each(|(w, space)| (*w, *space) = (scaled(*w), scaled(*space)));
+        }
+    }
+}
+
+/// The order of a section's properties.
+pub(crate) const ORDER: &[&[&str]] = &[
+    &["headerReference", "footerReference"],
+    &["footnotePr"],
+    &["endnotePr"],
+    &["type"],
+    &["pgSz"],
+    &["pgMar"],
+    &["paperSrc"],
+    &["pgBorders"],
+    &["lnNumType"],
+    &["pgNumType"],
+    &["cols"],
+    &["formProt"],
+    &["vAlign"],
+    &["noEndnote"],
+    &["titlePg"],
+    &["textDirection"],
+    &["bidi"],
+    &["rtlGutter"],
+    &["docGrid"],
+    &["printerSettings"],
+    &["sectPrChange"],
+];
+
 const W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
+
+/// What a property goes by: its name, and for a header or footer which pages it's for.
+pub(crate) fn slot(e: &Element) -> (&str, &str) {
+    let kind = if e.local.ends_with("Reference") { e.attr_ns(ns::W, "type").unwrap_or("default") } else { "" };
+    (&e.local, kind)
+}
+
+pub(crate) fn find<'a>(sect: &'a Element, key: (&str, &str)) -> Option<&'a Element> {
+    sect.elements().find(|e| slot(e) == key)
+}
+
+/// Puts a property in its place, or with `None` takes it out. Every header and footer has the same place, so those go
+/// beside the others.
+pub(crate) fn put(sect: &mut Element, key: (&str, &str), el: Option<Element>) {
+    let at = sect.children.iter().position(|n| matches!(n, Node::Element(e) if slot(e) == key));
+    match (at, el) {
+        (Some(i), Some(el)) => sect.children[i] = Node::Element(el),
+        (Some(i), None) => drop(sect.children.remove(i)),
+        (None, Some(el)) if key.0.ends_with("Reference") => {
+            let after = sect.children.iter().rposition(|n| matches!(n, Node::Element(e) if e.local.ends_with("Reference")));
+            sect.children.insert(after.map_or(0, |i| i + 1), Node::Element(el));
+        }
+        (None, Some(el)) => sect.place(el, ORDER),
+        (None, None) => {}
+    }
+}
+
+/// A section's properties `now` with the change from `from` to `to` made to them. A property that someone else changed
+/// since stays as they have it: `None` when that leaves nothing of the change.
+pub(crate) fn merge(now: &Element, from: &Element, to: &Element) -> Option<Element> {
+    let mut out = now.clone();
+    let new = to.elements().map(slot).filter(|key| find(from, *key).is_none());
+    let keys: Vec<(&str, &str)> = from.elements().map(slot).chain(new).collect();
+    let (mut changed, mut made) = (false, false);
+    let same = |a: Option<&Element>, b: Option<&Element>| match (a, b) {
+        (Some(a), Some(b)) => a.same_content(b),
+        (a, b) => a.is_none() && b.is_none(),
+    };
+    for key in keys {
+        let (was, is) = (find(from, key), find(to, key));
+        if same(was, is) {
+            continue;
+        }
+        changed = true;
+        let here = find(now, key);
+        if same(here, was) || same(here, is) {
+            put(&mut out, key, is.cloned());
+            made = true;
+        }
+    }
+    (made || !changed).then_some(out)
+}
+
+/// Gives a section what the one before it said for it, when the break between them goes: the headers and footers it
+/// showed, and as it starts where that one did, how that starts and at which page number.
+pub(crate) fn take_over(next: &mut Element, gone: &Element) {
+    for r in gone.elements().filter(|e| e.local.ends_with("Reference")) {
+        if find(next, slot(r)).is_none() {
+            put(next, slot(r), Some(r.clone()));
+        }
+    }
+    // So does what a tracked change to it goes back to, or one to the section that's gone.
+    let mut before = gone.clone();
+    with_old(&mut before.clone(), |old| before = old.clone());
+    let changed = |sect: &Element| sect.elements().find(|e| e.local.ends_with("sectPrChange")).cloned();
+    if let (None, Some(mut change)) = (changed(next), changed(gone)) {
+        if let Some(old) = change.child_mut(ns::W, "sectPr") {
+            *old = next.clone();
+            old.children.retain(|n| !matches!(n, Node::Element(e) if e.local.ends_with("Reference")));
+        }
+        next.push(change);
+    }
+    with_old(next, |old| start_as(old, &before));
+    start_as(next, gone);
+}
+
+/// Changes what a tracked change to a section's settings goes back to, if there's one.
+pub(crate) fn with_old(sect: &mut Element, f: impl FnOnce(&mut Element)) {
+    // (By the end of its name, which it has while another change is accepted or rejected.)
+    if let Some(old) = sect.elements_mut().find(|e| e.local.ends_with("sectPrChange")).and_then(|c| c.child_mut(ns::W, "sectPr")) {
+        f(old);
+    }
+}
+
+fn start_as(next: &mut Element, gone: &Element) {
+    put(next, ("type", ""), gone.child(ns::W, "type").cloned());
+    let first = gone.child(ns::W, "pgNumType").and_then(|n| n.attr_ns(ns::W, "start"));
+    if let Some(first) = first {
+        let mut numbers = next.child(ns::W, "pgNumType").cloned().unwrap_or_else(|| Element::new(ns::W, "pgNumType"));
+        if numbers.attr_ns(ns::W, "start").is_none() {
+            numbers.set_attr(ns::W, "start", first);
+            put(next, ("pgNumType", ""), Some(numbers));
+        }
+    }
+}
 
 /// Word's space between columns when the file doesn't say: half an inch.
 fn column_space() -> Emu {
@@ -233,29 +388,6 @@ impl Section {
     /// Writes the page setup into `sect`, changing only what differs from what it says. Header
     /// and footer references are left as they are.
     pub fn patch(&self, sect: &mut Element) {
-        const ORDER: &[&[&str]] = &[
-            &["headerReference", "footerReference"],
-            &["footnotePr"],
-            &["endnotePr"],
-            &["type"],
-            &["pgSz"],
-            &["pgMar"],
-            &["paperSrc"],
-            &["pgBorders"],
-            &["lnNumType"],
-            &["pgNumType"],
-            &["cols"],
-            &["formProt"],
-            &["vAlign"],
-            &["noEndnote"],
-            &["titlePg"],
-            &["textDirection"],
-            &["bidi"],
-            &["rtlGutter"],
-            &["docGrid"],
-            &["printerSettings"],
-            &["sectPrChange"],
-        ];
         let old = Section::parse(sect);
         if self == &old {
             return;
@@ -282,7 +414,8 @@ impl Section {
             }
             sect.place(mar, ORDER);
         }
-        if self.columns != old.columns {
+        let columns = |s: &Section| (s.columns, s.column_space, s.column_widths.clone(), s.column_line);
+        if columns(self) != columns(&old) {
             let mut cols =
                 sect.child(ns::W, "cols").cloned().unwrap_or_else(|| Element::new(ns::W, "cols").with_attr(ns::W, "space", "708"));
             if self.columns > 1 {
@@ -290,9 +423,32 @@ impl Section {
             } else {
                 cols.remove_attr(ns::W, "num");
             }
+            if self.column_space != old.column_space {
+                set(&mut cols, "space", self.column_space);
+            }
+            if self.column_line != old.column_line {
+                cols.remove_attr(ns::W, "sep");
+                if self.column_line {
+                    cols.set_attr(ns::W, "sep", "1");
+                }
+            }
             // A new number of columns makes them equal again, as choosing one in Word does.
-            cols.remove_attr(ns::W, "equalWidth");
-            cols.clear(ns::W, &["col"]);
+            let own = !self.column_widths.is_empty() && self.column_widths.len() == self.columns as usize;
+            if !own || self.column_widths != old.column_widths {
+                cols.remove_attr(ns::W, "equalWidth");
+                cols.clear(ns::W, &["col"]);
+            }
+            if own && self.column_widths != old.column_widths {
+                cols.set_attr(ns::W, "equalWidth", "0");
+                for (i, (w, space)) in self.column_widths.iter().enumerate() {
+                    let mut col = Element::new(ns::W, "col");
+                    set(&mut col, "w", *w);
+                    if i + 1 < self.column_widths.len() {
+                        set(&mut col, "space", *space);
+                    }
+                    cols.push(col);
+                }
+            }
             sect.place(cols, ORDER);
         }
         if self.title_page != old.title_page {
@@ -417,6 +573,22 @@ mod tests {
         assert_eq!(Section::parse(&sect), landscape);
         let names: Vec<&str> = sect.elements().map(|e| e.local.as_str()).collect();
         assert_eq!(names, ["headerReference", "pgSz", "pgMar", "cols", "titlePg", "docGrid"]);
+
+        // Columns as Word writes them: with a line between, and widths of their own.
+        let twips = Emu::from_twips;
+        let own =
+            Section { column_line: true, column_widths: vec![(twips(2_640), twips(720)), (twips(6_000), Emu(0))], ..landscape.clone() };
+        own.patch(&mut sect);
+        assert_eq!(Section::parse(&sect), own);
+        let cols = sect.child(ns::W, "cols").unwrap().to_xml_string();
+        for part in
+            [r#" w:num="2""#, r#" w:sep="1""#, r#" w:equalWidth="0""#, r#"><w:col w:w="2640" w:space="720"/><w:col w:w="6000"/></w:cols>"#]
+        {
+            assert!(cols.contains(part), "{cols}");
+        }
+        let one = Section { columns: 1, column_line: false, column_widths: Vec::new(), ..own.clone() };
+        one.patch(&mut sect);
+        assert_eq!(Section::parse(&sect), one);
     }
 
     #[test]

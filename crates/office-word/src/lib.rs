@@ -53,6 +53,8 @@ pub struct Word {
     track_revisions: bool,
     /// [`Word::track_revisions`] was changed, so the settings are written again.
     track_changed: bool,
+    /// Even pages have headers and footers of their own, once that's changed here.
+    pub(crate) even_headers: Option<bool>,
 }
 
 const SETTINGS_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml";
@@ -228,6 +230,14 @@ impl Layer for Words {
                 }
             })?;
         }
+        if let Some(on) = word.even_headers {
+            edit_settings(pkg, &main, &mut |settings| {
+                settings.clear(ns::W, &["evenAndOddHeaders"]);
+                if on {
+                    place_setting(settings, Element::new(ns::W, "evenAndOddHeaders"));
+                }
+            })?;
+        }
         // Word wants each revision element's id to be its own. Copies sharing a document can
         // happen on the same id, and text and links split one change in two elements.
         if !revisions::list(doc).is_empty() {
@@ -333,6 +343,22 @@ fn style_place(sheet: &XmlDoc, id: &str) -> Option<usize> {
 /// a list that uses one. XML can't have the character, so no style has an id like it.
 const LIST: char = '\0';
 
+/// The setting that even pages have headers and footers of their own, which is changed as a style is.
+pub(crate) const EVEN_HEADERS: &str = "\0setting:evenAndOddHeaders";
+
+/// Whether they do.
+pub(crate) fn even_headers(doc: &Document) -> bool {
+    let read = || {
+        let pkg = doc.package.as_ref()?;
+        let (_, part) = pkg.related(&pkg.main_part().ok()?, kind::SETTINGS).ok()?.into_iter().next()?;
+        pkg.xml_shared(&part).ok()?.root.child(ns::W, "evenAndOddHeaders").map(on_off)
+    };
+    word(doc).and_then(|w| w.even_headers).unwrap_or_else(|| read().unwrap_or(false))
+}
+
+/// What the document's last section goes by, which is changed as a style is too.
+pub(crate) const SECTION: &str = "\0section:last";
+
 /// The name of a list's element and its id, from an id as [`LIST`] says.
 fn list_id(id: &str) -> Option<(&str, &str)> {
     id.strip_prefix(LIST)?.split_once(':')
@@ -346,6 +372,11 @@ pub(crate) fn list_step_id(el: &Element) -> Option<String> {
 
 /// Whether `el` is the style or list `id` names.
 pub(crate) fn is_named(el: &Element, id: &str) -> bool {
+    match id {
+        EVEN_HEADERS => return el.is(ns::W, "evenAndOddHeaders"),
+        SECTION => return el.is(ns::W, "sectPr"),
+        _ => {}
+    }
     match list_id(id) {
         Some((local, _)) => el.is(ns::W, local) && list_step_id(el).as_deref() == Some(id),
         None => el.is(ns::W, "style") && el.attr_ns(ns::W, "styleId") == Some(id),
@@ -355,6 +386,14 @@ pub(crate) fn is_named(el: &Element, id: &str) -> bool {
 /// The markup of a style, or of a list, and where it is among the others.
 pub(crate) fn style_markup(doc: &Document, id: &str) -> Option<(usize, Element)> {
     let w = word(doc)?;
+    match id {
+        EVEN_HEADERS => return even_headers(doc).then(|| (0, Element::new(ns::W, "evenAndOddHeaders"))),
+        SECTION => {
+            let sect = doc.origin.get().and_then(|o| o.path(ns::W, &["body", "sectPr"])).cloned();
+            return Some((0, styles::plain(sect.unwrap_or_else(|| Element::new(ns::W, "sectPr")))));
+        }
+        _ => {}
+    }
     if list_id(id).is_some() {
         let mut all = w.numbering_xml.as_ref()?.root.children.iter().enumerate();
         return all.find_map(|(i, n)| if let Node::Element(e) = n { is_named(e, id).then(|| (i, styles::plain(e.clone()))) } else { None });
@@ -382,6 +421,21 @@ pub(crate) fn para_defaults(doc: &Document) -> Option<Element> {
 ///
 /// A list is only changed: [`add_list`] makes one, and nothing takes it out.
 pub(crate) fn put_style(doc: &mut Document, id: &str, at: usize, markup: Option<&Element>) {
+    match id {
+        EVEN_HEADERS => {
+            word_mut(doc).even_headers = Some(markup.is_some());
+            return;
+        }
+        SECTION => {
+            let mut o = doc.origin.get().cloned().filter(|o| o.is(ns::W, "document")).unwrap_or_else(|| Element::new(ns::W, "document"));
+            if let Some(sect) = markup {
+                *o.child_or_insert(ns::W, "body").child_or_insert(ns::W, "sectPr") = sect.clone();
+            }
+            doc.origin = Origin::new(o);
+            return;
+        }
+        _ => {}
+    }
     if list_id(id).is_some() {
         let (Some((at, _)), Some(to)) = (style_markup(doc, id), markup) else { return };
         let w = word_mut(doc);
