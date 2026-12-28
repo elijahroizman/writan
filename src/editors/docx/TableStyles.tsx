@@ -6,6 +6,7 @@ import { memo, useState } from 'react'
 import { Button, Checkbox } from '../../components/ui'
 import type { TablePart, TableState, TableStyleInfo } from '../../engine/word/engine'
 import { useDocxEditor } from '../../engine/word/react'
+import { LookGrid } from '../blocks'
 import { cellStyle, USUAL } from './tableLooks'
 import { useCommands } from './useCommands'
 
@@ -53,13 +54,11 @@ export function TableStyles({ table }: { table: TableState }) {
         <ChevronDown size={14} />
       </Button>
       {styles && (
-        <div className="table-looks ed-table-looks" role="group" aria-label="Table styles">
-          {styles.map((s) => (
-            <button key={s.id} type="button" title={s.name} aria-label={s.name} aria-pressed={s.id === table.style} className={`table-look ${s.id === table.style ? 'on' : ''}`} onMouseDown={(e) => e.preventDefault()} onClick={() => run({ cmd: 'tableLook', style: s.id })}>
-              <TablePicture parts={s.parts} />
-            </button>
-          ))}
-        </div>
+        <LookGrid
+          label="Table styles"
+          scroll
+          looks={styles.map((s) => ({ id: s.id, name: s.name, on: s.id === table.style, picture: <TablePicture parts={s.parts} />, onPick: () => run({ cmd: 'tableLook', style: s.id }) }))}
+        />
       )}
       <div className="grid-2">
         {FLAGS.map(([part, label]) => (

@@ -6,7 +6,7 @@ import { Checkbox, Hint, SelectField, TextField } from '../../components/ui'
 import type { Restriction as Kind, WordEngine } from '../../engine/word/engine'
 import { useDocxEditor, useWordSelector } from '../../engine/word/react'
 import { base64ToBytes, bytesToBase64 } from '../../lib/base64'
-import { Dialog } from './Dialog'
+import { Dialog } from '../Dialog'
 import { useCommands } from './useCommands'
 
 const KINDS: { value: Kind | ''; label: string }[] = [

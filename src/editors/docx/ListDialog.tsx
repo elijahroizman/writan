@@ -7,8 +7,8 @@ import type { LevelDraft, ListLook, StyleOption, WordEngine } from '../../engine
 import { useFontFamily, useThemeColors } from '../../engine/word/react'
 import { pickImages, showError } from '../../lib/platform'
 import { shrinkPicture } from '../../lib/pictures'
-import { ColorDots, TEXT_COLORS, Tools } from '../blocks'
-import { Dialog } from './Dialog'
+import { ColorDots, PickRow, TEXT_COLORS, Tools } from '../blocks'
+import { Dialog } from '../Dialog'
 import { TWIPS_PER_INCH } from './fields'
 import { above, FORMATS, parts, PRESETS, sample } from './lists'
 import { sortStyles } from './StyleMenu'
@@ -113,14 +113,14 @@ export function ListDialog({ editor, styles, onClose }: { editor: WordEngine; st
   )
 
   return (
-    <Dialog title={look ? 'Edit list' : 'New list'} size="columns" save={look ? 'Save' : 'Create'} onClose={onClose} onSave={() => (save() ? onClose() : setTaken(true))}>
+    <Dialog title={look ? 'Edit list' : 'New list'} size="wide" columns save={look ? 'Save' : 'Create'} onClose={onClose} onSave={() => (save() ? onClose() : setTaken(true))}>
       <div className="list ed-list" role="group" aria-label="Levels">
         {levels.map((l, i) => (
-          <button key={i} type="button" className={`list-item ${i === at ? 'active' : ''}`} aria-pressed={i === at} aria-label={`Level ${i + 1}: ${sample(levels, i) || 'no number'}`} onClick={() => setAt(i)}>
+          <PickRow key={i} active={i === at} aria-label={`Level ${i + 1}: ${sample(levels, i) || 'no number'}`} onClick={() => setAt(i)}>
             <span className="label" style={{ paddingLeft: i * 10 }}>
               {media(l.picture) ? <BulletPicture editor={editor} media={media(l.picture)} /> : sample(levels, i) || '–'}
             </span>
-          </button>
+          </PickRow>
         ))}
       </div>
       <div className="style-fields">
