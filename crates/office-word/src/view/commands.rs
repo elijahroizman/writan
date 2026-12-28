@@ -1949,6 +1949,10 @@ impl WordView {
 
     /// Pastes blocks copied from Writan (JSON), or plain text if they can't be read.
     pub fn paste(&mut self, text: &str, json: Option<&str>) {
+        // (In the text of a shape that's picked in a group, and not in place of the group.)
+        if !self.picked_in.is_empty() && self.held_drawing().is_some() && !self.open_selected() {
+            return;
+        }
         let blocks: Option<Vec<Block>> = json.and_then(|j| serde_json::from_str(j).ok());
         match blocks {
             Some(mut blocks) if !blocks.is_empty() => {

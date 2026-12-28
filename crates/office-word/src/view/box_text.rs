@@ -225,6 +225,15 @@ impl WordView {
         Some(member_of(at_ref(content, &inside)?))
     }
 
+    /// Where the text is that `member` of the group at `place` has now.
+    fn place_with(&self, place: &BoxPlace, member: &Option<String>) -> Option<BoxPlace> {
+        if self.member_with(place) == *member {
+            return Some(place.clone());
+        }
+        let texts = (0..).map(|text| BoxPlace { text, ..place.clone() }).take_while(|p| self.box_markup(p).is_some());
+        texts.into_iter().find(|p| self.member_with(p) == *member)
+    }
+
     /// What the file calls the drawing a box is in.
     fn drawing_id_of(&self, place: &BoxPlace) -> Option<String> {
         let Inline::Raw { xml } = pos::para(self.blocks(place.story), &place.id.path)?.content.get(place.id.inline)? else { return None };
@@ -236,7 +245,13 @@ impl WordView {
     /// Reads a box's text for editing. `false` when there's none at that place.
     fn read_box(&mut self, n: u32) -> bool {
         self.open = None;
-        let Some(place) = self.box_places.get(n as usize).cloned() else { return false };
+        let Some(mut place) = self.box_places.get(n as usize).cloned() else { return false };
+        let member = self.box_members[n as usize].clone();
+        if member.is_some() {
+            let Some(now) = self.place_with(&place, &member) else { return false };
+            self.box_places[n as usize] = now.clone();
+            place = now;
+        }
         let Some(content) = self.box_markup(&place).cloned() else { return false };
         let Some(part) = drawings::story_part(&self.doc, place.story) else { return false };
         let Ok(mut blocks) = read_blocks_in(&mut self.doc, &part, &content) else { return false };
@@ -245,16 +260,17 @@ impl WordView {
         }
         let para = pos::para(self.blocks(place.story), &place.id.path).and_then(super::history::para_id).map(str::to_string);
         let name = self.drawing_id_of(&place);
-        let member = self.member_with(&place);
         self.open = Some(OpenBox { n, place, blocks, para, name, member, content, fit: false });
         true
     }
 
     /// Reads a box's text, and says which story that is now.
     pub(super) fn box_story(&mut self, place: &BoxPlace) -> Option<StoryId> {
-        let known = self.box_places.iter().position(|p| p == place);
+        let member = self.member_with(place);
+        let known = self.box_places.iter().zip(&self.box_members).position(|(p, m)| p == place && *m == member);
         let n = known.unwrap_or_else(|| {
             self.box_places.push(place.clone());
+            self.box_members.push(member);
             self.box_places.len() - 1
         }) as u32;
         self.read_box(n).then_some(StoryId::Box(n))
@@ -340,15 +356,12 @@ impl WordView {
         }
         // And which shape of a group: one before it can be gone. When its own is, there's nothing to go on typing in.
         let member = open.member.clone();
-        if member.is_some() && self.member_with(&place) != member {
-            let texts = (0..).map(|text| BoxPlace { text, ..place.clone() }).take_while(|p| self.box_markup(p).is_some());
-            match texts.into_iter().find(|p| self.member_with(p) == member) {
-                Some(p) => place = p,
-                None => {
-                    self.leave_box(false);
-                    return self.picked_in.clear();
-                }
-            }
+        if member.is_some() {
+            let Some(now) = self.place_with(&place, &member) else {
+                self.leave_box(false);
+                return self.picked_in.clear();
+            };
+            place = now;
         }
         let Some(open) = &self.open else { return };
         if place == open.place && self.box_markup(&place) == Some(&open.content) {

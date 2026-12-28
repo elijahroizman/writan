@@ -306,11 +306,14 @@ fn find_member(group: &Element, name: &str) -> Option<Vec<usize>> {
     })
 }
 
+type Child<'a> = (usize, &'a Element, [f64; 5]);
+
 /// What's in a group `w` by `h` pixels, from the bottom one up: which child each is, and its box there before it's
-/// turned, with by how many degrees that is.
-fn children(group: &Element, (w, h): (f64, f64)) -> Vec<(usize, &Element, [f64; 5])> {
+/// turned, with by how many degrees that is. `mirrored` is whether what the group is in shows it so, across and down,
+/// and comes back with the group's own flips.
+fn children(group: &Element, (w, h): (f64, f64), mirrored: (bool, bool)) -> (Vec<Child<'_>>, (bool, bool)) {
     if !matches!(group.local.as_str(), "wgp" | "wpc" | "grpSp") {
-        return Vec::new();
+        return (Vec::new(), mirrored);
     }
     // What it's measured in: a canvas's own measures are the page's.
     let frame = group.elements().find(|e| e.local == "grpSpPr").and_then(|p| p.child(ns::A, "xfrm"));
@@ -324,7 +327,7 @@ fn children(group: &Element, (w, h): (f64, f64)) -> Vec<(usize, &Element, [f64; 
     let (sx, sy) = (scale(w, units.map(|u| u.0)), scale(h, units.map(|u| u.1)));
     // A group that's flipped shows what's in it mirrored.
     let flips = |k: &str| frame.and_then(|f| f.attr(k)).is_some_and(|v| matches!(v, "1" | "true" | "on"));
-    let (across, down) = (flips("flipH"), flips("flipV"));
+    let (across, down) = (flips("flipH") != mirrored.0, flips("flipV") != mirrored.1);
     let mut out = Vec::new();
     for (k, n) in group.children.iter().enumerate() {
         let Node::Element(e) = n else { continue };
@@ -337,19 +340,20 @@ fn children(group: &Element, (w, h): (f64, f64)) -> Vec<(usize, &Element, [f64; 
         let turned = x.rotation.degrees() * if across == down { 1.0 } else { -1.0 };
         out.push((k, e, [left, top, at[2], at[3], turned]));
     }
-    out
+    (out, (across, down))
 }
 
 /// Where in a group the top shape at a point is.
-fn child_at(group: &Element, size: (f64, f64), point: (f64, f64)) -> Option<Vec<usize>> {
-    children(group, size).into_iter().rev().find_map(|(k, e, [x, y, w, h, rot])| {
+fn child_at(group: &Element, size: (f64, f64), mirrored: (bool, bool), point: (f64, f64)) -> Option<Vec<usize>> {
+    let (all, mirrored) = children(group, size, mirrored);
+    all.into_iter().rev().find_map(|(k, e, [x, y, w, h, rot])| {
         let (px, py) = turn(point, (x + w / 2.0, y + h / 2.0), -rot);
         let near = 3.0;
         if !(x - near..=x + w + near).contains(&px) || !(y - near..=y + h + near).contains(&py) {
             return None;
         }
         if e.local == "grpSp" {
-            return child_at(e, (w, h), (px - x, py - y)).map(|rest| [vec![k], rest].concat());
+            return child_at(e, (w, h), mirrored, (px - x, py - y)).map(|rest| [vec![k], rest].concat());
         }
         Some(vec![k])
     })
@@ -397,7 +401,7 @@ impl WordView {
         let Some(DrawingBox(on, bx, by, w, h, rot, _)) = self.selected_drawing_box(host).filter(|b| b.0 == page) else { return false };
         let Some(content) = self.drawing_content(&id) else { return false };
         let point = turn((x, y), (bx + w / 2.0, by + h / 2.0), -rot);
-        self.picked_in = child_at(content, (w, h), (point.0 - bx, point.1 - by)).unwrap_or_default();
+        self.picked_in = child_at(content, (w, h), (false, false), (point.0 - bx, point.1 - by)).unwrap_or_default();
         on == page && !self.picked_in.is_empty()
     }
 
@@ -428,8 +432,11 @@ impl WordView {
     fn box_inside_of(&self, id: &DrawingId, whole: DrawingBox) -> DrawingBox {
         let DrawingBox(page, mut x, mut y, mut w, mut h, mut rot, kind) = whole;
         let Some(mut el) = self.drawing_content(id).filter(|_| !self.picked_in.is_empty()) else { return whole };
+        let mut mirrored = (false, false);
         for k in &self.picked_in {
-            let Some((_, child, frame)) = children(el, (w, h)).into_iter().find(|c| c.0 == *k) else { return whole };
+            let all;
+            (all, mirrored) = children(el, (w, h), mirrored);
+            let Some((_, child, frame)) = all.into_iter().find(|c| c.0 == *k) else { return whole };
             let [cx, cy, cw, ch, turned] = frame;
             let middle = turn((x + cx + cw / 2.0, y + cy + ch / 2.0), (x + w / 2.0, y + h / 2.0), rot);
             (x, y, w, h) = (middle.0 - cw / 2.0, middle.1 - ch / 2.0, cw, ch);

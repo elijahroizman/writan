@@ -287,6 +287,16 @@ fn a_shape_in_a_group_is_picked_changed_and_deleted() {
     v.delete_forward(false);
     assert!(!body(&mut v).contains("name=\"Right\""));
 
+    // And in a group in that one.
+    let source = group(0).replacen(r#"<a:xfrm rot="0">"#, r#"<a:xfrm flipH="1">"#, 1);
+    let nested = r#"<wpg:grpSp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2000" cy="1000"/><a:chOff x="0" y="0"/><a:chExt cx="2000" cy="1000"/></a:xfrm></wpg:grpSpPr>"#;
+    let source = source.replacen("</wpg:grpSpPr>", &format!("</wpg:grpSpPr>{nested}"), 1).replace("</wpg:wgp>", "</wpg:grpSp></wpg:wgp>");
+    let (mut v, mut host) = open(&source);
+    v.click(&mut host, 0, 120.0, 120.0, false, 1);
+    assert!(v.pick_inside(&mut host, 0, 120.0, 120.0));
+    let one = frame(&mut v).unwrap();
+    assert_eq!((one.1 - whole.1, one.5), (10.0, 270.0));
+
     // In a group that's turned, a point is looked for where it's drawn.
     let (mut v, mut host) = open(&group(90));
     v.click(&mut host, 0, 196.0, 60.0, false, 1);
@@ -432,6 +442,9 @@ fn a_shape_picked_in_a_group_is_the_one_keys_and_changes_go_to() {
         v.insert_text("x");
         v.enter();
         assert!(!v.state().text_box && !body(&mut v).contains(">x<"));
+        let word = serde_json::to_string(&[Block::Paragraph(Default::default())]).unwrap();
+        v.paste("", Some(&word));
+        assert!(body(&mut v).contains("name=\"Right\""));
         // The caret of the other's text is where the text is.
         assert!(act(&mut v, json!({ "do": "pick", "part": 1 })));
         v.insert_text("x");
@@ -536,5 +549,10 @@ fn typing_in_a_group_stops_when_someone_else_deletes_that_shape() {
         assert_eq!(room.views[0].editing_box(), typed != taken);
         room.views[0].insert_text("x");
         assert_eq!(body(&mut room.views[0]).contains(">Inx<"), typed != taken);
+        // Undo goes back to that shape's text too, and not to one that's where it was.
+        room.views[0].undo();
+        room.views[0].insert_text("y");
+        let xml = body(&mut room.views[0]);
+        assert!(xml.contains(if typed == taken { ">In<" } else { ">Iny<" }), "{xml}");
     }
 }

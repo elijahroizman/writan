@@ -1857,6 +1857,7 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       if (like !== undefined && !look) throw new ToolError(`What’s in paragraph ${like} has no look to copy.`)
       const now = selectObject(e, n, which)
       if (bool(args, 'delete')) {
+        if (!e.state.image && !e.state.drawing) throw new ToolError(`That’s no picture or shape in paragraph ${n}.`)
         grouped(e, () => deleteDrawing(e, drawing.part))
         return { text: 'Took it out.', after: afterParas(e, n, n, history) }
       }
