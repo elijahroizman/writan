@@ -483,17 +483,24 @@ pub fn answer(v: &mut SheetsView, ask: Ask) -> Result<Value, String> {
             let groups = v.spark_groups(sheet);
             let there = |g: &&Element| all_sparks(g).iter().any(|(at, _)| range.contains(*at));
             let own = groups.iter().find(there).ok_or(NONE_THERE)?;
-            // In the order they're in. Each goes on showing what it does, unless their data is another.
+            // From the first cell to the last. Each goes on showing what it does, unless their data is another.
             let mut sparks = all_sparks(own);
-            sparks.sort_by_key(|s| (s.0.row, s.0.col));
+            let mut order: Vec<usize> = (0..sparks.len()).collect();
+            order.sort_by_key(|&i| (sparks[i].0.row, sparks[i].0.col));
             let to = to.map(|to| v.spark_places(sheet, &to)).transpose()?;
             if let Some(data) = data {
-                sparks = v.spark_cells(sheet, &data, &to.unwrap_or_else(|| sparks.iter().map(|s| s.0).collect()))?;
+                let to = to.unwrap_or_else(|| order.iter().map(|&i| sparks[i].0).collect());
+                let laid = v.spark_cells(sheet, &data, &to)?;
+                if laid.len() == sparks.len() {
+                    order.into_iter().zip(laid).for_each(|(i, s)| sparks[i] = s);
+                } else {
+                    sparks = laid;
+                }
             } else if let Some(to) = to {
                 if to.len() != sparks.len() {
                     return Err(format!("Pick {} cells, one for each of the sparklines.", sparks.len()));
                 }
-                sparks.iter_mut().zip(to).for_each(|(s, at)| s.0 = at);
+                order.into_iter().zip(to).for_each(|(i, at)| sparks[i].0 = at);
             }
             // The cells it comes to lose the ones that were in them.
             let gone = v.without_sparks(sheet, &|at| sparks.iter().any(|s| s.0 == at));
@@ -746,12 +753,25 @@ mod tests {
             for v in room.views.iter_mut() {
                 assert_eq!(groups(v), ["line: H1=B1:E1 H3=B3:E3 H4=B4:E4"], "{first} first");
             }
-            // One moves what's left, whose data isn't one block, and the other gives it other data.
-            done(&mut room.views[0], json!({ "spark": "move", "range": "H1:H1", "to": "J1:J3" }));
-            done(&mut room.views[1], json!({ "spark": "move", "range": "H1:H1", "data": "A1:C3" }));
+            // One moves what's left a cell down, over itself, and the other gives it other data.
+            done(&mut room.views[0], json!({ "spark": "move", "range": "H1:H1", "to": "H2:H4" }));
+            done(&mut room.views[1], json!({ "spark": "move", "range": "H1:H1", "data": "B2:D4" }));
             send(&mut room);
             for v in room.views.iter_mut() {
-                assert_eq!(groups(v), ["line: J1=A1:C1 J2=A2:C2 J3=A3:C3"], "{first} first");
+                assert_eq!(groups(v), ["line: H2=B2:D2 H3=B3:D3 H4=B4:D4"], "{first} first");
+            }
+            done(&mut room.views[0], json!({ "spark": "move", "range": "H2:H2", "to": "H1:H3" }));
+            done(&mut room.views[1], json!({ "spark": "clear", "range": "H3:H3" }));
+            send(&mut room);
+            for v in room.views.iter_mut() {
+                assert_eq!(groups(v), ["line: H1=B2:D2 H3=B4:D4"], "{first} first");
+            }
+            // The same where they show cells that aren't one block.
+            done(&mut room.views[0], json!({ "spark": "move", "range": "H1:H1", "to": "J1:J2" }));
+            done(&mut room.views[1], json!({ "spark": "move", "range": "H1:H1", "data": "A1:C2" }));
+            send(&mut room);
+            for v in room.views.iter_mut() {
+                assert_eq!(groups(v), ["line: J1=A1:C1 J2=A2:C2"], "{first} first");
             }
         }
     }
