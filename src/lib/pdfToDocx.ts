@@ -89,7 +89,7 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
       onProgress?.(pages.length > 1 ? `Reading page ${i + 1} of ${pages.length}…` : 'Reading the page…')
       const layout = await engine.call('layout', [pages[i].key, true, math && !!stats[i]?.math], { signal, priority: Priority.action })
       hints.push(hinter.find(layout))
-      if (i === pages.length - 1) warmConvertWorker()
+      if (i === Math.max(0, pages.length - 4)) warmConvertWorker()
       const pictures: PictureOut[] = []
       for (const picture of layout.pictures) {
         const encoded = await encodePicture(picture)
