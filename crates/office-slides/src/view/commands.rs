@@ -460,6 +460,28 @@ impl SlidesView {
         if self.sel.editing.as_ref().is_some_and(|e| !frames.contains(&e.frame)) {
             self.sel.editing = None;
         }
+        self.stay_in_table();
+    }
+
+    /// Takes the caret to the nearest cell there is, when the table being edited hasn't got what's selected any more.
+    fn stay_in_table(&mut self) {
+        let Some(e) = &self.sel.editing else { return };
+        let Some(FrameContent::Table { table }) = self.frame(e.frame).map(|f| &f.content) else { return };
+        let there = |p: &Pos| {
+            let at = p.path.cell().map(|(_, r, c)| (r as usize, c as usize));
+            at.is_some_and(|(r, c)| table.rows.get(r).is_some_and(|row| c < row.cells.len()))
+        };
+        if there(&e.sel.anchor) && there(&e.sel.focus) {
+            return;
+        }
+        let (r, c) = e.sel.start().path.cell().map_or((0, 0), |(_, r, c)| (r as usize, c as usize));
+        let r = r.min(table.rows.len().saturating_sub(1));
+        let c = c.min(table.rows.get(r).map_or(0, |row| row.cells.len()).saturating_sub(1));
+        let (r, c) = table.owner(r, c).unwrap_or((r, c));
+        let (r, c) = (r as u32, c as u32);
+        if let Some(e) = &mut self.sel.editing {
+            (e.sel, e.cell) = (Selection::caret(Pos::new(Path(vec![0, r, c, 0]), 0)), Some((r, c)));
+        }
     }
 
     pub fn can_undo(&self) -> bool {
@@ -2241,6 +2263,7 @@ impl SlidesView {
                 }
             }
         });
+        self.stay_in_table();
     }
 
     // ---- editing text ----
@@ -2353,6 +2376,9 @@ impl SlidesView {
         let text = pos::para(&self.editing_blocks(), &at.path).map(|p| text::flat(p).text).unwrap_or_default();
         let sel = Press::drag(&mut self.pressed, &e.sel, at, &text);
         self.set_text_sel(sel);
+        if let Some(e) = &self.sel.editing {
+            Press::settle(&mut self.pressed, &e.sel);
+        }
     }
 
     /// A selection between cells of a table, of the whole cells.
@@ -2647,7 +2673,16 @@ impl SlidesView {
     /// The selected text, plain.
     pub fn copy_text(&self) -> String {
         let Some(e) = &self.sel.editing else { return String::new() };
-        let blocks = self.editing_blocks();
+        let mut blocks = self.editing_blocks();
+        // Of a table, only the cells that are selected, which no other one reaches into.
+        if let (Some([a, b]), [Block::Table(t)]) = (pos::cells_between(&blocks, &e.sel.anchor.path, &e.sel.focus.path), &mut blocks[..]) {
+            t.rows = t.rows.drain(..).take(b.1 + 1).skip(a.1).collect();
+            t.columns = t.columns.drain(..).take(b.2 + 1).skip(a.2).collect();
+            for row in &mut t.rows {
+                row.cells = row.cells.drain(..).take(b.2 + 1).skip(a.2).collect();
+            }
+            return office_core::model::blocks_text(&blocks);
+        }
         office_core::model::blocks_text(&edit::copy(&blocks, &e.sel))
     }
 
