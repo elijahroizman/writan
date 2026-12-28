@@ -193,7 +193,7 @@ export function Inspector({
                 {el.alt && <AltTextSection key={`${activeIndex}:${el.id}`} alt={el.alt} open={el.type === 'image'} onChange={(alt) => engine.run({ cmd: 'altText', id: Number(el.id), alt })} />}
               </>
             ) : null,
-          link: count === 1 && el ? <LinkSection engine={engine} elId={el.id} url={el.link?.url} onPlayVideo={onPlayVideo} /> : null,
+          link: count === 1 && el ? <LinkSection key={`${activeIndex}:${el.id}`} engine={engine} el={el} onPlayVideo={onPlayVideo} /> : null,
           comments: design ? null : <CommentsSection engine={engine} {...comments} />,
           animations:
             design || !(count || slide?.animated) ? null : (
@@ -924,26 +924,57 @@ function LayerButtons({ onArrange, canArrange }: { onArrange: (how: Restack) => 
   )
 }
 
-const LinkSection = memo(function LinkSection({ engine, elId, url, onPlayVideo }: { engine: SlidesEngine; elId: string; url?: string; onPlayVideo: (id: string) => void }) {
+/** What a click on an object does in a slideshow, by PowerPoint's names for it. */
+const CLICKS = [
+  { value: 'none', label: 'Nothing' },
+  { value: 'web', label: 'Open a web address' },
+  { value: 'nextslide', label: 'Next slide' },
+  { value: 'previousslide', label: 'Previous slide' },
+  { value: 'firstslide', label: 'First slide' },
+  { value: 'lastslide', label: 'Last slide' },
+  { value: 'lastslideviewed', label: 'Last slide shown' },
+  { value: 'endshow', label: 'End the show' },
+]
+
+const LinkSection = memo(function LinkSection({ engine, el, onPlayVideo }: { engine: SlidesEngine; el: Element; onPlayVideo: (id: string) => void }) {
+  const url = el.link?.url
   const video = url ? parseVideoLink(url) : null
+  const [web, setWeb] = useState(false)
+  const slides = useEngineSelector(engine, (e) => e.slides, [])
+  // A chart or a table only opens web addresses, as PowerPoint has it.
+  const jumps = ['shape', 'text', 'connector', 'image'].includes(el.type) && !el.linkTag && !el.mathTag
+  const id = Number(el.id)
+  const now = url || web ? 'web' : (el.jump ?? 'none')
+  const go = (to: string) => {
+    setWeb(to === 'web')
+    if (to === 'web') return
+    const slide = slides.findIndex((s) => to === `slide:${s.id}`)
+    engine.run({ cmd: 'jump', id, place: to === 'none' || slide >= 0 ? null : to, slide: slide >= 0 ? slide : null })
+  }
   return (
-    <Section title="Link" collapsible defaultOpen={!!url}>
+    <Section title="Link" collapsible defaultOpen={!!url || !!el.jump}>
       {video && video.provider !== 'other' && (
-        <Button onClick={() => onPlayVideo(elId)}>
+        <Button onClick={() => onPlayVideo(el.id)}>
           <Play size={14} /> Play video
         </Button>
       )}
-      <UrlField
-        key={elId}
-        initial={url ?? ''}
-        placeholder="https://"
-        submitLabel={url ? 'Update' : 'Add link'}
-        onSubmit={(value) => {
-          const href = /^[a-z]+:/i.test(value) ? value : `https://${value}`
-          engine.run({ cmd: 'link', id: Number(elId), url: href })
-        }}
-        onClear={() => engine.run({ cmd: 'link', id: Number(elId), url: null })}
-      />
+      {jumps && <SelectField label="On click" value={now} placeholder="Something else" options={[...CLICKS, ...slides.map((s, i) => ({ value: `slide:${s.id}`, label: `Slide ${i + 1}` }))]} onChange={go} />}
+      {(now === 'web' || !jumps) && (
+        <UrlField
+          key={el.id}
+          initial={url ?? ''}
+          placeholder="https://"
+          submitLabel={url ? 'Update' : 'Add link'}
+          onSubmit={(value) => {
+            const href = /^[a-z]+:/i.test(value) ? value : `https://${value}`
+            engine.run({ cmd: 'link', id, url: href })
+          }}
+          onClear={() => {
+            setWeb(false)
+            engine.run({ cmd: 'link', id, url: null })
+          }}
+        />
+      )}
     </Section>
   )
 })

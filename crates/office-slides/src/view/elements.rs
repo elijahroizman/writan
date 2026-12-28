@@ -74,7 +74,7 @@ pub struct Element {
     pub alt: Option<office_core::drawing::AltText>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<office_core::model::Link>,
-    /// Where a click goes in a slideshow: `nextslide`, `firstslide`, `endshow`…
+    /// Where a click goes in a slideshow: `nextslide`, `firstslide`, `endshow`…, or `slide:` and a slide's part.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jump: Option<String>,
     pub x: f64,
@@ -319,7 +319,7 @@ fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Optio
         math_tag: super::commands::frame_math_tag(f).map(str::to_string),
         alt: super::commands::alt_text(f),
         link: f.link.clone(),
-        jump: super::shapes::jump_of(f),
+        jump: super::clicks::jump_of(d.doc.package.as_ref(), part, f),
         x: r2(b.x),
         y: r2(b.y),
         width: r2(b.w),
