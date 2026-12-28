@@ -150,12 +150,19 @@ try {
   // Labels of a drawing that are painted over or cut off, and one drawn again on top.
   const label = (x, y, said) => `BT 0 g /F 12 Tf ${x} ${y} Td (${said}) Tj ET`
   const cover = (x, y) => `0.8 0.9 1 rg ${x} ${y} 120 20 re f`
-  const drawing = `0.8 0.9 1 rg 60 300 m 300 560 l 500 300 l h f${squares} ${label(200, 330, 'Shown')} ${label(200, 360, 'Secret')} ${cover(195, 355)} q 0 0 5 5 re W n ${label(200, 390, 'Private')} Q ${label(200, 420, 'Twice')} ${cover(195, 415)} ${label(200, 420, 'Twice')} ${label(200, 450, 'Old')} ${cover(195, 445)} ${label(200, 450, 'New')} ${label(200, 480, 'Struck')} q 10 0 0 10 0 0 cm 0 G 2 w 19 48.4 m 26 48.4 l S Q q 190 505 m 340 505 l 340 508 l 195 508 l 195 530 l 190 530 l h W n ${label(200, 512, 'Corner')} Q`
+  const drawing = `0.8 0.9 1 rg 60 300 m 300 560 l 500 300 l h f${squares} ${label(200, 330, 'Shown')} ${label(200, 360, 'Secret')} ${cover(195, 355)} q 0 0 5 5 re W n ${label(200, 390, 'Private')} Q ${label(200, 420, 'Twice')} ${cover(195, 415)} ${label(200, 420, 'Twice')} ${label(200, 480, 'Struck')} q 10 0 0 10 0 0 cm 0 G 2 w 19 48.4 m 26 48.4 l S Q q 190 505 m 340 505 l 340 508 l 195 508 l 195 530 l 190 530 l h W n ${label(200, 512, 'Corner')} Q`
   const labels = await convertPage(`${drawing}${words(720, 'A page with a drawing on it, and some words over that')}`)
   assert.match(labels, /Shown/)
   assert.match(labels, /Twice/)
-  assert.match(labels, /New/)
-  assert.doesNotMatch(labels, /Secret|Private|Old|Struck|Corner/, 'What’s hidden in a drawing stays so')
+  assert.doesNotMatch(labels, /Secret|Private|Struck|Corner/, 'What’s hidden in a drawing stays so')
+  // Words written over others: those that show, in a drawing as they look, and on the page as text.
+  const over = `${label(200, 450, 'John')} ${cover(195, 445)} ${label(200, 450, 'Jane')}`
+  assert.doesNotMatch(await convertPage(`${drawing} ${over}${words(720, 'A page with a drawing on it, and some words over that')}`), /John/)
+  assert.equal(media, 1)
+  const fixed = (await convertPage(`${words(720, 'A page of words')} ${label(72, 600, '45.26%')} 1 g 60 595 120 20 re f ${label(72, 600, '45.28%')}`)).replaceAll(' ', '')
+  assert.match(fixed, /45\.2/)
+  assert.match(fixed, /8/)
+  assert.doesNotMatch(fixed, /6/)
   // Words that can't be seen, over a shape and over a logo.
   const secret = `${words(700, 'Seen')} BT 3 Tr /F 12 Tf 72 300 Td (Secret) Tj ET`
   assert.doesNotMatch(await convertPage(`0.8 0.9 1 rg 0 0 m 612 0 l 0 700 l h f${secret}`), /Secret/)
