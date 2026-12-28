@@ -408,8 +408,10 @@ impl WordView {
             };
             Some((role.clone(), names?))
         });
-        let mut source = Source { tag: String::new(), kind: draft.kind.clone(), fields: draft.fields.clone(), names: names.collect() };
-        if source.fields.values().all(|v| v.trim().is_empty()) && source.names.is_empty() {
+        let mut source = Source { tag: String::new(), kind: draft.kind.clone(), fields: Default::default(), names: names.collect() };
+        let fields = draft.fields.iter().map(|(name, v)| (name.clone(), v.trim().to_string()));
+        source.fields = fields.filter(|(_, v)| !v.is_empty()).collect();
+        if source.fields.is_empty() && source.names.is_empty() {
             return None;
         }
         let known = |name: &String| {
@@ -630,11 +632,16 @@ pub(super) fn named(style: &str) -> Option<&'static Style> {
     all.iter().find(|s| s.name == style)
 }
 
-/// The field codes of what's deleted in some markup.
+/// The codes of the fields that are deleted in some markup. One can be in several runs.
 fn deleted_code(e: &Element, out: &mut Vec<String>) {
     for c in e.elements() {
-        if c.is(ns::W, "delInstrText") {
-            out.push(c.text());
+        if c.is(ns::W, "fldChar") {
+            out.push(String::new());
+        } else if c.is(ns::W, "delInstrText") {
+            if out.is_empty() {
+                out.push(String::new());
+            }
+            out.iter_mut().next_back().into_iter().for_each(|code| code.push_str(&c.text()));
         } else {
             deleted_code(c, out);
         }

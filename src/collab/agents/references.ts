@@ -309,9 +309,9 @@ export function referenceTool(e: WordEngine, name: string, args: Args, paras: Pa
       const place = at ? at[1] : p.text.length
       if (bool(args, 'remove')) {
         // It comes after a space, usually, and before a full stop.
-        const mark = at ? place + /^\s*/.exec(p.text.slice(place))![0].length + 1 : p.text.replace(/[\s.,;:!?]+$/, '').length
-        const starts = !at || p.text[mark - 1] === '￼' || p.text[mark - 1] === MARK
-        select(p, Math.min(mark, p.text.length))
+        const mark = at ? place + /^\s*/.exec(p.text.slice(place))![0].length : p.text.replace(/[\s.,;:!?]+$/, '').length - 1
+        const starts = mark >= 0 && (!at || p.text[mark] === '￼' || p.text[mark] === MARK)
+        if (starts) select(p, mark, mark + 1)
         if (!starts || !there().cites.citation) throw new ToolError(`There’s no citation there in paragraph ${n}.`)
         change({ do: 'removeCitation' }, 'That citation can’t be taken out.')
         return { text: 'Took the citation out.', after: paras.after(n, n) }

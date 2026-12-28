@@ -271,7 +271,7 @@ fn shown_text(e: &Element, out: &mut String) {
         match c.local.as_str() {
             "t" if c.in_ns(ns::W) => out.push_str(&c.text()),
             "rPr" | "sdtPr" | "fldChar" | "instrText" | "lastRenderedPageBreak" => {}
-            _ if e.is(ns::W, "r") => out.push(text::OBJECT),
+            _ if e.is(ns::W, "r") || !c.in_ns(ns::W) => out.push(text::OBJECT),
             _ => shown_text(c, out),
         }
     }

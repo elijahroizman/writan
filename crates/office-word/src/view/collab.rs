@@ -641,7 +641,7 @@ impl WordView {
         }
         // What it's based on may have been deleted at once, or based on this.
         let fits = match &after {
-            None => !self.style_used(id),
+            None => !self.style_used(id) && !self.source_used(id),
             Some(after) => {
                 let sheet = &word(&self.doc)?.styles;
                 let base = base_of(after);
@@ -656,6 +656,22 @@ impl WordView {
         self.put_step(&s, false);
         self.change_styles.push(made);
         Some(WStep::Style(Box::new(s)))
+    }
+
+    /// Whether something cites the source that goes by `id`, a citation that's deleted with tracking too.
+    fn source_used(&self, id: &str) -> bool {
+        fn cites(e: &Element, tag: &str) -> bool {
+            let code = matches!(e.local.as_str(), "instrText" | "delInstrText").then(|| e.text());
+            code.is_some_and(|c| c.split_whitespace().any(|w| w.eq_ignore_ascii_case(tag))) || e.elements().any(|e| cites(e, tag))
+        }
+        let Some(tag) = id.strip_prefix(crate::sources::SOURCE).filter(|t| !t.is_empty()) else { return false };
+        let mut used = false;
+        for story in self.stories() {
+            super::fields::each_para(self.blocks(story), &mut Vec::new(), &mut |_, p| {
+                used |= p.content.iter().any(|i| matches!(i, Inline::Raw { xml } if cites(xml, tag)));
+            });
+        }
+        used
     }
 
     /// Page setup from a recovery journal made before it went as text and styles do: the whole markup of the paragraph

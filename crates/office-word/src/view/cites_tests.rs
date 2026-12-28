@@ -229,6 +229,19 @@ fn people_cite_sources_at_once() {
         let fields = cites(v)["sources"][0]["fields"].clone();
         assert_eq!((&fields["Year"], &fields["City"]), (&json!("2001"), &json!("Rome")));
     }
+    // One that someone has cited stays when whoever added it takes that back.
+    let kept =
+        cites(&room.views[1])["sources"].as_array().unwrap().iter().find(|s| s["fields"]["Title"] == "Dough").unwrap()["tag"].clone();
+    room.views[1].set_selection(Selection::caret(Pos::new(Path::top(2), 3)));
+    assert!(act(&mut room.views[1], json!({ "do": "cite", "cited": [{ "tag": kept }] })));
+    room.sync();
+    // (The change before this comes first.)
+    room.views[0].undo();
+    room.views[0].undo();
+    room.sync();
+    for v in &mut room.views {
+        assert!(cites(v)["sources"].as_array().unwrap().iter().any(|s| s["tag"] == kept && s["cited"] == true), "{}", cites(v));
+    }
 }
 
 #[test]
