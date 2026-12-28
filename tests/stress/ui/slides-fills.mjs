@@ -69,14 +69,15 @@ try {
   check('a picture, in tiles and partly clear', now.fill.tile?.width === 100 && now.fill.alpha === 60, JSON.stringify(now.fill))
   if (shots) await shot(page, `${shots}/fill-picture.png`, section(fill))
 
-  await page.locator('.section-title', { hasText: '3-D' }).click()
-  await choose('3-D', 'Bevel', 'Angle')
-  await choose('3-D', 'Rotation', 'Isometric: left down')
-  await type('3-D', 'Depth', 24)
-  await choose('3-D', 'Material', 'Metal')
+  // A line with a gradient, as a file can have: it says so, and changes without losing it.
+  await run({ cmd: 'looks', patch: { line: { fill: { kind: 'gradient', stops: [[0, '#FF0000'], [100, '#0000FF']], angle: 0, from: 'center', turns: true } } } })
+  await page.waitForTimeout(100)
+  const shown = await field(fill, 'Line').locator('select').evaluate((el) => el.selectedOptions[0]?.textContent)
+  check('a gradient on a line shows as one', shown === 'Gradient', shown)
+  if (shots) await shot(page, `${shots}/line-gradient.png`, section(fill))
+  await type(fill, 'Width', 6)
   now = await looks()
-  check('a shape in three dimensions', now.solid.bevel.kind === 'angle' && now.solid.rotation.join() === '35,45,0' && now.solid.depth === 24 && now.solid.material === 'metal', JSON.stringify(now.solid))
-  if (shots) await shot(page, `${shots}/solid.png`, section('3-D'))
+  check('and stays when its width changes', now.line.width === 6 && now.line.fill.kind === 'gradient', JSON.stringify(now.line))
 
   await run({ cmd: 'insertShape', preset: 'line' })
   await choose('Line', 'End', 'Stealth arrow')

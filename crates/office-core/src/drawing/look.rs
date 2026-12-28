@@ -147,82 +147,6 @@ pub struct ReflectionLook {
     pub distance: f64,
 }
 
-/// A camera, and how far it's turned about the x, y and z axes in degrees, as LibreOffice found Office to show them
-/// (`oox/source/drawingml/scene3dhelper.cxx`). The others look straight ahead.
-const CAMERAS: [(&str, [f64; 3]); 36] = [
-    ("isometricBottomDown", [35.4, 314.7, 299.8]),
-    ("isometricBottomUp", [35.4, 45.3, 60.2]),
-    ("isometricLeftDown", [35.0, 45.0, 0.0]),
-    ("isometricLeftUp", [325.0, 45.0, 0.0]),
-    ("isometricOffAxis1Left", [18.0, 64.0, 0.0]),
-    ("isometricOffAxis1Right", [18.0, 334.0, 0.0]),
-    ("isometricOffAxis1Top", [301.3, 306.5, 57.6]),
-    ("isometricOffAxis2Left", [18.0, 26.0, 0.0]),
-    ("isometricOffAxis2Right", [18.0, 296.0, 0.0]),
-    ("isometricOffAxis2Top", [301.3, 53.5, 302.4]),
-    ("isometricOffAxis3Bottom", [58.7, 306.5, 302.4]),
-    ("isometricOffAxis3Left", [342.0, 64.0, 0.0]),
-    ("isometricOffAxis3Right", [342.0, 334.0, 0.0]),
-    ("isometricOffAxis4Bottom", [58.7, 53.5, 57.6]),
-    ("isometricOffAxis4Left", [342.0, 26.0, 0.0]),
-    ("isometricOffAxis4Right", [342.0, 296.0, 0.0]),
-    ("isometricRightDown", [325.0, 315.0, 0.0]),
-    ("isometricRightUp", [35.0, 315.0, 0.0]),
-    ("isometricTopDown", [324.6, 45.3, 299.8]),
-    ("isometricTopUp", [324.6, 314.7, 60.2]),
-    ("perspectiveAbove", [340.0, 0.0, 0.0]),
-    ("perspectiveAboveLeftFacing", [39.3, 14.3, 341.1]),
-    ("perspectiveAboveRightFacing", [39.3, 345.7, 18.9]),
-    ("perspectiveBelow", [20.0, 0.0, 0.0]),
-    ("perspectiveContrastingLeftFacing", [10.4, 43.9, 356.4]),
-    ("perspectiveContrastingRightFacing", [10.4, 316.1, 3.6]),
-    ("perspectiveFront", [0.0; 3]),
-    ("perspectiveHeroicExtremeLeftFacing", [8.1, 34.5, 357.1]),
-    ("perspectiveHeroicExtremeRightFacing", [8.1, 325.5, 2.9]),
-    ("perspectiveHeroicLeftFacing", [349.0, 14.3, 2.6]),
-    ("perspectiveHeroicRightFacing", [349.0, 345.7, 357.4]),
-    ("perspectiveLeft", [0.0, 20.0, 0.0]),
-    ("perspectiveRelaxed", [309.6, 0.0, 0.0]),
-    ("perspectiveRelaxedModerately", [324.8, 0.0, 0.0]),
-    ("perspectiveRight", [0.0, 340.0, 0.0]),
-    ("orthographicFront", [0.0; 3]),
-];
-
-/// How far a camera is turned about the x, y and z axes, in degrees.
-pub fn camera(name: &str) -> [f64; 3] {
-    CAMERAS.iter().find(|c| c.0 == name).map_or([0.0; 3], |c| c.1)
-}
-
-/// How a shape looks in three dimensions.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SolidLook {
-    pub bevel: Option<BevelLook>,
-    /// The bevel of its back.
-    pub bottom: Option<BevelLook>,
-    /// Where it's seen from, and how far that's turned about the x, y and z axes.
-    pub camera: String,
-    pub rotation: [f64; 3],
-    /// How wide a camera with perspective sees: the more, the stronger the perspective.
-    pub lens: f64,
-    pub depth: f64,
-    /// The colors of its sides and its contour, if they aren't what they'd be without saying.
-    pub depth_color: Option<String>,
-    pub contour: f64,
-    pub contour_color: Option<String>,
-    pub material: String,
-    pub light: String,
-    /// How far the light is turned.
-    pub light_angle: f64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct BevelLook {
-    pub kind: String,
-    pub width: f64,
-    pub height: f64,
-}
-
 fn yes() -> bool {
     true
 }
@@ -633,122 +557,6 @@ impl EffectsLook {
     }
 }
 
-/// The children of `a:sp3d`, in schema order.
-const SOLID: &[&[&str]] = &[&["bevelT"], &["bevelB"], &["extrusionClr"], &["contourClr"], &["extLst"]];
-const SCENE: &[&[&str]] = &[&["camera"], &["lightRig"], &["backdrop"], &["extLst"]];
-
-impl SolidLook {
-    /// Reads a shape's `scene3d` and `sp3d` among the children of its `spPr`.
-    pub fn read(props: &Element, reader: &Reader) -> SolidLook {
-        let look = props.child(ns::A, "sp3d");
-        let part = |name: &str| props.path(ns::A, &["scene3d", name]);
-        let bevel = |name: &str| {
-            let el = look?.child(ns::A, name)?;
-            let size = |k: &str| read(el, k, EMU, 6.0);
-            let kind = el.attr("prst").unwrap_or("circle").to_string();
-            Some(BevelLook { kind, width: size("w"), height: size("h") }).filter(|b| b.width > 0.0 && b.height > 0.0)
-        };
-        let color = |name: &str| look?.child(ns::A, name).filter(|e| Color::in_drawingml(e).is_some()).map(|e| color_in(e, reader));
-        let size = |name: &str| look.map_or(0.0, |l| read(l, name, EMU, 0.0));
-        let from = part("camera").and_then(|c| c.attr("prst")).unwrap_or("orthographicFront");
-        let turned = part("camera").and_then(|c| c.child(ns::A, "rot"));
-        let rig = part("lightRig");
-        SolidLook {
-            bevel: bevel("bevelT"),
-            bottom: bevel("bevelB"),
-            camera: from.to_string(),
-            rotation: turned.map_or_else(|| camera(from), |r| ["lat", "lon", "rev"].map(|k| read(r, k, DEGREE, 0.0))),
-            lens: part("camera").map_or(45.0, |c| read(c, "fov", DEGREE, 45.0)),
-            depth: size("extrusionH"),
-            depth_color: color("extrusionClr"),
-            contour: size("contourW"),
-            contour_color: color("contourClr"),
-            material: look.and_then(|l| l.attr("prstMaterial")).unwrap_or("warmMatte").to_string(),
-            light: rig.and_then(|r| r.attr("rig")).unwrap_or("threePt").to_string(),
-            light_angle: rig.and_then(|r| r.child(ns::A, "rot")).map_or(0.0, |r| read(r, "rev", DEGREE, 0.0)),
-        }
-    }
-
-    /// Whether there's nothing to it: not raised, turned, deep, outlined or see-through.
-    pub fn flat(&self) -> bool {
-        let none = self.bevel.is_none() && self.bottom.is_none() && self.depth == 0.0 && self.contour == 0.0;
-        none && !self.turned() && !matches!(self.material.as_str(), "clear" | "translucentPowder")
-    }
-
-    /// Whether what's on it isn't where it would be on a flat shape.
-    pub fn turned(&self) -> bool {
-        self.rotation != [0.0; 3] || !matches!(self.camera.as_str(), "orthographicFront" | "perspectiveFront")
-    }
-
-    /// Has `props` say this, which now says all of `was`. Without anything to say, and unless it `inherits` a look, it
-    /// says nothing.
-    pub fn write(&self, was: &Element, props: &mut Element, inherits: bool, reader: &Reader) -> Option<()> {
-        let old = SolidLook::read(was, reader);
-        if *self == old {
-            return Some(());
-        }
-        if self.flat() && !inherits {
-            props.clear(ns::A, &["scene3d", "sp3d"]);
-            return Some(());
-        }
-        let mut scene = was.child(ns::A, "scene3d").cloned().unwrap_or_else(|| {
-            let light = a("lightRig").with_attr("", "rig", "threePt").with_attr("", "dir", "t");
-            a("scene3d").with_child(a("camera").with_attr("", "prst", "orthographicFront")).with_child(light)
-        });
-        let turned = |[lat, lon, rev]: [f64; 3]| {
-            [("lat", lat), ("lon", lon), ("rev", rev)]
-                .into_iter()
-                .fold(a("rot"), |e, (k, v)| e.with_attr("", k, ((angle(v) * DEGREE).round() as i64).to_string()))
-        };
-        if (&self.camera, self.rotation, self.lens) != (&old.camera, old.rotation, old.lens) {
-            let mut el = a("camera").with_attr("", "prst", token(&self.camera)?);
-            write(&mut el, "fov", DEGREE, self.lens.clamp(0.0, 180.0), 45.0);
-            if self.rotation != camera(&self.camera) {
-                el.push(turned(self.rotation));
-            }
-            scene.place(el, SCENE);
-        }
-        if (&self.light, self.light_angle) != (&old.light, old.light_angle) {
-            let toward = scene.child(ns::A, "lightRig").and_then(|l| l.attr("dir")).unwrap_or("t").to_string();
-            let mut el = a("lightRig").with_attr("", "rig", token(&self.light)?).with_attr("", "dir", toward);
-            if self.light_angle != 0.0 {
-                el.push(turned([0.0, 0.0, self.light_angle]));
-            }
-            scene.place(el, SCENE);
-        }
-        let mut look = was.child(ns::A, "sp3d").cloned().unwrap_or_else(|| a("sp3d"));
-        let colors = Colors::of(Some(&look), reader);
-        write(&mut look, "extrusionH", EMU, self.depth.clamp(0.0, 1584.0), 0.0);
-        write(&mut look, "contourW", EMU, self.contour.clamp(0.0, 1584.0), 0.0);
-        if self.material != old.material {
-            look.set_attr("", "prstMaterial", token(&self.material)?);
-        }
-        for (name, now, then) in [("bevelT", &self.bevel, &old.bevel), ("bevelB", &self.bottom, &old.bottom)] {
-            if now != then {
-                look.clear(ns::A, &[name]);
-                if let Some(b) = now {
-                    let size = |v: f64| ((v.clamp(0.0, 1584.0) * EMU).round() as i64).to_string();
-                    let el = a(name).with_attr("", "w", size(b.width)).with_attr("", "h", size(b.height));
-                    look.place(el.with_attr("", "prst", token(&b.kind)?), SOLID);
-                }
-            }
-        }
-        for (name, now, then) in
-            [("extrusionClr", &self.depth_color, &old.depth_color), ("contourClr", &self.contour_color, &old.contour_color)]
-        {
-            if now != then {
-                look.clear(ns::A, &[name]);
-                if let Some(hex) = now {
-                    look.place(a(name).with_child(colors.write(hex)?), SOLID);
-                }
-            }
-        }
-        props.place(scene, SP_PR);
-        props.place(look, SP_PR);
-        Some(())
-    }
-}
-
 /// Puts `color` where a theme's look has the color it's given (`phClr`), changed as it says there.
 fn recolor(el: &mut Element, color: &Element) {
     if el.is(ns::A, "schemeClr") && el.attr("val") == Some("phClr") {
@@ -785,13 +593,9 @@ pub fn spelled_out(props: &Element, style: Option<&Element>, theme: &Theme) -> E
         }
         props.place(ln, SP_PR);
     }
-    let has = |props: &Element, names: &[&str]| props.elements().any(|e| names.contains(&e.local.as_str()));
-    if let Some(look) = named("effectRef", "effectStyleLst", 0) {
-        let own = [has(&props, &["effectLst", "effectDag"]), has(&props, &["scene3d", "sp3d"])];
-        for (name, own) in [("effectLst", own[0]), ("scene3d", own[1]), ("sp3d", own[1])] {
-            if let Some(e) = look.child(ns::A, name).filter(|_| !own) {
-                props.place(e.clone(), SP_PR);
-            }
+    if !props.elements().any(|e| matches!(e.local.as_str(), "effectLst" | "effectDag")) {
+        if let Some(e) = named("effectRef", "effectStyleLst", 0).and_then(|s| s.child(ns::A, "effectLst").cloned()) {
+            props.place(e, SP_PR);
         }
     }
     props
@@ -908,37 +712,6 @@ mod tests {
                 "{xml}"
             );
             assert!(!xml.contains("solidFill") && !xml.contains(" w=\"25400\""), "{xml}");
-        });
-    }
-
-    #[test]
-    fn a_shape_becomes_solid_and_flat_again() {
-        reader(|r| {
-            let mut props = el(r#"<a:spPr><a:effectLst/><a:extLst/></a:spPr>"#);
-            let flat = SolidLook::read(&props, r);
-            assert!(flat.flat());
-            let bevel = Some(BevelLook { kind: "angle".into(), width: 4.0, height: 3.0 });
-            let look = SolidLook {
-                bevel,
-                camera: "isometricLeftDown".into(),
-                rotation: camera("isometricLeftDown"),
-                depth: 20.0,
-                depth_color: Some("#112233".into()),
-                material: "metal".into(),
-                light_angle: 45.0,
-                ..flat.clone()
-            };
-            look.write(&props.clone(), &mut props, false, r).unwrap();
-            let xml = props.to_xml_string();
-            assert!(xml.contains(r#"<a:effectLst/><a:scene3d><a:camera prst="isometricLeftDown"/><a:lightRig rig="threePt" dir="t"><a:rot lat="0" lon="0" rev="2700000"/></a:lightRig></a:scene3d><a:sp3d extrusionH="254000" prstMaterial="metal"><a:bevelT w="50800" h="38100" prst="angle"/><a:extrusionClr><a:srgbClr val="112233"/></a:extrusionClr></a:sp3d><a:extLst/>"#), "{xml}");
-            assert_eq!(SolidLook::read(&props, r), look);
-            // Turned by hand, it says how far.
-            SolidLook { rotation: [35.0, 50.0, 0.0], ..look }.write(&props.clone(), &mut props, false, r).unwrap();
-            assert!(props
-                .to_xml_string()
-                .contains(r#"<a:camera prst="isometricLeftDown"><a:rot lat="2100000" lon="3000000" rev="0"/></a:camera>"#));
-            flat.write(&props.clone(), &mut props, false, r).unwrap();
-            assert!(props.child(ns::A, "scene3d").is_none() && props.child(ns::A, "sp3d").is_none());
         });
     }
 
