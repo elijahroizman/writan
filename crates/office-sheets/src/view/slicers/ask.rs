@@ -6,8 +6,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::edit::{SliceOp, Source};
-use super::{dates_in, frames_of, items, number, on, within, Buttons, Looks, Made, Periods, MAX_BUTTONS};
+use super::{dates_in, frames_of, items, on, within, Buttons, Looks, Made, Periods, MAX_BUTTONS};
 use crate::dates::DateTime;
+use crate::pivots::parsed;
 use crate::view::SheetsView;
 
 /// What to make slicers of: a table, or a pivot table on a sheet.
@@ -250,7 +251,7 @@ impl SheetsView {
         };
         if timeline {
             let picked = dates_in(cache, "selection");
-            let level = number(view, "level").unwrap_or(2);
+            let level = parsed::<u32>(view, "level").unwrap_or(2);
             let mut periods = Vec::new();
             if let Some(p) = Periods::of(view, cache, from, (w, h)) {
                 (out.first, out.past) = (p.first - p.from, (p.end - p.from - p.fits).max(0));
@@ -285,8 +286,8 @@ impl SheetsView {
         }
         out.filtered = list.iter().any(|i| !i.picked);
         out.slicer = Some(Slices {
-            columns: number(view, "columnCount").unwrap_or(1),
-            row_height: f64::from(number(view, "rowHeight").unwrap_or(241_300)) / super::EMU_PX,
+            columns: parsed::<u32>(view, "columnCount").unwrap_or(1),
+            row_height: f64::from(parsed::<u32>(view, "rowHeight").unwrap_or(241_300)) / super::EMU_PX,
             descending: says.is_some_and(|s| s.attr("sortOrder") == Some("descending")),
             data_first: says.is_none_or(|s| s.attr("crossFilter").is_none_or(|c| c == "showItemsWithDataAtTop")),
             hide_empty: within(cache, "slicerCacheHideItemsWithNoData").is_some(),

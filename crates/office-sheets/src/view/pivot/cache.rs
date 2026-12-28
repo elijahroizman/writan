@@ -14,6 +14,7 @@ use office_core::xml::{ns, Element};
 
 use super::group::Group;
 use crate::dates::{self, DateSystem, DateTime};
+use crate::pivots::parsed as number;
 use crate::view::sort::Key;
 
 /// The days between the first days of Excel's two date systems.
@@ -196,10 +197,6 @@ pub struct Cache {
     pub system: DateSystem,
     /// The workbook's own number formats.
     pub codes: HashMap<u32, String>,
-}
-
-fn number<T: std::str::FromStr>(e: &Element, k: &str) -> Option<T> {
-    e.attr(k)?.parse().ok()
 }
 
 impl Cache {

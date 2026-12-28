@@ -230,6 +230,16 @@ fn approx_sheet_bytes(sheet: &Sheet) -> usize {
 }
 
 impl Step for CStep {
+    fn absorb(&mut self, next: &Self) -> bool {
+        match (self, next) {
+            (CStep::Shapes { sheet, shapes: a }, CStep::Shapes { sheet: on, shapes: b }) => {
+                let ([a], [b]) = (&mut a[..], &b[..]) else { return false };
+                *sheet == *on && a.absorb(b)
+            }
+            _ => false,
+        }
+    }
+
     fn approx_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + match self {

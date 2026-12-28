@@ -5,6 +5,8 @@ use office_core::model::Range;
 use office_core::units::parse_bool;
 use office_core::xml::{ns, Element};
 
+use crate::pivots::parsed as number;
+
 /// What stands for the values among an axis's fields.
 pub const DATA: i64 = -2;
 /// The same as a filter or a sort refers to it.
@@ -263,10 +265,6 @@ pub struct Def {
 
 pub fn on(e: &Element, k: &str, or: bool) -> bool {
     e.attr(k).and_then(parse_bool).unwrap_or(or)
-}
-
-fn number<T: std::str::FromStr>(e: &Element, k: &str) -> Option<T> {
-    e.attr(k)?.parse().ok()
 }
 
 fn list<'a>(root: &'a Element, name: &str) -> impl Iterator<Item = &'a Element> {
