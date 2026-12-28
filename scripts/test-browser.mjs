@@ -104,6 +104,7 @@ const all = [
   ['tests/stress/ui/sheets-charts.mjs', 6],
   ['tests/stress/ui/sheets-sparklines.mjs', 4],
   ['tests/stress/ui/sheets-pictures.mjs', 5],
+  ['tests/stress/ui/sheets-new-shapes.mjs', 5],
   ['tests/stress/ui/sheets-find.mjs', 3],
   ['tests/stress/ui/sheets-print.mjs', 3],
   ['tests/stress/ui/sheets-page-setup.mjs', 3],

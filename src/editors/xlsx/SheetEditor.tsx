@@ -16,6 +16,8 @@ import {
   Crop,
   Eye,
   Image as ImageIcon,
+  Shapes as ShapesIcon,
+  Type,
   EyeOff,
   Scissors,
   ArrowDownToLine,
@@ -77,8 +79,12 @@ import type { SheetFunction } from '../../engine/sheets/functions'
 import { COMMON, FUNCTIONS, functionByName } from '../../engine/sheets/functions'
 import type { CellParts, EditorHooks } from '../../engine/sheets/Grid'
 import { letterPatch, lookAt, relook, retyped, sameLook, textOf, type TextLook, type TextRun } from '../../engine/sheets/runs'
+import { SLIDES_CLIPBOARD } from '../../engine/shapeClipboard'
 import { Grid, LOOK_KEYS, SHEETS_CLIPBOARD } from '../../engine/sheets/Grid'
 import type { ShapeOp, ShapeView } from '../../engine/sheets/shapes'
+import type { ShapeWriting } from '../../engine/sheets/ShapeText'
+import { ShapeMenu } from '../shapes/ShapeMenu'
+import { LINES, SHAPE_GROUPS, type ShapeChoice } from '../shapes/shapes'
 import { showDialog } from '../../lib/dialogs'
 import { useFieldSpelling } from '../../lib/fieldSpelling'
 import { usePinchZoom } from '../../lib/pinch'
@@ -104,7 +110,7 @@ import { showPartHistory } from '../../state/partHistory'
 import { useShared } from '../../collab/useShared'
 import { PeerDots } from '../../collab/cursors'
 import { keyLabel } from '../../lib/keys'
-import { shortcutLabel } from '../../state/shortcuts'
+import { pressedShortcut, shortcutLabel } from '../../state/shortcuts'
 import { keepTyped, useCollab, usePlaces } from '../../collab/state'
 import type { SliceOf, SliceOp } from '../../engine/sheets/slicer'
 import type { SparkOp } from '../../engine/sheets/sparks'
@@ -161,6 +167,7 @@ const keepsAnEnd = (was: string, now: string) => now !== '' && ((now.length > 1 
 
 const NO_MATCHES = new Uint32Array(0)
 const NO_SHAPES: readonly number[] = []
+const NEW_SHAPES = [LINES, ...SHAPE_GROUPS]
 const LAYER_MENU = [
   { how: 'front', label: 'Bring to front' },
   { how: 'back', label: 'Send to back' },
@@ -881,10 +888,16 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     return shapeSel.every((id) => there.has(id)) ? shapeSel : shapeSel.filter((id) => there.has(id))
   }, [shapeSel, sheet, engine, engine.gridRevision])
   const [, setShapesReady] = useState(false)
+  const [writing, setWriting] = useState<ShapeWriting | null>(null)
+  useEffect(() => setWriting(null), [sheet])
   useEffect(() => {
-    if (picked.length) void engine.loadCommands().then(() => setShapesReady(true), () => say('Can’t change pictures', 'Check your internet connection and try again.'))
+    if (writing && !picked.includes(writing.id)) setWriting(null)
+  }, [picked, writing])
+  useEffect(() => {
+    if (picked.length) void engine.loadCommands().then(() => setShapesReady(true), cantLoad)
   }, [engine, picked.length > 0])
   const shapes = picked.length ? engine.shapesView(picked) : null
+  const cantLoad = () => say('Can’t change shapes', 'Check your internet connection and try again.')
   const selectShapes = (ids: readonly number[]) => {
     flushDraft()
     setShapeSel(ids.length ? ids : NO_SHAPES)
@@ -893,10 +906,51 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       setSlicerSel(null)
     }
   }
-  const changeShapes = (op: ShapeOp) => {
-    const out = engine.changeShapes(op)
+  const changeShapes = (op: ShapeOp, sheet = engine.state.sheet) => {
+    const out = engine.changeShapes(op, sheet)
     if (out && 'error' in out) say('Can’t change it', out.error)
+    // The ones a paste, a group or taking one apart leaves are what's selected then.
+    if (out && 'ids' in out && out.ids?.length) selectShapes(out.ids)
     return (out && 'id' in out && out.id) || null
+  }
+  /** Where a new shape goes: at the selected cell. */
+  const cellCorner = () => {
+    const g = engine.geometryOf(engine.state.sheet)
+    return { x: g.x(engine.range.c0), y: g.y(engine.range.r0) }
+  }
+  const insertShape = (shape: ShapeChoice | null, square = false) => {
+    flushDraft()
+    const line = shape && LINES.shapes.includes(shape)
+    const size = shape ? (square ? { w: 96, h: 96 } : { w: 144, h: 96 }) : { w: 192, h: 80 }
+    void engine.loadCommands().then(() => {
+      const id = changeShapes({ shape: 'new', preset: shape?.preset, ends: shape?.ends, ...cellCorner(), ...size, ...(line && shape.preset === 'line' && { h: 0 }) })
+      if (id === null) return
+      selectShapes([id])
+      if (!shape) setWriting({ id, at: null })
+    }, cantLoad)
+  }
+  const pasteShapes = (shapes: string) => {
+    flushDraft()
+    void engine.loadCommands().then(() => {
+      const at = cellCorner()
+      // Pasted where it was copied, it goes a little beside that.
+      changeShapes({ shape: 'paste', shapes, x: at.x + (picked.length ? 16 : 0), y: at.y + (picked.length ? 16 : 0) })
+    }, cantLoad)
+  }
+  /** Copies the selected ones beside themselves. */
+  const duplicateShapes = (ids = picked) => {
+    const now = engine.shapesView(ids)?.shapes
+    if (!now) return
+    const [x, y] = [Math.min(...now.map((s) => s.x)), Math.min(...now.map((s) => s.y))]
+    changeShapes({ shape: 'paste', shapes: engine.copyShapes(engine.state.sheet, ids), x: x + 16, y: y + 16 })
+  }
+  const groupShapes = (how: 'group' | 'ungroup', ids = picked) => void changeShapes({ shape: how, ids: [...ids] })
+  /** While shapes are selected, shortcuts for text are for theirs, and not for the cells under them. */
+  const onShapes = () => picked.length > 0
+  const styleShapes = (key: 'bold' | 'italic' | 'underline') => {
+    const written = shapes?.shapes.filter((s) => s.textLook) ?? []
+    if (written.length) changeShapes({ shape: 'text', ids: written.map((s) => s.id), patch: { [key]: !written[0].textLook![key] } })
+    return onShapes()
   }
   const deleteShapes = (ids = picked) => {
     changeShapes({ shape: 'delete', ids: [...ids] })
@@ -911,20 +965,23 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   /** Puts pictures at the selected cell, as big as they are unless that's bigger than what shows. */
   const insertPictures = async (files: readonly File[]) => {
     flushDraft()
+    // They go where they were put in, though someone goes elsewhere while they're read.
+    const { name } = engine.sheets[engine.state.sheet]
+    const { r0, c0 } = engine.range
     await engine.loadCommands()
     const ids: number[] = []
     for (const file of files) {
       const added = await addPicture(file)
-      if (!added) return
-      const g = engine.geometryOf(engine.state.sheet)
-      const { r0, c0 } = engine.range
+      const sheet = engine.sheets.findIndex((s) => s.name === name)
+      if (!added || sheet < 0) return
+      const g = engine.geometryOf(sheet)
       const view = gridRef.current
       const k = Math.min(1, ((view?.clientWidth ?? 800) * 0.8) / zoom / added.width, ((view?.clientHeight ?? 600) * 0.8) / zoom / added.height)
       const by = ids.length * 16
-      const id = changeShapes({ shape: 'picture', media: added.media, name: file.name.replace(/\.\w+$/, ''), x: g.x(c0) + by, y: g.y(r0) + by, w: added.width * k, h: added.height * k })
+      const id = changeShapes({ shape: 'picture', media: added.media, name: file.name.replace(/\.\w+$/, ''), x: g.x(c0) + by, y: g.y(r0) + by, w: added.width * k, h: added.height * k }, sheet)
       if (id !== null) ids.push(id)
     }
-    if (ids.length) selectShapes(ids)
+    if (ids.length && engine.sheets[engine.state.sheet]?.name === name) selectShapes(ids)
   }
   const cantInsert = () => say('Can’t insert that picture', 'It couldn’t be read. Check your internet connection, or try another file.')
   const pickPictures = () => void pickImages({ multiple: true }).then((files) => (files.length ? insertPictures(files) : undefined)).catch(cantInsert)
@@ -940,7 +997,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       const on = e.target as HTMLElement | null
       if (on && !on.closest('.sheet-grid') && on !== document.body) return
       // Cells copied from a spreadsheet can come with a picture of themselves.
-      if (e.clipboardData?.getData('text/plain') || engine.readOnly) return
+      if (e.clipboardData?.getData('text/plain') || e.clipboardData?.getData(SLIDES_CLIPBOARD) || engine.readOnly) return
       const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'))
       const missing = files.length ? null : missingPicture(e.clipboardData, SHEETS_CLIPBOARD)
       if (!files.length && !missing) return
@@ -952,6 +1009,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     window.addEventListener('paste', onPaste, true)
     return () => window.removeEventListener('paste', onPaste, true)
   }, [active, engine])
+  const [newShape, setNewShape] = useState<{ x: number; y: number } | null>(null)
   const [crop, setCrop] = useState<{ shape: ShapeView; src: string; frame: Rect; image: Rect } | null>(null)
   const startCrop = (shape = shapes?.shapes.length === 1 ? shapes.shapes[0] : null) => {
     // Its frame in the part its corner is in: a frozen one, or the cells that scroll.
@@ -985,7 +1043,10 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       x,
       y,
       items: [
-        ...LAYER_MENU.map(({ how, label }) => ({ label, disabled: !view?.restack.includes(how), onSelect: () => void changeShapes({ shape: 'restack', ids: [...ids], how }) })),
+        { label: 'Duplicate', icon: <Copy size={14} />, onSelect: () => duplicateShapes(ids) },
+        ...(ids.length > 1 ? [{ label: 'Group', icon: <GroupIcon size={14} />, onSelect: () => groupShapes('group', ids) }] : []),
+        ...(view?.shapes.some((s) => s.is === 'group') ? [{ label: 'Ungroup', icon: <Ungroup size={14} />, onSelect: () => groupShapes('ungroup', ids) }] : []),
+        ...LAYER_MENU.map(({ how, label }) => ({ label, disabled: !view?.restack.includes(how), separatorBefore: how === 'front', onSelect: () => void changeShapes({ shape: 'restack', ids: [...ids], how }) })),
         ...(one?.media ? [{ label: 'Crop', icon: <Crop size={14} />, separatorBefore: true, onSelect: () => startCrop(one) }] : []),
         { label: 'Delete', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => deleteShapes(ids) },
       ],
@@ -1183,9 +1244,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           ...painterActions(() => (draft.current ? null : engine)),
           'text.bold': () => actionsRef.current.toggleLook('bold'),
           'text.italic': () => actionsRef.current.toggleLook('italic'),
-          'xlsx.comment': () => actionsRef.current.comments.add(false),
-          'xlsx.link': () => actionsRef.current.askLink(),
-          'xlsx.note': () => actionsRef.current.comments.add(true),
+          'xlsx.comment': () => void (actionsRef.current.onShapes() || actionsRef.current.comments.add(false)),
+          'xlsx.link': () => void (actionsRef.current.onShapes() || actionsRef.current.askLink()),
+          'xlsx.note': () => void (actionsRef.current.onShapes() || actionsRef.current.comments.add(true)),
           'text.underline': () => actionsRef.current.toggleLook('underline'),
         },
       }),
@@ -1194,6 +1255,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   )
 
   const toggleLook = (key: 'bold' | 'italic' | 'underline') => {
+    if (styleShapes(key)) return
     const patch = { [key]: !(lettersAre.current ?? engine.cell)?.[key] }
     if (!formatLetters(patch) && !draft.current) engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch })
   }
@@ -1559,7 +1621,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     selectShapes,
     shapeMenu,
     deleteShapes,
+    onShapes,
+    styleShapes,
     pickPictures,
+    pasteShapes,
+    insertShape,
     comments,
     openLink,
     askLink,
@@ -1600,7 +1666,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     selectShapes,
     shapeMenu,
     deleteShapes,
+    onShapes,
+    styleShapes,
     pickPictures,
+    pasteShapes,
+    insertShape,
     comments,
     openLink,
     askLink,
@@ -1640,6 +1710,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       onSelectShapes: (ids: readonly number[]) => actionsRef.current.selectShapes(ids),
       onShapeMenu: (x: number, y: number, ids: readonly number[]) => actionsRef.current.shapeMenu(x, y, ids),
       onDeleteShapes: () => actionsRef.current.deleteShapes(),
+      onStyleShapes: (e: KeyboardEvent) => {
+        const key = (['bold', 'italic', 'underline'] as const).find((k) => pressedShortcut(e, `text.${k}`))
+        return !!key && actionsRef.current.styleShapes(key)
+      },
+      onPasteShapes: (shapes: string) => actionsRef.current.pasteShapes(shapes),
       onPivotMenu: (mark: PivotMark, button: DOMRect) => actionsRef.current.openPivotMenu(mark, button),
       onPivotFold: (mark: PivotMark) => actionsRef.current.foldPivot(mark),
       onOpenPivot: (row: number, col: number) => actionsRef.current.openInPivot(row, col),
@@ -1697,6 +1772,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       onChartChange: (patch: Record<string, unknown>) => actionsRef.current.setChart(patch),
       onOpenSparks: () => actionsRef.current.openSparks(),
       onPickPictures: () => actionsRef.current.pickPictures(),
+      onOpenShapeMenu: (x: number, y: number) => setNewShape({ x, y }),
+      onTextBox: () => actionsRef.current.insertShape(null),
       onSparks: (op: SparkOp) => actionsRef.current.changeSparks(op),
       sortFilter: {
         sort: (keys, how) => actionsRef.current.sortFilter.sort(keys, how),
@@ -1781,7 +1858,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             }}
           />
         ) : shapes ? (
-          <ShapePanel key={picked.join()} view={shapes} onChange={changeShapes} onCrop={() => startCrop()} onDelete={() => deleteShapes()} pickPicture={pickFill} />
+          <ShapePanel key={picked.join()} view={shapes} onChange={changeShapes} onCrop={() => startCrop()} onDelete={() => deleteShapes()} onDuplicate={() => duplicateShapes()} onGroup={groupShapes} draw={(w, h) => engine.doc.shapeOutlines(w, h)} pickPicture={pickFill} />
         ) : slicer ? (
           <SlicerPanel key={slicer.name} engine={engine} view={slicer} onChange={(op) => changeSlicer(slicer.name, op)} />
         ) : (
@@ -1793,6 +1870,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
               chartNote={chartNote}
               onOpenSparks={stableInspector.onOpenSparks}
               onPickPictures={stableInspector.onPickPictures}
+              onOpenShapeMenu={stableInspector.onOpenShapeMenu}
+              onTextBox={stableInspector.onTextBox}
               onSparks={stableInspector.onSparks}
               onFormat={stableInspector.onFormat}
               onRun={stableInspector.onRun}
@@ -1851,6 +1930,10 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             onSelectShapes={stableGrid.onSelectShapes}
             onShapeMenu={stableGrid.onShapeMenu}
             onDeleteShapes={stableGrid.onDeleteShapes}
+            onStyleShapes={stableGrid.onStyleShapes}
+            writing={writing}
+            onWrite={setWriting}
+            onPasteShapes={engine.state.csv ? undefined : stableGrid.onPasteShapes}
             selectedSlicer={slicerSel}
             slicerActions={stableSlicers}
             onFilter={stableGrid.onFilter}
@@ -1978,6 +2061,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           }}
         />
       )}
+      {newShape && <ShapeMenu anchor={newShape} groups={NEW_SHAPES} draw={(w, h) => engine.doc.shapeOutlines(w, h)} onPick={(shape, { square }) => insertShape(shape, square)} onClose={() => setNewShape(null)} />}
       {crop && <CropOverlay src={crop.src} frame={crop.frame} image={crop.image} onDone={endCrop} onCancel={() => endCrop()} />}
       {!menu && active && peek.card}
       {menu && <PopoverMenu anchor={menu} items={menu.items} onClose={() => setMenu(null)} />}
@@ -2268,6 +2352,8 @@ const SheetInspector = memo(function SheetInspector({
   chartNote,
   onOpenSparks,
   onPickPictures,
+  onOpenShapeMenu,
+  onTextBox,
   onSparks,
   onFormat,
   onRun,
@@ -2292,6 +2378,8 @@ const SheetInspector = memo(function SheetInspector({
   chartNote: string | null
   onOpenSparks: () => void
   onPickPictures: () => void
+  onOpenShapeMenu: (x: number, y: number) => void
+  onTextBox: () => void
   onSparks: (op: SparkOp) => string | null
   onFormat: (patch: Record<string, unknown>) => void
   onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
@@ -2346,6 +2434,18 @@ const SheetInspector = memo(function SheetInspector({
               />
               <Act icon={<Activity size={15} />} label="Sparklines" aria-label="Insert sparklines…" disabled={csv} title={csv ? 'CSV files hold only cells. Save as an Excel workbook to add sparklines.' : 'Small charts in cells'} onClick={onOpenSparks} />
               <Act icon={<ImageIcon size={15} />} label="Picture" aria-label="Insert picture…" disabled={csv} title={csv ? 'CSV files hold only cells. Save as an Excel workbook to add pictures.' : undefined} onClick={onPickPictures} />
+              <Act
+                icon={<ShapesIcon size={15} />}
+                label="Shape"
+                aria-label="Insert shape"
+                disabled={csv}
+                title={csv ? 'CSV files hold only cells. Save as an Excel workbook to add shapes.' : undefined}
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect()
+                  onOpenShapeMenu(r.left, r.bottom + 4)
+                }}
+              />
+              <Act icon={<Type size={15} />} label="Text box" aria-label="Insert text box" disabled={csv} title={csv ? 'CSV files hold only cells. Save as an Excel workbook to add text boxes.' : undefined} onClick={onTextBox} />
             </ActGrid>
             {chartNote && !csv && <p className="ed-empty">{chartNote}</p>}
           </Section>

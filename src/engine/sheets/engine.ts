@@ -14,7 +14,7 @@ import type { PaintItem, PaintStyle } from '../paint'
 import { cutWent, type SheetClipboard } from './clipboard'
 import type { HeaderPart, PageFields, PageSetup } from './pages'
 import { letterPatch, relook, type TextLook, type TextRun } from './runs'
-import type { ShapeOp, ShapesView } from './shapes'
+import type { HeldText, ShapeOp, ShapesView, TextAct, Writing } from './shapes'
 import type { SparkOp, SparkView } from './sparks'
 import type { SliceOf, SliceOp, SlicerStyle, SlicerView } from './slicer'
 import { IN_PIVOT, type PivotItem, type PivotMark, type PivotOp, type PivotRefusal, type PivotStyle, type PivotView } from './pivot'
@@ -1205,7 +1205,27 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
 
   /** Changes a sheet's shapes, or says why it can't. A new one's number is its `id`. */
   changeShapes(op: ShapeOp, sheet = this.state.sheet) {
-    return this.pivotDo<{ id?: number }>({ ask: 'shapes', sheet, ...op })
+    return this.pivotDo<{ id?: number; ids?: number[] }>({ ask: 'shapes', sheet, ...op })
+  }
+
+  /** `gridRevision` after the last change made by writing in a shape. */
+  wroteAt = -1
+
+  /** Changes a shape's text from someone's place in it, and gives the place after. Null when it's gone. */
+  writeInShape(sheet: number, held: HeldText, act: TextAct): Writing | null {
+    const out = this.pivotDo<Writing>({ ask: 'shapes', shape: 'write', sheet, held, act })
+    this.wroteAt = this.gridRevision
+    return out && 'held' in out ? out : null
+  }
+
+  /** What dragging a shape's yellow handle to a place on the sheet would make of it. */
+  adjustingShape(sheet: number, id: number, handle: number, x: number, y: number) {
+    return this.askPivots<{ values: [string, number][]; path: string; handles: [number, number][] }>({ ask: 'shapes', shape: 'adjusting', sheet, id, handle, x, y })
+  }
+
+  /** The selected shapes for the clipboard, as PowerPoint's are. */
+  copyShapes(sheet: number, ids: readonly number[]): string {
+    return this.askPivots<string>({ ask: 'shapes', shape: 'copy', sheet, ids }) ?? '[]'
   }
 
   // ── Slicers and timelines

@@ -59,6 +59,20 @@ fn on_its_own(mut el: Element, pkg: &Package, drawing: &str) -> Option<Element> 
     Some(el)
 }
 
+/// Whether a sheet can have a shape as its markup is: what else it holds than shapes and pictures, such as SmartArt, is in
+/// the workbook's own parts.
+pub fn stands_alone(el: &Element, pkg: Option<&Package>) -> bool {
+    if el.local != "graphicFrame" {
+        return el.elements().all(|e| stands_alone(e, pkg));
+    }
+    let needs = needs(el);
+    let there = |id: &String| {
+        let part = id.strip_prefix(REL).and_then(|rel| rel.splitn(3, '|').nth(2)).or_else(|| from_media_ref(id));
+        part.is_some_and(|part| pkg.is_some_and(|p| p.has(part)))
+    };
+    !needs.is_empty() && needs.iter().all(there)
+}
+
 /// The pictures and parts of the workbook that a shape's own markup names.
 pub fn needs(el: &Element) -> std::collections::HashSet<String> {
     let mut out = std::collections::HashSet::new();
@@ -149,8 +163,15 @@ fn add(rels: &mut Relationships, rel_type: &str, target: String, external: bool)
     id
 }
 
+/// Takes out the namespaces the drawing itself declares, which markup on its own has to.
+fn undeclare(el: &mut Element) {
+    el.attrs.retain(|a| !a.is_ns_decl() || !matches!((&*a.local, a.value.as_str()), ("xdr", ns::XDR) | ("a", ns::A)));
+    el.elements_mut().for_each(undeclare);
+}
+
 /// Relates what a shape's markup names, for the drawing `ctx` writes. `None` when a part it needs isn't there.
 fn related(mut el: Element, ctx: &mut PartCtx, out: &mut Out) -> Result<Option<Element>> {
+    undeclare(&mut el);
     ctx.pictures(out, &mut el)?;
     let mut missing = false;
     each_relationship(&mut el, &mut |id| {

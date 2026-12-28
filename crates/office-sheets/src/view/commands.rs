@@ -211,7 +211,12 @@ impl SheetsView {
         self.record(vec![step], before);
     }
 
-    pub(super) fn record(&mut self, mut steps: Vec<CStep>, before: SheetSel) {
+    pub(super) fn record(&mut self, steps: Vec<CStep>, before: SheetSel) {
+        self.record_as(steps, before, None);
+    }
+
+    /// [`Self::record`], for a change that joins the last one of its `kind`.
+    pub(super) fn record_as(&mut self, mut steps: Vec<CStep>, before: SheetSel, kind: Option<&'static str>) {
         // A row made for a cell that has to say it's hidden does so before the cell goes in, and after it's out.
         for (sheet, row, hidden) in std::mem::take(&mut self.hidden_rows) {
             let has = |s: &CStep| matches!(s, CStep::Cells { sheet: on, cells } if *on == sheet && cells.iter().any(|c| c.0.row == row));
@@ -238,7 +243,7 @@ impl SheetsView {
         if let Some(changes) = self.results.take().filter(|c| !c.results.is_empty()) {
             steps.push(CStep::Results(changes.whole()));
         }
-        self.history.record(steps, before, after, None);
+        self.history.record(steps, before, after, kind);
     }
 
     /// Moves the addresses of the circular formulas that show 0 with their cells.

@@ -61,7 +61,7 @@ use serde::Serialize;
 
 use crate::Decks;
 pub use blip::size as picture_size;
-pub use borrowed::same_frame;
+pub use borrowed::{same_frame, Held};
 pub use chart::data::ChartInfo;
 pub use clips::{Clip, NewClip};
 pub use commands::{LinkedCell, RangeBoxes, TextOverlay, TextPatch, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
@@ -69,7 +69,7 @@ pub use comments::{CommentOp, CommentView};
 pub use connect::LinePreview;
 pub use designs::DESIGNS;
 pub use draw::{paint_chart, paint_diagram, paint_drawing, paint_group, paint_shape, Boxed, ShapeArt};
-pub use elements::{Element, SlideInfo};
+pub use elements::{Element, SlideInfo, TextLook};
 pub use footers::{DateShown, Footers};
 pub use graphics::Graphics;
 pub use looks::{Looks, LooksPatch};

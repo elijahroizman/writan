@@ -785,6 +785,13 @@ impl SheetsDoc {
         self.view.pivot_in(sheet, cells(r0, c0, r1, c1))
     }
 
+    /// The outline of each preset shape in a box `w` by `h` pixels, `{ name: [[path, filled, drawn]] }`, for
+    /// choosing one.
+    #[wasm_bindgen(js_name = shapeOutlines)]
+    pub fn shape_outlines(&self, w: f64, h: f64) -> String {
+        json(&office_engine::geometry::outlines(w, h))
+    }
+
     /// Whether any sheet has a picture or shape that can be changed.
     #[wasm_bindgen(js_name = hasShapes)]
     pub fn has_shapes(&self) -> bool {

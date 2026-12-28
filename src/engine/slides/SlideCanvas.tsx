@@ -16,6 +16,8 @@ import { isPainting, paintSelection, usePainter, usePainting } from '../painter'
 import { useEngineSelector } from '../selector'
 import { useDarkPage } from '../pageColors'
 import { useCaretBlink } from '../caretBlink'
+import { SLIDES_CLIPBOARD } from '../shapeClipboard'
+import { textKey } from '../textKeys'
 import { cursorFor, handlePlace, HANDLES, resized, turnedTo, type HandleName } from '../frame'
 import { usePhotos } from './photos'
 import type { Adjusting, Box, Element, LinePreview, LineSites, SelectedText, SlideComment, SlidesEngine } from './engine'
@@ -25,7 +27,7 @@ import type { SlideSpelling } from './spelling'
 import { slideWordAt, watchSlideSpelling } from './spelling'
 import './slides.css'
 
-export const SLIDES_CLIPBOARD = 'application/x-workspace-slides'
+export { SLIDES_CLIPBOARD }
 
 interface Props {
   engine: SlidesEngine
@@ -394,50 +396,15 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (composing.current || e.nativeEvent.isComposing) return
     const mod = isMac ? e.metaKey : e.ctrlKey
-    const byWord = isMac ? e.altKey : e.ctrlKey
     if (st.editing) {
-      const moveTo = (to: string) => run({ cmd: 'moveCaret', to, extend: e.shiftKey })
-      switch (e.key) {
-        case 'ArrowLeft':
-          moveTo(isMac && e.metaKey ? 'lineStart' : byWord ? 'wordLeft' : 'left')
-          break
-        case 'ArrowRight':
-          moveTo(isMac && e.metaKey ? 'lineEnd' : byWord ? 'wordRight' : 'right')
-          break
-        case 'ArrowUp':
-          moveTo(isMac && e.metaKey ? 'start' : 'up')
-          break
-        case 'ArrowDown':
-          moveTo(isMac && e.metaKey ? 'end' : 'down')
-          break
-        case 'Home':
-          moveTo(mod ? 'start' : 'lineStart')
-          break
-        case 'End':
-          moveTo(mod ? 'end' : 'lineEnd')
-          break
-        case 'Backspace':
-          run({ cmd: 'backspace', word: byWord })
-          break
-        case 'Delete':
-          run({ cmd: 'deleteText', word: byWord })
-          break
-        case 'Enter':
-          run({ cmd: e.shiftKey ? 'lineBreak' : 'enter' })
-          break
-        case 'Tab':
-          run({ cmd: 'tab', shift: e.shiftKey })
-          break
-        case 'Escape':
-          run({ cmd: 'endEdit' })
-          break
-        default: {
-          if (!mod || e.altKey) return
-          const k = e.key.toLowerCase()
-          if (k === 'a') run({ cmd: 'selectAllText' })
-          else if (undoKey(engine, e)) break
-          else if (k === 'b' || k === 'i' || k === 'u') toggleText(engine, k)
-          else return
+      const does = textKey(e)
+      if (does) run(does)
+      else {
+        const k = e.key.toLowerCase()
+        if (!mod || e.altKey) return
+        if (!undoKey(engine, e)) {
+          if (k !== 'b' && k !== 'i' && k !== 'u') return
+          toggleText(engine, k)
         }
       }
       e.preventDefault()
