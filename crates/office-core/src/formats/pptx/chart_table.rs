@@ -346,9 +346,9 @@ pub fn grows_series(root: &Element) -> bool {
     grows(root) && !plot(root).is_some_and(|p| p.child(C, "stockChart").is_some())
 }
 
-/// The groups a chart's categories are in, the widest first.
-pub fn groups(root: &Element) -> Vec<Vec<String>> {
-    let first = plot(root).and_then(|p| series_of(p).next()).and_then(|(_, s)| s.child(C, "cat"));
+/// The groups the categories of a chart's `c:plotArea` are in, the widest first.
+pub fn groups(plot: &Element) -> Vec<Vec<String>> {
+    let first = series_of(plot).next().and_then(|(_, s)| s.child(C, "cat"));
     let Some(cache) = first.and_then(|c| c.path(C, &["multiLvlStrRef", "multiLvlStrCache"])) else { return Vec::new() };
     let count = cache.child(C, "ptCount").and_then(|c| c.attr("val")?.parse::<usize>().ok()).unwrap_or(0).min(MOST_CELLS);
     let level = |l: &Element| {

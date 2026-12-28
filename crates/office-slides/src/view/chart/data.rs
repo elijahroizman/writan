@@ -168,7 +168,7 @@ fn info(doc: &Document, paint: &Paint, part: Option<&str>, content: &FrameConten
             out.axes = out.axes.filter(|_| chart.kind != ChartKind::Other);
             out.grows = pptx::chart_table::grows(root);
             out.grows_series = pptx::chart_table::grows_series(root);
-            out.groups = pptx::chart_table::groups(root);
+            out.groups = pptx::chart_table::groups(plot);
         }
         let single_name = match series.as_slice() {
             [s] => Some(s.name.as_str()),
