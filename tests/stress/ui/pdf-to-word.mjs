@@ -168,6 +168,12 @@ try {
   assert.match(twice.replaceAll(' ', ''), /Order#1001/)
   const shifted = await convertPage(`${words(720, 'A page of words')} ${label(72, 600, 'Order #1001')} 1 g 60 595 120 20 re f ${label(73.5, 600, 'Order #1001')}`)
   assert.equal(shifted.replaceAll(' ', '').split('Order#1001').length, 2, 'Once, also when it’s not in quite the same place')
+  const year = await convertPage(`${words(720, 'A page of words')} ${label(72, 600, 'Due December 31, 2025')} 1 g 175 595 40 20 re f ${label(176.04, 600, '2026')}`)
+  assert.match(year.replaceAll(' ', ''), /DueDecember31,2026/, 'Part of a line that was put right')
+  assert.doesNotMatch(year, /2025/)
+  const clipped = await convertPage(`${words(720, 'A page of words')} q 60 590 65 30 re W n ${label(72, 600, 'Number: 12345')} Q`)
+  assert.match(clipped, /Number/)
+  assert.doesNotMatch(clipped, /345/, 'And part of one that’s cut off')
   // Words that can't be seen, over a shape and over a logo.
   const secret = `${words(700, 'Seen')} BT 3 Tr /F 12 Tf 72 300 Td (Secret) Tj ET`
   assert.doesNotMatch(await convertPage(`0.8 0.9 1 rg 0 0 m 612 0 l 0 700 l h f${secret}`), /Secret/)
