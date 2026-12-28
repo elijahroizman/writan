@@ -89,6 +89,7 @@ try {
   await dialog.getByRole('button', { name: 'Insert' }).click()
   const day = slicer('Day')
   await day.waitFor()
+  await becomes('a new one past the window’s edge comes into view', async () => { const [d, g] = [await day.boundingBox(), await view.locator('.sheet-grid').boundingBox()]; return Math.round(g.x + g.width - d.x - d.width) }, (n) => n >= 0)
   await day.hover({ position: { x: 40, y: 12 } })
   await day.getByRole('button', { name: 'Jan 2026' }).click()
   await becomes('a timeline filters it by a month', total, (t) => t === String(1 + 13 + 25 + 37))
