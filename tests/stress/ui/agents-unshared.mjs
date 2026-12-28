@@ -211,6 +211,27 @@ try {
   const both = await codex.call('add_picture', { document: drawn, after: 1, data: DOT, alt_text: 'A dot', decorative: true })
   check('add_picture refuses alt text on something decorative, and adds nothing', both.error && (await readDrawn()) === before, both.text)
   await codex.call('leave_document', { document: drawn })
+
+  // A form: agents add, list and fill in its controls, and can't write over one that's locked.
+  const form = await a.page.evaluate(() => (window.__workspace.useWorkspace.getState().newDocument('docx'), window.__workspace.useWorkspace.getState().activeId))
+  await a.page.waitForFunction((id) => window.__workspace.getEditor(id), form)
+  const edit = (args) => codex.call('edit_form_control', { document: form, ...args })
+  await codex.call('insert_paragraphs', { document: form, after: 0, text: 'Size: \nDay: \nAgree: ' })
+  const size = await edit({ add: 'drop_down', paragraph: 1, title: 'Size', choices: ['S', 'M'] })
+  check('edit_form_control adds a list', !size.error && size.text.includes('drop_down “Size” in paragraph 1: empty, asks “Choose an item” (choices: “S”, “M”)'), size.text)
+  await edit({ add: 'date', paragraph: 2, value: '2026-12-28', date_format: 'd MMMM yyyy' })
+  await edit({ add: 'check_box', paragraph: 3, value: 'checked' })
+  const wrongSize = await edit({ number: 1, value: 'XL' })
+  check('…and says what the choices are', wrongSize.error && wrongSize.text.includes('S, M'), wrongSize.text)
+  await edit({ number: 1, value: 'M', cant_be_edited: true })
+  const filled = (await codex.call('read_document', { document: form })).text
+  check('…and fills them in', ['Size: M', 'Day: 28 December 2026', 'Agree: ☒'].every((t) => filled.includes(t)), filled)
+  const locked = await codex.call('replace_text', { document: form, find: 'M', replace: 'L', match_case: true })
+  const still = (await codex.call('read_document', { document: form })).text
+  check('a locked one stays as it is', still.includes('Size: M'), `${locked.text}\n${still}`)
+  const relock = await edit({ number: 1, value: 'S' })
+  check('…and says why', relock.error && relock.text.includes('can’t be edited'), relock.text)
+  await codex.call('leave_document', { document: form })
 } catch (err) {
   check('the run finished', false, String(err?.stack ?? err))
 }

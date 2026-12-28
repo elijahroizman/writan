@@ -264,6 +264,10 @@ commands! {
     Shape {
         draft: serde_json::Value,
     },
+    /// Fills, makes, changes or takes away a content control, as a `ControlDraft` says.
+    Control {
+        draft: serde_json::Value,
+    },
     /// Picks the shape at a point of the selected group.
     PickInside {
         page: usize,
@@ -567,6 +571,8 @@ impl WordDoc {
             turned: Option<(f64, f64, f64, f64, f64)>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
             paragraph: &'a Vec<(usize, f64, f64, f64, f64)>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            control: &'a Vec<(usize, f64, f64, f64, f64)>,
             #[serde(rename = "marksKey", skip_serializing_if = "Option::is_none")]
             marks_key: Option<String>,
         }
@@ -582,6 +588,7 @@ impl WordDoc {
             editing: ov.editing,
             turned: ov.turned,
             paragraph: &ov.paragraph,
+            control: &ov.control,
             marks_key,
         })
     }
@@ -688,6 +695,18 @@ impl WordDoc {
     #[wasm_bindgen(js_name = styleNexts)]
     pub fn style_nexts(&self) -> String {
         json(&self.view.style_nexts())
+    }
+
+    /// The content control the caret is in, or with `all` every one there is (`ControlInfo`), as JSON, or nothing when
+    /// the code isn't here.
+    pub fn controls(&self, all: bool) -> Option<String> {
+        on_demand::controls(&self.view, all)
+    }
+
+    /// Puts a picture in a picture control: the one with `key`, or the caret's.
+    #[wasm_bindgen(js_name = fillPicture)]
+    pub fn fill_picture(&mut self, key: Option<String>, bytes: Vec<u8>, content_type: &str, width: f64, height: f64) -> bool {
+        on_demand::fill_picture(&mut self.view, key.as_deref(), bytes, content_type, (width, height))
     }
 
     /// The document's watermark, as JSON, or null.
@@ -1205,6 +1224,7 @@ impl WordDoc {
             Cmd::ResetImageSize => v.reset_image_size(),
             Cmd::Layout { draft } => out = serde_json::json!(on_demand::change_layout(v, &draft)),
             Cmd::Shape { draft } => out = serde_json::json!(on_demand::change_shape(v, &mut m, &draft)),
+            Cmd::Control { draft } => out = serde_json::json!(on_demand::change_control(v, &draft)),
             Cmd::PickInside { page, x, y } => out = serde_json::json!(v.pick_inside(&mut m, page, x, y)),
             Cmd::References { draft } => out = serde_json::json!(on_demand::change_references(v, &mut m, &draft)),
             Cmd::UpdateFields => out = serde_json::json!(on_demand::update_fields(v, &mut m)),

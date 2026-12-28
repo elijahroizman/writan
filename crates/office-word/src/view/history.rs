@@ -402,6 +402,8 @@ impl WordView {
         let path = self.para_path(id).ok_or(RestoreError::NotInDocument)?;
         let now = pos::para(self.blocks(StoryId::Body), &path).ok_or(RestoreError::NotInDocument)?.clone();
 
+        let old = &self.known_controls(old, &now);
+
         // Only what differs is replaced, so tracked changes show just that.
         let (a, b) = (units(&now), units(old));
         let prefix = a.iter().zip(&b).take_while(|(x, y)| x.0 == y.0).count();

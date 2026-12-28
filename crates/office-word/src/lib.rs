@@ -14,6 +14,7 @@
 mod cells;
 pub mod cite;
 mod collate;
+mod glossary;
 pub mod numbering;
 pub mod revisions;
 pub mod sections;
@@ -244,6 +245,7 @@ impl Layer for Words {
             })?;
         }
         sources::write(doc, pkg)?;
+        glossary::write(doc, pkg)?;
         // Word wants each revision element's id to be its own. Copies sharing a document can
         // happen on the same id, and text and links split one change in two elements.
         if !revisions::list(doc).is_empty() {

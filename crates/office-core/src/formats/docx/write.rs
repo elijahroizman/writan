@@ -1,3 +1,4 @@
+use super::controls;
 use super::props::{patch_para_props, patch_run_props, read_run_props, read_shading, val, PPR};
 use super::read::run_matches_origin;
 use super::slots;
@@ -48,9 +49,7 @@ pub fn write(doc: &Document) -> Result<Package> {
     let mut ctx = Ctx { rels: PartCtx::load(&out.pkg, &main)?, out: &mut out, theme, next_pic: 1, used_pics: None };
 
     let mut els = Vec::new();
-    for b in blocks {
-        write_block(b, &mut ctx, &mut els)?;
-    }
+    write_list(blocks, &mut ctx, &mut els)?;
     let body = root.child_or_insert(ns::W, "body");
     let at = body.children.iter().position(|n| matches!(n, Node::Element(e) if e.is(ns::W, "sectPr"))).unwrap_or(body.children.len());
     body.children.splice(at..at, els.into_iter().map(Node::Element));
@@ -74,10 +73,17 @@ pub fn declare_para_ids(root: &mut Element) {
 
 /// Whether a paragraph in `el` (a paragraph or a table) has a `w14:` attribute.
 fn uses_w14(el: &Element) -> bool {
-    if el.is(ns::W, "p") {
-        return el.attrs.iter().any(|a| !a.is_ns_decl() && a.ns.as_deref().is_some_and(|n| n == ns::W14));
+    if let Some(content) = el.child(ns::W, "sdtContent") {
+        return el.child(ns::W, "sdtPr").is_some_and(|pr| pr.elements().any(|e| e.in_ns(ns::W14))) || content.elements().any(uses_w14);
     }
-    el.is(ns::W, "tbl") && slots::find(el, "tr").into_iter().flat_map(|tr| slots::find(tr, "tc")).flat_map(|tc| tc.elements()).any(uses_w14)
+    if el.is(ns::W, "p") {
+        let own = el.attrs.iter().any(|a| !a.is_ns_decl() && a.ns.as_deref().is_some_and(|n| n == ns::W14));
+        return own || el.children_named(ns::W, "sdt").any(uses_w14);
+    }
+    if el.is(ns::W, "tc") {
+        return el.elements().any(uses_w14);
+    }
+    el.is(ns::W, "tbl") && slots::find(el, "tr").into_iter().flat_map(Element::elements).any(uses_w14)
 }
 
 /// Declares `prefix` for `uri` on a part's root if nothing there does, and lists it in
@@ -113,9 +119,7 @@ pub fn write_blocks(doc: &Document, pkg: &mut Package, part: &str, blocks: &[Blo
     let theme = doc.theme.clone().unwrap_or_else(Theme::office);
     let mut ctx = Ctx { rels: PartCtx::load(&out.pkg, part)?, out: &mut out, theme, next_pic: 1, used_pics: None };
     let mut els = Vec::new();
-    for b in blocks {
-        write_block(b, &mut ctx, &mut els)?;
-    }
+    write_list(blocks, &mut ctx, &mut els)?;
     let Ctx { rels, out, .. } = ctx;
     rels.finish(&mut out.pkg);
     *pkg = std::mem::take(&mut out.pkg);
@@ -160,11 +164,41 @@ fn foreign(xml: &Element) -> bool {
     xml.in_ns(ns::A) || xml.in_ns(ns::P) || xml.in_ns(ns::X)
 }
 
+/// Writes blocks one after another, with the controls they're in around them.
+fn write_list(blocks: &[Block], ctx: &mut Ctx, out: &mut Vec<Element>) -> Result<()> {
+    fn close(open: &mut Vec<(&Element, Vec<Element>)>, to: usize, out: &mut Vec<Element>) {
+        while open.len() > to {
+            let (shell, content) = open.pop().unwrap();
+            let done = controls::close(shell, content, false);
+            open.last_mut().map_or(&mut *out, |o| &mut o.1).extend(done);
+        }
+    }
+    let mut open: Vec<(&Element, Vec<Element>)> = Vec::new();
+    for b in blocks {
+        let held: Vec<&Element> = controls::held(b).collect();
+        let same = open.iter().zip(&held).take_while(|((o, _), h)| controls::key(o) == controls::key(h)).count();
+        close(&mut open, same, out);
+        open.extend(held[same..].iter().map(|h| (*h, Vec::new())));
+        write_block(b, ctx, open.last_mut().map_or(&mut *out, |o| &mut o.1))?;
+    }
+    close(&mut open, 0, out);
+    Ok(())
+}
+
+/// Whether the last thing in some markup is a paragraph, in a control or not.
+fn ends_in_paragraph(e: &Element) -> bool {
+    e.is(ns::W, "p") || e.child(ns::W, "sdtContent").and_then(|c| c.elements().last()).is_some_and(ends_in_paragraph)
+}
+
 fn write_block(b: &Block, ctx: &mut Ctx, out: &mut Vec<Element>) -> Result<()> {
     match b {
         Block::Paragraph(p) => out.push(write_paragraph(p, ctx)?),
         Block::Table(t) => out.push(write_table(t, ctx)?),
-        Block::Raw { xml, .. } if !foreign(xml) => out.push(xml.clone()),
+        Block::Raw { xml, .. } if !foreign(xml) => {
+            let mut xml = xml.clone();
+            controls::bare(&mut xml);
+            out.push(xml);
+        }
         Block::Raw { .. } => {}
     }
     Ok(())
@@ -195,6 +229,14 @@ fn write_paragraph(p: &Paragraph, ctx: &mut Ctx) -> Result<Element> {
     let mut link: Option<(Box<Link>, Element)> = None;
     let mut link_origin: Option<&Element> = None;
     let doc = ctx.out.doc;
+    // The controls open, each with what the paragraph had before it. `el` is what's in the innermost.
+    let mut open: Vec<(&Element, Element)> = Vec::new();
+    fn close_control(open: &mut Vec<(&Element, Element)>, el: &mut Element) {
+        let Some((shell, before)) = open.pop() else { return };
+        let content = std::mem::replace(el, before);
+        let content = content.children.into_iter().filter_map(|n| if let Node::Element(e) = n { Some(e) } else { None }).collect();
+        el.children.extend(controls::close(shell, content, true).into_iter().map(Node::Element));
+    }
     for inline in &p.content {
         let run_link = match inline {
             Inline::Text(r) => r.link.clone(),
@@ -213,6 +255,17 @@ fn write_paragraph(p: &Paragraph, ctx: &mut Ctx) -> Result<Element> {
                 let h = hyperlink(&l, wrapper, &mut ctx.rels);
                 link = Some((l, h));
             }
+        }
+        if let Some(shell) = controls::starts(inline) {
+            open.push((shell, std::mem::replace(&mut el, Element::new(ns::W, "sdtContent"))));
+            continue;
+        }
+        if let Some(key) = controls::ends(inline) {
+            // (An end whose start is in no control here says nothing.)
+            if let Some(at) = open.iter().rposition(|(s, _)| controls::key(s) == Some(key)) {
+                (at..open.len()).for_each(|_| close_control(&mut open, &mut el));
+            }
+            continue;
         }
         let target = match &mut link {
             Some((_, h)) => h,
@@ -241,6 +294,9 @@ fn write_paragraph(p: &Paragraph, ctx: &mut Ctx) -> Result<Element> {
     }
     if let Some((_, h)) = link {
         el.push(h);
+    }
+    while !open.is_empty() {
+        close_control(&mut open, &mut el);
     }
     Ok(el)
 }
@@ -549,6 +605,7 @@ pub fn plain_table() -> Element {
 
 fn write_table(table: &Table, ctx: &mut Ctx) -> Result<Element> {
     let mut tbl = origin_as(&table.origin, ns::W, "tbl").unwrap_or_else(plain_table);
+    controls::bare(&mut tbl);
     let pr = tbl.child_or_insert(ns::W, "tblPr");
     // PowerPoint's style GUIDs aren't Word's style ids.
     let style = table.style.clone().filter(|s| !s.starts_with('{'));
@@ -641,6 +698,7 @@ fn write_table(table: &Table, ctx: &mut Ctx) -> Result<Element> {
                         ),
                     )
                 });
+            controls::bare(&mut tc);
             let tcpr = tc.child_or_insert(ns::W, "tcPr");
             let span_now: u32 = tcpr.child(ns::W, "gridSpan").and_then(val).and_then(|v| v.parse().ok()).unwrap_or(1);
             if span_now != span {
@@ -690,14 +748,15 @@ fn write_table(table: &Table, ctx: &mut Ctx) -> Result<Element> {
                 }
             }
             let mut blocks = Vec::new();
-            for b in &cell.blocks {
-                write_block(b, ctx, &mut blocks)?;
-            }
+            write_list(&cell.blocks, ctx, &mut blocks)?;
             // A cell must end with a paragraph.
-            if !blocks.last().is_some_and(|b| b.is(ns::W, "p")) {
+            if !blocks.last().is_some_and(ends_in_paragraph) {
                 blocks.push(Element::new(ns::W, "p"));
             }
             tc.children.extend(blocks.into_iter().map(Node::Element));
+            for c in controls::around(cell).collect::<Vec<_>>().into_iter().rev() {
+                tc = slots::wrap(tc, |tc| controls::close(c, vec![tc], false).remove(0));
+            }
             cells.push(tc);
         }
         slots::fill(&mut tr, "tc", cells);

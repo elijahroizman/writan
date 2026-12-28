@@ -149,6 +149,7 @@ mod tests {
             json!({ "cmd": "layout", "draft": { "change": "columns", "to": "section", "count": 2, "space": 720, "line": true } }),
             json!({ "cmd": "insertNote", "kind": "footnote" }),
             json!({ "cmd": "references", "draft": { "do": "caption", "label": "Figure", "text": "A dog" } }),
+            json!({ "cmd": "control", "draft": { "do": "check", "on": true } }),
             json!({ "cmd": "updateFields" }),
             json!({ "cmd": "insertContents" }),
             json!({ "cmd": "updateContents", "block": 3, "pagesOnly": true }),
