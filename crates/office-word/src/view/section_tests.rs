@@ -252,6 +252,12 @@ fn columns_for_a_section_the_document_or_the_selected_text() {
     assert_eq!(v.page_setup_state().columns.widths_twips, [(2000, 500), (6860, 0)]);
     let xml = document(&mut v).to_xml_string();
     assert!(xml.contains(r#"<w:col w:w="2000" w:space="500"/><w:col w:w="6860"/>"#), "{xml}");
+    // Wider pages have wider columns.
+    assert!(change(&mut v, json!({ "change": "page", "to": "section", "page": { "landscape": true } })));
+    let wide = v.page_setup_state().columns.widths_twips;
+    assert!(wide[0].0 == 2769 && (wide.iter().map(|w| w.0 + w.1).sum::<i64>() - 12_960).abs() < 4, "{wide:?}");
+    v.undo();
+    v.layout(&mut FixedMeasurer::default());
     // A new number of columns makes them alike.
     assert!(change(&mut v, json!({ "change": "columns", "to": "all", "count": 1 })));
     assert_eq!(sections(&v), ["One", "Two/Three (continuous)", "Four (continuous)"]);

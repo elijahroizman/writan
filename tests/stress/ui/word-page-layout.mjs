@@ -149,7 +149,6 @@ try {
   check('it opens as it was saved', again[0].sections === 3 && again[1][0] === 'Cover' && again[1][1] === 'Even' && again[2].join() === 'portrait,portrait,landscape' && again[3].text === 'DRAFT' && again[3].size === null, again)
   await paper.getByRole('button', { name: 'Watermark' }).click()
   await dialog.getByText('Picture', { exact: true }).click()
-  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), dialog.getByRole('button', { name: 'Choose a picture' }).click()])
   const png = await page.evaluate(async () => {
     const c = Object.assign(document.createElement('canvas'), { width: 300, height: 200 })
     const g = c.getContext('2d')
@@ -157,7 +156,10 @@ try {
     g.fillRect(0, 0, 300, 200)
     return c.toDataURL().split(',')[1]
   })
-  await chooser.setFiles({ name: 'logo.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
+  const logo = join(TMP, 'logo.png')
+  writeFileSync(logo, Buffer.from(png, 'base64'))
+  await page.evaluate((p) => void (window.__fake.picked = p), logo)
+  await dialog.getByRole('button', { name: 'Choose a picture' }).click()
   await dialog.getByRole('button', { name: 'logo.png' }).waitFor()
   await dialog.getByRole('button', { name: 'Save', exact: true }).click()
   await page.waitForFunction(() => JSON.parse(window.__docxEditor.doc.watermark() ?? '{}').picture)
@@ -180,6 +182,7 @@ try {
   await page.waitForFunction(() => JSON.parse(window.__docxEditor.doc.pageSetup()).columns.count === 3)
   check('they’re listed', (await page.locator('.revision-list li').count()) === 2, await page.locator('.revision-list li').allInnerTexts())
   await page.evaluate(() => window.__docxEditor.resolveRevisions(false))
+  await caret(0)
   check('rejecting them brings back what was', (await setup()).sections === 3 && (await setup()).columns.count === 1, await setup())
   check('nothing went wrong on the page', logs.filter((l) => /error/i.test(l)).length === 0, logs)
 } catch (e) {

@@ -1565,7 +1565,7 @@ function pageLayout(e: WordEngine, paras: Para[], at: At, args: Args): Answer {
   const starts = Object.entries(STARTS).find(([, v]) => v === s.start)?.[0].replace('_', ' ') ?? 'new column'
   const c = s.columns
   const says = [
-    `${s.sections > 1 ? `Section ${s.section + 1} of ${s.sections}${s.section ? `, which starts on ${starts === 'same page' ? 'the' : 'a'} ${starts},` : ''}` : 'The document'} is ${s.orientation}, ${inch(s.pageWidthTwips)} × ${inch(s.pageHeightTwips)} inches`,
+    `${s.sections > 1 ? `Section ${s.section + 1} of ${s.sections}${s.section ? `, which starts on ${{ 'same page': 'the', 'even page': 'an', 'odd page': 'an' }[starts] ?? 'a'} ${starts},` : ''}` : 'The document'} is ${s.orientation}, ${inch(s.pageWidthTwips)} × ${inch(s.pageHeightTwips)} inches`,
     `with margins of ${MARGINS.map((k) => `${inch(s.marginsTwips[k])} (${k})`).join(', ')}`,
     c.count === 1 ? 'in one column' : `in ${c.count} columns${c.widthsTwips.length ? ` ${c.widthsTwips.map(([w]) => inch(w)).join(', ')} inches wide` : ` ${inch(c.spaceTwips)} inches apart`}${c.line ? ' with a line between them' : ''}`,
   ]
@@ -1578,6 +1578,8 @@ function pageLayout(e: WordEngine, paras: Para[], at: At, args: Args): Answer {
 
 export async function wordTool(e: WordEngine, name: string, args: Args, local: boolean, history?: History): Promise<Answer> {
   if (name === 'edit_style' || name === 'format_paragraphs' || name === 'edit_list' || name === 'edit_table' || name === 'edit_table_style' || name === 'edit_page_layout' || name === 'set_watermark') await whileOpen(e, e.loadCommands())
+  // Undoing a change to a header leaves it open, and the tools work in the text.
+  if (e.state.headerFooter) e.run({ cmd: 'exitHeaderFooter' })
   // Before the paragraphs are looked up: others may change the document while a picture comes.
   const pictures = name === 'edit_list' ? await bulletPictures(e, args, local) : name === 'set_watermark' ? await bulletPictures(e, { levels: [{ picture: args.path || args.url || args.data ? args : undefined }] }, local, 2400) : []
   const paras = paragraphsOf(e)
