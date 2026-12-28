@@ -184,7 +184,7 @@ impl WordView {
         let across = text.lines().map(|l| l.chars().filter(|c| !c.is_whitespace()).count()).max().unwrap_or(1).max(1);
         let shape = across as f64 / 3.0 / text.lines().count().max(1) as f64;
         let (w, h) = self.room();
-        let height = size.unwrap_or_else(|| {
+        let height = size.filter(|s| *s > 0.0).map(|s| s.min(1638.0)).unwrap_or_else(|| {
             if diagonal {
                 // Turned by an eighth, it's as wide as its width and height together over the square root of 2.
                 w.min(h) * 0.997 * std::f64::consts::SQRT_2 / (shape + 1.0)
@@ -224,12 +224,16 @@ impl WordView {
     pub(super) fn set_watermark(&mut self, mark: Option<&WatermarkDraft>) -> Option<()> {
         let mark = mark.filter(|m| m.picture.is_some() || !m.text.trim().is_empty());
         let mut steps: Vec<WStep> = Vec::new();
+        if let Some(picture) = mark.and_then(|m| m.picture.as_ref()) {
+            self.picture_size(picture)?;
+        }
         if mark.is_some() {
             // Every kind of page needs a header for it, and sections without their own have the first one's.
             let place = crate::section_places(&self.doc)[0];
             let mut sect = self.settings_at(place);
             for kind in ["default", "first", "even"] {
-                if sections::find(&sect, ("headerReference", kind)).is_none() {
+                // (One a file names but hasn't got is none.)
+                if self.header_of(0, StoryKind::Header, kind).is_none() {
                     let story = self.new_story(StoryKind::Header, self.document_look())?;
                     let reference = self.reference(story, kind)?;
                     sections::put(&mut sect, slot(&reference), Some(reference.clone()));
@@ -244,13 +248,16 @@ impl WordView {
             };
             let id = StoryId::Story(story);
             let blocks = self.blocks(id);
-            // It goes in the first paragraph, as Word puts it. In a header that's all in a content control, that's in there.
-            let first = blocks.iter().position(|b| matches!(b, Block::Paragraph(_)));
-            let first = first.or_else(|| blocks.iter().position(|b| matches!(b, Block::Raw { .. })));
+            // It goes in the first paragraph, as Word puts it. In a header that's all in a content control or a table,
+            // that's in there.
+            let own = |b: fn(&Block) -> bool| blocks.iter().position(b).map(|i| Path(vec![i as u32]));
+            let first = own(|b| matches!(b, Block::Paragraph(_)))
+                .or_else(|| own(|b| matches!(b, Block::Raw { .. })))
+                .or_else(|| super::history::body_paras(blocks).into_iter().next().map(|(path, _)| path));
             let part = super::drawings::story_part(&self.doc, id)?;
             let mut changed: Vec<(Path, Vec<Block>)> = Vec::new();
             for (path, p) in super::history::body_paras(blocks) {
-                let run = drawn.as_ref().filter(|_| path.0.len() == 1 && Some(path.0[0] as usize) == first);
+                let run = drawn.as_ref().filter(|_| Some(&path) == first.as_ref());
                 if run.is_some() || has_watermark(p) {
                     let mut p = p.clone();
                     self.change_watermark(&mut p, run);
@@ -259,7 +266,7 @@ impl WordView {
             }
             let raw = blocks.iter().enumerate().filter_map(|(i, b)| if let Block::Raw { xml, .. } = b { Some((i, xml)) } else { None });
             for (i, xml) in raw.map(|(i, xml)| (i, xml.clone())).collect::<Vec<_>>() {
-                let run = drawn.as_ref().filter(|_| Some(i) == first);
+                let run = drawn.as_ref().filter(|_| first.as_ref().is_some_and(|p| p.0 == [i as u32]));
                 if run.is_none() && watermark_in(&xml).is_none() {
                     continue;
                 }
@@ -331,7 +338,11 @@ impl WordView {
         let (w, h) = match &mark.picture {
             Some(picture) => {
                 let own = self.picture_size(picture)?;
-                mark.scale.map(|s| (own.0 * s / 100.0, own.1 * s / 100.0)).or_else(|| self.fitted(picture))?
+                mark.scale
+                    .filter(|s| *s > 0.0)
+                    .map(|s| s.min(1000.0))
+                    .map(|s| (own.0 * s / 100.0, own.1 * s / 100.0))
+                    .or_else(|| self.fitted(picture))?
             }
             None => self.letters(mark.text.trim(), mark.diagonal, mark.size),
         };

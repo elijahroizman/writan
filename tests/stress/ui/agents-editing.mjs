@@ -383,6 +383,8 @@ try {
   check('…and joins it to the one before', !joined.error && /Section 1 of 2/.test(joined.text), joined.text)
   const none = await layout({ from: 1, remove_section_break: true })
   check('…which the first can’t be', none.error && /first section/.test(none.text), none.text)
+  const refused = await layout({ from: 1, to: 3, column_break: true })
+  check('…and a break at a range of paragraphs is refused, not put in place of them', refused.error && /without to/.test(refused.text), refused.text)
   for (let i = 0; i < 4; i++) await codex.call('undo', { document: docId })
   const whole = await layout({})
   check('undo takes each back', whole.text === asIs.text, whole.text)

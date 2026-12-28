@@ -886,6 +886,23 @@ fn resolve_blocks(
                 }
                 continue;
             }
+            // With a table after it there's nothing to join it to: its section break goes, and an empty one does whole.
+            if goes && i + 1 < blocks.len() {
+                let between = i > 0 && matches!((&blocks[i - 1], &blocks[i + 1]), (Block::Table(_), Block::Table(_)));
+                if let Block::Paragraph(p) = &mut blocks[i] {
+                    let end = crate::view::section_end(p).cloned();
+                    let empty = p.content.is_empty();
+                    if end.is_some() {
+                        crate::view::set_section_end(p, None);
+                    }
+                    breaks.extend(end);
+                    // (Tables with nothing between them are one, unless they were like that before.)
+                    if empty && (ins || !between) {
+                        blocks.remove(i);
+                        continue;
+                    }
+                }
+            }
             if let Block::Paragraph(p) = &mut blocks[i] {
                 strip_mark(p);
                 if let Some(mut end) = crate::view::section_end(p).filter(|_| !breaks.is_empty()).cloned() {

@@ -610,7 +610,7 @@ impl WordView {
         let ours = list.get(index)?.clone();
         let theirs: Vec<Block> = take_content(&base, &step["after"])?;
         let (Block::Paragraph(b), Block::Paragraph(o), [Block::Paragraph(t)]) = (&base[0], &ours, theirs.as_slice()) else { return None };
-        let mut merged = [Block::Paragraph(office_engine::merge::paragraph(b, o, t)?)];
+        let mut merged = [Block::Paragraph(super::section_edit::merge_paragraph(b, o, t)?)];
         self.without_deleted(&mut merged, since);
         let root = self.blocks_mut(story);
         let list = pos::blocks_at_mut(root, &container)?;
@@ -803,6 +803,9 @@ impl Shared for WordView {
             // The same paragraphs, that is: one beside them that says the same is someone else's.
             let list = pos::blocks_at(self.blocks(story), &container).unwrap_or(&[]);
             let same = list[at.clone()].iter().map(block_id).eq(s.removed.iter().map(block_id));
+            // And end sections that say the same, which the comparison of what they say leaves out.
+            let end = super::section_edit::ends_section;
+            let same = same && list[at.clone()].iter().zip(&s.removed).all(|(a, b)| styles::same(end(a), end(b)));
             return match same.then(|| self.take_text(&exact, Some(&[]))).flatten() {
                 Some(done) => Back::Done(done),
                 None if whole => Back::Stays,
@@ -1113,7 +1116,9 @@ fn block_id(b: &Block) -> Option<&str> {
 /// away, or the same words.
 fn merge_blocks(base: &[Block], ours: &[Block], theirs: &[Block]) -> Option<Vec<Block>> {
     let one = |b: &Block, o: &Block, t: &Block| match (b, o, t) {
-        (Block::Paragraph(b), Block::Paragraph(o), Block::Paragraph(t)) => merge::paragraph(b, o, t).map(Block::Paragraph),
+        (Block::Paragraph(b), Block::Paragraph(o), Block::Paragraph(t)) => {
+            super::section_edit::merge_paragraph(b, o, t).map(Block::Paragraph)
+        }
         _ => merge::pick(b, o, t, false),
     };
     if let ([b], [o], [t]) = (base, ours, theirs) {

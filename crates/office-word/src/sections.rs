@@ -196,8 +196,8 @@ pub(crate) fn put(sect: &mut Element, key: (&str, &str), el: Option<Element>) {
 /// since stays as they have it: `None` when that leaves nothing of the change.
 pub(crate) fn merge(now: &Element, from: &Element, to: &Element) -> Option<Element> {
     let mut out = now.clone();
-    let mut keys: Vec<(&str, &str)> = from.elements().chain(to.elements()).map(slot).collect();
-    keys.dedup();
+    let new = to.elements().map(slot).filter(|key| find(from, *key).is_none());
+    let keys: Vec<(&str, &str)> = from.elements().map(slot).chain(new).collect();
     let (mut changed, mut made) = (false, false);
     let same = |a: Option<&Element>, b: Option<&Element>| match (a, b) {
         (Some(a), Some(b)) => a.same_content(b),

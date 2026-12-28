@@ -738,3 +738,185 @@ fn files_without_what_word_writes_take_every_change() {
         }
     }
 }
+
+#[test]
+fn an_agents_page_layout_is_undone_in_any_section() {
+    let mut v = open(&["One", "Two", "Three"]);
+    caret(&mut v, 1, 0);
+    change(&mut v, json!({ "change": "break", "start": "nextPage" }));
+    let b = v.save().unwrap();
+    for (block, draft) in [
+        (0, json!({ "change": "columns", "to": "section", "count": 2 })),
+        (2, json!({ "change": "break", "start": "nextPage" })),
+        (1, json!({ "change": "removeBreak" })),
+        (1, json!({ "change": "page", "to": "text", "page": { "landscape": true } })),
+    ] {
+        let mut room: TestRoom<WordView> = TestRoom::from_views((0..2).map(|_| laid(WordView::open(&b).unwrap())).collect());
+        room.views[0].collab_watch("c1");
+        let before = sections(&room.views[0]);
+        caret(&mut room.views[1], block, 0);
+        assert!(change(&mut room.views[1], draft.clone()));
+        room.sync();
+        assert_ne!(sections(&room.views[0]), before, "{draft}");
+        // The person makes a header meanwhile, which stays. (With the break gone, it's the one section's.)
+        let mine = if draft["change"] == "removeBreak" { "" } else { " ^Mine" };
+        if !mine.is_empty() {
+            head(&mut room.views[0], 0, StoryKind::Header, "Mine");
+            room.sync();
+        }
+        room.views[0].collab_undo("c1", 0, false);
+        room.sync();
+        let now: Vec<String> = before.iter().map(|s| format!("{s}{mine}")).collect();
+        for v in &room.views {
+            assert_eq!(sections(v), now, "{draft}");
+        }
+    }
+}
+
+#[test]
+fn two_people_can_change_one_section_at_once() {
+    let mut v = open(&["One", "Two"]);
+    caret(&mut v, 1, 0);
+    change(&mut v, json!({ "change": "break", "start": "nextPage" }));
+    let b = v.save().unwrap();
+    for block in [0, 1] {
+        let mut room: TestRoom<WordView> = TestRoom::from_views((0..2).map(|_| laid(WordView::open(&b).unwrap())).collect());
+        room.views.iter_mut().for_each(|v| caret(v, block, 0));
+        change(&mut room.views[0], json!({ "change": "columns", "to": "section", "count": 2 }));
+        change(&mut room.views[1], json!({ "change": "page", "to": "section", "page": { "landscape": true } }));
+        room.sync();
+        let said = "2 columns landscape";
+        assert!(room.views.iter().all(|v| sections(v)[block as usize].ends_with(said)), "{:?}", sections(&room.views[0]));
+        // Each takes back only their own.
+        room.views[0].undo();
+        room.sync();
+        for v in &room.views {
+            let now = sections(v)[block as usize].clone();
+            assert!(!now.contains("columns") && now.ends_with("landscape"), "{block}: {now}");
+        }
+    }
+}
+
+#[test]
+fn undo_and_redo_go_to_the_header_a_change_went_to() {
+    let mut v = open(&["One", "Two"]);
+    head(&mut v, 0, StoryKind::Header, "Head");
+    caret(&mut v, 1, 0);
+    change(&mut v, json!({ "change": "break", "start": "nextPage" }));
+    for draft in [
+        json!({ "change": "linked", "on": false }),
+        json!({ "change": "linked", "on": true }),
+        json!({ "change": "firstPage", "to": "section", "on": true }),
+    ] {
+        assert!(v.edit_header_footer(1, StoryKind::Header));
+        let before = v.story;
+        assert!(change(&mut v, draft.clone()), "{draft}");
+        let after = v.story;
+        assert_ne!(before, after, "{draft}");
+        v.undo();
+        assert_eq!(v.story, before, "{draft}");
+        v.redo();
+        assert_eq!(v.story, after, "{draft}");
+        v.layout(&mut FixedMeasurer::default());
+    }
+}
+
+/// One, a table, After.
+fn with_table() -> WordView {
+    let mut doc = office_core::model::Document::new(office_core::Kind::Word);
+    let table = office_core::model::Table::from_text(&[vec!["In".to_string()]], office_core::units::Emu::from_twips(3000));
+    doc.body = Body::Flow {
+        blocks: vec![Block::Paragraph(Paragraph::text("One")), Block::Table(table), Block::Paragraph(Paragraph::text("After"))],
+    };
+    laid(WordView::open(&Compiler::new().with_layer(Words).write(&doc, office_core::Kind::Word).unwrap()).unwrap())
+}
+
+#[test]
+fn tracked_breaks_around_a_table_go_back() {
+    let turn = json!({ "change": "page", "to": "text", "page": { "landscape": true } });
+    let on_table = |v: &mut WordView, at: u32| v.set_selection(Selection::caret(Pos::new(Path(vec![at, 0, 0, 0]), 0)));
+    let mut v = with_table();
+    let before = sections(&v);
+    track(&mut v);
+    on_table(&mut v, 1);
+    assert!(change(&mut v, turn.clone()));
+    assert_eq!(sections(&v).len(), 3);
+    check(&mut v);
+    v.resolve_revisions(false);
+    assert_eq!(sections(&v), before);
+    check(&mut v);
+    // Taking out one that was there is tracked too, though no paragraph follows to be joined.
+    let mut v = with_table();
+    on_table(&mut v, 1);
+    assert!(change(&mut v, turn));
+    let (before, inside) = (sections(&v), v.sel.clone());
+    track(&mut v);
+    assert!(change(&mut v, json!({ "change": "removeBreak" })));
+    assert_eq!((sections(&v), v.revisions().len(), v.sel.clone()), (before.clone(), 1, inside));
+    let mut back = reopen(&mut v);
+    back.resolve_revisions(false);
+    assert_eq!(sections(&back), before);
+    v.resolve_revisions(true);
+    assert_eq!(sections(&v), ["One/table/ landscape", "After"]);
+    check(&mut v);
+    // One's own that isn't accepted yet just goes, and the caret stays in its text.
+    let mut v = open(&["One", "Two", "Three"]);
+    track(&mut v);
+    caret(&mut v, 1, 0);
+    assert!(change(&mut v, json!({ "change": "break", "start": "nextPage" })));
+    let at = |v: &WordView| pos::para(v.blocks(StoryId::Body), &v.sel.focus.path).unwrap().plain_text();
+    assert_eq!(at(&v), "Two");
+    assert!(change(&mut v, json!({ "change": "removeBreak" })));
+    assert_eq!((at(&v), v.revisions().len()), ("Two".into(), 0));
+}
+
+#[test]
+fn columns_and_watermarks_a_file_or_agent_gets_wrong() {
+    let mut v = open(&["One"]);
+    for widths in [json!([[-500, 0], [3000, 0]]), json!([[3000, 0]])] {
+        assert!(change(&mut v, json!({ "change": "columns", "to": "all", "count": 2, "widths": widths })));
+        let c = v.page_setup_state().columns;
+        assert!(c.widths_twips.is_empty() || c.widths_twips.len() == 2 && c.widths_twips.iter().all(|w| w.0 > 0), "{c:?}");
+    }
+    assert!(change(&mut v, json!({ "change": "columns", "to": "all", "count": 1, "widths": [[3000, 0]] })));
+    assert!(v.page_setup_state().columns.widths_twips.is_empty());
+    let had = sections(&v);
+    let undo = v.can_undo();
+    assert!(!change(&mut v, json!({ "change": "watermark", "mark": { "picture": "word/media/none.png" } })));
+    assert_eq!((sections(&v), v.can_undo()), (had, undo));
+    for size in [json!(0), json!(-20)] {
+        assert!(change(
+            &mut v,
+            json!({ "change": "watermark", "mark": { "text": "A", "font": "Arial", "color": "C0C0C0", "size": size } })
+        ));
+        assert!(v.watermark().unwrap().size.is_none_or(|s| s > 0.0));
+    }
+
+    // A header that's only a table, and one whose part isn't there.
+    let mut v = open(&["One"]);
+    head(&mut v, 0, StoryKind::Header, "Head");
+    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+    let ty = pkg.content_type("word/header1.xml").unwrap().to_string();
+    let hdr = format!(
+        r#"<w:hdr xmlns:w="{}"><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>In</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:hdr>"#,
+        ns::W
+    );
+    pkg.put_xml("word/header1.xml", &office_core::xml::XmlDoc::new(parse_element(&hdr).unwrap()), &ty);
+    let draft = |text: &str| json!({ "change": "watermark", "mark": { "text": text, "font": "Arial", "color": "C0C0C0" } });
+    let mut v = laid(WordView::open(&pkg.to_bytes().unwrap()).unwrap());
+    for text in ["ONE", "TWO"] {
+        assert!(change(&mut v, draft(text)));
+        let xml = Package::read(&v.save().unwrap()).unwrap().xml("word/header1.xml").unwrap().root.to_xml_string();
+        assert_eq!(xml.matches("PowerPlusWaterMarkObject").count(), 1, "{xml}");
+        assert!(xml.contains(&format!(r#"string="{text}""#)), "{xml}");
+    }
+    let mut doc = pkg.xml("word/document.xml").unwrap().root.clone();
+    let r = doc.child_mut(ns::W, "body").unwrap().child_mut(ns::W, "sectPr").unwrap().child_mut(ns::W, "headerReference").unwrap();
+    r.set_attr(ns::R, "id", "rIdGone");
+    let ty = pkg.content_type("word/document.xml").unwrap().to_string();
+    pkg.put_xml("word/document.xml", &office_core::xml::XmlDoc::new(doc), &ty);
+    let mut v = laid(WordView::open(&pkg.to_bytes().unwrap()).unwrap());
+    assert!(change(&mut v, draft("DRAFT")));
+    assert!(v.header_of(0, StoryKind::Header, "default").is_some());
+    check(&mut v);
+}

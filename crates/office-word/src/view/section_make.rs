@@ -63,6 +63,9 @@ const STARTS: [&str; 4] = ["nextPage", "continuous", "evenPage", "oddPage"];
 /// The most columns Word has.
 const MAX_COLUMNS: u32 = 45;
 
+/// The widest page Word has, 22 inches.
+const MAX_TWIPS: i64 = 31_680;
+
 fn set_start(sect: &mut Element, start: &str) {
     // (A new page is what it means to say nothing.)
     let el = (start != "nextPage").then(|| Element::new(ns::W, "type").with_attr(ns::W, "val", start));
@@ -115,6 +118,8 @@ impl WordView {
         self.history.seal();
         self.begin_group();
         let done = self.make_layout(draft);
+        // Another header may be open than before.
+        self.history.group_goes_to((self.story, self.sel.clone()));
         self.end_group();
         self.history.seal();
         done.is_some()
@@ -154,9 +159,13 @@ impl WordView {
                     if within.contains(&i) {
                         patch(sect, |s| {
                             s.columns = (*count).clamp(1, MAX_COLUMNS);
-                            s.column_space = space.map_or(s.column_space, |s| Emu::from_twips(s.max(0)));
+                            s.column_space = space.map_or(s.column_space, |s| Emu::from_twips(s.clamp(0, MAX_TWIPS)));
                             s.column_line = line.unwrap_or(s.column_line);
-                            s.column_widths = widths.iter().map(|(w, s)| (Emu::from_twips(*w), Emu::from_twips(*s))).collect();
+                            let twips = |v: i64, least| Emu::from_twips(v.clamp(least, MAX_TWIPS));
+                            s.column_widths = widths.iter().map(|(w, s)| (twips(*w, 1), twips(*s, 0))).collect();
+                            if s.columns < 2 || s.column_widths.len() != s.columns as usize {
+                                s.column_widths.clear();
+                            }
                         });
                     }
                 });
