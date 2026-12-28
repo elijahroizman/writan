@@ -803,3 +803,21 @@ fn only_what_a_sheet_can_have_is_pasted() {
     assert!(ask(&mut v, json!({ "shape": "paste", "shapes": table, "x": 0.0, "y": 0.0 })).get("error").is_some());
     assert_eq!(all(&mut v), was);
 }
+
+#[test]
+fn pasting_from_slides_keeps_the_shape_beside_a_chart_and_table() {
+    use office_core::model::{ChartGrouping, ChartKind};
+
+    let mut deck = SlidesView::blank();
+    let table = deck.insert_table(2, 2);
+    let chart = deck.insert_chart(ChartKind::Column, ChartGrouping::Standard);
+    let shape = deck.insert_shape("rect", false, [false; 2]);
+    deck.select_frames(vec![table, chart, shape]);
+
+    let mut v = open(&book());
+    let was = all(&mut v);
+    let pasted = done(&mut v, json!({ "shape": "paste", "shapes": deck.copy_frames(), "x": 0.0, "y": 0.0 }));
+    assert_eq!(pasted["ids"].as_array().unwrap().len(), 1);
+    assert!(v.undo());
+    assert_eq!(all(&mut v), was);
+}
