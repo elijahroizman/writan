@@ -22,7 +22,7 @@ export const LOOK_ARGS = {
   solid: {
     type: ['string', 'object'],
     description:
-      'Three dimensions, only what changes, or "none" for flat. bevel: like "round", "angle" or "soft round", or {"kind", "width", "height"} in points, or "none". rotation: like "isometric: left down", "perspective: relaxed" or "oblique: top right", or [x, y, z] in degrees, or "none". depth and contour: points, with depth_color and contour_color. material: like "metal" or "clear". light: like "soft" or "harsh".',
+      'Three dimensions, only what changes, or "none" for flat. bevel: like "round", "angle" or "soft round", or {"kind", "width", "height"} in points, or "none". back_bevel: the same for its back, which shows once it’s turned. rotation: like "isometric: left down", "perspective: relaxed" or "oblique: top right", or [x, y, z] in degrees, or "none". depth and contour: points, with depth_color and contour_color. material: like "metal" or "clear". light: like "soft" or "harsh".',
   },
 }
 
@@ -104,7 +104,7 @@ function effectsOf(v: unknown): Partial<EffectsLook> {
 function solidOf(v: unknown): Partial<SolidLook> {
   const flat: Partial<SolidLook> = { ...UNTURNED, bevel: null, bottom: null, depth: 0, depthColor: null, contour: 0, contourColor: null, material: 'warmMatte', light: 'threePt', lightAngle: 0 }
   if (typeof v === 'string' && v.trim().toLowerCase() === 'none') return flat
-  if (!object(v)) throw new ToolError('solid is an object with bevel, rotation, depth, contour, material or light, or "none".')
+  if (!object(v)) throw new ToolError('solid is an object with bevel, back_bevel, rotation, depth, contour, material or light, or "none".')
   const pick = (all: { value: string; label: string }[], x: unknown, what: string) => {
     const found = all.find((o) => [o.value, o.label].some((n) => n.toLowerCase() === String(x).trim().toLowerCase()))
     if (!found) throw new ToolError(`There’s no ${what} “${String(x)}”. They are ${all.map((o) => o.label.toLowerCase()).join('; ')}.`)
@@ -112,10 +112,12 @@ function solidOf(v: unknown): Partial<SolidLook> {
   }
   const none = (x: unknown) => x === null || (typeof x === 'string' && x.trim().toLowerCase() === 'none')
   const out: Partial<SolidLook> = {}
-  if (v.bevel !== undefined) {
-    const b: Record<string, unknown> = object(v.bevel) ? v.bevel : { kind: v.bevel }
-    out.bevel = none(v.bevel) ? null : { kind: pick(BEVELS, b.kind ?? 'circle', 'bevel'), width: number(b.width ?? 6, 'width', 0.1, 1584), height: number(b.height ?? 6, 'height', 0.1, 1584) }
+  const bevelOf = (x: unknown) => {
+    const b: Record<string, unknown> = object(x) ? x : { kind: x }
+    return none(x) ? null : { kind: pick(BEVELS, b.kind ?? 'circle', 'bevel'), width: number(b.width ?? 6, 'width', 0.1, 1584), height: number(b.height ?? 6, 'height', 0.1, 1584) }
   }
+  if (v.bevel !== undefined) out.bevel = bevelOf(v.bevel)
+  if (v.back_bevel !== undefined) out.bottom = bevelOf(v.back_bevel)
   if (none(v.rotation) && v.rotation !== undefined) Object.assign(out, UNTURNED)
   else if (Array.isArray(v.rotation)) {
     if (v.rotation.length !== 3) throw new ToolError('rotation is [x, y, z] in degrees.')
@@ -130,7 +132,7 @@ function solidOf(v: unknown): Partial<SolidLook> {
   if (v.contour_color !== undefined) out.contourColor = none(v.contour_color) ? null : tint(v.contour_color, 'contour_color')
   if (v.material !== undefined) out.material = pick(MATERIALS, v.material, 'material')
   if (v.light !== undefined) out.light = pick(LIGHTS, v.light, 'light')
-  if (!Object.keys(out).length) throw new ToolError('solid has bevel, rotation, depth, contour, material or light.')
+  if (!Object.keys(out).length) throw new ToolError('solid has bevel, back_bevel, rotation, depth, contour, material or light.')
   return out
 }
 

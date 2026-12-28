@@ -71,11 +71,12 @@ try {
 
   await page.locator('.section-title', { hasText: '3-D' }).click()
   await choose('3-D', 'Bevel', 'Angle')
+  await choose('3-D', 'Back bevel', 'Round')
   await choose('3-D', 'Rotation', 'Isometric: left down')
   await type('3-D', 'Depth', 24)
   await choose('3-D', 'Material', 'Metal')
   now = await looks()
-  check('a shape in three dimensions', now.solid.bevel.kind === 'angle' && now.solid.rotation.join() === '35,45,0' && now.solid.depth === 24 && now.solid.material === 'metal', JSON.stringify(now.solid))
+  check('a shape in three dimensions', now.solid.bevel.kind === 'angle' && now.solid.bottom.kind === 'circle' && now.solid.rotation.join() === '35,45,0' && now.solid.depth === 24 && now.solid.material === 'metal', JSON.stringify(now.solid))
   if (shots) await shot(page, `${shots}/solid.png`, section('3-D'))
 
   await run({ cmd: 'insertShape', preset: 'line' })
