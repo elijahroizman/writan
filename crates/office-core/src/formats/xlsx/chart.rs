@@ -727,9 +727,10 @@ pub(super) fn write_charts(
                 let rid = pkg.relate(&drawing, CHART_REL, &part)?;
                 ids = ids.saturating_add(1);
                 old_anchors.push((Vec::new(), Some(new_anchor(chart, &rid, ids))));
-                // Under what's over the charts, as it shows.
+                // Over the other charts, and under the shapes that are over all of them, as it shows.
                 let over = |c: &Child| matches!(c, Child::Picture(id) if was.iter().any(|p| p.id == *id && p.front));
-                let at = children.iter().position(|(c, _)| over(c)).unwrap_or(children.len());
+                let last = children.iter().rposition(|(c, _)| matches!(c, Child::Chart { .. })).map(|i| i + 1);
+                let at = last.or_else(|| children.iter().position(|(c, _)| over(c))).unwrap_or(children.len());
                 children.insert(at, (Child::Chart { at: old_anchors.len() - 1, left: None }, Node::Text(String::new())));
             }
         }

@@ -468,4 +468,48 @@ fn a_new_chart_goes_under_the_shapes_over_charts() {
     let xml = drawing(&v.save().unwrap());
     let at = |what: &str| xml.rfind(what).unwrap();
     assert!(at("<c:chart ") < at("\"Round\"") && xml.matches("<c:chart ").count() == 2, "{xml}");
+    // One that only goes over or under the charts is in the file as well.
+    let round = v.pictures(0)[2].id;
+    let mut v = open(&v.save().unwrap());
+    done(&mut v, json!({ "shape": "restack", "ids": [round], "how": "backward" }));
+    let now = all(&mut v);
+    assert!(!now.contains('|'), "{now}");
+    assert_eq!(all(&mut open(&v.save().unwrap())), now);
+}
+
+/// Undoing one step forward leaves a shape at the front that someone else brought there since, and the others with it.
+/// Undoing a change to alt text leaves it out where someone took it out since.
+#[test]
+fn undo_leaves_what_someone_did_to_the_same_shape() {
+    let restack = |id: u32, how: &str| json!({ "shape": "restack", "ids": [id], "how": how });
+    let ids = |v: &mut SheetsView| v.pictures(0).iter().map(|p| p.id).collect::<Vec<_>>();
+    let mut v = open(&book());
+    let round = v.pictures(0)[2].id;
+    let new =
+        json!({ "shape": "picture", "media": v.add_sheet_picture("image/png", PNG), "name": "", "x": 0.0, "y": 0.0, "w": 9.0, "h": 9.0 });
+    let last = done(&mut v, new)["id"].as_u64().unwrap() as u32;
+    for id in [round, last] {
+        done(&mut v, restack(id, "back"));
+    }
+    let bytes = v.save().unwrap();
+    let mut room = TestRoom::from_views(vec![open(&bytes), open(&bytes)]);
+    assert_eq!(ids(&mut room.views[0]), [last, round, 2, 3]);
+    done(&mut room.views[0], restack(round, "forward"));
+    room.sync();
+    done(&mut room.views[1], restack(round, "front"));
+    room.sync();
+    assert!(!room.views[0].undo() || ids(&mut room.views[0]) == [last, 2, 3, round]);
+    room.sync();
+    assert_eq!([0, 1].map(|i| ids(&mut room.views[i])), [[last, 2, 3, round]; 2]);
+
+    let alt = |text: &str| json!({ "shape": "set", "ids": [2], "patch": { "alt": { "text": text, "decorative": false } } });
+    done(&mut room.views[0], alt("A dog"));
+    room.sync();
+    done(&mut room.views[1], alt(""));
+    room.sync();
+    room.views[0].undo();
+    room.sync();
+    for v in room.views.iter_mut() {
+        assert_eq!(done(v, json!({ "shape": "look", "ids": [2] }))["shapes"][0]["alt"]["text"], "");
+    }
 }

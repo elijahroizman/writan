@@ -70,6 +70,20 @@ try {
   await page.keyboard.press('Enter')
   await becomes('cropping cuts a side off', ([p]) => near(p.crop[0], 0.25, 0.02) && near(p.w, 150) && near(p.x, 144))
 
+  // In the corner of frozen rows and columns, it's cropped where it shows, however far the rest is scrolled.
+  const id = (await shapes())[0].id
+  await page.evaluate((id) => { const e = window.__sheets; e.changeShapes({ shape: 'place', places: [{ id, x: 10, y: 10, w: 150, h: 120 }] }); e.run({ cmd: 'freeze', sheet: 0, rows: 7, cols: 3 }) }, id)
+  await view.locator('.sg-scroller').evaluate((el) => el.scrollTo(700, 400))
+  await view.locator('.sg-pane.topleft .can').first().waitFor()
+  await view.getByRole('button', { name: 'Crop', exact: true }).click()
+  await edge.waitFor()
+  const [shown, cut] = await Promise.all([view.locator('.sg-pane.topleft .sg-frame').boundingBox(), page.locator('.crop-handle.w').boundingBox()])
+  check('cropping is where it shows in frozen cells', near(shown.x, cut.x + cut.width / 2, 8) && near(shown.y + shown.height / 2, cut.y + cut.height / 2, 8), JSON.stringify([shown, cut]))
+  await page.keyboard.press('Escape')
+  await run({ cmd: 'undo' })
+  await run({ cmd: 'undo' })
+  await view.locator('.sg-scroller').evaluate((el) => el.scrollTo(0, 0))
+
   await drag(handle(8), 200, 90)
   await becomes('the handle above turns it', ([p]) => p.rot > 45 && p.rot < 135 && near(p.w, 150))
   await view.getByRole('textbox', { name: 'Alt text' }).fill('Our logo')

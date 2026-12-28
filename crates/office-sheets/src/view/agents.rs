@@ -1388,7 +1388,7 @@ impl Walk {
                 after_size: b.size,
             });
         }
-        let shapes = super::shape_steps::changes_between(&a.pictures, &b.pictures);
+        let shapes = super::shape_steps::changes_between(&a.pictures, &b.pictures, &[]);
         if !shapes.is_empty() {
             out.push(CStep::Shapes { sheet, shapes });
         }
