@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use office_core::drawing::{Color, Fill, Line, Rgb, Xfrm};
+use office_core::drawing::{Color, Fill, Rgb, Xfrm};
 use office_core::formats::common::{from_media_ref, media_ref, name_pictures};
 use office_core::formats::{
     common::names_parts,
@@ -1632,61 +1632,6 @@ impl SlidesView {
                     all_on &= mark.is_some_and(|m| m.local.as_str() == if numbered { "buAutoNum" } else { "buChar" });
                 });
                 for_each_paragraph(f, &mut |q| set_bullet(q, if all_on { None } else { Some(numbered) }));
-            }
-        });
-    }
-
-    /// The selected shapes' fill: a color (`rrggbb`), or none. Text in the shape style's own light
-    /// or dark color follows, so it stays readable on the new fill.
-    pub fn set_fill(&mut self, hex: Option<&str>) {
-        let ids = self.sel.frames.clone();
-        let active = self.sel.active;
-        let fill = match hex {
-            Some(h) => Rgb::parse(h).map(|c| Fill::Solid { color: Color::rgb(c) }),
-            None => Some(Fill::None),
-        };
-        // Without a fill the text is on the slide's background; over a picture it stays as it is.
-        let under = match &fill {
-            Some(Fill::Solid { color }) => Some(color.clone()),
-            _ => self.background_color(active),
-        };
-        let ink = under.map(|c| self.ink_on(active, &c));
-        self.change_slide(active, None, |s| {
-            for f in s.frames.iter_mut().filter(|f| ids.contains(&f.id)) {
-                for_each_shape(f, &mut |f| {
-                    f.shape.fill = fill.clone();
-                    if let Some(ink) = ink {
-                        set_style_ink(f, ink);
-                    }
-                });
-            }
-        });
-    }
-
-    /// The selected shapes' outline: a color and a width in points (0 for none).
-    pub fn set_line(&mut self, hex: Option<&str>, width_pt: Option<f64>) {
-        let ids = self.sel.frames.clone();
-        let active = self.sel.active;
-        let color = hex.and_then(Rgb::parse);
-        self.change_slide(active, None, |s| {
-            for f in s.frames.iter_mut().filter(|f| ids.contains(&f.id)) {
-                for_each_shape(f, &mut |f| {
-                    let mut line = f.shape.line.clone().unwrap_or(Line { width: None, fill: None, dash: None });
-                    if let Some(c) = color {
-                        line.fill = Some(Fill::Solid { color: Color::rgb(c) });
-                    }
-                    if let Some(w) = width_pt {
-                        if w <= 0.0 {
-                            line.fill = Some(Fill::None);
-                        } else {
-                            line.width = Some(Emu::from_points(w));
-                            if matches!(line.fill, Some(Fill::None)) || line.fill.is_none() && color.is_none() {
-                                line.fill = Some(Fill::Solid { color: Color::rgb(Rgb::BLACK) });
-                            }
-                        }
-                    }
-                    f.shape.line = Some(line);
-                });
             }
         });
     }
@@ -3378,7 +3323,7 @@ pub(super) fn shape_style(ink: &str) -> Element {
 
 /// Gives a shape's text the theme color `ink`, when its style has it in the theme's plain light or
 /// dark one. A color picked for the text itself isn't in the style, and stays.
-fn set_style_ink(f: &mut Frame, ink: &str) {
+pub(super) fn set_style_ink(f: &mut Frame, ink: &str) {
     const PLAIN: [&str; 4] = ["lt1", "dk1", "bg1", "tx1"];
     let plain = |o: &Element| {
         let c = o.path(ns::P, &["style"]).and_then(|s| s.child(ns::A, "fontRef")).and_then(|r| r.child(ns::A, "schemeClr"));

@@ -3,6 +3,7 @@
 
 import { DESIGNS } from './designs'
 import type { AltText } from '../alt'
+import type { FillLook, Looks } from '../looks'
 import { host, preloadFonts } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
 import { expectKind, loadEngine } from '../load'
@@ -186,19 +187,12 @@ export interface DesignInfo {
   revision: number
 }
 
-/** What's behind everything on a slide, with colors as `#RRGGBB`. */
-export type Background =
-  | { kind: 'color'; hex: string }
-  | { kind: 'gradient'; from: string; to: string; angle: number }
-  | { kind: 'pattern'; preset: string; fore: string; back: string }
-  | { kind: 'picture'; media: string }
-
 export interface Behind {
   /** Whether it has a background of its own, and not its layout's or master's. */
   own: boolean
   /** The color it shows, or about what it comes to. */
   color: string | null
-  fill: Background | null
+  fill: FillLook | null
   /** Whether the master's shapes show on it. */
   master: boolean
 }
@@ -225,6 +219,10 @@ export interface ShapeLook {
   fillColor: string | null
   strokeColor: string | null
   strokeWidth: number
+  /** What it's filled with, when that isn't one color. */
+  fillKind?: 'gradient' | 'pattern' | 'picture'
+  /** Its shadow, glow, soft edges and reflection, by name, if it has any. */
+  effects?: string[]
 }
 
 export type ChartKind = 'column' | 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter'
@@ -690,9 +688,14 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     return (JSON.parse(this.doc.background(index)) as Behind | null) ?? { own: false, color: null, fill: null, master: true }
   }
 
-  backgroundPicture(indexes: number[], bytes: Uint8Array, contentType: string) {
-    this.doc.backgroundPicture(Uint32Array.from(indexes), bytes, contentType)
-    this.refresh()
+  /** The fill, line and effects of what's selected, as JSON: a new string only when they change. */
+  looksJson(): string {
+    return this.disposed || !this.state.frames.length ? '' : this.doc.selectedLooks()
+  }
+
+  get looks(): Looks | null {
+    const json = this.looksJson()
+    return json ? (JSON.parse(json) as Looks) : null
   }
 
   private animated = new Map<string, { revision: number; list: AnimationSequence[] }>()

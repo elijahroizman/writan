@@ -161,6 +161,17 @@ impl Effects {
         *self == Effects::default()
     }
 
+    pub fn names(&self) -> Vec<&'static str> {
+        let all = [
+            ("shadow", self.shadow.is_some()),
+            ("inner shadow", self.inner.is_some()),
+            ("glow", self.glow.is_some()),
+            ("soft edges", self.soft.is_some()),
+            ("reflection", self.reflection.is_some()),
+        ];
+        all.into_iter().filter(|(_, has)| *has).map(|(name, _)| name).collect()
+    }
+
     /// What a frame in the box `b` draws with its effects. `size` gives a text style's size in pixels.
     pub fn draw<const BUILDS: bool>(&self, drawn: Drawn, b: &Boxed, size: &dyn Fn(u32) -> f64) -> Vec<Item> {
         let Drawn { shape, mut text, filled, builds } = drawn;
@@ -533,11 +544,12 @@ fn covering(items: &[Item]) -> String {
         .collect()
 }
 
-/// A shadow inside the shape `d`: of everything around it, falling in.
+/// A shadow inside the shape `d`: of everything around it, falling in. It's on the side its angle points to, as in the
+/// PDFs PowerPoint makes, so it falls the other way.
 fn inner_shadow(s: &Shadow, d: &str, b: &Boxed) -> Option<Item> {
     let runs = outline::parse(d);
     let [x0, y0, x1, y1] = outline::bounds(&runs)?;
-    let m = Shadow { scale: [1.0; 2], skew: [0.0; 2], ..s.clone() }.matrix(b);
+    let m = Shadow { scale: [1.0; 2], skew: [0.0; 2], angle: s.angle + 180.0, ..s.clone() }.matrix(b);
     let past = s.away + s.blur * DEVIATIONS + 8.0;
     let around = [x0 - past, y0 - past, x1 + past, y1 + past];
     // Wound the other way, so the shape is a hole in it.

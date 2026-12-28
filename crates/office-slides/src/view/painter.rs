@@ -31,7 +31,7 @@ const RUN_ATTRS: &[&str] = &["lang", "altLang", "dirty", "err", "noProof", "norm
 const LIST: &[&str] =
     &["buClrTx", "buClr", "buSzTx", "buSzPct", "buSzPts", "buFontTx", "buFont", "buNone", "buAutoNum", "buChar", "buBlip"];
 const LIST_ATTRS: &[&str] = &["lvl", "marL", "indent"];
-const SHAPE: &[&[&str]] = &[&["nvSpPr", "nvCxnSpPr", "nvPicPr"], &["blipFill"], &["spPr"], &["style"], &["txBody"], &["extLst"]];
+pub(super) const SHAPE: &[&[&str]] = &[&["nvSpPr", "nvCxnSpPr", "nvPicPr"], &["blipFill"], &["spPr"], &["style"], &["txBody"], &["extLst"]];
 
 const RUN: Kind = Kind {
     order: RPR,

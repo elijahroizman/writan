@@ -375,7 +375,7 @@ pub fn same_paragraph(a: &Paragraph, b: &Paragraph) -> bool {
 
 /// Whether two elements are the same but for the namespaces they declare, and whether they say to keep their
 /// spaces: markup that was sent declares more than what's in the file, and merged text always says so ([`joined`]).
-fn alike(a: &Element, b: &Element) -> bool {
+pub fn alike(a: &Element, b: &Element) -> bool {
     let inside = |(a, b): (&Node, &Node)| match (a, b) {
         (Node::Element(a), Node::Element(b)) => alike(a, b),
         _ => a == b,

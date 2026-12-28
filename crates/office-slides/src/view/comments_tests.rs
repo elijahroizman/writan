@@ -231,7 +231,7 @@ fn people_commenting_at_once_keep_all_of_it() {
     answer(a, 0, 1, 1);
     add(b, 0, 3, "Third");
     answer(b, 0, 1, 2);
-    b.set_background(&[0], Some(&crate::view::Background::Color { hex: "FF0000".into() }));
+    b.set_background(&[0], Some(&office_core::drawing::look::FillLook::Color { hex: "FF0000".into() }));
     assert_eq!(room.sync(), ["First / answer 1 / answer 2 []", "Second []", "Third []"]);
     // An answer to one someone deletes at the same time keeps it, whichever comes first.
     for (deletes, answers, n) in [(0, 1, 3), (1, 0, 4)] {
