@@ -7,6 +7,7 @@ import { Act, ActGrid } from '../blocks'
 import { IconButton, NumberField, Section, SelectField } from '../../components/ui'
 import type { ShapeMoves, ShapeOp, ShapesView, ShapeTextLook } from '../../engine/sheets/shapes'
 import type { LooksPatch } from '../../engine/looks'
+import type { ThemeColors } from '../../lib/themeColors'
 import { LayerButtons } from '../shapes/LayerButtons'
 import { EffectFields, FillFields, LineFields } from '../shapes/LookFields'
 import { ShapeMenu } from '../shapes/ShapeMenu'
@@ -21,8 +22,9 @@ const MOVES: { value: ShapeMoves; label: string }[] = [
   { value: 'not', label: 'Stay in place' },
 ]
 
-export default function ShapePanel({ view, onChange, onCrop, onDelete, onDuplicate, onGroup, draw, pickPicture }: {
+export default function ShapePanel({ view, theme, onChange, onCrop, onDelete, onDuplicate, onGroup, draw, pickPicture }: {
   view: ShapesView
+  theme: ThemeColors
   onChange: (op: ShapeOp) => void
   onCrop: () => void
   onDelete: () => void
@@ -110,18 +112,18 @@ export default function ShapePanel({ view, onChange, onCrop, onDelete, onDuplica
       </Section>
       {written.length > 0 && (
         <Section title="Text">
-          <TextFields look={text} fonts={FONTS} onChange={(patch) => onChange({ shape: 'text', ids: written, patch: patch as Partial<ShapeTextLook> })} />
+          <TextFields look={text} theme={theme} fonts={FONTS} onChange={(patch) => onChange({ shape: 'text', ids: written, patch: patch as Partial<ShapeTextLook> })} />
         </Section>
       )}
       {(fill || line) && (
         <Section title={lines ? 'Line' : 'Fill & line'}>
-          {!lines && <FillFields label="Fill" look={fill} accent={accent} pickPicture={pickPicture} onChange={(fill) => set({ fill })} />}
-          <LineFields look={line} ends={shapes.some((s) => s.ends)} accent={accent} onChange={(line) => set({ line })} />
+          {!lines && <FillFields label="Fill" look={fill} accent={accent} theme={theme} pickPicture={pickPicture} onChange={(fill) => set({ fill })} />}
+          <LineFields look={line} ends={shapes.some((s) => s.ends)} accent={accent} theme={theme} onChange={(line) => set({ line })} />
         </Section>
       )}
       {effects && (
         <Section title="Effects" collapsible defaultOpen={Object.values(effects).some(Boolean)}>
-          <EffectFields look={effects} accent={accent} onChange={(effects) => set({ effects })} />
+          <EffectFields look={effects} accent={accent} theme={theme} onChange={(effects) => set({ effects })} />
         </Section>
       )}
       {one && <AltTextSection key={one.id} alt={one.alt} onChange={(alt) => onChange({ shape: 'set', ids, patch: { alt } })} />}
