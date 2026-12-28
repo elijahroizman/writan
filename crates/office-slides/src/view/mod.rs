@@ -35,6 +35,7 @@ mod resize;
 mod sections;
 mod shapes;
 mod solid;
+mod table_cells;
 mod table_style;
 mod templates;
 mod text;
@@ -67,6 +68,7 @@ pub use graphics::Graphics;
 pub use looks::{Looks, LooksPatch};
 pub use math::paint_equation;
 pub use shapes::Adjusting;
+pub use table_cells::Border;
 pub use text::Body as ShapeText;
 pub use wordart::{Answer as OutlineAnswer, Request as OutlineRequest};
 

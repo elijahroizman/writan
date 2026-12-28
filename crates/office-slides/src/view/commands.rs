@@ -460,6 +460,30 @@ impl SlidesView {
         if self.sel.editing.as_ref().is_some_and(|e| !frames.contains(&e.frame)) {
             self.sel.editing = None;
         }
+        self.stay_in_table();
+    }
+
+    /// Takes the caret to the nearest cell there is, when the table being edited hasn't got what's selected any more, or
+    /// it's under a merged cell.
+    fn stay_in_table(&mut self) {
+        let Some(e) = &self.sel.editing else { return };
+        let Some(FrameContent::Table { table }) = self.frame(e.frame).map(|f| &f.content) else { return };
+        let there = |p: &Pos| {
+            let at = p.path.cell().map(|(_, r, c)| (r as usize, c as usize));
+            let cell = at.and_then(|(r, c)| table.rows.get(r)?.cells.get(c)).filter(|c| !c.covered);
+            cell.is_some_and(|c| (p.path.block() as usize) < c.blocks.len())
+        };
+        if there(&e.sel.anchor) && there(&e.sel.focus) {
+            return;
+        }
+        let (r, c) = e.sel.start().path.cell().map_or((0, 0), |(_, r, c)| (r as usize, c as usize));
+        let r = r.min(table.rows.len().saturating_sub(1));
+        let c = c.min(table.rows.get(r).map_or(0, |row| row.cells.len()).saturating_sub(1));
+        let (r, c) = table.owner(r, c).unwrap_or((r, c));
+        let (r, c) = (r as u32, c as u32);
+        if let Some(e) = &mut self.sel.editing {
+            (e.sel, e.cell) = (Selection::caret(Pos::new(Path(vec![0, r, c, 0]), 0)), Some((r, c)));
+        }
     }
 
     pub fn can_undo(&self) -> bool {
@@ -2233,6 +2257,7 @@ impl SlidesView {
                 }
                 _ => {}
             }
+            super::table_cells::fit_spans(table);
             if let Some(x) = &mut f.shape.xfrm {
                 let rows_h: i64 = table.rows.iter().filter_map(|r| r.height.map(|h| h.0)).sum();
                 if rows_h > 0 {
@@ -2240,6 +2265,7 @@ impl SlidesView {
                 }
             }
         });
+        self.stay_in_table();
     }
 
     // ---- editing text ----
@@ -2352,9 +2378,21 @@ impl SlidesView {
         let text = pos::para(&self.editing_blocks(), &at.path).map(|p| text::flat(p).text).unwrap_or_default();
         let sel = Press::drag(&mut self.pressed, &e.sel, at, &text);
         self.set_text_sel(sel);
+        if let Some(e) = &self.sel.editing {
+            Press::settle(&mut self.pressed, &e.sel);
+        }
     }
 
-    fn set_text_sel(&mut self, sel: Selection) {
+    /// A selection between cells of a table, of the whole cells.
+    fn in_whole_cells(&self, sel: Selection) -> Selection {
+        match sel.anchor.path.cell() == sel.focus.path.cell() {
+            true => sel,
+            false => pos::whole_cells(&self.editing_blocks(), sel),
+        }
+    }
+
+    pub(super) fn set_text_sel(&mut self, sel: Selection) {
+        let sel = self.in_whole_cells(sel);
         if let Some(e) = &mut self.sel.editing {
             e.cell = sel.focus.path.cell().map(|(_, r, c)| (r, c));
             e.sel = sel;
@@ -2618,8 +2656,9 @@ impl SlidesView {
                             }
                         };
                         let anchor = if extend { e.sel.anchor.clone() } else { t.clone() };
+                        let sel = self.in_whole_cells(Selection { anchor, focus: t });
                         if let Some(ed) = &mut self.sel.editing {
-                            ed.sel = Selection { anchor, focus: t };
+                            ed.sel = sel;
                         }
                         self.goal_x = Some(x);
                         self.history.seal();
@@ -2636,7 +2675,16 @@ impl SlidesView {
     /// The selected text, plain.
     pub fn copy_text(&self) -> String {
         let Some(e) = &self.sel.editing else { return String::new() };
-        let blocks = self.editing_blocks();
+        let mut blocks = self.editing_blocks();
+        // Of a table, only the cells that are selected, which no other one reaches into.
+        if let (Some([a, b]), [Block::Table(t)]) = (pos::cells_between(&blocks, &e.sel.anchor.path, &e.sel.focus.path), &mut blocks[..]) {
+            t.rows = t.rows.drain(..).take(b.1 + 1).skip(a.1).collect();
+            t.columns = t.columns.drain(..).take(b.2 + 1).skip(a.2).collect();
+            for row in &mut t.rows {
+                row.cells = row.cells.drain(..).take(b.2 + 1).skip(a.2).collect();
+            }
+            return office_core::model::blocks_text(&blocks);
+        }
         office_core::model::blocks_text(&edit::copy(&blocks, &e.sel))
     }
 
@@ -2653,7 +2701,11 @@ impl SlidesView {
         let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
         let mut out = TextOverlay { frame: id.to_string(), x: b.x, y: b.y, w: b.w, h: b.h, rot: b.rot, caret: None, rects: Vec::new() };
         let (from, to) = sel.ordered();
-        if !sel.is_collapsed() {
+        if let Some([a, b]) = pos::cells_between(blocks, &from.path, &to.path) {
+            let cells = (a.1..=b.1).flat_map(|r| (a.2..=b.2).map(move |c| (r, c)));
+            let rects = cells.filter_map(|(r, c)| flow.flow.cell_rect(&Path(a.0.clone()), r as u32, c as u32));
+            out.rects.extend(rects.map(|(x, y, w, h)| (r(ox + x), r(oy + y), r(w), r(h))));
+        } else if !sel.is_collapsed() {
             for path in pos::paras_between(blocks, &from.path, &to.path) {
                 let Some((pb, dx, dy)) = flow.flow.find(&path) else { continue };
                 let len = pos::para(blocks, &path).map(text::len).unwrap_or(0);
@@ -3008,8 +3060,23 @@ fn visit_clipboard_charts(frames: &mut [Frame], visit: &mut impl FnMut(&mut Elem
     Some(())
 }
 
-/// Keeps the typing style on the paragraph mark when a deletion leaves no text runs.
+/// Keeps the typing style on the paragraph mark when a deletion leaves no text runs. Between cells of a table, it empties
+/// each of them.
 fn delete_text(blocks: &mut Vec<Block>, sel: &Selection) -> Edit {
+    if let Some([a, _]) = pos::cells_between(blocks, &sel.anchor.path, &sel.focus.path) {
+        let mut paths = pos::paras_between(blocks, &sel.start().path, &sel.ordered().1.path);
+        // From the last one, so that those before it stay where they are.
+        while let Some(last) = paths.pop() {
+            let mut first = last.clone();
+            while let Some(path) = paths.pop_if(|p| p.cell() == last.cell()) {
+                first = path;
+            }
+            let end = pos::para(blocks, &last).map_or(0, text::len);
+            delete_text(blocks, &Selection { anchor: Pos::new(first, 0), focus: Pos::new(last, end) });
+        }
+        let first = [&a.0[..], &[a.1 as u32, a.2 as u32, 0]].concat();
+        return Edit { splices: Vec::new(), selection: Some(Selection::caret(Pos::new(Path(first), 0))) };
+    }
     let start = sel.start();
     let style = if !sel.is_collapsed() && start.offset == 0 {
         pos::para(blocks, &start.path).and_then(|p| {

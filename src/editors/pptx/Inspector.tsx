@@ -80,6 +80,7 @@ import { MathInspectorSection } from '../../math/MathInspectorSection'
 import { CHART_KINDS, pasted, tableOf, withoutRow, withRow, withSeries, type DataCell } from './chartKinds'
 import { EffectFields, FillFields, LineFields } from '../shapes/LookFields'
 import { ShapeMenu } from '../shapes/ShapeMenu'
+import { TableCells } from './TableCells'
 import { ACTION_BUTTONS, LINES, SHAPE_GROUPS } from '../shapes/shapes'
 import type { AnimatingProps } from './animations/rows'
 import { CommentsSection } from './CommentsPanel'
@@ -708,6 +709,7 @@ function TableSection({ deck, el }: { deck: Deck; el: Element }) {
         <Stepper label="Rows" value={data.rows} min={1} max={50} onChange={(n) => op('rows', n)} />
         <Stepper label="Columns" value={data.columns} min={1} max={20} onChange={(n) => op('cols', n)} />
       </div>
+      <TableCells engine={engine} />
       <div className="ed-font-row">
         <SelectField value={first?.fontFamily ?? null} placeholder="Theme font" options={fonts.map((f) => ({ value: f, label: f }))} onChange={(f) => style({ fontFamily: f })} />
         <NumberField label={<span className="sr-label">Font size</span>} value={first?.fontSize ?? null} precision={1} min={4} max={200} onCommit={(v) => style({ fontSize: v })} />
