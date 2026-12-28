@@ -16,7 +16,7 @@ try {
   const becomes = async (what, read, ok) => { const now = await settled(read, ok); check(what, ok(now), JSON.stringify(now)?.slice(0, 500)) }
   const kinds = (c) => c?.series.map((s) => `${s.kind}${s.second ? ' 2' : ''}`).join()
   const press = (name) => view.getByRole('button', { name, exact: true }).click()
-  const pick = (label, value) => view.locator('label.field', { hasText: label }).locator('select').selectOption(value)
+  const pick = (label, value) => view.locator('label.field').filter({ has: page.getByText(label, { exact: true }) }).locator('select').selectOption(value)
   const marks = (selector) => view.locator(`.sg-chart svg ${selector}`).count()
   const shot = (name) => shots && view.locator('.sg-chart').first().screenshot({ path: `${shots}/${name}.png` })
 
@@ -33,9 +33,9 @@ try {
   check('it’s drawn with columns, and bars from open to close', (await marks('rect[width]')) >= 1 + 4 + 4)
   await shot('stock')
 
-  // Its kind changes with the inspector's buttons.
+  // Its kind changes in the inspector.
   for (const [name, kind] of [['Radar', 'radar'], ['Surface', 'surface'], ['Column', 'column']]) {
-    await press(name)
+    await pick('Chart type', kind)
     await becomes(`${name} makes it a ${kind} chart`, chart, (c) => c.series.every((s) => s.kind === kind && !s.second))
     await shot(kind)
   }
@@ -43,15 +43,15 @@ try {
   await page.keyboard.press('Enter')
   await becomes('with other cells', chart, (c) => c.series.length === 3)
   // A pie's last slices go in a second one, or a bar.
-  await press('Pie')
+  await pick('Chart type', 'pie')
   for (const [name, variant] of [['Pie of pie', 'pieOfPie'], ['Bar of pie', 'barOfPie']]) {
     await view.getByRole('radio', { name, exact: true }).click()
     await becomes(`${name} splits it`, chart, (c) => c.variant === variant && c.groups[0].split.second.join() === '2,3')
     await shot(variant)
   }
   check('with lines to the bar', (await view.locator('.sg-chart svg rect[stroke-width="2"]').count()) === 2 && (await view.locator('.sg-chart svg line').count()) === 2)
-  await press('Column')
-  await press('Combo')
+  await pick('Chart type', 'column')
+  await pick('Chart type', 'combo')
   await becomes('Combo draws the last series as a line', chart, (c) => kinds(c) === 'column,column,line')
   await pick('Series', '0')
   await view.getByRole('switch', { name: 'Second axis' }).click()
