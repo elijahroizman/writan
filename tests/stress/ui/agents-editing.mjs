@@ -157,6 +157,11 @@ try {
   // Shapes: fill and outline, copies, groups, deleting.
   const rect = await codex.call('add_shape', { document: deck, slide: n, kind: 'rounded rectangle', x: 60, y: 520, width: 300, height: 120, fill: '#FFE699', outline: 'none', text: 'Specials' })
   const r1 = idIn(rect.text)
+  const reshaped = await codex.call('edit_shape', { document: deck, slide: n, shape: r1, kind: 'chevron', adjust: { adj: 30000 } })
+  const chevron = await settled(() => hostShape(n, r1), (s) => s?.preset === 'chevron')
+  check('edit_shape makes it another shape, and adjusts it', !reshaped.error && /chevron \(adj 30000\)/.test(reshaped.text) && chevron.adjust?.[0]?.[1] === 30000, reshaped.text)
+  const misfit = await codex.call('edit_shape', { document: deck, slide: n, shape: r1, kind: 'hexagon', adjust: { adj7: 1 } })
+  check('a wrong adjustment changes nothing, and says which there are', misfit.error && /adj \(25000\), vf \(115470\)/.test(misfit.text) && (await hostShape(n, r1)).preset === 'chevron', misfit.text)
   const grouped = await codex.call('group_shapes', { document: deck, slide: n, shapes: [r1, tb] })
   const g = /Grouped as shape "(\d+)"/.exec(grouped.text)?.[1]
   const ungrouped = await codex.call('ungroup_shapes', { document: deck, slide: n, group: g })

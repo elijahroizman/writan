@@ -127,6 +127,7 @@ const all = [
   ['tests/stress/ui/slides-video.mjs', 2],
   ['tests/stress/ui/sheets-autofill.mjs', 2],
   ['tests/stress/ui/slides-objects.mjs', 2],
+  ['tests/stress/ui/slides-shapes.mjs', 3],
   ['tests/stress/ui/slides-size-footers.mjs', 3],
   ['tests/stress/ui/slides-sections.mjs', 3],
   ['tests/stress/ui/slides-layouts.mjs', 3],

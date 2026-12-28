@@ -1,0 +1,366 @@
+# The handles of ECMA-376 presetShapeDefinitions.xml, from the same file as presets.dat.
+# Each line is a handle: an adjustment with the least and the most it can be, maybe another, then where it is across and down.
+# A polar handle's angle is before its radius.
+@accentBorderCallout1
+adj2 -2147483647 2147483647 adj1 -2147483647 2147483647 x1 y1
+adj4 -2147483647 2147483647 adj3 -2147483647 2147483647 x2 y2
+@accentBorderCallout2
+adj2 -2147483647 2147483647 adj1 -2147483647 2147483647 x1 y1
+adj4 -2147483647 2147483647 adj3 -2147483647 2147483647 x2 y2
+adj6 -2147483647 2147483647 adj5 -2147483647 2147483647 x3 y3
+@accentBorderCallout3
+adj2 -2147483647 2147483647 adj1 -2147483647 2147483647 x1 y1
+adj4 -2147483647 2147483647 adj3 -2147483647 2147483647 x2 y2
+adj6 -2147483647 2147483647 adj5 -2147483647 2147483647 x3 y3
+adj8 -2147483647 2147483647 adj7 -2147483647 2147483647 x4 y4
+@accentCallout1
+adj2 -2147483647 2147483647 adj1 -2147483647 2147483647 x1 y1
+adj4 -2147483647 2147483647 adj3 -2147483647 2147483647 x2 y2
+@accentCallout2
+adj2 -2147483647 2147483647 adj1 -2147483647 2147483647 x1 y1
+adj4 -2147483647 2147483647 adj3 -2147483647 2147483647 x2 y2
+adj6 -2147483647 2147483647 adj5 -2147483647 2147483647 x3 y3
+@accentCallout3
+adj2 -2147483647 2147483647 adj1 -2147483647 2147483647 x1 y1
+adj4 -2147483647 2147483647 adj3 -2147483647 2147483647 x2 y2
+adj6 -2147483647 2147483647 adj5 -2147483647 2147483647 x3 y3
+adj8 -2147483647 2147483647 adj7 -2147483647 2147483647 x4 y4
+@arc
+adj1 0 21599999 x1 y1
+adj2 0 21599999 x2 y2
+@bentArrow
+adj1 0 maxAdj1 th b
+adj2 0 50000 r y4
+adj3 0 50000 x4 t
+adj4 0 maxAdj4 bd t
+@bentConnector3
+adj1 -2147483647 2147483647 x1 vc
+@bentConnector4
+adj1 -2147483647 2147483647 x1 y1
+adj2 -2147483647 2147483647 x2 y2
+@bentConnector5
+adj1 -2147483647 2147483647 x1 y1
+adj2 -2147483647 2147483647 x2 y2
+adj3 -2147483647 2147483647 x3 y3
+@bentUpArrow
+adj1 0 50000 l y2
+adj2 0 50000 x1 t
+adj3 0 50000 x2 y1
+@bevel
+adj 0 50000 x1 t
+@blockArc
+adj1 0 21599999 x1 y1
+adj2 0 21599999 adj3 0 50000 x2 y2
+@borderCallout1
+adj2 -2147483647 2147483647 adj1 -2147483647 2147483647 x1 y1
+adj4 -2147483647 2147483647 adj3 -2147483647 2147483647 x2 y2
+@borderCallout2
+adj2 -2147483647 2147483647 adj1 -2147483647 2147483647 x1 y1
+adj4 -2147483647 2147483647 adj3 -2147483647 2147483647 x2 y2
+adj6 -2147483647 2147483647 adj5 -2147483647 2147483647 x3 y3
+@borderCallout3
+adj2 -2147483647 2147483647 adj1 -2147483647 2147483647 x1 y1
+adj4 -2147483647 2147483647 adj3 -2147483647 2147483647 x2 y2
+adj6 -2147483647 2147483647 adj5 -2147483647 2147483647 x3 y3
+adj8 -2147483647 2147483647 adj7 -2147483647 2147483647 x4 y4
+@bracePair
+adj 0 25000 l x1
+@bracketPair
+adj 0 50000 l x1
+@callout1
+adj2 -2147483647 2147483647 adj1 -2147483647 2147483647 x1 y1
+adj4 -2147483647 2147483647 adj3 -2147483647 2147483647 x2 y2
+@callout2
+adj2 -2147483647 2147483647 adj1 -2147483647 2147483647 x1 y1
+adj4 -2147483647 2147483647 adj3 -2147483647 2147483647 x2 y2
+adj6 -2147483647 2147483647 adj5 -2147483647 2147483647 x3 y3
+@callout3
+adj2 -2147483647 2147483647 adj1 -2147483647 2147483647 x1 y1
+adj4 -2147483647 2147483647 adj3 -2147483647 2147483647 x2 y2
+adj6 -2147483647 2147483647 adj5 -2147483647 2147483647 x3 y3
+adj8 -2147483647 2147483647 adj7 -2147483647 2147483647 x4 y4
+@can
+adj 0 maxAdj hc y2
+@chevron
+adj 0 maxAdj x2 t
+@chord
+adj1 0 21599999 x1 y1
+adj2 0 21599999 x2 y2
+@circularArrow
+adj2 0 maxAng xA yA
+adj4 0 21599999 xE yE
+adj3 0 21599999 adj1 0 maxAdj1 xF yF
+adj5 0 25000 xB yB
+@cloudCallout
+adj1 -2147483647 2147483647 adj2 -2147483647 2147483647 xPos yPos
+@corner
+adj1 0 maxAdj1 l y1
+adj2 0 maxAdj2 x1 t
+@cube
+adj 0 100000 l y1
+@curvedConnector3
+adj1 -2147483647 2147483647 x2 vc
+@curvedConnector4
+adj1 -2147483647 2147483647 x2 y1
+adj2 -2147483647 2147483647 x3 y4
+@curvedConnector5
+adj1 -2147483647 2147483647 x3 y1
+adj2 -2147483647 2147483647 x1 y4
+adj3 -2147483647 2147483647 x6 y5
+@curvedDownArrow
+adj1 0 adj2 x7 y1
+adj2 0 maxAdj2 x4 b
+adj3 0 maxAdj3 r y1
+@curvedLeftArrow
+adj1 0 a2 x1 y5
+adj2 0 maxAdj2 r y4
+adj3 0 maxAdj3 x1 b
+@curvedRightArrow
+adj1 0 a2 x1 y5
+adj2 0 maxAdj2 r y4
+adj3 0 maxAdj3 x1 b
+@curvedUpArrow
+adj1 0 a2 x7 y1
+adj2 0 maxAdj2 x4 t
+adj3 0 maxAdj3 r y1
+@diagStripe
+adj 0 100000 l y2
+@donut
+adj 0 50000 dr vc
+@doubleWave
+adj1 0 12500 l y1
+adj2 -10000 10000 xAdj b
+@downArrow
+adj1 0 100000 x1 t
+adj2 0 maxAdj2 l y1
+@downArrowCallout
+adj1 0 maxAdj1 x2 y3
+adj2 0 maxAdj2 x1 b
+adj3 0 maxAdj3 r y3
+adj4 0 maxAdj4 l y2
+@ellipseRibbon
+adj1 0 100000 hc q1
+adj2 25000 75000 x2 b
+adj3 minAdj3 a1 l y8
+@ellipseRibbon2
+adj1 0 100000 hc rh
+adj2 25000 100000 x2 t
+adj3 minAdj3 a1 l dy1
+@foldedCorner
+adj 0 50000 x1 b
+@frame
+adj1 0 50000 x1 t
+@gear6
+adj1 0 20000 xD6 yD6
+adj2 0 5358 xA6 yD6
+@gear9
+adj1 0 20000 xD9 yD9
+adj2 0 2679 xA9 yD9
+@halfFrame
+adj1 0 maxAdj1 l y1
+adj2 0 maxAdj2 x1 t
+@hexagon
+adj 0 maxAdj x1 t
+@homePlate
+adj 0 maxAdj x1 t
+@horizontalScroll
+adj 0 25000 ch t
+@leftArrow
+adj1 0 100000 r y1
+adj2 0 maxAdj2 x2 t
+@leftArrowCallout
+adj1 0 maxAdj1 x1 y2
+adj2 0 maxAdj2 l y1
+adj3 0 maxAdj3 x1 t
+adj4 0 maxAdj4 x2 b
+@leftBrace
+adj1 0 maxAdj1 hc y1
+adj2 0 100000 l y3
+@leftBracket
+adj 0 maxAdj l y1
+@leftCircularArrow
+adj2 minAng 0 xA yA
+adj4 0 21599999 xE yE
+adj3 0 21599999 adj1 0 maxAdj1 xF yF
+adj5 0 25000 xB yB
+@leftRightArrow
+adj1 0 100000 x3 y1
+adj2 0 maxAdj2 x2 t
+@leftRightArrowCallout
+adj1 0 maxAdj1 x1 y2
+adj2 0 maxAdj2 l y1
+adj3 0 maxAdj3 x1 t
+adj4 0 maxAdj4 x2 b
+@leftRightCircularArrow
+adj2 0 maxAng xA yA
+adj4 0 21599999 xE yE
+adj3 0 21599999 adj1 0 maxAdj1 xF yF
+adj5 0 25000 xB yB
+@leftRightRibbon
+adj1 0 maxAdj1 x4 ry2
+adj2 0 maxAdj2 x1 t
+adj3 0 33333 x3 ry2
+@leftRightUpArrow
+adj1 0 maxAdj1 x3 x1
+adj2 0 50000 x2 t
+adj3 0 maxAdj3 r x1
+@leftUpArrow
+adj1 0 maxAdj1 x3 y3
+adj2 0 50000 x2 t
+adj3 0 maxAdj3 x3 x1
+@mathDivide
+adj1 1000 36745 l y3
+adj2 0 maxAdj2 r y2
+adj3 1000 maxAdj3 x2 t
+@mathEqual
+adj1 0 36745 l y1
+adj2 0 mAdj2 r y2
+@mathMinus
+adj1 0 100000 l y1
+@mathMultiply
+adj1 0 51965 l th
+@mathNotEqual
+adj1 0 50000 l y1
+adj2 4200000 6600000 lx t
+adj3 0 maxAdj3 r y2
+@mathPlus
+adj1 0 73490 l y2
+@moon
+adj 0 87500 g0w vc
+@noSmoking
+adj 0 50000 dr vc
+@nonIsoscelesTrapezoid
+adj1 0 maxAdj x2 t
+adj2 0 maxAdj x3 t
+@notchedRightArrow
+adj1 0 100000 r y1
+adj2 0 maxAdj2 x2 t
+@octagon
+adj 0 50000 x1 t
+@parallelogram
+adj 0 maxAdj x2 t
+@pie
+adj1 0 21599999 x1 y1
+adj2 0 21599999 x2 y2
+@plaque
+adj 0 50000 x1 t
+@plus
+adj 0 50000 x1 t
+@quadArrow
+adj1 0 maxAdj1 x3 x1
+adj2 0 50000 x2 t
+adj3 0 maxAdj3 r x1
+@quadArrowCallout
+adj1 0 maxAdj1 x4 ah
+adj2 0 50000 x3 t
+adj3 0 maxAdj3 r ah
+adj4 a1 maxAdj4 l y2
+@ribbon
+adj1 0 33333 hc y2
+adj2 25000 75000 x2 t
+@ribbon2
+adj1 0 33333 hc y2
+adj2 25000 75000 x2 b
+@rightArrow
+adj1 0 100000 l y1
+adj2 0 maxAdj2 x1 t
+@rightArrowCallout
+adj1 0 maxAdj1 x3 y2
+adj2 0 maxAdj2 r y1
+adj3 0 maxAdj3 x3 t
+adj4 0 maxAdj4 x2 b
+@rightBrace
+adj1 0 maxAdj1 hc y1
+adj2 0 100000 r y3
+@rightBracket
+adj 0 maxAdj r y1
+@round1Rect
+adj 0 50000 x1 t
+@round2DiagRect
+adj1 0 50000 x1 t
+adj2 0 50000 x2 t
+@round2SameRect
+adj1 0 50000 tx2 t
+adj2 0 50000 bx1 b
+@roundRect
+adj 0 50000 x1 t
+@smileyFace
+adj -4653 4653 hc y4
+@snip1Rect
+adj 0 50000 x1 t
+@snip2DiagRect
+adj1 0 50000 lx1 t
+adj2 0 50000 rx2 t
+@snip2SameRect
+adj1 0 50000 tx2 t
+adj2 0 50000 bx1 b
+@snipRoundRect
+adj1 0 50000 x1 t
+adj2 0 50000 x2 t
+@star10
+adj 0 50000 hc yAdj
+@star12
+adj 0 50000 hc yAdj
+@star16
+adj 0 50000 hc yAdj
+@star24
+adj 0 ssd2 hc yAdj
+@star32
+adj 0 ssd2 hc yAdj
+@star4
+adj 0 50000 hc yAdj
+@star5
+adj 0 50000 hc yAdj
+@star6
+adj 0 50000 hc yAdj
+@star7
+adj 0 50000 hc yAdj
+@star8
+adj 0 50000 hc yAdj
+@stripedRightArrow
+adj1 0 100000 l y1
+adj2 0 maxAdj2 x5 t
+@sun
+adj 12500 46875 x19 vc
+@swooshArrow
+adj1 1 75000 xF yF
+adj2 0 maxAdj2 xB yB
+@teardrop
+adj 0 200000 x1 t
+@trapezoid
+adj 0 maxAdj x2 t
+@triangle
+adj 0 100000 x2 t
+@upArrow
+adj1 0 100000 x1 b
+adj2 0 maxAdj2 l y2
+@upArrowCallout
+adj1 0 maxAdj1 x2 y1
+adj2 0 maxAdj2 x1 t
+adj3 0 maxAdj3 r y1
+adj4 0 maxAdj4 l y2
+@upDownArrow
+adj1 0 100000 x1 y3
+adj2 0 maxAdj2 l y2
+@upDownArrowCallout
+adj1 0 maxAdj1 x2 y1
+adj2 0 maxAdj2 x1 t
+adj3 0 maxAdj3 r y1
+adj4 0 maxAdj4 l y2
+@uturnArrow
+adj1 0 maxAdj1 th b
+adj2 0 25000 x6 b
+adj3 0 maxAdj3 x6 y4
+adj4 0 maxAdj4 bd t
+adj5 minAdj5 100000 r y5
+@verticalScroll
+adj 0 25000 l ch
+@wave
+adj1 0 20000 l y1
+adj2 -10000 10000 xAdj b
+@wedgeEllipseCallout
+adj1 -2147483647 2147483647 adj2 -2147483647 2147483647 xPos yPos
+@wedgeRectCallout
+adj1 -2147483647 2147483647 adj2 -2147483647 2147483647 xPos yPos
+@wedgeRoundRectCallout
+adj1 -2147483647 2147483647 adj2 -2147483647 2147483647 xPos yPos

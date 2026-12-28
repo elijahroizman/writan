@@ -195,3 +195,70 @@ fn presets_from_a_crlf_checkout_keep_their_names() {
     assert!(presets.iter().any(|p| p.name == "rect"));
     assert!(presets.iter().all(|p| !p.name.ends_with('\r')));
 }
+
+fn preset_xml(name: &str) -> Element {
+    Element::new(ns::A, "prstGeom").with_attr("", "prst", name)
+}
+
+/// Every handle of every shape goes where it's dragged, if it can: to where it is with other adjustments.
+#[test]
+fn handles_follow_the_pointer() {
+    let mut count = 0;
+    for name in preset_names() {
+        let geometry = preset_xml(name);
+        let (w, h) = (300.0, 200.0);
+        let start = handles(&geometry, w, h);
+        for (i, &(x, y)) in start.iter().enumerate() {
+            count += 1;
+            // Dragged to where it is, it stays, and so does the shape.
+            let same = drag(&geometry, w, h, i, (x, y)).unwrap();
+            let mut moved = geometry.clone();
+            adjust(&mut moved, &same);
+            let now = handles(&moved, w, h)[i];
+            assert!((now.0 - x).hypot(now.1 - y) < 0.05, "{name} {i}: {now:?} for {x}, {y}");
+            // Towards the middle, it gets as near as anywhere it's let be.
+            let to = (x + (w / 2.0 - x) * 0.1, y + (h / 2.0 - y) * 0.1);
+            let values = drag(&geometry, w, h, i, to).unwrap();
+            adjust(&mut moved, &values);
+            let now = handles(&moved, w, h)[i];
+            let far = |p: (f64, f64)| (p.0 - to.0).hypot(p.1 - to.1);
+            assert!(far(now) <= far((x, y)) + 0.05, "{name} {i}: {now:?} is further from {to:?} than {x}, {y}");
+            assert!(of(&moved, w, h).is_some(), "{name} {i}");
+        }
+    }
+    assert_eq!(count, 243);
+}
+
+#[test]
+fn a_handle_stops_at_its_limits_and_a_callout_goes_anywhere() {
+    let arrow = drag(&preset_xml("rightArrow"), 200.0, 100.0, 1, (-500.0, 0.0)).unwrap();
+    assert_eq!(arrow, [("adj1".to_string(), 50000.0), ("adj2".to_string(), 200000.0)]);
+    let corner = drag(&preset_xml("roundRect"), 200.0, 100.0, 0, (20.0, 0.0)).unwrap();
+    assert_eq!(corner, [("adj".to_string(), 20000.0)]);
+    let mut callout = preset_xml("wedgeRectCallout");
+    let values = drag(&callout, 200.0, 100.0, 0, (-321.0, 456.0)).unwrap();
+    adjust(&mut callout, &values);
+    let at = handles(&callout, 200.0, 100.0)[0];
+    assert!((at.0 + 321.0).abs() < 0.01 && (at.1 - 456.0).abs() < 0.01, "{at:?}");
+}
+
+#[test]
+fn a_shape_of_its_own_can_have_handles() {
+    let mut shape = custom_xml(
+        r#"<a:avLst><a:gd name="adj" fmla="val 25000"/></a:avLst>
+        <a:gdLst><a:gd name="x1" fmla="*/ w adj 100000"/></a:gdLst>
+        <a:ahLst><a:ahXY gdRefX="adj" minX="0" maxX="50000"><a:pos x="x1" y="t"/></a:ahXY><a:ahXY><a:pos x="r" y="b"/></a:ahXY></a:ahLst>
+        <a:rect l="l" t="t" r="r" b="b"/>
+        <a:pathLst><a:path><a:moveTo><a:pt x="x1" y="t"/></a:moveTo><a:lnTo><a:pt x="r" y="b"/></a:lnTo></a:path></a:pathLst>"#,
+    );
+    assert_eq!(handles(&shape, 100.0, 100.0), [(25.0, 0.0)]);
+    let values = drag(&shape, 100.0, 100.0, 0, (90.0, 40.0)).unwrap();
+    adjust(&mut shape, &values);
+    assert_eq!(handles(&shape, 100.0, 100.0), [(50.0, 0.0)]);
+    assert!(of(&shape, 100.0, 100.0).unwrap().paths[0].d.starts_with("M50,0"));
+    // Without a least and a most, it goes anywhere.
+    let handle = shape.child_mut(ns::A, "ahLst").unwrap().elements_mut().next().unwrap();
+    handle.attrs.retain(|a| a.local.starts_with("gdRef"));
+    let values = drag(&shape, 100.0, 100.0, 0, (-90.0, 40.0)).unwrap();
+    assert_eq!(values, [("adj".to_string(), -90_000.0)]);
+}

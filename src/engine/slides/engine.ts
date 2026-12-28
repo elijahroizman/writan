@@ -272,6 +272,17 @@ export interface ChartInfo {
   }[]
 }
 
+/** What a shape's handles change, by DrawingML's names: how round a corner is, how long an arrow's head. */
+export type ShapeAdjustment = [name: string, value: number]
+
+/** The selected shape with one of its handles dragged somewhere, in its box's pixels before it's flipped and turned. */
+export interface Adjusting {
+  values: ShapeAdjustment[]
+  /** Its outline, an SVG path. */
+  path: string
+  handles: [number, number][]
+}
+
 /** A frame on a slide, as the inspector reads it. Positions in slide pixels. */
 export interface Element {
   id: string
@@ -289,8 +300,13 @@ export interface Element {
   flipHorizontal: boolean
   flipVertical: boolean
   link?: { url?: string; anchor?: string; tooltip?: string }
+  /** Where a click goes in a slideshow: `nextslide`, `previousslide`, `firstslide`, `lastslide`, `lastslideviewed` or `endshow`. */
+  jump?: string
   textStyle?: TextLook
   shapeStyle?: ShapeLook
+  /** Which of Office's preset shapes it is (`rightArrow`), unless its outline is its own, and the adjustments it sets. */
+  preset?: string
+  adjust?: ShapeAdjustment[]
   table?: { rows: number; columns: number; header: boolean; banded: boolean; style: string | null; textStyle?: TextLook }
   text: string
   placeholder?: string
@@ -331,6 +347,8 @@ export interface DeckState {
   canRedo: boolean
   dirty: boolean
   boxes: Box[]
+  /** Where the handles that change the one shape selected are, as in `Adjusting`. */
+  handles: [number, number][]
   text: TextOverlay | null
   restack: string[]
 }
@@ -399,7 +417,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   sections: SectionInfo[] = []
   theme: { name: string; heading: string; body: string; colors: Record<string, string> }
   readonly themes: string[]
-  state: DeckState = { active: 0, frames: [], editing: null, canUndo: false, canRedo: false, dirty: false, boxes: [], text: null, restack: [] }
+  state: DeckState = { active: 0, frames: [], editing: null, canUndo: false, canRedo: false, dirty: false, boxes: [], handles: [], text: null, restack: [] }
   /** The active slide's frames. */
   elements: Element[] = []
   /** Bumped when the slide list's JSON changes (content, notes, transitions, order). */
@@ -714,6 +732,11 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   /** Where the words with comments on the active slide are. */
   commentedWords(): (Box & { rects: [comment: number, x: number, y: number, w: number, h: number][] })[] {
     return JSON.parse(this.doc.commentedWords())
+  }
+
+  /** What the selected shape would be with one of its handles dragged to a point on the slide. */
+  adjusting(handle: number, x: number, y: number): Adjusting | null {
+    return JSON.parse(this.doc.adjusting(handle, x, y)) as Adjusting | null
   }
 
   /** Keep only the last chart the inspector requested. */
