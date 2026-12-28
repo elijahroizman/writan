@@ -748,14 +748,15 @@ impl SheetsView {
         found
     }
 
-    /// How far right of `x` a chart's box goes to have no filled cells under it and no chart but
-    /// `skip`, itself.
-    fn clear_x(&mut self, sheet: usize, (mut x, y, w, h): (f64, f64, f64, f64), skip: Option<usize>) -> f64 {
+    /// How far right of `x` a chart's or slicer's box goes to have no filled cells under it, and no
+    /// slicer or chart but `skip`, itself.
+    pub(super) fn clear_x(&mut self, sheet: usize, (mut x, y, w, h): (f64, f64, f64, f64), skip: Option<usize>) -> f64 {
         self.grid(sheet);
         let grid = &self.grids[&sheet];
         let Some(s) = self.sheets().get(sheet) else { return x };
         let gap = grid.default_width.min(64.0) / 2.0;
-        let others: Vec<_> = s.charts.iter().enumerate().filter(|(i, _)| Some(*i) != skip).map(|(_, c)| grid.chart_box(c)).collect();
+        let charts = s.charts.iter().enumerate().filter(|(i, _)| Some(*i) != skip).map(|(_, c)| grid.chart_box(c));
+        let others: Vec<_> = charts.chain(super::slicers::frames_of(s).iter().map(|f| grid.chart_rect(&f.at))).collect();
         let start = x;
         // Each step passes a column or a chart; a sheet this full keeps the chart where it was.
         for _ in 0..1000 {

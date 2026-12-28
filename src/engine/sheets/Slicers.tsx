@@ -41,6 +41,11 @@ export const SlicerBox = memo(function SlicerBox({ engine, sheet, picture, html,
   const last = useRef<string | null>(null)
   const stop = useRef<(() => void) | null>(null)
   useEffect(() => () => stop.current?.(), [])
+  // One that was just added can be past the edge.
+  useEffect(() => {
+    if (selected && !near && !copy) root.current!.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected])
   const used = (near || within || selected || !!span) && !engine.readOnly
   const view = used ? engine.slicersOf(sheet).find((v) => v.name === name) : undefined
   const at = box ?? picture

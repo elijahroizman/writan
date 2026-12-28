@@ -19,8 +19,6 @@ use crate::{tables, WORKBOOK_ORDER};
 /// How big Excel makes them, in pixels.
 const SLICER: (f64, f64) = (192.0, 265.0);
 const TIMELINE: (f64, f64) = (350.0, 144.0);
-/// How far each is from the one before it.
-const BETWEEN: f64 = 12.0;
 
 /// Where a sheet or the workbook lists parts of one kind: the extension, its list, and an entry in it. Each
 /// element comes with its namespace and the prefix Excel gives that.
@@ -190,7 +188,7 @@ impl SheetsView {
         Ok(made)
     }
 
-    /// Where a new one of a size goes: beside the table that's selected, or the cell, and clear of the others.
+    /// Where a new one of a size goes: beside the table that's selected, or the cell, and clear of what's there.
     fn place_for_slicer(&mut self, sheet: usize, (w, h): (f64, f64)) -> (f64, f64) {
         let sel = self.sel;
         let grid = self.grid(sheet).clone();
@@ -200,15 +198,8 @@ impl SheetsView {
         let tables = self.tables(sheet).into_iter().filter_map(|t| office_core::model::Range::parse(&t.range));
         let under = pivots.chain(tables).find(|r| r.contains(at));
         let (row, col) = under.map_or((own.0, own.1 + 1), |r| (r.start.row, r.end.col + 1));
-        let (mut x, y) = (grid.x(col) + 16.0, grid.y(row) + 8.0);
-        let mut taken: Vec<_> = frames_of(&self.sheets()[sheet]).iter().map(|f| grid.chart_rect(&f.at)).collect();
-        taken.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (a, b, wide, tall) in taken {
-            if x < a + wide && a < x + w && y < b + tall && b < y + h {
-                x = a + wide + BETWEEN;
-            }
-        }
-        (x, y)
+        let (x, y) = (grid.x(col) + 16.0, grid.y(row) + 8.0);
+        (self.clear_x(sheet, (x, y, w, h), None), y)
     }
 
     fn add_slicer(&mut self, sheet: usize, field: &str, data: Data, (x, y): (f64, f64)) -> Result<String, String> {
@@ -298,7 +289,8 @@ impl SheetsView {
         let (w, h) = if timeline { TIMELINE } else { SLICER };
         let grid = self.grid(sheet);
         let at = ChartAnchor { from: grid.point_at(x, y), to: Some(grid.point_at(x + w, y + h)), size: None };
-        let moves = if timeline { Moves::ButKeepsSize } else { Moves::Not };
+        // As Excel has them: what a table's hides is often beside it.
+        let moves = if data.holds == Holds::TableSlicer { Moves::Not } else { Moves::ButKeepsSize };
         self.change_rules(sheet, |root| {
             if let Some(id) = &new_id {
                 listed.add(root, WORKSHEET, id);
