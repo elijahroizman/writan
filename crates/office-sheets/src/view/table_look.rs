@@ -189,6 +189,42 @@ fn own(styles: &StyleSheet, name: &str) -> Option<Style> {
     Some((parts, rows, columns))
 }
 
+/// The workbook's own styles that are for tables.
+pub(super) fn own_names(styles: &StyleSheet) -> Vec<String> {
+    let list = styles.root().child(ns::X, "tableStyles").into_iter().flat_map(|l| l.children_named(ns::X, "tableStyle"));
+    list.filter(|s| s.attr("table").and_then(parse_bool) != Some(false)).filter_map(|s| s.attr("name").map(str::to_string)).collect()
+}
+
+/// Excel's.
+pub(super) fn names() -> impl Iterator<Item = String> {
+    [("Light", 21), ("Medium", 28), ("Dark", 11)].into_iter().flat_map(|(f, last)| (1..=last).map(move |n| format!("TableStyle{f}{n}")))
+}
+
+/// The colors that say what a style looks like: the fill and text of the header, the body and the total, and the lines.
+pub(super) struct Swatch {
+    pub header: (Option<Color>, Option<Color>),
+    pub body: (Option<Color>, Option<Color>),
+    pub total: (Option<Color>, Option<Color>),
+    pub line: Option<Color>,
+}
+
+pub(super) fn swatch(styles: &StyleSheet, name: &str) -> Option<Swatch> {
+    let (parts, ..) = own(styles, name).or_else(|| built_in(name))?;
+    let of = |part: Part| parts.iter().find(|(p, _)| *p == part).map(|(_, l)| l);
+    let whole = of(Part::Whole);
+    let look = |part: Part| {
+        let get =
+            |f: fn(&Dxf) -> &Option<Color>| of(part).and_then(|l| f(&l.dxf).clone()).or_else(|| whole.and_then(|l| f(&l.dxf).clone()));
+        (get(|d| &d.fill), get(|d| &d.color))
+    };
+    let line = |part: Part| {
+        let b = &of(part)?.dxf.border;
+        [&b.bottom, &b.top, &b.left].into_iter().find_map(|s| s.color.clone().filter(|_| s.style.is_some()))
+    };
+    let line = line(Part::Header).or_else(|| line(Part::Total)).or_else(|| line(Part::Whole));
+    Some(Swatch { header: look(Part::Header), body: look(Part::Row1), total: look(Part::Total), line })
+}
+
 /// What one of the style sheet's differential formats gives a part.
 pub(super) fn part_look(dxf: &Element) -> Look {
     let border = dxf.child(ns::X, "border");

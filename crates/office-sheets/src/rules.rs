@@ -109,6 +109,179 @@ pub struct RuleSpec {
     pub bold: bool,
     /// A color scale's colors, lowest first, or a data bar's one color.
     pub colors: Vec<String>,
+    /// For `iconSet`.
+    pub icons: Option<Icons>,
+}
+
+/// A set of icons, and from where each but the first shows.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Icons {
+    /// Excel's name for it, which starts with how many it has: `3Arrows`.
+    pub set: String,
+    pub reverse: bool,
+    /// Shows the icon without the value.
+    pub only: bool,
+    pub from: Vec<IconFrom>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IconFrom {
+    /// `percent`, `num`, `percentile` or `formula`.
+    pub kind: String,
+    pub value: String,
+    /// Only over the value, not at it.
+    pub over: bool,
+}
+
+/// The sets any Excel has. The other three are only in the 2010 extension's rules.
+const ICON_SETS: [&str; 17] = [
+    "3Arrows",
+    "3ArrowsGray",
+    "3Flags",
+    "3TrafficLights1",
+    "3TrafficLights2",
+    "3Signs",
+    "3Symbols",
+    "3Symbols2",
+    "4Arrows",
+    "4ArrowsGray",
+    "4RedToBlack",
+    "4Rating",
+    "4TrafficLights",
+    "5Arrows",
+    "5ArrowsGray",
+    "5Rating",
+    "5Quarters",
+];
+const NEWER_SETS: [&str; 3] = ["3Triangles", "3Stars", "5Boxes"];
+
+/// The icons of a rule, in the main namespace or the extension's. `None` for icons picked one by one, or a rule of another kind.
+fn icons_of(el: &Element) -> Option<Icons> {
+    let body = el.elements().find(|e| e.local == "iconSet")?;
+    let on = |k: &str, or: bool| body.attr(k).map_or(or, |v| v == "1" || v == "true");
+    if on("custom", false) {
+        return None;
+    }
+    let from = body.elements().filter(|e| e.local == "cfvo").skip(1).map(|e| IconFrom {
+        kind: e.attr("type").unwrap_or("percent").to_string(),
+        value: e.attr("val").map(str::to_string).or_else(|| e.elements().find(|f| f.local == "f").map(Element::text)).unwrap_or_default(),
+        over: e.attr("gte").is_some_and(|v| v == "0" || v == "false"),
+    });
+    let set = body.attr("iconSet").unwrap_or("3TrafficLights1").to_string();
+    Some(Icons { set, reverse: on("reverse", false), only: !on("showValue", true), from: from.collect() })
+}
+
+/// A formula whose cells don't move with the ones the rule is on, which is all Excel takes from where an icon shows.
+fn fixed(formula: &str) -> Result<String, &'static str> {
+    use crate::formula::Expr;
+    if let Some(at) = CellRef::parse(&formula.replace('$', "")) {
+        return Ok(format!("${}${}", CellRef::column_name(at.col), at.row + 1));
+    }
+    fn moves(e: &Expr) -> bool {
+        let part = |p: &crate::formula::RefPart| p.row.is_some() && !p.row_abs || p.col.is_some() && !p.col_abs;
+        match e {
+            Expr::Ref(r) => part(&r.start) || r.end.as_ref().is_some_and(part),
+            Expr::Neg(a) | Expr::Percent(a) => moves(a),
+            Expr::Binary(_, a, b) => moves(a) || moves(b),
+            Expr::Call(_, args) => args.iter().any(moves),
+            _ => false,
+        }
+    }
+    match crate::formula::parse(formula) {
+        Ok(e) if moves(&e) => Err("Write the formula’s cells with $, like $B$1"),
+        Ok(_) => Ok(formula.to_string()),
+        Err(_) => Err("That formula can't be read"),
+    }
+}
+
+/// The `iconSet` element for `icons`, in the extension's namespace for a rule that's there.
+fn icon_set(icons: &Icons, newer: bool) -> Result<Element, &'static str> {
+    const XM: &str = "http://schemas.microsoft.com/office/excel/2006/main";
+    if !(ICON_SETS.contains(&icons.set.as_str()) || newer && NEWER_SETS.contains(&icons.set.as_str())) {
+        return Err("Pick a set of icons");
+    }
+    let count = usize::from(icons.set.as_bytes()[0] - b'0');
+    if icons.from.len() + 1 != count {
+        return Err("Say from where each icon shows");
+    }
+    let el = |local: &str| Element::new(if newer { X14 } else { ns::X }, local);
+    let mut body = el("iconSet").with_attr("", "iconSet", &icons.set);
+    if icons.only {
+        body.set_attr("", "showValue", "0");
+    }
+    if icons.reverse {
+        body.set_attr("", "reverse", "1");
+    }
+    let first = IconFrom { kind: "percent".into(), value: "0".into(), over: false };
+    for f in std::iter::once(&first).chain(&icons.from) {
+        let value = f.value.trim().trim_start_matches('=').trim();
+        let is_number = crate::check::parse_number(value);
+        let value = match (f.kind.as_str(), is_number) {
+            ("percent" | "percentile", Some(n)) if (0.0..=100.0).contains(&n) => format_number(n),
+            ("percent" | "percentile", _) => return Err("A percentage is a number from 0 to 100"),
+            ("num", Some(n)) => format_number(n),
+            ("num" | "formula", _) if !value.is_empty() => fixed(value)?,
+            _ => return Err("Type a number for each icon"),
+        };
+        let mut mark = el("cfvo").with_attr("", "type", &f.kind);
+        if newer {
+            mark.push(Element::new(XM, "f").with_text(value));
+        } else {
+            mark.set_attr("", "val", value);
+        }
+        if f.over {
+            mark.set_attr("", "gte", "0");
+        }
+        body.push(mark);
+    }
+    Ok(body)
+}
+
+/// Changes a rule in the extension that has icons, on the cells it's on or on others.
+fn set_newer_icons(root: &mut Element, id: &str, spec: &RuleSpec, sqref: &str) -> Result<(), &'static str> {
+    let body = icon_set(spec.icons.as_ref().ok_or("Pick a set of icons")?, true)?;
+    let n: usize = id.strip_prefix('x').and_then(|n| n.parse().ok()).ok_or("That rule is gone")?;
+    let mut seen = 0;
+    let mut moved = false;
+    let lists = root.child_mut(ns::X, "extLst").ok_or("That rule is gone")?.elements_mut().flat_map(Element::elements_mut);
+    'lists: for list in lists.filter(|l| l.local == "conditionalFormattings") {
+        for i in 0..list.children.len() {
+            let Node::Element(cf) = &mut list.children[i] else { continue };
+            let rules = cf.elements().filter(|e| e.local == "cfRule").count();
+            if cf.local != "conditionalFormatting" || n >= seen + rules {
+                seen += rules;
+                continue;
+            }
+            let mut rule = cf.elements().filter(|e| e.local == "cfRule").nth(n - seen).cloned().ok_or("That rule is gone")?;
+            let old = rule.clone();
+            let slot = rule.elements_mut().find(|e| e.local == "iconSet").ok_or("Writan can't change that rule")?;
+            *slot = body;
+            let ranges = |e: &Element| e.elements().find(|s| s.local == "sqref").and_then(|s| parse_ranges(&s.text()));
+            if ranges(cf) == parse_ranges(sqref) {
+                let at = cf.children.iter().position(|c| matches!(c, Node::Element(e) if *e == old)).ok_or("That rule is gone")?;
+                cf.children[at] = Node::Element(rule);
+                return Ok(());
+            }
+            // On other cells it's apart from the rules it was with.
+            let mut own = cf.clone();
+            cf.children.retain(|c| !matches!(c, Node::Element(e) if *e == old));
+            own.children.retain(|c| matches!(c, Node::Element(e) if e.local == "sqref" || *e == old));
+            for e in own.elements_mut() {
+                if e.local == "sqref" {
+                    e.children = vec![Node::Text(sqref.to_string())];
+                } else {
+                    *e = rule.clone();
+                }
+            }
+            list.children.insert(i + 1, Node::Element(own));
+            moved = true;
+            break 'lists;
+        }
+    }
+    prune_ext(root);
+    moved.then_some(()).ok_or("That rule is gone")
 }
 
 /// A rule on a sheet, in priority order: `id` finds it again.
@@ -195,6 +368,7 @@ fn spec_of(doc: &Document, el: &Element, range: &str) -> RuleSpec {
         ..RuleSpec::default()
     };
     match kind.as_str() {
+        "iconSet" => spec.icons = icons_of(el),
         "cellIs" => {
             spec.value1 = formulas.first().map(|f| formula_value(f)).unwrap_or_default();
             spec.value2 = formulas.get(1).map(|f| formula_value(f)).unwrap_or_default();
@@ -238,7 +412,8 @@ pub fn conditional_rules(doc: &Document, sheet: usize) -> Vec<RuleView> {
         let (cf, el) = el;
         twins.extend(ext_id(el));
         let spec = spec_of(doc, el, cf.attr("sqref").unwrap_or_default());
-        let editable = EDITABLE.contains(&spec.kind.as_str()) && !(spec.kind == "aboveAverage" && el.attr("stdDev").is_some());
+        let editable = (EDITABLE.contains(&spec.kind.as_str()) || spec.icons.is_some())
+            && !(spec.kind == "aboveAverage" && el.attr("stdDev").is_some());
         out.push((priority(el), RuleView { id: format!("m{i}"), editable, spec }));
     }
     let ext = ext_lists(root)
@@ -249,7 +424,8 @@ pub fn conditional_rules(doc: &Document, sheet: usize) -> Vec<RuleView> {
             continue;
         }
         let sqref = cf.elements().find(|e| e.local == "sqref").map(Element::text).unwrap_or_default();
-        out.push((priority(el), RuleView { id: format!("x{i}"), editable: false, spec: spec_of(doc, el, &sqref) }));
+        let spec = spec_of(doc, el, &sqref);
+        out.push((priority(el), RuleView { id: format!("x{i}"), editable: spec.icons.is_some(), spec }));
     }
     out.sort_by_key(|(p, _)| *p);
     out.into_iter().map(|(_, v)| v).collect()
@@ -257,7 +433,7 @@ pub fn conditional_rules(doc: &Document, sheet: usize) -> Vec<RuleView> {
 
 /// The differential format a rule applies, or `None` for scales and bars, which have none.
 pub fn rule_dxf(spec: &RuleSpec) -> Option<Dxf> {
-    if matches!(spec.kind.as_str(), "colorScale" | "dataBar") {
+    if matches!(spec.kind.as_str(), "colorScale" | "dataBar" | "iconSet") {
         return None;
     }
     Some(Dxf {
@@ -369,6 +545,9 @@ fn rule_element(spec: &RuleSpec, at: CellRef, dxf: Option<usize>, priority: i64)
                     .with_child(x("cfvo").with_attr("", "type", "max"))
                     .with_child(color),
             );
+        }
+        "iconSet" => {
+            el.push(icon_set(spec.icons.as_ref().ok_or("Pick a set of icons")?, false)?);
         }
         _ => return Err("Writan can't make that kind of rule"),
     }
@@ -495,7 +674,10 @@ pub fn set_rule(root: &mut Element, id: Option<&str>, spec: &RuleSpec, dxf: Opti
     let rule = match id {
         Some(id) => {
             if !id.starts_with('m') {
-                return Err("Writan can't change that rule");
+                if spec.kind == "iconSet" {
+                    return set_newer_icons(root, id, spec, &sq);
+                }
+                return Err("Delete this rule and add another in its place");
             }
             let old = find_main(root, id).and_then(|(i, j)| match &root.children[i] {
                 Node::Element(cf) => match &cf.children[j] {
@@ -884,5 +1066,65 @@ mod tests {
         }
         assert_eq!(parse_ranges("a1:b2, $D$4").unwrap(), vec![r("A1:B2"), r("D4")]);
         assert_eq!(parse_ranges("A1:B2 nope"), None);
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    const NS: &str = r#"xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main""#;
+
+    fn sheet(inside: &str) -> Element {
+        office_core::xml::parse_element(&format!("<worksheet {NS}><sheetData/>{inside}</worksheet>")).unwrap()
+    }
+
+    fn icons(set: &str, from: &[(&str, &str)]) -> RuleSpec {
+        let from = from.iter().map(|(kind, value)| IconFrom { kind: (*kind).into(), value: (*value).into(), over: false }).collect();
+        RuleSpec {
+            range: "A1:A9".into(),
+            kind: "iconSet".into(),
+            icons: Some(Icons { set: set.into(), from, ..Icons::default() }),
+            ..RuleSpec::default()
+        }
+    }
+
+    #[test]
+    fn icons_are_written_as_excel_does() {
+        let mut root = sheet("");
+        set_rule(&mut root, None, &icons("3Arrows", &[("percent", "33"), ("num", "=B1")]), None).unwrap();
+        let rule = r#"<conditionalFormatting sqref="A1:A9"><cfRule type="iconSet" priority="1"><iconSet iconSet="3Arrows"><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="num" val="$B$1"/></iconSet></cfRule></conditionalFormatting>"#;
+        assert!(root.to_xml_string().contains(rule), "{}", root.to_xml_string());
+        for (set, from) in [
+            ("3Arrows", &[("percent", "33")][..]),
+            ("3Stars", &[("num", "1"), ("num", "2")]),
+            ("3Flags", &[("percent", "x"), ("num", "2")]),
+        ] {
+            assert!(set_rule(&mut root, None, &icons(set, from), None).is_err(), "{set}");
+        }
+    }
+
+    #[test]
+    fn icons_only_newer_excels_have_change_where_they_are() {
+        let inside = r#"<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}"><x14:conditionalFormattings><x14:conditionalFormatting><x14:cfRule type="iconSet" priority="2" id="{1}"><x14:iconSet iconSet="3Stars"><x14:cfvo type="percent"><xm:f>0</xm:f></x14:cfvo><x14:cfvo type="percent"><xm:f>33</xm:f></x14:cfvo><x14:cfvo type="num" gte="0"><xm:f>67</xm:f></x14:cfvo></x14:iconSet></x14:cfRule><xm:sqref>A1:A9</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>"#;
+        let mut root = sheet(inside);
+        let rule = |root: &Element| {
+            ext_lists(root).flat_map(|l| l.elements()).flat_map(|cf| cf.elements()).find(|r| r.local == "cfRule").cloned().unwrap()
+        };
+        let mut spec = icons("3Stars", &[]);
+        spec.icons = icons_of(&rule(&root));
+        assert_eq!(spec.icons.as_ref().unwrap().from[1], IconFrom { kind: "num".into(), value: "67".into(), over: true });
+        spec.icons.as_mut().unwrap().set = "3Triangles".into();
+        set_rule(&mut root, Some("x0"), &spec, None).unwrap();
+        let xml = root.to_xml_string();
+        assert!(
+            xml.contains(r#"priority="2" id="{1}"><x14:iconSet iconSet="3Triangles">"#)
+                && xml.contains(r#"<x14:cfvo type="num" gte="0"><xm:f>67</xm:f>"#),
+            "{xml}"
+        );
+        spec.range = "B1:B3".into();
+        set_rule(&mut root, Some("x0"), &spec, None).unwrap();
+        let xml = root.to_xml_string();
+        assert!(xml.contains("<xm:sqref>B1:B3</xm:sqref>") && !xml.contains("A1:A9"), "{xml}");
     }
 }

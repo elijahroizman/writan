@@ -129,19 +129,32 @@ fn columns(doc: &Document, sheet: usize, range: Range) -> Result<Columns, String
     let office_core::model::Body::Workbook { sheets } = &doc.body else { return Err("That sheet is gone".into()) };
     let s = sheets.get(sheet).ok_or("That sheet is gone")?;
     let styles = crate::excel(doc).map(|x| &x.styles);
+    // A table without a header row has its columns' names only in its part.
+    let names = doc.package.as_ref().and_then(|pkg| {
+        tables::parts(pkg, s).into_iter().find_map(|(_, part)| {
+            let table = pkg.xml_shared(&part).ok()?;
+            let totals = table.root.attr("totalsRowCount").and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+            let there = tables::range(&table.root)
+                .is_some_and(|r| r.start == range.start && r.end.col == range.end.col && r.end.row.saturating_sub(totals) == range.end.row);
+            let columns = table.root.child(ns::X, "tableColumns").filter(|_| there && table.root.attr("headerRowCount") == Some("0"))?;
+            Some(columns.children_named(ns::X, "tableColumn").map(|c| c.attr("name").unwrap_or("").to_string()).collect::<Vec<_>>())
+        })
+    });
+    let first_row = range.start.row + u32::from(names.is_none());
     // A range can go on past the cells in use, such as whole columns.
     let used = s.rows.iter().rfind(|r| r.cells.iter().any(|c| !c.value.is_empty() && (range.start.col..=range.end.col).contains(&c.col)));
     let last = used.map_or(range.start.row, |r| r.index).min(range.end.row);
     // Of a list someone picked exactly, its empty rows count.
     let last = if range.end.row - last < 1000 { range.end.row } else { last };
-    if last <= range.start.row {
+    if last < first_row {
         return Err("A PivotTable needs a row of headers and at least one row of data under it".into());
     }
-    let count = (last - range.start.row) as usize;
+    let count = (last + 1 - first_row) as usize;
     let width = range.cols() as usize;
     let mut out: Columns = Vec::with_capacity(width);
     for col in range.start.col..=range.end.col {
-        let header = crate::display(doc, sheet, CellRef::new(range.start.row, col)).trim().to_string();
+        let own = names.as_ref().and_then(|n| n.get((col - range.start.col) as usize));
+        let header = own.map_or_else(|| crate::display(doc, sheet, CellRef::new(range.start.row, col)).trim().to_string(), String::clone);
         if header.is_empty() {
             return Err(format!("Every column needs a header in the first row. {} has none.", CellRef::new(range.start.row, col)));
         }
@@ -156,7 +169,7 @@ fn columns(doc: &Document, sheet: usize, range: Range) -> Result<Columns, String
     // The format of the first cell with something in it is the column's.
     let mut known = vec![false; width];
     let mut codes: std::collections::HashMap<u32, (u32, String)> = Default::default();
-    let from = s.rows.partition_point(|r| r.index <= range.start.row);
+    let from = s.rows.partition_point(|r| r.index < first_row);
     for row in s.rows[from..].iter().take_while(|r| r.index <= last) {
         let first = row.cells.partition_point(|c| c.col < range.start.col);
         for c in row.cells[first..].iter().take_while(|c| c.col <= range.end.col).filter(|c| !c.value.is_empty()) {
@@ -165,7 +178,7 @@ fn columns(doc: &Document, sheet: usize, range: Range) -> Result<Columns, String
                 let id = styles.map_or(0, |s| s.format_id(c.style.unwrap_or(0)));
                 (id, styles.map_or_else(String::new, |s| s.number_format(id).to_string()))
             });
-            out[at].2[(row.index - range.start.row - 1) as usize] = item(&c.value, code);
+            out[at].2[(row.index - first_row) as usize] = item(&c.value, code);
             if !std::mem::replace(&mut known[at], true) {
                 out[at].1 = *id;
             }

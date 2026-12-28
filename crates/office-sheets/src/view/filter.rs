@@ -232,6 +232,11 @@ enum Criterion {
     Other,
 }
 
+/// Whether an `autoFilter` has criteria, and not only buttons.
+pub(super) fn filters(el: &Element) -> bool {
+    el.children_named(ns::X, "filterColumn").any(|fc| Criterion::read(fc).is_some())
+}
+
 impl Criterion {
     /// A column's criterion, or `None` when it only says something about its button.
     fn read(fc: &Element) -> Option<Criterion> {
@@ -810,7 +815,7 @@ impl SheetsView {
         let (before_origin, size) = (s.origin.clone(), s.size);
         let mut root = before_origin.get().cloned().unwrap_or_else(super::rules::new_worksheet);
         place(&mut root, WORKSHEET);
-        let active = el.is_some_and(|e| e.children_named(ns::X, "filterColumn").any(|fc| Criterion::read(fc).is_some()));
+        let active = el.is_some_and(filters);
         let mut pr = root.child(ns::X, "sheetPr").cloned().unwrap_or_else(|| x("sheetPr"));
         if active {
             pr.set_attr("", "filterMode", "1");

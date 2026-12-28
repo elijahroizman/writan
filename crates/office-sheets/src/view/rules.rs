@@ -12,6 +12,7 @@ use office_core::model::{CellRef, Kind, Origin, Range, Value};
 use office_core::opc::content_types::types;
 use office_core::opc::names::rels_part;
 use office_core::opc::Package;
+use office_core::units::parse_bool;
 use office_core::xml::{ns, Element, Node, XmlDoc};
 use serde::Serialize;
 
@@ -28,11 +29,20 @@ const PIVOT_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsh
 
 /// A table, as the inspector shows it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TableView {
     pub name: String,
     pub range: String,
     /// The description in its Alternative Text. A table can't be decorative.
     pub alt: AltText,
+    /// Its style's name, or none.
+    pub style: Option<String>,
+    pub header: bool,
+    pub total: bool,
+    pub row_bands: bool,
+    pub column_bands: bool,
+    pub first_column: bool,
+    pub last_column: bool,
 }
 
 /// Puts a part back as `bytes`: none removes it, and a part the package hasn't got is added.
@@ -109,7 +119,7 @@ pub(super) fn new_worksheet() -> Element {
 }
 
 /// Whether two table or column names are the same name: case doesn't count, in any script.
-fn same_name(a: &str, b: &str) -> bool {
+pub(super) fn same_name(a: &str, b: &str) -> bool {
     a.to_uppercase() == b.to_uppercase()
 }
 
@@ -213,7 +223,20 @@ impl SheetsView {
             let xml = pkg?.xml_shared(&part).ok()?;
             let range = tables::range(&xml.root).filter(|r| at.is_none_or(|at| r.contains(at)))?;
             let alt = xml.root.descendant(X14, "table").and_then(|t| t.attr("altTextSummary"));
-            Some(TableView { name: xml.root.attr("displayName")?.to_string(), range: range.to_string(), alt: AltText::new(alt, false) })
+            let info = xml.root.child(ns::X, "tableStyleInfo");
+            let on = |k: &str| info.and_then(|i| i.attr(k)).and_then(parse_bool) == Some(true);
+            Some(TableView {
+                name: xml.root.attr("displayName")?.to_string(),
+                range: range.to_string(),
+                alt: AltText::new(alt, false),
+                style: info.and_then(|i| i.attr("name")).map(str::to_string),
+                header: xml.root.attr("headerRowCount") != Some("0"),
+                total: xml.root.attr("totalsRowCount").is_some_and(|n| n != "0"),
+                row_bands: on("showRowStripes"),
+                column_bands: on("showColumnStripes"),
+                first_column: on("showFirstColumn"),
+                last_column: on("showLastColumn"),
+            })
         })
     }
 
@@ -700,8 +723,8 @@ mod tests {
         // One cell stands for the block around it. The formula header becomes text.
         assert_eq!(v.create_table(0, range("A2")).unwrap(), "Table1");
         assert_eq!(
-            v.cell_info(0, at("B3")).table,
-            Some(TableView { name: "Table1".into(), range: "A1:C3".into(), alt: AltText::default() })
+            v.cell_info(0, at("B3")).table.map(|t| (t.name, t.range, t.style, t.header, t.total)),
+            Some(("Table1".into(), "A1:C3".into(), Some("TableStyleMedium2".into()), true, false))
         );
         assert_eq!(v.cell_info(0, at("C1")).input, "2");
         assert!(v.create_table(0, range("B2:D4")).is_err(), "tables can't overlap");
