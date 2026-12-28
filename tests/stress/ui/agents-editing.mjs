@@ -484,7 +484,7 @@ try {
     check('…and doesn’t take out one that’s further on', astray.error && /no citation there/.test(astray.text), astray.text)
     const dropped = await refs('edit_citation', { paragraph: 1, remove: true })
     check('…and takes one out', !dropped.error && !dropped.text.includes('(Baker'), dropped.text)
-    for (let i = 0; i < 15; i++) await codex.call('undo', { document: docId })
+    for (let i = 0; i < 11; i++) await codex.call('undo', { document: docId })
     const back = (await codex.call('read_document', { document: docId })).text
     const words = (t) => t.split('\n').filter((l) => l.startsWith('[')).join('\n')
     check('undo takes each back', words(back) === words(asIs), back)
