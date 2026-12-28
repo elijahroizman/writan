@@ -34,6 +34,7 @@ try {
     await page.mouse.move(...(await cell(...from)))
     await page.mouse.down()
     await page.mouse.move(...(await cell(...to)), { steps: 5 })
+    await page.waitForTimeout(100)
     await page.mouse.up()
   }
   const button = (name) => page.getByRole('button', { name, exact: true })

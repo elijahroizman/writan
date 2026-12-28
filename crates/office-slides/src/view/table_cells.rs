@@ -92,9 +92,8 @@ pub(super) fn fit_spans(t: &mut Table) {
 fn merge(t: &mut Table, cells: &Cells) {
     let (r0, c0) = (cells.rows.0, cells.cols.0);
     let mut all = Vec::new();
-    for r in cells.rows.0..=cells.rows.1 {
-        for c in cells.cols.0..=cells.cols.1 {
-            let cell = &mut t.rows[r].cells[c];
+    for (r, row) in t.rows.iter_mut().enumerate().take(cells.rows.1 + 1).skip(r0) {
+        for (c, cell) in row.cells.iter_mut().enumerate().take(cells.cols.1 + 1).skip(c0) {
             let own = std::mem::replace(&mut cell.blocks, blank());
             if !cell.covered && !says_nothing(&own) {
                 all.extend(own);
