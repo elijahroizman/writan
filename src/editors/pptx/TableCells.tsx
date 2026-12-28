@@ -23,11 +23,11 @@ export function TableCells({ engine }: { engine: SlidesEngine }) {
   const has = (side: string) => lines.some((b) => b[0] === side)
   const first = lines[0]?.[1]
   const line = first ? { color: first.fill.kind === 'color' ? first.fill.hex.slice(0, 7) : last.color, width: first.width, dash: first.dash } : last
-  const put = (sides: string[], on: boolean) => engine.run({ cmd: 'cellBorders', sides, line: { ...line, color: on ? line.color : null } })
+  const put = (sides: string[], on: boolean) => engine.run({ cmd: 'cellBorders', sides, line: on ? line : null })
+  // The borders there are keep the rest of how they look.
   const draw = (by: Partial<typeof line>) => {
-    const next = { ...line, ...by }
-    setLast(next)
-    if (lines.length) engine.run({ cmd: 'cellBorders', sides: lines.map((b) => b[0]), line: next })
+    setLast({ ...line, ...by })
+    engine.run({ cmd: 'cellBorders', sides: Object.keys(look.borders), line: by })
   }
   const all = SIDES.map((s) => s[0]).filter(there)
   const keep = (e: React.MouseEvent) => e.preventDefault()

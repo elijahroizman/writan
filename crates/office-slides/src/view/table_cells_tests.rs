@@ -94,15 +94,13 @@ fn single_borders_change_and_the_cells_beside_agree() {
     let red = line(json!({ "color": "#FF0000", "width": 3, "dash": "sysDash" }));
     let plain = format!("{:?}", v.paint(&mut host, 0).items);
     select(&mut v, (1, 1), (1, 1));
-    assert!(v.set_borders(&["bottom".into()], &red));
+    assert!(v.set_borders(&["bottom".into()], Some(&red)));
     let look = v.cells_look().unwrap();
     let bottom = look.borders["bottom"].clone().unwrap();
     assert_eq!((bottom.fill, bottom.width, bottom.dash.as_str()), (FillLook::Color { hex: "#FF0000".into() }, 3.0, "sysDash"));
     let (xml, _) = saved(&mut v);
     let ln = |side: &str| {
-        format!(
-            r#"<a:{side} w="38100" cmpd="sng"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:prstDash val="sysDash"/></a:{side}>"#
-        )
+        format!(r#"<a:{side} w="38100"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:prstDash val="sysDash"/></a:{side}>"#)
     };
     assert_eq!((xml.matches(&ln("lnB")).count(), xml.matches(&ln("lnT")).count(), xml.matches("FF0000").count()), (1, 1, 2), "{xml}");
     let drawn = format!("{:?}", v.paint(&mut host, 0).items);
@@ -114,17 +112,17 @@ fn single_borders_change_and_the_cells_beside_agree() {
         ["bottom", "insideH", "insideV", "left", "right", "top"]
     );
     assert_eq!(v.cells_look().unwrap().borders["bottom"], None, "they aren't alike");
-    assert!(v.set_borders(&["insideV".into()], &line(json!({ "color": null }))));
+    assert!(v.set_borders(&["insideV".into()], None));
     let (xml, _) = saved(&mut v);
     assert_eq!(
-        (xml.matches("<a:lnR ").count(), xml.matches("<a:lnL ").count(), xml.matches(r#"cmpd="sng"><a:noFill/>"#).count()),
+        (xml.matches("<a:lnR ").count(), xml.matches("<a:lnL ").count(), xml.matches("<a:noFill/></a:ln").count()),
         (2, 2, 4),
         "{xml}"
     );
-    assert!(!v.set_borders(&["top".into()], &line(json!({ "color": "red\"" }))));
+    assert!(!v.set_borders(&["top".into()], Some(&line(json!({ "color": "red\"" })))));
     // All of a table that's selected, not edited.
     v.end_edit();
-    assert!(v.set_borders(&["top".into()], &red));
+    assert!(v.set_borders(&["top".into()], Some(&red)));
     assert_eq!(saved(&mut v).0.matches(&ln("lnT")).count(), 1 + 3);
 }
 
@@ -141,4 +139,123 @@ fn typing_and_deleting_keep_to_the_selected_cells() {
     v.undo();
     v.insert_text("new");
     assert_eq!(grid(&v), ["new  02", "  12", "20 21 22"]);
+}
+
+fn color(v: &mut SlidesView, at: (u32, u32), side: &str, hex: Option<&str>) {
+    select(v, at, at);
+    let line = hex.map(|c| Border { color: Some(c.into()), width: Some(2.0), dash: None });
+    assert!(v.set_borders(&[side.into()], line.as_ref()), "{at:?} {side}");
+}
+
+/// The color a cell's side has, or how the lines along it differ.
+fn has(v: &mut SlidesView, at: (u32, u32), side: &str) -> String {
+    select(v, at, at);
+    match &v.cells_look().unwrap().borders[side] {
+        Some(LineLook { fill: FillLook::Color { hex }, .. }) => hex.clone(),
+        Some(_) => "none".into(),
+        None => "mixed".into(),
+    }
+}
+
+#[test]
+fn each_stretch_beside_a_merged_cell_has_its_own_line() {
+    let mut host = FixedMeasurer::default();
+    let mut v = table();
+    color(&mut v, (0, 1), "right", Some("#112233"));
+    color(&mut v, (1, 1), "right", Some("#445566"));
+    color(&mut v, (0, 0), "right", Some("#ABCDEF"));
+    select(&mut v, (0, 0), (1, 1));
+    assert!(v.merge_cells());
+    // What was between them is gone, and what was around them isn't.
+    assert_eq!(
+        (has(&mut v, (0, 0), "right"), has(&mut v, (0, 2), "left"), has(&mut v, (1, 2), "left")),
+        ("mixed".into(), "#112233".into(), "#445566".into())
+    );
+    let drawn = |v: &mut SlidesView| format!("{:?}", v.paint(&mut FixedMeasurer::default(), 0).items).to_lowercase();
+    let now = drawn(&mut v);
+    assert!(now.contains("#112233") && now.contains("#445566") && !now.contains("#abcdef"));
+    // Beside its lower half, one goes alone.
+    color(&mut v, (1, 2), "left", None);
+    assert_eq!(has(&mut v, (0, 2), "left"), "#112233");
+    let now = drawn(&mut v);
+    assert!(now.contains("#112233") && !now.contains("#445566"));
+    // Split again, it has them where they were, and none of them inside.
+    select(&mut v, (0, 0), (0, 0));
+    assert!(v.split_cell(2, 2));
+    assert_eq!((has(&mut v, (0, 1), "right"), has(&mut v, (1, 1), "right")), ("#112233".into(), "none".into()));
+    assert!(!["#112233", "#445566", "#ABCDEF"].contains(&has(&mut v, (0, 0), "right").as_str()));
+    let (_, back) = saved(&mut v);
+    assert_eq!(format!("{:?}", { back }.paint(&mut host, 0).items), format!("{:?}", v.paint(&mut host, 0).items));
+}
+
+#[test]
+fn changing_a_borders_width_leaves_its_color() {
+    let mut v = table();
+    color(&mut v, (1, 1), "top", Some("#FF0000"));
+    color(&mut v, (1, 1), "bottom", Some("#0000FF"));
+    color(&mut v, (1, 1), "left", None);
+    let all: Vec<String> = ["top", "bottom", "left"].map(String::from).into();
+    select(&mut v, (1, 1), (1, 1));
+    assert!(v.set_borders(&all, Some(&Border { color: None, width: Some(6.0), dash: None })));
+    assert_eq!(["top", "bottom", "left"].map(|s| has(&mut v, (1, 1), s)), ["#FF0000", "#0000FF", "none"]);
+    assert_eq!(v.cells_look().unwrap().borders["top"].as_ref().unwrap().width, 6.0);
+}
+
+#[test]
+fn the_selection_stays_right_after_redo_dragging_back_and_fewer_rows() {
+    let mut host = FixedMeasurer::default();
+    let mut v = table();
+    let at = |r, c, i| Pos::new(Path(vec![0, r, c, 0]), i);
+    select(&mut v, (0, 0), (1, 1));
+    assert!(v.merge_cells() && v.undo());
+    assert_eq!(v.sel.editing.as_ref().unwrap().sel, Selection { anchor: at(0, 0, 0), focus: at(1, 1, 0) });
+    assert!(v.redo());
+    assert_eq!(v.sel.editing.as_ref().unwrap().sel, Selection::caret(at(0, 0, 0)));
+    v.insert_text("x");
+    assert_eq!(grid(&v)[0], "x00+01+10+11(2x2) - 02");
+    v.undo();
+    v.undo();
+    // Only what's selected is copied.
+    select(&mut v, (1, 1), (2, 2));
+    let text = v.copy_text();
+    assert!(["11", "12", "21", "22"].iter().all(|t| text.contains(t)) && !text.contains('0'), "{text}");
+    v.table_op("rows", Some("1"));
+    assert_eq!(v.sel.editing.as_ref().unwrap().sel, Selection::caret(at(0, 1, 0)));
+    assert!(v.cells_look().is_some());
+    // From inside a cell to another and back, only text is selected again.
+    let id = v.sel.frames[0];
+    let b = v.selected_boxes(&mut host)[0].1;
+    let place = |col: f64| (b.x + b.w * (col + 0.5) / 3.0, b.y + 12.0);
+    v.begin_edit(&mut host, id, Some(place(0.0)));
+    let (x, y) = place(0.0);
+    v.text_click(&mut host, x, y, false, 1);
+    let start = v.sel.editing.as_ref().unwrap().sel.clone();
+    for col in [1.0, 1.1, 0.0] {
+        let (x, y) = place(col);
+        v.text_drag(&mut host, x, y);
+    }
+    assert_eq!(v.sel.editing.as_ref().unwrap().sel, start);
+}
+
+#[test]
+fn a_damaged_or_full_table_isnt_split_wrongly() {
+    let mut v = table();
+    let id = v.sel.frames[0];
+    let edit = |v: &mut SlidesView, f: &dyn Fn(&mut Table)| {
+        let FrameContent::Table { table } = &mut v.slides_mut()[0].frames.iter_mut().find(|f| f.id == id).unwrap().content else {
+            panic!()
+        };
+        f(table);
+    };
+    edit(&mut v, &|t| (t.rows[2].cells[2].row_span, t.rows[2].cells[2].col_span) = (9, 9));
+    select(&mut v, (2, 2), (2, 2));
+    assert!(v.cells_look().unwrap().one && v.split_cell(1, 2));
+    assert_eq!(grid(&v)[2], "20 21 22 ");
+    // Two of 19 columns into three would need two more.
+    v.table_op("cols", Some("19"));
+    select(&mut v, (0, 0), (0, 1));
+    assert!(v.merge_cells());
+    let before = grid(&v);
+    assert!(!v.split_cell(1, 3));
+    assert_eq!(grid(&v), before);
 }
