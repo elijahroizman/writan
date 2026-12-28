@@ -34,6 +34,8 @@ pub struct ChartView {
     /// The value axis's title (a scatter chart's y axis).
     pub val_title: Option<String>,
     pub legend: Option<LegendPosition>,
+    /// Whether it plots a PivotTable, which a scatter chart can't.
+    pub pivot: bool,
     pub alt: AltText,
     /// Grid pixels.
     pub x: f64,
@@ -686,6 +688,7 @@ impl SheetsView {
                     cat_title: c.cat_title.clone(),
                     val_title: c.val_title.clone(),
                     legend: c.legend,
+                    pivot: c.pivot.is_some(),
                     alt: c.alt.clone(),
                     x,
                     y,
@@ -821,7 +824,7 @@ impl SheetsView {
         let Some(old) = self.sheets().get(sheet).and_then(|s| s.charts.get(index)).cloned() else { return };
         let mut chart = old.clone();
         if let Some(k) = patch.kind {
-            if k != ChartKind::Other {
+            if k != ChartKind::Other && !(k == ChartKind::Scatter && chart.pivot.is_some()) {
                 // Scatter charts plot x against y; other kinds take x back as categories.
                 chart.kind = k;
                 if !k.has_axes() || k == ChartKind::Scatter {

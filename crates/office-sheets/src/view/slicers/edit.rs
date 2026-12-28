@@ -148,6 +148,7 @@ impl SheetsView {
                     frames::set(root, name, Some(&frames::Frame { at, ..frame }));
                     Ok(())
                 })?;
+                self.slicers_held.retain(|h| h.name != name);
             }
             SliceOp::Connect { sheet, pivot, on } => touched = self.connect(&made, *sheet, pivot, *on, over)?,
             SliceOp::Remove => touched = self.remove_slicer(sheet, name, &made, over)?,

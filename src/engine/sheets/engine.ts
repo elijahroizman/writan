@@ -553,6 +553,8 @@ export interface ChartView {
   /** The value axis's title (a scatter chart's y axis). */
   valTitle: string | null
   legend: LegendPosition | null
+  /** Whether it plots a PivotTable, which a scatter chart can't. */
+  pivot: boolean
   alt: AltText
   x: number
   y: number

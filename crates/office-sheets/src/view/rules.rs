@@ -57,6 +57,14 @@ pub(crate) fn put_part(pkg: &mut Package, name: &str, bytes: &[u8]) {
             PIVOT_RECORDS_TYPE
         } else if name.starts_with("xl/pivotCache/") {
             PIVOT_TYPE
+        } else if name.starts_with("xl/slicers/") {
+            "application/vnd.ms-excel.slicer+xml"
+        } else if name.starts_with("xl/slicerCaches/") {
+            "application/vnd.ms-excel.slicerCache+xml"
+        } else if name.starts_with("xl/timelines/") {
+            "application/vnd.ms-excel.timeline+xml"
+        } else if name.starts_with("xl/timelineCaches/") {
+            "application/vnd.ms-excel.timelineCache+xml"
         } else if let Some(picture) = name.strip_prefix(NOTE_PICTURES).and_then(|n| types::for_extension(n.rsplit_once('.')?.1)) {
             picture
         } else {

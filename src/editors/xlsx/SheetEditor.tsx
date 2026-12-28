@@ -135,6 +135,8 @@ const CHART_KINDS: { kind: ChartKind; label: string; icon: React.ReactNode }[] =
   { kind: 'doughnut', label: 'Doughnut', icon: <Donut size={15} /> },
   { kind: 'scatter', label: 'Scatter', icon: <ChartScatter size={15} /> },
 ]
+/** A PivotTable can't be plotted as a scatter chart, as in Excel. */
+const kindsFor = (pivot: boolean) => (pivot ? CHART_KINDS.filter((k) => k.kind !== 'scatter') : CHART_KINDS)
 const LEGENDS = [
   { value: 'none', label: 'No legend' },
   { value: 'right', label: 'Legend right' },
@@ -736,7 +738,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     }
   }
   const chartTypeMenu = (x: number, y: number) =>
-    setMenu({ x, y, items: CHART_KINDS.map((k) => ({ label: `${k.label} chart`, icon: k.icon, onSelect: () => insertChart(k.kind) })) })
+    setMenu({ x, y, items: kindsFor(!!engine.pivotAt()).map((k) => ({ label: `${k.label} chart`, icon: k.icon, onSelect: () => insertChart(k.kind) })) })
   const chartMenu = (index: number, x: number, y: number) =>
     setMenu({
       x,
@@ -2408,7 +2410,7 @@ function ChartPanel({ chart, onChange, onDelete }: { chart: ChartView; onChange:
               }
             >
               <Tools label="Chart type">
-                {CHART_KINDS.map((k) => (
+                {kindsFor(chart.pivot).map((k) => (
                   <IconButton key={k.kind} label={k.label} active={chart.kind === k.kind} onClick={() => onChange({ kind: k.kind })}>
                     {k.icon}
                   </IconButton>

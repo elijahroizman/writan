@@ -850,6 +850,7 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
       const i = need(int(args, 'chart'), 'the chart’s number')
       const c = chartAt(e, s, i)
       const kind = str(args, 'kind')
+      if (kind === 'scatter' && c.pivot) throw new ToolError('This chart plots a PivotTable, which a scatter chart can’t.')
       if (kind !== undefined && !['column', 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter'].includes(kind)) throw new ToolError('kind is column, bar, line, area, pie, doughnut or scatter.')
       const grouping = str(args, 'grouping')
       if (grouping !== undefined && !['standard', 'stacked', 'percent'].includes(grouping)) throw new ToolError('grouping is standard, stacked or percent.')
