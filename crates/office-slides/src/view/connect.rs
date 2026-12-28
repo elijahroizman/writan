@@ -9,7 +9,7 @@ use office_engine::geometry::{self, connect};
 use office_engine::merge;
 use serde::Serialize;
 
-use super::commands::{in_groups, px_emu};
+use super::commands::{content_changed, in_groups, px_emu};
 use super::draw::{Boxed, Map};
 use super::painter::shape_markup;
 use super::shapes::{change_props, geometry_of, set_adjustments};
@@ -172,11 +172,20 @@ pub(super) fn before_following(base: &[Frame], side: Vec<Frame>) -> Vec<Frame> {
     let as_was = |f: &Frame| {
         let b = base.iter().find(|b| b.id == f.id).filter(|b| is_line(f) && attached(b) != [None; 2] && !merge::same(*b, f))?;
         let mut out = f.clone();
-        let geometry = geometry_of(b).into_owned();
-        if !geometry_of(f).same_content(&geometry) {
-            change_props(&mut out, &mut |props| props.place(geometry.clone(), office_core::drawing::shape::SP_PR));
+        (out.shape.xfrm, out.shape.preset) = (b.shape.xfrm.clone(), b.shape.preset.clone());
+        // Its markup as well, which can have an older place in it.
+        if let Some(mut el) = f.origin.get().cloned() {
+            let was = b.origin.get().and_then(|o| o.child(ns::P, "spPr"));
+            if let Some(props) = el.child_mut(ns::P, "spPr") {
+                for names in [&["xfrm"][..], &["custGeom", "prstGeom"]] {
+                    props.clear(ns::A, names);
+                    if let Some(part) = was.and_then(|w| w.elements().find(|e| names.contains(&e.local.as_str()))) {
+                        props.place(part.clone(), office_core::drawing::shape::SP_PR);
+                    }
+                }
+            }
+            out.origin = Origin::new(el);
         }
-        out.shape.xfrm = b.shape.xfrm.clone();
         for (side, to) in attached(b).into_iter().enumerate().filter(|&(side, to)| to != attached(f)[side]) {
             attach(&mut out, side, to);
         }
@@ -196,17 +205,15 @@ pub(super) fn follow(before: &[Frame], after: &mut [Frame], places: [Place; 2]) 
     }
     // Lines in a group, among what's in it, which has its own coordinates.
     for f in after.iter_mut() {
-        let was = before.iter().find(|b| b.id == f.id);
-        if let (Some(FrameContent::Group { frames: was }), FrameContent::Group { frames }) = (was.map(|b| &b.content), &mut f.content) {
-            if was != frames {
-                follow(was, frames, places);
-            }
+        let Some(was) = before.iter().find(|b| b.id == f.id).filter(|b| content_changed(b, f)) else { continue };
+        if let (FrameContent::Group { frames: was }, FrameContent::Group { frames }) = (&was.content, &mut f.content) {
+            follow(was, frames, places);
         }
     }
     let was = |f: &Frame| before.iter().find(|b| b.id == f.id);
     let same = |a: &Frame, b: &Frame| {
         let groups = matches!(a.content, FrameContent::Group { .. }) || matches!(b.content, FrameContent::Group { .. });
-        places[0](a) == places[1](b) && a.origin.id() == b.origin.id() && (!groups || a.content == b.content)
+        places[0](a) == places[1](b) && a.origin.id() == b.origin.id() && (!groups || !content_changed(a, b))
     };
     let mut changed: Vec<&Frame> = after.iter().filter(|f| !was(f).is_some_and(|b| same(b, f))).collect();
     changed.extend(before.iter().filter(|b| !after.iter().any(|f| f.id == b.id)));
