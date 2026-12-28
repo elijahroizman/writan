@@ -5,7 +5,7 @@ import { useState } from 'react'
 import { Checkbox, Hint, TextField } from '../../components/ui'
 import type { SheetPart, SheetsEngine } from '../../engine/sheets/engine'
 import { base64ToBytes, bytesToBase64 } from '../../lib/base64'
-import { Box } from './PivotDialogs'
+import { Box } from './Box'
 
 /** In Excel's order. */
 const PARTS: [SheetPart, string][] = [

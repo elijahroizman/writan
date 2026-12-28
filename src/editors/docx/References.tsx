@@ -1,10 +1,10 @@
 // The dialogs for captions, cross-references, bookmarks, tables of figures and bibliographies.
 
-import '../../components/share.css'
 import { useState } from 'react'
-import { Button, Checkbox, EmptyState, Modal, Segmented, SelectField, TextField } from '../../components/ui'
+import { Button, Checkbox, EmptyState, Segmented, SelectField, TextField } from '../../components/ui'
 import type { CaptionNumbers, RefItem, RefPart, RefShow, RefTarget, References, WordEngine } from '../../engine/word/engine'
 import { CitationDialog } from './Citations'
+import { Dialog } from './Dialog'
 import { showError } from '../../lib/platform'
 
 export type ReferenceDialog = 'caption' | 'reference' | 'bookmark' | 'figures' | 'citation' | 'bibliography'
@@ -46,40 +46,6 @@ export interface DialogProps {
   there: References
   run: (draft: { do: string; [key: string]: unknown }, failed: string) => void
   onClose: () => void
-}
-
-/** The frame they share: a title, the fields, and what to do with them. */
-export function Dialog({ title, children, onClose, onSave, onRemove, save, ready = true, wide }: { title: string; children: React.ReactNode; onClose: () => void; onSave: () => void; onRemove?: () => void; save: string; ready?: boolean; wide?: boolean }) {
-  return (
-    <Modal dim="light" layer="dialog" closeOnEscape onClose={onClose}>
-      <form
-        className={`dialog style-dialog ${wide ? 'reference-dialog' : ''}`}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="reference-title"
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (ready) onSave()
-        }}
-      >
-        <div className="dialog-text">
-          <h2 id="reference-title">{title}</h2>
-        </div>
-        <div className="style-fields">{children}</div>
-        <div className="dialog-actions">
-          {onRemove && (
-            <Button variant="danger" onClick={onRemove}>
-              Remove
-            </Button>
-          )}
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit" disabled={!ready}>
-            {save}
-          </Button>
-        </div>
-      </form>
-    </Modal>
-  )
 }
 
 function CaptionDialog({ there, run, onClose }: DialogProps) {
@@ -194,7 +160,7 @@ function CrossReferenceDialog({ there, run, onClose }: DialogProps) {
   return (
     <Dialog
       title={now ? 'Edit cross-reference' : 'Cross-reference'}
-      wide
+      size="wide"
       onClose={onClose}
       save={now ? 'Save' : 'Insert'}
       ready={!!item}
@@ -241,7 +207,7 @@ function BookmarkDialog({ there, run, onClose, editor }: DialogProps & { editor:
   return (
     <Dialog
       title="Bookmark"
-      wide
+      size="wide"
       onClose={onClose}
       save={known ? 'Move here' : 'Add'}
       ready={good}

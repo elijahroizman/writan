@@ -5,7 +5,8 @@ import { Button, Checkbox, SelectField, TextField } from '../../components/ui'
 import { personNamed } from '../../engine/word/names'
 import type { Cited, Source, WordEngine } from '../../engine/word/engine'
 import { showError } from '../../lib/platform'
-import { Dialog, type DialogProps, StyleField } from './References'
+import { Dialog } from './Dialog'
+import { type DialogProps, StyleField } from './References'
 
 /** The everyday kinds of source, with what to ask about each, by Word's names. */
 const KINDS: Record<string, { label: string; fields: string[] }> = {
@@ -79,7 +80,7 @@ export function CitationDialog({ there, run, onClose, editor }: DialogProps & { 
   const set = (by: Partial<Cited>) => only && setCited([{ ...only, ...by }])
   const toggle = (tag: string) => setCited(cited.some((c) => c.tag === tag) ? cited.filter((c) => c.tag !== tag) : [...cited, cite(tag)])
   return (
-    <Dialog title={now ? 'Edit citation' : 'Citation'} wide onClose={onClose} save={now ? 'Save' : 'Cite'} ready={cited.length > 0 && !!style} onRemove={now ? () => run({ do: 'removeCitation' }, 'Writan couldn’t remove the citation') : undefined} onSave={() => save(cited, null)}>
+    <Dialog title={now ? 'Edit citation' : 'Citation'} size="wide" onClose={onClose} save={now ? 'Save' : 'Cite'} ready={cited.length > 0 && !!style} onRemove={now ? () => run({ do: 'removeCitation' }, 'Writan couldn’t remove the citation') : undefined} onSave={() => save(cited, null)}>
       <StyleField there={there} value={style} onChange={setStyle} />
       <div className="list ed-list reference-items" role="group" aria-label="Sources">
         {sources.map((s) => {
@@ -131,7 +132,7 @@ function SourceDialog({ source, save, style, ready, onClose, onSave }: { source:
   }
   const kinds = Object.entries(KINDS).map(([value, { label }]) => ({ value, label }))
   return (
-    <Dialog title={source.tag ? 'Edit source' : 'New source'} wide onClose={onClose} save={save} ready={ready && (Object.values(fields).some((v) => v.trim()) || Object.values(typed).some((v) => v.trim()))} onSave={() => onSave({ tag: source.tag, kind, fields, names: names() })}>
+    <Dialog title={source.tag ? 'Edit source' : 'New source'} size="wide" onClose={onClose} save={save} ready={ready && (Object.values(fields).some((v) => v.trim()) || Object.values(typed).some((v) => v.trim()))} onSave={() => onSave({ tag: source.tag, kind, fields, names: names() })}>
       {style}
       <SelectField label="Kind" value={kind} options={KINDS[kind] ? kinds : [...kinds, { value: kind, label: labelOf(kind) }]} onChange={setKind} />
       {roles.map((role) => (
