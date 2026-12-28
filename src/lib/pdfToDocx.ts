@@ -35,6 +35,7 @@ interface PictureOut {
   length: number
   contentType: string
   figure: boolean
+  mark?: LayoutPicture['mark']
 }
 
 /** `ocr`: read off a picture (recognized, or a scan's invisible text layer). */
@@ -50,6 +51,7 @@ interface PageOut {
   paint?: PageLayout['paint']
   glyphs?: PageLayout['glyphs']
   fields?: PageLayout['fields']
+  notes?: PageLayout['notes']
   pictures: PictureOut[]
 }
 
@@ -91,13 +93,13 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
       for (const picture of layout.pictures) {
         const encoded = await encodePicture(picture)
         if (!encoded) continue
-        pictures.push({ ...picture.box, offset, length: encoded.bytes.length, contentType: encoded.type, figure: picture.figure })
+        pictures.push({ ...picture.box, offset, length: encoded.bytes.length, contentType: encoded.type, figure: picture.figure, mark: picture.mark })
         media.push(encoded.bytes)
         offset += encoded.bytes.length
       }
       // A scan's text layer (an OCR'd PDF) is text read off the scan.
       const fragments = layout.fragments.map(({ invisible, ...f }) => (invisible ? { ...f, ocr: true } : f))
-      out.push({ width: layout.width, height: layout.height, fragments, rules: layout.rules, boxes: layout.boxes, paint: layout.paint, glyphs: layout.glyphs, fields: layout.fields, pictures })
+      out.push({ width: layout.width, height: layout.height, fragments, rules: layout.rules, boxes: layout.boxes, paint: layout.paint, glyphs: layout.glyphs, fields: layout.fields, notes: layout.notes, pictures })
     }
 
     if (scans.length && opts.recognize) {
