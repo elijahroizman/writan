@@ -10,7 +10,7 @@ use office_core::units::parse_bool;
 use office_core::xml::{ns, Element, Node};
 use serde::{Deserialize, Serialize};
 
-use super::resolve::paint_color;
+use super::resolve::{named_color, paint_color, put_color, tidy_color, FILL, INK};
 use super::WordView;
 use crate::styles::PBDR;
 use crate::{para_defaults, style_markup, word, StyleKind};
@@ -92,7 +92,7 @@ fn border<'a>(ppr: &'a Element, side: &str) -> Option<&'a Element> {
 }
 
 pub(super) fn fill(shd: &Element, theme: Option<&Theme>) -> String {
-    read_shading(shd).map_or_else(String::new, |c| paint_color(theme, &c).rgb.hex())
+    read_shading(shd).map_or_else(String::new, |c| named_color(shd, FILL, paint_color(theme, &c).rgb.hex()))
 }
 
 /// Lays `over`, a style's or a paragraph's `w:pPr`, on what's under it.
@@ -121,7 +121,7 @@ fn lay(under: &mut ParaFormat, over: &Element, theme: Option<&Theme>) {
         let line = val(e).unwrap_or("single");
         if !matches!(line, "none" | "nil") {
             let size = e.attr_ns(ns::W, "sz").and_then(|v| v.parse().ok()).unwrap_or(4);
-            let color = side_color(e.attr_ns(ns::W, "color").unwrap_or("auto"));
+            let color = side_color(e);
             let space = e.attr_ns(ns::W, "space").and_then(|v| v.parse().ok()).unwrap_or(0);
             sides.push(Side { side: name.into(), line: line.into(), size, color, space: Some(space) });
         }
@@ -131,13 +131,28 @@ fn lay(under: &mut ParaFormat, over: &Element, theme: Option<&Theme>) {
     }
 }
 
+/// The color of a border in a file.
+pub(super) fn side_color(border: &Element) -> String {
+    let hex = one_way(border.attr_ns(ns::W, "color").unwrap_or("auto"));
+    if hex == "auto" {
+        hex
+    } else {
+        named_color(border, INK, hex)
+    }
+}
+
 /// A border's color, written one way.
-pub(super) fn side_color(c: &str) -> String {
+fn one_way(c: &str) -> String {
     if c.is_empty() || c.eq_ignore_ascii_case("auto") {
         "auto".into()
     } else {
-        c.to_ascii_uppercase()
+        tidy_color(c)
     }
+}
+
+/// Puts a border's color on it.
+pub(super) fn color_side(border: &mut Element, color: &str) {
+    put_color(border, "color", INK, &one_way(color));
 }
 
 /// Changes a paragraph's `w:pPr` to be as `want` says, from how it is `now`, over a style that's as `styled`
@@ -185,7 +200,7 @@ fn change(ppr: &mut Element, want: &ParaFormat, now: &ParaFormat, styled: &ParaF
             let there = was.as_ref().or(styled.as_ref()).and_then(|b| b.space);
             let to = (!matches!(s.line.as_str(), "none" | "nil" | "")).then(|| Side {
                 size: s.size.clamp(2, 96),
-                color: side_color(&s.color),
+                color: one_way(&s.color),
                 // Word's own distances, and as far as it goes.
                 space: Some(s.space.or(there).unwrap_or(if beside { 4 } else { 1 }).clamp(0, 31)),
                 ..s.clone()
@@ -203,10 +218,13 @@ fn change(ppr: &mut Element, want: &ParaFormat, now: &ParaFormat, styled: &ParaF
             all.place(
                 match to {
                     None => w(&s.side, "nil"),
-                    Some(to) => w(&s.side, &to.line)
-                        .with_attr(ns::W, "sz", to.size.to_string())
-                        .with_attr(ns::W, "space", to.space.unwrap_or(0).to_string())
-                        .with_attr(ns::W, "color", to.color),
+                    Some(to) => {
+                        let mut el = w(&s.side, &to.line)
+                            .with_attr(ns::W, "sz", to.size.to_string())
+                            .with_attr(ns::W, "space", to.space.unwrap_or(0).to_string());
+                        color_side(&mut el, &to.color);
+                        el
+                    }
                 },
                 PBDR,
             );
@@ -217,12 +235,14 @@ fn change(ppr: &mut Element, want: &ParaFormat, now: &ParaFormat, styled: &ParaF
             ppr.clear(ns::W, &["pBdr"]);
         }
     }
-    if let Some(color) = want.shading.as_ref().map(|c| c.to_ascii_uppercase()).filter(|c| now.shading.as_deref().unwrap_or("") != c) {
+    if let Some(color) = want.shading.as_ref().map(|c| tidy_color(c)).filter(|c| now.shading.as_deref().unwrap_or("") != c) {
         if styled.shading.as_deref().unwrap_or("") == color {
             ppr.clear(ns::W, &["shd"]);
         } else {
             let fill = if color.is_empty() { "auto" } else { &color };
-            ppr.place(w("shd", "clear").with_attr(ns::W, "color", "auto").with_attr(ns::W, "fill", fill), PPR);
+            let mut shd = w("shd", "clear").with_attr(ns::W, "color", "auto");
+            put_color(&mut shd, "fill", FILL, fill);
+            ppr.place(shd, PPR);
         }
     }
 }

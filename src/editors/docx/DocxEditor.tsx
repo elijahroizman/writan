@@ -58,7 +58,8 @@ import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
 import { CanvasBar, FindBar, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
-import { Button, IconButton, NumberField, PopoverMenu, Section, SelectField, TableSizePicker } from '../../components/ui'
+import { Button, IconButton, NumberField, PopoverMenu, Section, SelectField, TableSizePicker, ThemeColorsButton } from '../../components/ui'
+import { plainColor } from '../../lib/themeColors'
 import { Act, ActGrid, ColorDots, FormatPainter, InspectorBlocks, painterActions, TEXT_COLORS, Tools } from '../blocks'
 import { AltTextSection, finishAltText } from '../AltText'
 import { CheckSection } from '../../check/CheckSection'
@@ -97,6 +98,7 @@ import {
   useHyperlinkPopup,
   useParagraphStyle,
   useParaIndents,
+  useThemeColors,
   useVisiblePage,
   useWordSelector,
   useZoom,
@@ -498,7 +500,7 @@ function DocxWorkbench({
       }
     }
     const fontSizePt = ed.state.size ? Math.round((ed.state.size / 2) * 10) / 10 : 12
-    const color = normalizeHexColor(ed.state.color, '#000000')
+    const color = normalizeHexColor(plainColor(ed.state.color ?? ''), '#000000')
     setMathModal({ mode: 'insert', initialSpec: { latex: initialLatex, display: false, fontSizePt, color } })
   }
   const [watermark, setWatermark] = useState(false)
@@ -902,6 +904,7 @@ function Inspector({
   const family = useFontFamily()
   const size = useEditorValueCommand('font.size')
   const color = useEditorValueCommand('text.color')
+  const theme = useThemeColors()
   const highlight = useEditorValueCommand('text.highlight')
   const spacing = useEditorValueCommand('list.lineSpacing')
   const alignLeft = useEditorCommand('alignment.left')
@@ -989,7 +992,7 @@ function Inspector({
                   <RemoveFormatting size={15} />
                 </CommandButton>
               </Tools>
-              <ColorDots value={color.value} colors={TEXT_COLORS} onChange={(hex) => color.execute(hex)} disabled={!color.isEnabled} label="Text color">
+              <ColorDots value={color.value} colors={TEXT_COLORS} theme={theme} onChange={(hex) => color.execute(hex)} disabled={!color.isEnabled} label="Text color">
                 <IconButton
                   label="Highlight"
                   size="sm"
@@ -1496,6 +1499,7 @@ const CELL_FILLS = ['FFFFFF', 'F2F2F2', 'D9D9D9', 'DCE6F2', 'DFF0D8', 'FCF3CF', 
 function TableSection() {
   const editor = useDocxEditor()
   const table = useEditorState((s) => s.table)
+  const theme = useThemeColors()
   const ready = useCommands('Writan couldn’t change the table')
   if (!editor || !table) return null
   const run = (op: string, color?: string | null) =>
@@ -1534,6 +1538,7 @@ function TableSection() {
             onClick={() => run('fill', c === 'FFFFFF' ? null : c)}
           />
         ))}
+        <ThemeColorsButton theme={theme} value={null} onPick={(color) => run('fill', color)} />
       </div>
       <ActGrid columns={3}>
         <Act icon={<Grid2x2 size={15} />} label="All" title="All borders" onMouseDown={(e) => e.preventDefault()} onClick={() => run('bordersAll')} />

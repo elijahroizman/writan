@@ -5,7 +5,7 @@ import { Bold, Italic, Plus, SquareDashed } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Button, Checkbox, IconButton, Modal, NumberField, SelectField, TextField } from '../../components/ui'
 import type { LevelDraft, ListLook, StyleOption, WordEngine } from '../../engine/word/engine'
-import { useFontFamily } from '../../engine/word/react'
+import { useFontFamily, useThemeColors } from '../../engine/word/react'
 import { pickImages, showError } from '../../lib/platform'
 import { shrinkPicture } from '../../lib/pictures'
 import { ColorDots, TEXT_COLORS, Tools } from '../blocks'
@@ -81,6 +81,7 @@ export function ListDialog({ editor, styles, onClose }: { editor: WordEngine; st
   const [taken, setTaken] = useState(false)
   const [pictures, setPictures] = useState<Bullet[]>(look?.pictures ?? [])
   const fonts = useFontFamily().options
+  const theme = useThemeColors()
   // Only what's changed goes back, so what the dialog doesn't show of a level stays.
   const [changes, setChanges] = useState<LevelDraft[]>(() => (look ? look.levels.map(() => ({})) : PRESETS[0].levels))
   const levels = changes.map((c, i) => ({ ...look?.levels[i], ...c }))
@@ -207,7 +208,7 @@ export function ListDialog({ editor, styles, onClose }: { editor: WordEngine; st
                     <Italic size={15} />
                   </IconButton>
                 </Tools>
-                <ColorDots label="Number color" value={level.color || null} colors={TEXT_COLORS} onChange={(color) => set({ color })}>
+                <ColorDots label="Number color" value={level.color || null} colors={TEXT_COLORS} theme={theme} onChange={(color) => set({ color })}>
                   <IconButton label="Text’s color" size="sm" disabled={!level.color} onClick={() => set({ color: '' })}>
                     <SquareDashed size={14} />
                   </IconButton>

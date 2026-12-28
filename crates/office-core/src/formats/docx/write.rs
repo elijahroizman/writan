@@ -1,5 +1,5 @@
 use super::controls;
-use super::props::{patch_para_props, patch_run_props, read_run_props, read_shading, val, PPR};
+use super::props::{patch_para_props, patch_run_props, read_run_props, read_shading, write_shading, val, PPR};
 use super::read::run_matches_origin;
 use super::slots;
 use crate::drawing::{alt, AltText, Theme};
@@ -736,15 +736,7 @@ fn write_table(table: &Table, ctx: &mut Ctx) -> Result<Element> {
             if fill_now != cell.fill {
                 tcpr.clear(ns::W, &["shd"]);
                 if let Some(color) = &cell.fill {
-                    let hex = color.resolve(&|n| ctx.theme.scheme_color(n)).rgb.hex();
-                    tcpr.place(
-                        Element::new(ns::W, "shd").with_attr(ns::W, "val", "clear").with_attr(ns::W, "color", "auto").with_attr(
-                            ns::W,
-                            "fill",
-                            hex,
-                        ),
-                        TC_PR,
-                    );
+                    tcpr.place(write_shading(color, &ctx.theme), TC_PR);
                 }
             }
             let mut blocks = Vec::new();

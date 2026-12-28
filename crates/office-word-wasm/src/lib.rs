@@ -978,6 +978,12 @@ impl WordDoc {
         self.view.insert_image(shared_bytes(bytes), content_type, width, height);
     }
 
+    /// The theme's colors to pick from, `[[name, "#rrggbb"], …]`.
+    #[wasm_bindgen(js_name = themeColors)]
+    pub fn theme_colors(&self) -> String {
+        json(&self.view.theme_colors())
+    }
+
     /// Adds a picture to fill a shape with, and gives its media id.
     #[wasm_bindgen(js_name = addPicture)]
     pub fn add_picture(&mut self, bytes: Vec<u8>, content_type: &str) -> Option<String> {

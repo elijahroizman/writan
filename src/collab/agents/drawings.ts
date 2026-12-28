@@ -2,6 +2,7 @@
 // effects, its text, and new shapes and text boxes.
 
 import type { LooksPatch } from '../../engine/looks'
+import type { ThemeColors } from '../../lib/themeColors'
 import type { DrawingBox, WordEngine } from '../../engine/word/engine'
 import { type Args, doc, int, num, paraRef, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { KIND, LOOK_ARGS, looksArg, presetOf } from './looks'
@@ -56,6 +57,9 @@ interface Drawn {
   parts: number
 }
 
+/** The theme's colors an agent can name. */
+export const themeOf = (e: WordEngine) => JSON.parse(e.doc.themeColors()) as ThemeColors
+
 const drawn = (e: WordEngine) => JSON.parse(e.doc.shapeInfo() ?? 'null') as Drawn | null
 
 export interface Drawing {
@@ -88,7 +92,7 @@ export async function drawingArgs(e: WordEngine, args: Args, local: boolean): Pr
     const media = e.doc.addPicture(pic.bytes, pic.type)
     if (!media) throw new ToolError('The document doesn’t let that be changed.')
     return media
-  })
+  }, themeOf(e))
   const out: Drawing = {
     looks,
     wrap: named(args, 'wrap', WRAPS),

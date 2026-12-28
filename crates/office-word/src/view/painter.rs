@@ -142,6 +142,13 @@ impl WordView {
         out
     }
 
+    /// The theme's colors to pick from, `[[name, "#rrggbb"], …]`.
+    pub fn theme_colors(&self) -> Vec<(&'static str, String)> {
+        const NAMES: [&str; 10] = ["bg1", "tx1", "bg2", "tx2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6"];
+        let theme = self.theme();
+        NAMES.map(|name| (name, super::resolve::paint_color(Some(&theme), &office_core::drawing::Color::scheme(name)).css())).into()
+    }
+
     pub(super) fn theme(&self) -> office_core::drawing::Theme {
         self.doc.theme.clone().unwrap_or_else(office_core::drawing::Theme::office)
     }
