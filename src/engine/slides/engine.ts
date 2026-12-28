@@ -146,7 +146,7 @@ export type SlideCommentOp =
   | { do: 'resolve'; on: string; resolved: boolean }
   | { do: 'delete'; on: string; post?: string }
   | { do: 'react'; on: string; post?: string; emoji: string; react: boolean; author: string }
-  | { do: 'assign'; on: string; task: CommentTask | null; author: string }
+
   | { do: 'place'; on: string; x: number; y: number }
 
 export interface SlideInfo {
@@ -779,7 +779,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   comment(index: number, op: SlideCommentOp): string | null {
     // PowerPoint's ids and times.
     const date = new Date().toISOString()
-    const made = op.do === 'add' || op.do === 'reply' ? { id: `{${crypto.randomUUID().toUpperCase()}}`, date } : op.do === 'react' || op.do === 'assign' ? { date } : {}
+    const made = op.do === 'add' || op.do === 'reply' ? { id: `{${crypto.randomUUID().toUpperCase()}}`, date } : op.do === 'react' ? { date } : {}
     return this.run<{ error?: string } | null>({ cmd: 'comment', index, op: { ...op, ...made } })?.error ?? null
   }
 

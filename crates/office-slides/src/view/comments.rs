@@ -34,18 +34,6 @@ pub struct ReactionView {
     pub by: Vec<String>,
 }
 
-/// Who a comment is for, by when, and whether it's done.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct TaskView {
-    #[serde(default)]
-    pub to: Vec<String>,
-    /// A day, `2027-01-31`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub due: Option<String>,
-    #[serde(default)]
-    pub done: bool,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct CommentView {
     #[serde(flatten)]
@@ -53,7 +41,7 @@ pub struct CommentView {
     pub replies: Vec<PostView>,
     pub resolved: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub task: Option<TaskView>,
+    pub task: Option<comments::Task>,
     /// The shape it's on, and whether it's on some of its text. None for one on the slide.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame: Option<String>,
@@ -122,13 +110,6 @@ pub enum CommentOp {
         author: String,
         date: String,
     },
-    /// Makes it a task, changes the one it is, or without one has it be only a comment.
-    Assign {
-        on: String,
-        task: Option<TaskView>,
-        author: String,
-        date: String,
-    },
     /// Moves its mark, in pixels from the corner of what it's on.
     Place {
         on: String,
@@ -190,14 +171,16 @@ pub(super) fn follow_cells(was: &Slide, now: &mut Slide) {
     let mut moved = false;
     for c in &mut all {
         let (Some(id), Some(at)) = (comments::anchor(c).frame, comments::place(c)) else { continue };
-        let of = |s: &Slide| find_frame(&s.frames, id).and_then(table).cloned();
-        let Some((a, b)) = of(was).zip(of(now)).filter(|(a, b)| a != b) else { continue };
-        let Some(((row, column), into)) = cell_under(&a, at) else { continue };
+        fn of(s: &Slide, id: u32) -> Option<&Table> {
+            find_frame(&s.frames, id).and_then(table)
+        }
+        let Some((a, b)) = of(was, id).zip(of(now, id)).filter(|(a, b)| a != b) else { continue };
+        let Some(((row, column), into)) = cell_under(a, at) else { continue };
         // Rows and columns come and go at the end.
         if row >= b.rows.len() || column >= b.columns.len() {
             continue;
         }
-        let (rows, columns) = grid(&b);
+        let (rows, columns) = grid(b);
         let within = |v: i64, size: i64| v.min((size - 9525).max(0));
         let to = (
             Emu(columns[column] + within(into.0, columns[column + 1] - columns[column])),
@@ -237,7 +220,7 @@ pub(super) fn views(slide: &Slide) -> Vec<CommentView> {
             first: post(c),
             replies: comments::replies(c).map(post).collect(),
             resolved: comments::resolved(c),
-            task: comments::task(c).map(|t| TaskView { to: t.to, due: t.due, done: t.done }),
+            task: comments::task(c),
             frame: id.map(|id| id.to_string()),
             range: text,
             lost: id.is_some() && (frame.is_none() || text.is_some() && quote.is_none()),
@@ -420,23 +403,6 @@ impl SlidesView {
                 let id = comments::person(self.slides(), author);
                 let own = comments::find_mut(find(&mut all, on)?, post.as_ref().unwrap_or(on)).ok_or("That reply is gone")?;
                 comments::react(own, emoji, &Doer { name: author, id: &id, at: date }, *react, uri.as_deref());
-            }
-            CommentOp::Assign { on, task, author, date } => {
-                let id = |name: &str| comments::person(self.slides(), name);
-                let task = task.as_ref().map(|t| {
-                    let mut to: Vec<String> = t.to.iter().map(|n| n.trim().replace('\n', " ")).filter(|n| !n.is_empty()).collect();
-                    to.dedup();
-                    comments::Task { to, due: t.due.clone(), done: t.done }
-                });
-                let day = |d: &String| {
-                    d.len() == 10 && d.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })
-                };
-                if !task.as_ref().and_then(|t| t.due.as_ref()).is_none_or(day) {
-                    return Err("That isn’t a day".into());
-                }
-                let ids: Vec<String> = task.iter().flat_map(|t| &t.to).map(|n| id(n)).collect();
-                let own = id(author);
-                comments::set_task(find(&mut all, on)?, task.as_ref(), &ids, &Doer { name: author, id: &own, at: date });
             }
             CommentOp::Place { on, x, y } => {
                 let emu = |v: f64| super::commands::px_emu(v.clamp(-10_000.0, 10_000.0));

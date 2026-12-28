@@ -31,7 +31,7 @@ const box = { x: BOX.x, y: BOX.y, width: BOX.width, height: BOX.height }
 const CHART_KINDS: ChartKind[] = ['column', 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter']
 const CHART_GROUPINGS: Record<string, ChartGrouping> = { standard: 'standard', stacked: 'stacked', percent: 'percentStacked' }
 const LEGENDS = ['none', 'right', 'bottom', 'top', 'left']
-const COMMENT_ACTIONS = ['add', 'reply', 'edit', 'resolve', 'reopen', 'react', 'assign', 'delete']
+const COMMENT_ACTIONS = ['add', 'reply', 'edit', 'resolve', 'reopen', 'react', 'delete']
 
 export const SLIDES_TOOLS: Tool[] = [
   {
@@ -75,7 +75,7 @@ export const SLIDES_TOOLS: Tool[] = [
   },
   {
     name: 'comment_slide',
-    description: 'PowerPoint: adds a comment to a slide, a shape or some of its words, or answers, changes, resolves, reacts to, assigns or deletes one. read_document lists them.',
+    description: 'PowerPoint: adds a comment to a slide, a shape or some of its words, or answers, changes, resolves, reacts to or deletes one. read_document lists them.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -87,9 +87,6 @@ export const SLIDES_TOOLS: Tool[] = [
         words: { type: 'string', description: 'For add: the words in the shape it’s on.' },
         text: { type: 'string', description: 'For add, reply and edit, which changes your own last one in the thread.' },
         emoji: { type: 'string', description: 'For react: like "👍". Yours is taken back if it’s there already.' },
-        assign_to: { type: 'string', description: 'For assign: a name, or "" for nobody.' },
-        due: { type: 'string', description: 'For assign: a day like "2027-01-31", or "" for none.' },
-        done: { type: 'boolean', description: 'For assign: whether it’s done.' },
       },
       required: ['document', 'slide'],
     },
@@ -547,12 +544,6 @@ function commentSlide(e: SlidesEngine, i: number, args: Args, author: string): A
     } else if (action === 'react') {
       const emoji = need(str(args, 'emoji'), 'the emoji')
       op = { do: 'react', on: on.id, emoji, react: !on.reactions?.some((r) => r.emoji === emoji && r.by.includes(author)), author }
-    } else if (action === 'assign') {
-      const [to, due, done] = [str(args, 'assign_to'), str(args, 'due'), bool(args, 'done')]
-      if (to === undefined && due === undefined && done === undefined) throw new ToolError('Give assign_to, due or done.')
-      if (due && !/^\d{4}-\d\d-\d\d$/.test(due)) throw new ToolError('due is a day like "2027-01-31".')
-      const task = { to: to === undefined ? (on.task?.to ?? []) : to ? [to] : [], due: due === undefined ? on.task?.due : due || undefined, done: done ?? on.task?.done ?? false }
-      op = { do: 'assign', on: on.id, task: task.to.length || task.due || task.done ? task : null, author }
     } else if (action === 'delete') op = { do: 'delete', on: on.id }
     else op = { do: 'resolve', on: on.id, resolved: action === 'resolve' }
   }
