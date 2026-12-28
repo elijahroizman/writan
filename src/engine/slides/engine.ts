@@ -291,12 +291,15 @@ export interface LinePreview extends Box {
   path: string
 }
 
-/** The cells selected in a table: the line on each side of them and between them, or null for ones that aren't alike. */
+/** The cells selected in a table: the line on each side of them and between them, and their fill, or null for what isn't alike. */
 export interface CellsLook {
   canMerge: boolean
   /** They're one cell, which can be split. */
   one: boolean
   borders: Record<string, LineLook | null>
+  fill: FillLook | null
+  /** How their text looks where the selection starts. */
+  text: TextLook | null
 }
 
 /** A frame on a slide, as the inspector reads it. Positions in slide pixels. */

@@ -311,3 +311,81 @@ fn empty_cells_that_become_one_keep_how_text_there_looks() {
     let Block::Paragraph(p) = &table.rows[1].cells[0].blocks[0] else { panic!() };
     assert_eq!(p.props.align, Some(office_core::model::Align::Center));
 }
+
+#[test]
+fn selected_cells_get_a_fill_and_text_of_their_own() {
+    let mut v = table();
+    // As dragging from one to the other does.
+    let select = |v: &mut SlidesView, from, to| {
+        select(v, from, to);
+        v.set_text_sel(v.sel.editing.as_ref().unwrap().sel.clone());
+    };
+    let look = |v: &SlidesView| serde_json::to_value(v.cells_look().unwrap()).unwrap();
+    // The style's own first: white and bold on the header.
+    select(&mut v, (0, 0), (0, 2));
+    let header = look(&v);
+    assert_eq!((&header["fill"]["hex"], &header["text"]["bold"]), (&json!("#4472C4@accent1"), &json!(true)), "{header}");
+    assert!(header["text"]["color"].as_str().unwrap().starts_with("#FFFFFF@"), "{header}");
+    select(&mut v, (0, 0), (1, 1));
+    assert!(look(&v)["fill"].is_null(), "they aren't alike");
+
+    let (plain, before) = (saved(&mut v).0, look(&v));
+    assert!(v.fill_cells(&FillLook::Color { hex: "#000000@accent2+40".into() }));
+    let patch = serde_json::from_value(json!({ "bold": false, "color": "#000000@accent6", "align": "justify" })).unwrap();
+    v.text_style(&patch);
+    v.toggle_bullets("bullet");
+    let now = look(&v);
+    assert!(now["fill"]["hex"].as_str().unwrap().ends_with("@accent2+40"), "{now}");
+    assert_eq!((&now["text"]["bold"], &now["text"]["align"]), (&json!(false), &json!("justify")));
+    let xml = saved(&mut v).0;
+    let count = |s: &str| xml.matches(s).count();
+    let fill =
+        r#"<a:solidFill><a:schemeClr val="accent2"><a:lumMod val="60000"/><a:lumOff val="40000"/></a:schemeClr></a:solidFill></a:tcPr>"#;
+    assert_eq!(
+        [count(fill), count("<a:schemeClr val=\"accent6\"/>"), count("<a:buChar"), count("algn=\"just\"")],
+        [4, 8, 4, 4],
+        "each run, and what is typed after it: {xml}"
+    );
+
+    // No fill goes over the style's.
+    select(&mut v, (0, 2), (0, 2));
+    assert!(v.fill_cells(&FillLook::None));
+    assert_eq!(look(&v)["fill"], json!({ "kind": "none" }));
+    assert!(saved(&mut v).0.contains("<a:noFill/></a:tcPr>"));
+    for _ in 0..4 {
+        assert!(v.undo());
+    }
+    assert_eq!(saved(&mut v).0, plain);
+    select(&mut v, (0, 0), (1, 1));
+    assert_eq!(look(&v), before);
+}
+
+#[test]
+fn a_caret_in_a_cell_changes_only_what_is_typed_next() {
+    let mut v = table();
+    v.set_text_sel(Selection::caret(Pos::new(Path(vec![0, 1, 1, 0]), 2)));
+    let bold = |v: &SlidesView| v.cells_look().unwrap().text.unwrap().bold;
+    let set = |v: &mut SlidesView, patch| v.text_style(&serde_json::from_value(patch).unwrap());
+    set(&mut v, json!({ "bold": true, "color": "#FF0000" }));
+    v.insert_text("b");
+    set(&mut v, json!({ "bold": false }));
+    assert!(!bold(&v), "said before it's typed");
+    v.insert_text("c");
+    let xml = saved(&mut v).0;
+    let red = |b, text| format!(r#"<a:rPr b="{b}"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:rPr><a:t>{text}</a:t>"#);
+    assert!(xml.contains(&(red(1, "b"))) && xml.contains(&red(0, "c")), "{xml}");
+}
+
+#[test]
+fn numbers_in_a_cell_count_up() {
+    let mut v = table();
+    v.set_text_sel(Selection::caret(Pos::new(Path(vec![0, 1, 1, 0]), 2)));
+    v.toggle_bullets("numbered");
+    v.enter();
+    // One that shows no number doesn't count.
+    v.insert_text("  ");
+    v.enter();
+    v.insert_text("next");
+    let drawn = format!("{:?}", v.paint(&mut FixedMeasurer::default(), 0).items);
+    assert!(drawn.contains("\"1.\"") && drawn.contains("\"2.\""), "{drawn}");
+}

@@ -2,16 +2,18 @@
 //! pixels, the formatting text and shapes show, tables' shape, slides' layouts, notes and
 //! transitions.
 
-use office_core::drawing::{look, Fill};
-use office_core::model::{Frame, FrameContent, Strike};
+use office_core::drawing::{look, Color, Fill};
+use office_core::model::{Align, Block, Frame, FrameContent, RunProps, Strike, Table};
 use office_core::xml::ns;
 use serde::Serialize;
 
 use super::draw::{Drawer, Map, SlideCtx};
-use super::text;
+use super::table_style::{self, TableStyle};
+use super::text::{self, Paint};
 use super::SlidesView;
 use office_engine::measure::Measurer;
 use office_engine::para::Ctx;
+use office_engine::text as run_text;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +28,48 @@ pub struct TextLook {
     /// As [`look::say`] says it.
     pub color: Option<String>,
     pub align: &'static str,
+}
+
+impl TextLook {
+    /// How text with these properties looks, in `color` unless that's the plain one.
+    fn of(paint: &Paint, run: &RunProps, color: Option<&Color>, align: Option<Align>) -> TextLook {
+        TextLook {
+            font_family: run.font.clone().or_else(|| Some(paint.body_font())),
+            font_size: Some(run.size.map(|s| s.points()).unwrap_or(18.0)),
+            bold: run.bold == Some(true),
+            italic: run.italic == Some(true),
+            underline: run.underline.as_deref().is_some_and(|u| u != "none"),
+            strikethrough: run.strike.is_some_and(|s| s != Strike::None),
+            color: color.map(|c| look::say(c, paint.color(c))),
+            align: match align {
+                Some(Align::Center) => "center",
+                Some(Align::Right) => "right",
+                Some(Align::Justify | Align::Distribute) => "justify",
+                _ => "left",
+            },
+        }
+    }
+}
+
+/// How a table's text looks at a place in a cell, `(paragraph, offset)`, or where the cell starts. `next` is how
+/// what's typed there will look, when that's not the same.
+pub(super) fn cell_text(
+    paint: &Paint,
+    t: &Table,
+    style: &TableStyle,
+    (r, c): (usize, usize),
+    at: Option<(usize, u32)>,
+    next: Option<&RunProps>,
+) -> Option<TextLook> {
+    let (block, offset) = at.unwrap_or_default();
+    let Block::Paragraph(p) = t.rows.get(r)?.cells.get(c)?.blocks.get(block)? else { return None };
+    let part = table_style::text_for(t, style, r, c);
+    let mut run = RunProps { bold: part.bold, ..Default::default() };
+    if let Some(own) = next.or_else(|| run_text::run_at(p, offset).map(|r| &r.props)).or(p.mark.as_deref()) {
+        run.overlay(own);
+    }
+    let color = run.color.clone().or(part.color).unwrap_or_else(|| Color::scheme("tx1"));
+    Some(TextLook::of(paint, &run, Some(&color), p.props.align))
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -233,22 +277,7 @@ fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Optio
             let run =
                 first.and_then(|(_, runs)| runs.first()).or_else(|| body.paragraphs.first()?.mark.as_deref()).cloned().unwrap_or_default();
             let shape = shape_look.as_ref().unwrap();
-            let color = run.color.as_ref().or(shape.text_color.as_ref()).map(|c| look::say(c, sctx.paint.color(c)));
-            Some(TextLook {
-                font_family: run.font.clone().or_else(|| Some(sctx.paint.body_font())),
-                font_size: Some(run.size.map(|s| s.points()).unwrap_or(18.0)),
-                bold: run.bold == Some(true),
-                italic: run.italic == Some(true),
-                underline: run.underline.as_deref().is_some_and(|u| u != "none"),
-                strikethrough: run.strike.is_some_and(|s| s != Strike::None),
-                color,
-                align: match first.and_then(|(p, _)| p.align) {
-                    Some(office_core::model::Align::Center) => "center",
-                    Some(office_core::model::Align::Right) => "right",
-                    Some(office_core::model::Align::Justify | office_core::model::Align::Distribute) => "justify",
-                    _ => "left",
-                },
-            })
+            Some(TextLook::of(&sctx.paint, &run, run.color.as_ref().or(shape.text_color.as_ref()), first.and_then(|(p, _)| p.align)))
         }
         _ => None,
     };
@@ -270,34 +299,7 @@ fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Optio
                 header: flag("firstRow"),
                 banded: flag("bandRow"),
                 style: table.style.clone(),
-                text_style: table
-                    .rows
-                    .first()
-                    .and_then(|r| r.cells.first())
-                    .and_then(|c| {
-                        c.blocks.iter().find_map(|b| match b {
-                            office_core::model::Block::Paragraph(p) => Some(p),
-                            _ => None,
-                        })
-                    })
-                    .map(|p| {
-                        let props = p.runs().next().map(|r| &r.props).or(p.mark.as_deref());
-                        TextLook {
-                            font_family: props.and_then(|r| r.font.clone()).or_else(|| Some(sctx.paint.body_font())),
-                            font_size: Some(props.and_then(|r| r.size).map(|s| s.points()).unwrap_or(18.0)),
-                            bold: props.and_then(|r| r.bold).unwrap_or(false),
-                            italic: props.and_then(|r| r.italic).unwrap_or(false),
-                            underline: props.and_then(|r| r.underline.as_deref()).is_some_and(|u| u != "none"),
-                            strikethrough: props.and_then(|r| r.strike).is_some_and(|s| s != Strike::None),
-                            color: props.and_then(|r| r.color.as_ref()).map(|c| look::say(c, sctx.paint.color(c))),
-                            align: match p.props.align {
-                                Some(office_core::model::Align::Center) => "center",
-                                Some(office_core::model::Align::Right) => "right",
-                                Some(office_core::model::Align::Justify) => "justify",
-                                _ => "left",
-                            },
-                        }
-                    }),
+                text_style: cell_text(&sctx.paint, table, table_style::style_for(d.tables, table), (0, 0), None, None),
             })
         }
         _ => None,

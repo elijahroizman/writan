@@ -1,4 +1,4 @@
-// Merging and splitting a table's cells, and their borders, in the inspector's Table section. They're for the cells
+// Merging and splitting a table's cells, and their fill and borders, in the inspector's Table section. They're for the cells
 // selected in it, the one with the caret, or all of a table that's selected as a whole.
 
 import { Square, TableCellsMerge, TableCellsSplit } from 'lucide-react'
@@ -10,12 +10,17 @@ import type { CellsLook, SlidesEngine } from '../../engine/slides/engine'
 import { Tools } from '../blocks'
 import { useThemeColors } from './themeColors'
 import { DASHES, withOpacity } from '../shapes/looks'
+import { FillFields } from '../shapes/LookFields'
 import { SIDES } from '../tableBorders'
 
-export function TableCells({ engine }: { engine: SlidesEngine }) {
-  const json = useEngineSelector(engine, (e) => e.doc.tableCells(), 'null')
+/** How the cells selected in a table look, or all of one that's selected as a whole; null while `on` is false. */
+export function useCells(engine: SlidesEngine, on: boolean): CellsLook | null {
+  const json = useEngineSelector(engine, (e) => (on ? e.doc.tableCells() : 'null'), 'null')
+  return useMemo(() => JSON.parse(json) as CellsLook | null, [json])
+}
+
+export function TableCells({ engine, look }: { engine: SlidesEngine; look: CellsLook | null }) {
   const theme = useThemeColors(engine)
-  const look = useMemo(() => JSON.parse(json) as CellsLook | null, [json])
   const [splitting, setSplitting] = useState(false)
   // What the next border gets when the cells have none.
   const [last, setLast] = useState({ color: '#000000', width: 1, dash: 'solid' })
@@ -51,6 +56,7 @@ export function TableCells({ engine }: { engine: SlidesEngine }) {
           }}
         />
       )}
+      <FillFields label="Cell fill" look={look.fill} kinds={['none', 'color']} accent={engine.theme.colors.accent1} theme={theme} onChange={(fill) => engine.run({ cmd: 'cellFill', fill })} />
       <Tools label="Borders">
         <IconButton label="All borders" active={all.every(has)} onMouseDown={keep} onClick={() => put(all, !all.every(has))}>
           <Square size={15} />

@@ -599,6 +599,7 @@ pub fn cell_spec(
     looks: Option<&mut Looks>,
     at: (&Path, f64),
     equations: &mut Equations,
+    above: &[office_core::model::Block],
 ) -> ParaSpec {
     let body = Body { insets: [0.0; 4], ..Body::default() };
     let mut pp = p.props.clone();
@@ -606,6 +607,13 @@ pub fn cell_spec(
     let own = p.origin.get().and_then(|o| o.child(ns::A, "pPr"));
     let levels: Vec<&Element> = own.into_iter().collect();
     let bullet = bullet_of(&levels);
+    let numbered = |b: &&office_core::model::Block| {
+        let office_core::model::Block::Paragraph(p) = b else { return false };
+        let own = p.origin.get().and_then(|o| o.child(ns::A, "pPr"));
+        !text::flat(p).text.trim().is_empty() && own.is_some_and(|own| bullet_of(&[own]).auto.is_some())
+    };
+    let mut counters = [0; 9];
+    counters[0] = if bullet.auto.is_some() { above.iter().filter(numbered).count() as u32 } else { 0 };
     para_spec(
         ctx,
         paint,
@@ -615,8 +623,8 @@ pub fn cell_spec(
         runs,
         &levels,
         &bullet,
-        &mut [0; 9],
-        &mut None,
+        &mut counters,
+        &mut Some(0),
         0,
         text_color,
         true,

@@ -1375,6 +1375,7 @@ impl Resolver for CellText<'_> {
             Some(&mut *self.looks),
             (path, width),
             &mut self.equations,
+            table_style::above(self.table, path),
         ));
         (spec, Keep::default())
     }
