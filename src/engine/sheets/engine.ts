@@ -1310,8 +1310,9 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   }
 
   /** Why typing `text` into a cell would be refused by its data validation, or null. */
-  validate(sheet: number, row: number, col: number, text: string, inPlace = false): Refusal | null {
-    return JSON.parse(this.doc.validate(sheet, row, col, text, inPlace)) as Refusal | null
+  validate(sheet: number, row: number, col: number, text: string, inPlace = false, runs?: TextRun[]): Refusal | null {
+    const parts = runs?.some((r) => Object.keys(r.look).length)
+    return JSON.parse(this.doc.validate(sheet, row, col, text, inPlace, parts)) as Refusal | null
   }
 
   /** A range as clipboard data. `moveId` marks a cut, which one paste moves. */

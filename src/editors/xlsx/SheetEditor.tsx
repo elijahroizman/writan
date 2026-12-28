@@ -231,6 +231,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   /** What's selected in it, and how the start of that looks. */
   const letters = useRef<[number, number] | null>(null)
   const lettersAre = useRef<TextLook | null>(null)
+  /** The cell they're in, when they were selected in the formula bar. */
+  const lettersOf = useRef('')
+  const cellNow = () => [engine.state.sheet, ...engine.state.focus].join()
   const [letterLook, setLetterLook] = useState<TextLook | null>(null)
   const [zoom, setZoom] = useState(1)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
@@ -254,6 +257,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     return engine.subscribe(() => {
       // Someone else's rows, columns or sheets moved the cell being typed in, or what it refers to.
       const d = draft.current
+      if (!d && letters.current && lettersOf.current !== cellNow()) noteLetters(null)
       const moved = d && engine.doc.typingMoved(d.text, d.original)
       if (d && moved) {
         const { at, text, original } = JSON.parse(moved) as { at: [number, number, number] | null; text: string; original: string }
@@ -343,6 +347,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       if (!Object.keys(look).length) look = base
     }
     lettersAre.current = look
+    lettersOf.current = cellNow()
     setLetterLook((was) => (was && look && sameLook(was, look) ? was : look))
   }
   const showParts = (d: Draft, at: [number, number] | null) => setParts(d.runs ? { runs: d.runs, base: d.base, at } : null)
@@ -354,9 +359,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     if (!at || !change) return false
     if (!draft.current) setDraft(engine.cell?.input ?? '')
     const d = draft.current!
+    // Undoing the first one leaves it open as it is, with the rest to redo.
+    d.runs ??= [{ text: d.text, look: {} }]
     d.steps.push({ text: d.text, runs: d.runs, at })
     d.undone = []
-    d.runs = relook(d.runs ?? [{ text: d.text, look: {} }], ...at, d.base, change)
+    d.runs = relook(d.runs, ...at, d.base, change)
     d.restyled = true
     showParts(d, at)
     noteLetters(at)
@@ -374,7 +381,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       else d.steps.push({ text: d.text, runs: d.runs, at: letters.current ?? at, typed: now })
       d.undone = []
     }
-    d.runs = runs
+    // A formula is typed in the plain box, which helps with it.
+    d.runs = text.startsWith('=') ? undefined : runs
     showParts(d, null)
     setDraft(text)
   }
@@ -433,7 +441,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   /** Whether the cell's validation stops what's being typed in it. */
   const refuses = () => {
     const d = draft.current
-    return !!d && isChanged(d) && engine.validate(d.sheet, d.row, d.col, d.text, d.inPlace)?.style === 'stop'
+    return !!d && isChanged(d) && engine.validate(d.sheet, d.row, d.col, d.text, d.inPlace, d.runs)?.style === 'stop'
   }
   const flushDraft = () => {
     const d = draft.current
@@ -442,7 +450,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     setEditing(null)
     if (keepIfGone(d) || !isChanged(d)) return
     // With no chance to ask, a value the cell's validation stops is dropped rather than put in.
-    if (engine.validate(d.sheet, d.row, d.col, d.text, d.inPlace)?.style === 'stop') return
+    if (engine.validate(d.sheet, d.row, d.col, d.text, d.inPlace, d.runs)?.style === 'stop') return
     engine.type(d.sheet, d.row, d.col, d.text, d.inPlace, d.runs)
   }
 
@@ -494,7 +502,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       engine.run({ cmd: 'select', sheet: targetSheet, anchor: next, focus: next })
       return
     }
-    const refusal = engine.validate(targetSheet, r, c, text, d?.inPlace)
+    const refusal = engine.validate(targetSheet, r, c, text, d?.inPlace, d?.runs)
     if (!refusal) return put()
     // As Excel does: Stop refuses the value, Warning asks, Information tells and takes it.
     const message = refusal.message ?? 'This value doesn’t match the data validation rules for this cell.'
@@ -1091,13 +1099,13 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   // What a crash left half typed is open again as it was, for the person to enter or drop.
   useEffect(() => {
     if (!tab.openEntry) return
-    const [sheet, row, col, text, runs] = JSON.parse(tab.openEntry) as [number, number, number, string, TextRun[]?]
+    const [sheet, row, col, text, runs, restyled] = JSON.parse(tab.openEntry) as [number, number, number, string, TextRun[]?, boolean?]
     useWorkspace.setState((s) => ({ tabs: s.tabs.map((t) => (t.id === tab.id ? { ...t, openEntry: undefined } : t)) }))
     goTo({ sheet, row, col })
     edit(text)
     const d = draft.current
     if (d && runs) {
-      Object.assign(d, { runs, restyled: true })
+      Object.assign(d, { runs, restyled })
       showParts(d, [text.length, text.length])
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1138,7 +1146,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         committedBytes: async () => engine.save(),
         openEntry: () => {
           const d = draft.current
-          return d && isChanged(d) ? JSON.stringify([d.sheet, d.row, d.col, d.text, d.restyled && d.runs]) : null
+          return d && isChanged(d) ? JSON.stringify([d.sheet, d.row, d.col, d.text, d.runs, d.restyled]) : null
         },
         refuses,
         markSaved: () => {

@@ -161,9 +161,9 @@ export function RichText({ runs, css, handle, at, onChange, onSelect, onKeyDown,
       suppressContentEditableWarning
       onFocus={noted}
       onKeyUp={noted}
-      onInput={() => {
+      onInput={(e) => {
         const runs = read()
-        if (!runs.length) box.current!.replaceChildren()
+        if (!runs.length && !(e.nativeEvent as InputEvent).isComposing) box.current!.replaceChildren()
         shown.current = runs
         onChange(runs, selected() ?? last.current)
         noted()
@@ -171,7 +171,7 @@ export function RichText({ runs, css, handle, at, onChange, onSelect, onKeyDown,
       onKeyDown={(e) => {
         // The browser says so a little after the key that selected it.
         noted()
-        if (onKeyDown?.(e, insert) || e.key !== 'Enter') return
+        if (onKeyDown?.(e, insert) || e.key !== 'Enter' || e.nativeEvent.isComposing || e.keyCode === 229) return
         e.preventDefault()
         insert('\n')
       }}
