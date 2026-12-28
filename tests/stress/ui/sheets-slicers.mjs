@@ -114,6 +114,11 @@ try {
   // All of it after saving. The PivotTable's sheet went in front of the list's.
   const state = () => page.evaluate((s) => { const e = window.__sheets; return JSON.stringify([1 - s, s].map((i) => [e.slicersOf(i).map(({ first, ...v }) => v), e.picturesOf(i).map((p) => [p.x, p.y, p.w, p.h]), e.chartsOf(i).map((c) => c.series.map((x) => x.name))])) }, sheet)
   const was = await state()
+  await page.waitForTimeout(2500)
+  await page.reload()
+  await page.waitForFunction(() => window.__sheets?.sheets.length === 2)
+  await page.evaluate(() => window.__sheets.loadCommands())
+  await becomes('it’s all there after a crash', async () => (await state()) === was, (same) => same)
   await page.evaluate(() => window.__fake.files.set('/tmp/slicers.xlsx', window.__sheets.doc.save()))
   await open(page, '/tmp/slicers.xlsx')
   await page.waitForFunction(() => window.__sheets?.sheets.length === 2 && window.__workspace.useWorkspace.getState().tabs.length === 2)
