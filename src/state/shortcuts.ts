@@ -135,6 +135,10 @@ const DEFAULTS: ShortcutDef[] = [
   { id: 'docx.column-break', label: 'Insert column break', group: 'Document', scope: 'docx', keys: 'Mod+Shift+Enter', builtIn: true },
   { id: 'docx.watermark', label: 'Watermark', group: 'Document', scope: 'docx', keys: '' },
   { id: 'docx.contents', label: 'Insert table of contents', group: 'Document', scope: 'docx', keys: '' },
+  { id: 'docx.caption', label: 'Caption', group: 'Document', scope: 'docx', keys: '' },
+  { id: 'docx.cross-reference', label: 'Cross-reference', group: 'Document', scope: 'docx', keys: '' },
+  { id: 'docx.bookmark', label: 'Bookmark', group: 'Document', scope: 'docx', keys: '' },
+  { id: 'docx.figures', label: 'Table of figures', group: 'Document', scope: 'docx', keys: '' },
   { id: 'docx.update-fields', label: 'Update fields (table of contents, cross-references, captions)', group: 'Document', scope: 'docx', keys: '' },
   { id: 'docx.math', label: 'Insert LaTeX math', group: 'Document', scope: 'docx', keys: 'Alt+=' },
   // Word's ⇧⌘E is Show or hide the folder here.

@@ -26,6 +26,7 @@ mod painter_cells;
 mod painter_shapes;
 mod para_make;
 pub mod parts;
+mod refs;
 mod resolve;
 mod section_edit;
 mod section_make;
@@ -69,6 +70,7 @@ use extras::Extras;
 pub use fields::FieldsUpdated;
 pub use list_make::{LevelDraft, ListDraft, ListLook};
 pub use para_make::{ParaFormat, Side, TabStop};
+pub use refs::RefDraft;
 use resolve::{emu_px, PageFields, WordResolver};
 pub(crate) use section_edit::{section_end, set_section_end};
 pub use section_make::{LayoutDraft, Scope};
@@ -3494,6 +3496,8 @@ mod list_tests;
 mod painter_tests;
 #[cfg(test)]
 mod para_tests;
+#[cfg(test)]
+mod refs_tests;
 #[cfg(test)]
 mod rows_tests;
 #[cfg(test)]

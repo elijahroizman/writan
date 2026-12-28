@@ -110,6 +110,8 @@ try {
   }
   await run({ cmd: 'select', anchor: [[0], 0], focus: [[0], 0] })
   await act('Contents').click()
+  // (Its code loads with the first use.)
+  await page.locator('.view[data-active="true"] .ln[data-link^="#_Toc"]').first().waitFor()
   check('the table lists the headings with their pages', /Contents\s*Scope[\s.]*1\s*Prices[\s.]*2/.test(await pageText()), await pageText())
   const entry = page.locator('.view[data-active="true"] .ln[data-link^="#_Toc"]').filter({ hasText: 'Prices' })
   await entry.click({ modifiers: ['ControlOrMeta'] })

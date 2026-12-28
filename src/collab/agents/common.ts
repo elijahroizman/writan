@@ -74,6 +74,22 @@ export const TEXT_FORMAT = {
   align: { type: 'string', enum: ['left', 'center', 'right', 'justify'] },
 }
 
+/** In a paragraph's text for a mark that nothing shows, such as a bookmark's or a field's, so every place stays where it is. */
+export const MARK = '\uFFF9'
+
+/** Where words are in a paragraph's text, whatever marks are between them. */
+export function wordsIn(text: string, words: string, matchCase = false): [from: number, to: number][] {
+  const at: number[] = []
+  for (let i = 0; i < text.length; i++) if (text[i] !== MARK) at.push(i)
+  const plain = (t: string) => (matchCase ? t : t.toLowerCase())
+  const [hay, needle] = [plain(at.map((i) => text[i]).join('')), plain(words)]
+  const out: [number, number][] = []
+  // (A letter that has more of them in lower case would shift the rest.)
+  if (hay.length !== at.length) return out
+  for (let i = hay.indexOf(needle); i >= 0 && needle; i = hay.indexOf(needle, i + needle.length)) out.push([at[i], at[i + needle.length - 1] + 1])
+  return out
+}
+
 /** Word's highlight colors. */
 export const HIGHLIGHTS = ['yellow', 'green', 'cyan', 'magenta', 'blue', 'red', 'darkBlue', 'darkCyan', 'darkGreen', 'darkMagenta', 'darkRed', 'darkYellow', 'darkGray', 'lightGray', 'black', 'none']
 

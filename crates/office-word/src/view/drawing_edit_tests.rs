@@ -956,7 +956,7 @@ fn alt_text_is_written_as_word_writes_it() {
         let (mut v, _) = open(&source, "");
         v.set_selection(whole.clone());
         v.pick_selected();
-        assert_eq!((v.alt_text(), v.alt_texts(&Path::top(0))), (Some(alt("", true)), vec![vec![Some(alt("", true))]]));
+        assert_eq!((v.alt_text(), v.alt_texts(&Path::top(0))), (Some(alt("", true)), vec![vec![serde_json::json!(alt("", true))]]));
         v.set_alt_text(&alt("A dog", false));
         let xml = body(&mut v);
         assert!(!xml.contains("decorative") && xml.contains(r#"descr="A dog""#), "{xml}");
@@ -1005,7 +1005,7 @@ fn alt_text_goes_on_tables_and_on_each_drawing_of_a_run() {
     v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
     v.pick_anchored(1);
     v.set_alt_text(&alt("The second"));
-    assert_eq!(v.alt_texts(&Path::top(0)), [[Some(alt("")), Some(alt("The second"))]]);
+    assert_eq!(v.alt_texts(&Path::top(0)), [[serde_json::json!(alt("")), serde_json::json!(alt("The second"))]]);
     v.pick_anchored(2);
     assert_eq!(v.alt_text(), None, "there's no third");
 }

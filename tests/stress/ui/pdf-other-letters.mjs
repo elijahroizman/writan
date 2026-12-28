@@ -199,7 +199,7 @@ try {
   await type('Emoji', 'Zoë 😀山')
   await settled(() => document.querySelector('.dialog, [role=dialog], [role=alertdialog]'), 'a letter without a font gets a message')
   assert.match(await dialogText(page), /no font for “😀山”/)
-  await page.getByRole('button', { name: 'OK' }).click()
+  await page.getByRole('button', { name: 'OK', exact: true }).click()
 
   const measure = async () => Object.fromEntries(await Promise.all(Object.entries(PLACES).map(async ([name, [i, box]]) => [name, await ink(i, box)])))
   const before = await measure()

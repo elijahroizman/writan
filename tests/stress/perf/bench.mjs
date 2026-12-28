@@ -560,6 +560,7 @@ try {
       runs.sort((a, b) => a - b)
       let updateFieldsMs = null
       try {
+        await editor.loadCommands()
         const start = performance.now()
         editor.run({ cmd: 'updateFields' })
         updateFieldsMs = performance.now() - start

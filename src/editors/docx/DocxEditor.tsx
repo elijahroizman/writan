@@ -10,12 +10,15 @@ import {
   ArrowUpToLine,
   Asterisk,
   Bold,
+  Bookmark,
+  Captions,
   CaseUpper,
   Crop,
   FileSpreadsheet,
   Grid2x2,
   Highlighter,
   Image as ImageIcon,
+  Images,
   IndentDecrease,
   IndentIncrease,
   Italic,
@@ -24,11 +27,13 @@ import {
   List,
   ListEnd,
   ListOrdered,
+  Milestone,
   Minus,
   PanelBottom,
   PanelTop,
   PilcrowLeft,
   PilcrowRight,
+  RefreshCw,
   RemoveFormatting,
   SeparatorHorizontal,
   TableOfContents,
@@ -62,6 +67,7 @@ import { LinkedExcelSection } from '../../links/LinkedExcelSection'
 import type { ExcelLink, ExcelLinksController, LinkedDocumentTarget } from '../../links/excelLinks'
 import { findOpenWorkbook, useExcelLinks } from '../../links/excelLinks'
 const WatermarkDialog = lazy(() => import('./WatermarkDialog').then((m) => ({ default: m.WatermarkDialog })))
+const ReferenceDialogs = lazy(() => import('./References').then((m) => ({ default: m.ReferenceDialogs })))
 const LatexMathModal = lazy(() => import('../../math/LatexMathModal').then((m) => ({ default: m.LatexMathModal })))
 
 import { MathInspectorSection } from '../../math/MathInspectorSection'
@@ -108,6 +114,7 @@ import { IndentFields, LetterSpacing } from './fields'
 import { ListMenu } from './ListMenu'
 import { BreakMenu, HeaderFooterSection, PageSection } from './PageLayout'
 import { ParagraphFormat } from './ParagraphFormat'
+import type { ReferenceDialog } from './References'
 import { sortStyles, StyleMenu } from './StyleMenu'
 import './docx.css'
 
@@ -404,6 +411,10 @@ function DocxWorkbench({
           'docx.watermark': () => openWatermarkRef.current(),
           'docx.contents': () => insertContents(editorRef.current),
           'docx.update-fields': () => updateFields(editorRef.current),
+          'docx.caption': () => openReferenceRef.current('caption'),
+          'docx.cross-reference': () => openReferenceRef.current('reference'),
+          'docx.bookmark': () => openReferenceRef.current('bookmark'),
+          'docx.figures': () => openReferenceRef.current('figures'),
           'docx.math': () => openMathModalRef.current(),
           'docx.track-changes': () => {
             const ed = editorRef.current
@@ -471,6 +482,10 @@ function DocxWorkbench({
   const openWatermark = () => void withCommands(editorRef.current, 'Writan couldn’t open the watermark', () => setWatermark(true))
   const openWatermarkRef = useRef(openWatermark)
   openWatermarkRef.current = openWatermark
+  const [reference, setReference] = useState<ReferenceDialog | null>(null)
+  const openReference = (kind: ReferenceDialog) => void withCommands(editorRef.current, 'Writan couldn’t open that', () => setReference(kind))
+  const openReferenceRef = useRef(openReference)
+  openReferenceRef.current = openReference
   const openMathModalRef = useRef(openMathModal)
   openMathModalRef.current = openMathModal
   const startCrop = () => {
@@ -549,6 +564,7 @@ function DocxWorkbench({
           onOpenExcelSource={openExcelSource}
           onOpenMathModal={() => openMathModal(false)}
           onWatermark={openWatermark}
+          onReference={openReference}
           onEditMathModal={() => openMathModal(true)}
         />
       }
@@ -587,6 +603,18 @@ function DocxWorkbench({
             editor={editor}
             onClose={() => {
               setWatermark(false)
+              editor.focus()
+            }}
+          />
+        </Suspense>
+      )}
+      {reference && editor && (
+        <Suspense fallback={null}>
+          <ReferenceDialogs
+            kind={reference}
+            editor={editor}
+            onClose={() => {
+              setReference(null)
               editor.focus()
             }}
           />
@@ -694,17 +722,20 @@ function insertNote(editor: WordEngine | null, kind: 'footnote' | 'endnote') {
 
 /** Put a table of contents in at the caret. Only the document's body has them. */
 function insertContents(editor: WordEngine | null) {
-  if (!editor) return false
-  const ok = editor.runAndReveal<boolean>({ cmd: 'insertContents' })
-  editor.focus()
-  return ok
+  if (!editor || editor.state.headerFooter || editor.state.note !== null || editor.state.textBox) return false
+  void withCommands(editor, 'Writan couldn’t add the table of contents', (editor) => {
+    editor.runAndReveal({ cmd: 'insertContents' })
+    editor.focus()
+  })
 }
 
 /** Bring caption numbers, tables of contents and cross-references up to date, and say how that went. */
 function updateFields(editor: WordEngine | null) {
   if (!editor) return false
-  type Done = Record<'found' | 'updated' | 'missing' | 'skipped' | 'captions' | 'tables' | 'tablesSkipped', number>
-  const { found, updated, missing, skipped, captions, tables, tablesSkipped } = editor.runAndReveal<Done>({ cmd: 'updateFields' })
+  void withCommands(editor, 'Writan couldn’t update the fields', (editor) => fieldsUpdated(editor, editor.runAndReveal({ cmd: 'updateFields' })))
+}
+
+function fieldsUpdated(editor: WordEngine, { found, updated, missing, skipped, captions, tables, tablesSkipped }: Record<'found' | 'updated' | 'missing' | 'skipped' | 'captions' | 'tables' | 'tablesSkipped', number>) {
   const count = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` : `${n} ${many}`)
   const some = (n: number) => count(n, 'cross-reference', 'cross-references')
   const did = [
@@ -802,6 +833,7 @@ function Inspector({
   onOpenExcelSource,
   onOpenMathModal,
   onWatermark,
+  onReference,
   onEditMathModal,
 }: {
   tab: EditorProps['tab']
@@ -815,6 +847,7 @@ function Inspector({
   onOpenExcelSource: (link: ExcelLink) => void
   onOpenMathModal: () => void
   onWatermark: () => void
+  onReference: (kind: ReferenceDialog) => void
   onEditMathModal: () => void
 }) {
   const style = useParagraphStyle()
@@ -834,6 +867,7 @@ function Inspector({
   const [highlightOpen, setHighlightOpen] = useState(false)
   const hasSelection = useHasSelectedText()
   const headerFooter = useHeaderFooterState()
+  const inBox = useWordSelector((e) => e.state.textBox, false)
   const mathTag = useEditorState((s) => s.mathTag)
   const indents = useParaIndents()
   const letters = useEditorValueCommand('text.spacing')
@@ -1023,6 +1057,31 @@ function Inspector({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onHeaderFooter('footer')}
               />
+              <Act icon={<SeparatorHorizontal size={15} />} label="Page break" disabled={!pageBreak.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => pageBreak.execute()} />
+              <BreakMenu disabled={!pageBreak.isEnabled} />
+              <Act
+                icon={<FileSpreadsheet size={15} />}
+                label="Excel"
+                title="Link a live range or chart from an open Excel workbook"
+                disabled={!editor}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={onOpenExcelModal}
+              />
+            </ActGrid>
+            {tableOpen && (
+              <TableSizePicker
+                onPick={(rows, cols) => {
+                  setTableOpen(false)
+                  editor?.run({ cmd: 'insertTable', rows, cols })
+                  editor?.focus()
+                }}
+              />
+            )}
+          </Section>
+        ),
+        references: (
+          <Section title="References">
+            <ActGrid fit>
               <Act
                 icon={<Asterisk size={15} />}
                 label="Footnote"
@@ -1047,26 +1106,47 @@ function Inspector({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => insertContents(editor)}
               />
-              <Act icon={<SeparatorHorizontal size={15} />} label="Page break" disabled={!pageBreak.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => pageBreak.execute()} />
-              <BreakMenu disabled={!pageBreak.isEnabled} />
               <Act
-                icon={<FileSpreadsheet size={15} />}
-                label="Excel"
-                title="Link a live range or chart from an open Excel workbook"
+                icon={<Images size={15} />}
+                label="Table of figures"
+                title={withKeys('Table of the captions with a label, at the caret', 'docx.figures')}
+                disabled={!pageBreak.isEnabled}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onReference('figures')}
+              />
+              <Act
+                icon={<Captions size={15} />}
+                label="Caption"
+                title={withKeys('Caption for the selected picture, table or equation', 'docx.caption')}
+                disabled={!pageBreak.isEnabled && !inBox}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onReference('caption')}
+              />
+              <Act
+                icon={<Milestone size={15} />}
+                label="Cross-reference"
+                title={withKeys('Cross-reference at the caret', 'docx.cross-reference')}
                 disabled={!editor}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={onOpenExcelModal}
+                onClick={() => onReference('reference')}
+              />
+              <Act
+                icon={<Bookmark size={15} />}
+                label="Bookmark"
+                title={withKeys('Bookmark on the selected text', 'docx.bookmark')}
+                disabled={!pageBreak.isEnabled && !inBox}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onReference('bookmark')}
+              />
+              <Act
+                icon={<RefreshCw size={15} />}
+                label="Update fields"
+                title={withKeys('Bring numbers, references and tables of contents up to date', 'docx.update-fields')}
+                disabled={!editor}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => updateFields(editor)}
               />
             </ActGrid>
-            {tableOpen && (
-              <TableSizePicker
-                onPick={(rows, cols) => {
-                  setTableOpen(false)
-                  editor?.run({ cmd: 'insertTable', rows, cols })
-                  editor?.focus()
-                }}
-              />
-            )}
           </Section>
         ),
         'header-footer': headerFooter?.editing && <HeaderFooterSection position={headerFooter.editing} />,

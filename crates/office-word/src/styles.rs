@@ -668,6 +668,15 @@ pub fn builtin(id: &str) -> Option<Element> {
             "Heading1",
             r#"<w:next w:val="Normal"/><w:uiPriority w:val="39"/><w:qFormat/><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr><w:outlineLvl w:val="9"/></w:pPr>"#,
         ),
+        "Caption" => (
+            "paragraph",
+            "caption",
+            "Normal",
+            concat!(
+                r#"<w:next w:val="Normal"/><w:uiPriority w:val="35"/><w:unhideWhenUsed/><w:qFormat/><w:pPr><w:spacing w:after="200" w:line="240" w:lineRule="auto"/></w:pPr>"#,
+                r#"<w:rPr><w:i/><w:iCs/><w:color w:val="44546A" w:themeColor="text2"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr>"#,
+            ),
+        ),
         "TableofFigures" => (
             "paragraph",
             "table of figures",

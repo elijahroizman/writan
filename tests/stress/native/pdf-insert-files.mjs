@@ -203,7 +203,7 @@ try {
   await page.evaluate(() => (window.__fake.picked = ['/docs/one.pdf', '/docs/broken.pdf']))
   await page.getByRole('button', { name: 'Insert', exact: true }).click()
   await page.getByRole('alertdialog').getByText(/^broken\.pdf: /).waitFor()
-  await page.getByRole('alertdialog').getByRole('button', { name: 'OK' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'OK', exact: true }).click()
   await total(2)
   assert.equal((await tabState()).dirty, false, 'a failed insert marked the tab edited')
 
@@ -270,7 +270,7 @@ try {
   const dialog = page.getByRole('alertdialog')
   await dialog.getByRole('heading', { name: 'Couldn’t save “base”' }).waitFor()
   await dialog.getByText('The disk is full.', { exact: true }).waitFor()
-  await dialog.getByRole('button', { name: 'OK' }).click()
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click()
 
   assert.deepEqual(errors, [])
   console.log(`pdf-insert-files: ${kind} passed an unreadable file stopping the insert, a three-file insert in order, one-step undo and redo, save, form fields with their own names in the /AcroForm, reopen, extract, autosave error and save error`)
