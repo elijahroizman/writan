@@ -477,6 +477,12 @@ fn a_new_chart_goes_under_the_shapes_over_charts() {
     let now = all(&mut v);
     assert!(!now.contains('|'), "{now}");
     assert_eq!(all(&mut open(&v.save().unwrap())), now);
+    // Several next to each other cross the charts together.
+    let ids: Vec<u32> = v.pictures(0).iter().map(|p| p.id).collect();
+    for how in ["forward", "backward"] {
+        done(&mut v, json!({ "shape": "restack", "ids": ids, "how": how }));
+        assert!(v.pictures(0).iter().all(|p| p.front == (how == "forward")), "{how}: {}", all(&mut v));
+    }
 }
 
 /// Undoing one step forward leaves a shape at the front that someone else brought there since, and the others with it.
@@ -705,19 +711,20 @@ fn two_people_change_one_paragraph_of_a_shape() {
         let held = |at: u32| json!({ "id": id, "anchor": [[0], at], "focus": [[0], at] });
         done(&mut room.views[0], json!({ "shape": "write", "held": held(3), "act": { "cmd": "insertText", "text": "!" } }));
         done(&mut room.views[1], json!({ "shape": "text", "ids": [id], "patch": { "bold": true } }));
-        done(&mut room.views[1], json!({ "shape": "write", "held": held(7), "act": { "cmd": "enter" } }));
+        done(&mut room.views[1], json!({ "shape": "write", "held": held(4), "act": { "cmd": "enter" } }));
         room.send(first);
         room.send(1 - first);
         room.sync();
         let says = |v: &mut SheetsView| done(v, json!({ "shape": "look", "ids": [id] }))["shapes"][0]["text"].clone();
-        assert_eq!([0, 1].map(|i| says(&mut room.views[i])), ["One! two\n"; 2], "{first} first");
+        assert_eq!([0, 1].map(|i| says(&mut room.views[i])), ["One! \ntwo"; 2], "{first} first");
         let xml = [0, 1].map(|i| drawing(&room.views[i].save().unwrap()));
         assert_eq!(xml[0], xml[1]);
         assert!(xml[0].contains("b=\"1\"") && !xml[0].contains("xml:space"), "{}", xml[0]);
         assert!(room.views[0].undo());
         room.sync();
-        assert_eq!([0, 1].map(|i| says(&mut room.views[i])), ["One two\n"; 2], "{first} first");
-        assert!(drawing(&room.views[0].save().unwrap()).contains("b=\"1\""));
+        assert_eq!([0, 1].map(|i| says(&mut room.views[i])), ["One \ntwo"; 2], "{first} first");
+        let xml = drawing(&room.views[0].save().unwrap());
+        assert!(xml.contains("b=\"1\""), "{xml}");
     }
 }
 
