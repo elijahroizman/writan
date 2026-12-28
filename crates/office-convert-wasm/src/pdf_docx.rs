@@ -603,15 +603,10 @@ fn write_document(
         marks.extend(page.notes.into_iter().filter_map(floats::NoteIn::float));
         let scans: Vec<BBox> = page.pictures.iter().filter(|p| p.mark.is_none()).map(|p| BBox { x: p.x, y: p.y, w: p.w, h: p.h }).collect();
         if seen >= 200 && seen * 2 > text_chars {
-            // (Not of one as big as the page, which goes when there's text on it, nor of one with lines of
-            // text to read, such as a receipt.)
+            // (Not of one as big as the page, which goes when there's text on it, nor of one that's mostly
+            // words, such as a receipt: that one goes for them, below.)
             let over = |b: &BBox, p: &Piece| p.ocr && inside(*b, p.b.x + p.b.w / 2.0, p.b.y + p.b.h / 2.0);
-            let is_text = |b: &BBox| {
-                let mut lines: HashMap<i64, usize> = HashMap::new();
-                let own = pieces.iter().filter(|p| over(b, p));
-                own.for_each(|p| *lines.entry((p.baseline / 4.0).round() as i64).or_default() += p.text().split_whitespace().count());
-                lines.values().filter(|words| **words >= 3).count() >= 2
-            };
+            let is_text = |b: &BBox| pieces.iter().filter(|p| over(b, p)).map(|p| p.b.w * p.b.h).sum::<f64>() >= b.w * b.h * 0.08;
             let photos: Vec<BBox> = scans.iter().filter(|b| b.w * b.h < area * 0.5 && !is_text(b)).copied().collect();
             pieces.retain(|p| !photos.iter().any(|b| over(b, p)));
         }
