@@ -886,15 +886,18 @@ fn resolve_blocks(
                 }
                 continue;
             }
-            // With a table after it there's nothing to join it to. Its section break goes, and an empty one that was put
-            // in does whole. A deleted one stays: it may be all there is between two tables, or the only paragraph.
-            if goes && matches!(blocks.get(i + 1), Some(Block::Table(_))) {
+            // With a table or a content control after it there's nothing to join it to. Its section break goes, and an
+            // empty one that was put in before a table does whole. A deleted one stays: it may be all there is between
+            // two tables, or the only paragraph.
+            if goes && i + 1 < blocks.len() {
+                let others = blocks.iter().filter(|b| matches!(b, Block::Paragraph(_))).count() > 1;
+                let before_table = matches!(blocks[i + 1], Block::Table(_));
                 if let Block::Paragraph(p) = &mut blocks[i] {
                     if let Some(end) = crate::view::section_end(p).cloned() {
                         crate::view::set_section_end(p, None);
                         breaks.push(end);
                     }
-                    if p.content.is_empty() && ins && !accept {
+                    if p.content.is_empty() && ins && !accept && before_table && others {
                         blocks.remove(i);
                         continue;
                     }
