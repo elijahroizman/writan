@@ -23,6 +23,9 @@ pub struct ChartInfo {
     axes: Option<[String; 2]>,
     /// Whether rows can be added and taken out, and series too.
     grows: bool,
+    /// Whether it's of a kind Office 2016 brought, which it stays.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    newer: bool,
     grows_series: bool,
     /// What its categories are grouped in, the widest groups first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -139,15 +142,27 @@ fn info(doc: &Document, paint: &Paint, part: Option<&str>, content: &FrameConten
         legend: None,
         axes: None,
         grows: false,
+        newer: root.in_ns(ns::CX),
         grows_series: false,
         groups: Vec::new(),
     };
     let title = if root.in_ns(ns::CX) {
         let (chart, region) = extended(root)?;
         let colors = SeriesColors::new(region, &|c| paint.color(c), paint.theme(), true);
-        for (i, s) in chart.series.into_iter().enumerate() {
+        // A Pareto chart's line goes by its columns, and has nothing to change.
+        let own = region.children_named(ns::CX, "series").map(pptx::chart_table::extended::own);
+        for (i, (s, _)) in chart.series.into_iter().zip(own).filter(|(_, own)| *own).enumerate() {
             push(s, &colors, i, false, Vec::new());
         }
+        // A waterfall's bars go by where they lead.
+        let falls = region.child(ns::CX, "series").filter(|s| s.attr("layoutId") == Some("waterfall"));
+        if let Some((xml, s)) = falls.zip(series.first_mut()) {
+            let steps = extended::steps(xml, &s.values);
+            s.colors = steps.iter().enumerate().map(|(i, (.., place))| extended::step_color(&colors, i, *place)).collect();
+        }
+        out.grows = pptx::chart_table::grows(root);
+        out.grows_series = pptx::chart_table::grows_series(root);
+        out.groups = pptx::chart_table::extended::groups(root);
         chart.title
     } else {
         let plot = root.path(ns::C, &["chart", "plotArea"])?;
