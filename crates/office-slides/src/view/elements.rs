@@ -255,7 +255,7 @@ fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Optio
         stroke_color: look.line.as_ref().map(|l| l.0.clone()),
         stroke_width: look.line.as_ref().map(|l| (l.1 * 72.0 / 96.0 * 100.0).round() / 100.0).unwrap_or(0.0),
         fill_kind: look.rich_fill.as_ref().map(|rich| rich.name()),
-        effects: look.effects.names(),
+        effects: look.effects.names().into_iter().chain(look.solid.as_ref().map(|_| "3-D")).collect(),
     });
     let table = match &f.content {
         FrameContent::Table { table } => {
