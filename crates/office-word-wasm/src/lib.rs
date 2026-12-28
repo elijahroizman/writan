@@ -91,6 +91,7 @@ commands! {
     Enter,
     LineBreak,
     PageBreak,
+    ColumnBreak,
     Tab {
         shift: bool,
     },
@@ -252,14 +253,9 @@ commands! {
     },
     /// From the text of a box back to the box.
     LeaveTextBox,
-    PageSetup {
-        width_twips: Option<i64>,
-        height_twips: Option<i64>,
-        landscape: Option<bool>,
-        top: Option<i64>,
-        bottom: Option<i64>,
-        left: Option<i64>,
-        right: Option<i64>,
+    /// Changes sections, columns, which headers there are, or the watermark, as a `LayoutDraft` says.
+    Layout {
+        draft: serde_json::Value,
     },
     InsertNote {
         kind: NoteKind,
@@ -680,6 +676,17 @@ impl WordDoc {
         json(&self.view.style_nexts())
     }
 
+    /// The document's watermark, as JSON, or null.
+    pub fn watermark(&self) -> Option<String> {
+        on_demand::watermark(&self.view)
+    }
+
+    /// Adds a picture for a watermark, and returns what it goes by.
+    #[wasm_bindgen(js_name = addWatermarkPicture)]
+    pub fn add_watermark_picture(&mut self, bytes: Vec<u8>, content_type: &str) -> Option<String> {
+        on_demand::add_watermark_picture(&mut self.view, bytes, content_type)
+    }
+
     #[wasm_bindgen(js_name = pageSetup)]
     pub fn page_setup(&self) -> String {
         json(&self.view.page_setup_state())
@@ -1039,6 +1046,7 @@ impl WordDoc {
             Cmd::Enter => v.enter(),
             Cmd::LineBreak => v.line_break(),
             Cmd::PageBreak => v.page_break(),
+            Cmd::ColumnBreak => v.column_break(),
             Cmd::Tab { shift } => v.tab(shift),
             Cmd::Toggle { what } => v.toggle(what),
             Cmd::Font { family } => v.set_font(&family),
@@ -1146,24 +1154,7 @@ impl WordDoc {
             }
             Cmd::AltText { alt } => v.set_alt_text(&alt),
             Cmd::ResetImageSize => v.reset_image_size(),
-            Cmd::PageSetup { width_twips, height_twips, landscape, top, bottom, left, right } => {
-                use office_core::units::Emu;
-                v.set_page_setup(&move |s| {
-                    s.set_paper(width_twips.map(Emu::from_twips), height_twips.map(Emu::from_twips), landscape);
-                    if let Some(t) = top {
-                        s.margin_top = Emu::from_twips(t);
-                    }
-                    if let Some(b) = bottom {
-                        s.margin_bottom = Emu::from_twips(b);
-                    }
-                    if let Some(l) = left {
-                        s.margin_left = Emu::from_twips(l);
-                    }
-                    if let Some(r) = right {
-                        s.margin_right = Emu::from_twips(r);
-                    }
-                });
-            }
+            Cmd::Layout { draft } => out = serde_json::json!(on_demand::change_layout(v, &draft)),
             Cmd::UpdateFields => out = serde_json::json!(v.update_fields(&mut m)),
             Cmd::InsertNote { kind } => out = serde_json::json!(v.insert_note(&mut m, kind)),
             Cmd::InsertContents => out = serde_json::json!(v.insert_table_of_contents(&mut m)),

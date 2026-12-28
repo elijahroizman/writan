@@ -251,6 +251,13 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         }
     }
 
+    /// Where the caret is after the group's changes, when they took it somewhere else.
+    pub fn group_goes_to(&mut self, after: Sel) {
+        if let Some(g) = &mut self.group {
+            g.after = after;
+        }
+    }
+
     pub fn end_group(&mut self) {
         self.group_depth = self.group_depth.saturating_sub(1);
         if self.group_depth == 0 {

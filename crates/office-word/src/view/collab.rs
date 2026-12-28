@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-use office_core::model::{Block, Body, Inline, Origin, Paragraph};
+use office_core::model::{Block, Body, Inline, Paragraph};
 use office_core::xml::{ns, parse_element, Element};
 use office_engine::collab::{self, fingerprint, send_content, take_content, Back, Did, Lost, Replica, Shared, Stays, Told};
 use office_engine::display;
@@ -50,7 +50,6 @@ impl WStep {
                     sides: None,
                 },
             ),
-            WStep::Origin { block, before, after } => WStep::Origin { block: *block, before: after.clone(), after: before.clone() },
             WStep::Style(s) => {
                 WStep::Style(Box::new(StyleStep { id: s.id.clone(), at: s.at, before: s.after.clone(), after: s.before.clone() }))
             }
@@ -64,7 +63,8 @@ impl WStep {
 pub(super) fn story_name(doc: &office_core::model::Document, s: StoryId) -> String {
     match s {
         StoryId::Body => "b".into(),
-        StoryId::Story(i) => format!("s{i}"),
+        // By its part: copies read them in the order of the file, and make them in another.
+        StoryId::Story(i) => format!("s{}", word(doc).and_then(|w| w.headers.get(i)).map_or("", |s| &s.part)),
         // (Never sent: a change to a box's text is one to the story it's in.)
         StoryId::Box(_) => String::new(),
         StoryId::Note(i) => match word(doc).and_then(|w| w.notes.get(i)) {
@@ -82,7 +82,8 @@ fn story_from(doc: &office_core::model::Document, s: &str) -> Option<StoryId> {
     match (s.get(..2), s.get(..1), s.get(1..)?) {
         (Some("nf"), ..) => note(NoteKind::Footnote, &s[2..]),
         (Some("ne"), ..) => note(NoteKind::Endnote, &s[2..]),
-        (_, Some("s"), n) => n.parse().ok().map(StoryId::Story),
+        // (By number in a recovery journal from before they went by part.)
+        (_, Some("s"), n) => n.parse().ok().or_else(|| word(doc)?.headers.iter().position(|s| s.part == n)).map(StoryId::Story),
         // A recovery journal from before notes went by id.
         (_, Some("n"), n) => n.parse().ok().map(StoryId::Note),
         _ => None,
@@ -103,10 +104,6 @@ fn blocks_fingerprint(blocks: &[Block]) -> String {
 
 fn style_fingerprint(style: &Option<Element>) -> String {
     fingerprint(&style.as_ref().map(Element::to_xml_string))
-}
-
-fn origin_xml(o: &Origin) -> Value {
-    o.get().map(|e| Value::String(e.to_xml_string())).unwrap_or(Value::Null)
 }
 
 impl WordView {
@@ -583,7 +580,7 @@ impl WordView {
     }
 
     /// Notes a splice just applied, as a step.
-    fn noted(&mut self, story: StoryId, s: Splice) -> Option<WStep> {
+    pub(super) fn noted(&mut self, story: StoryId, s: Splice) -> Option<WStep> {
         if story == StoryId::Body {
             self.dirty.note(&s, false);
             self.spell_dirty.note(&s, false);
@@ -613,7 +610,7 @@ impl WordView {
         let ours = list.get(index)?.clone();
         let theirs: Vec<Block> = take_content(&base, &step["after"])?;
         let (Block::Paragraph(b), Block::Paragraph(o), [Block::Paragraph(t)]) = (&base[0], &ours, theirs.as_slice()) else { return None };
-        let mut merged = [Block::Paragraph(office_engine::merge::paragraph(b, o, t)?)];
+        let mut merged = [Block::Paragraph(super::section_edit::merge_paragraph(b, o, t)?)];
         self.without_deleted(&mut merged, since);
         let root = self.blocks_mut(story);
         let list = pos::blocks_at_mut(root, &container)?;
@@ -661,30 +658,25 @@ impl WordView {
         Some(WStep::Style(Box::new(s)))
     }
 
+    /// Page setup from a recovery journal made before it went as text and styles do: the whole markup of the paragraph
+    /// that ends a section, or of the document.
     fn take_origin(&mut self, step: &Value) -> Option<WStep> {
-        let block = match &step["block"] {
+        let place = match &step["block"] {
             Value::Null => None,
-            b => Some(u32::try_from(b.as_u64()?).ok()?),
+            b => Some(b.as_u64()? as usize),
         };
-        // A paragraph's origin: there has to be one there.
-        if let Some(b) = block {
-            let Body::Flow { blocks } = &self.doc.body else { return None };
-            if !matches!(blocks.get(b as usize), Some(Block::Paragraph(_))) {
-                return None;
-            }
-        }
-        let now = self.origin_of(block);
-        if fingerprint(&origin_xml(&now)) != step["before"].as_str()? {
+        let now = match place.map(|i| self.blocks(StoryId::Body).get(i)) {
+            None => &self.doc.origin,
+            Some(Some(Block::Paragraph(p))) => &p.origin,
+            Some(_) => return None,
+        };
+        let xml = now.get().map_or(Value::Null, |e| Value::String(e.to_xml_string()));
+        if fingerprint(&xml) != step["before"].as_str()? {
             return None;
         }
-        let after = match step["after"].as_str() {
-            Some(x) => Origin::new(parse_element(x).ok()?),
-            None => Origin::default(),
-        };
-        let s = WStep::Origin { block, before: now, after };
-        self.redo_step(&s);
-        self.note_step(&s, false);
-        Some(s)
+        let after = parse_element(step["after"].as_str()?).ok()?;
+        let sect = after.path(ns::W, &[if place.is_some() { "pPr" } else { "body" }, "sectPr"])?;
+        self.section_step(place, sect.clone())
     }
 }
 
@@ -718,12 +710,6 @@ impl Shared for WordView {
                 "n": s.removed.len(),
                 "before": blocks_fingerprint(&s.removed),
                 "after": send_content(&s.removed, &s.inserted),
-            }),
-            WStep::Origin { block, before, after } => json!({
-                "k": "origin",
-                "block": block,
-                "before": fingerprint(&origin_xml(before)),
-                "after": origin_xml(after),
             }),
             WStep::Style(s) => json!({
                 "k": "style",
@@ -817,6 +803,9 @@ impl Shared for WordView {
             // The same paragraphs, that is: one beside them that says the same is someone else's.
             let list = pos::blocks_at(self.blocks(story), &container).unwrap_or(&[]);
             let same = list[at.clone()].iter().map(block_id).eq(s.removed.iter().map(block_id));
+            // And end sections that say the same, which the comparison of what they say leaves out.
+            let end = super::section_edit::ends_section;
+            let same = same && list[at.clone()].iter().zip(&s.removed).all(|(a, b)| styles::same(end(a), end(b)));
             return match same.then(|| self.take_text(&exact, Some(&[]))).flatten() {
                 Some(done) => Back::Done(done),
                 None if whole => Back::Stays,
@@ -962,11 +951,18 @@ impl Shared for WordView {
                 }
                 self.relate(part, r);
             }
-            if let (Some(index), Some(section), Some(kind)) = (e["story"].as_u64(), e["section"].as_u64(), e["kind"].as_str()) {
-                if word(&self.doc).is_some_and(|w| w.headers.len() == index as usize) {
-                    let mark = serde_json::from_value(e["mark"].clone()).ok().flatten();
-                    self.add_story(section as usize, if kind == "footer" { StoryKind::Footer } else { StoryKind::Header }, mark);
-                    changed = true;
+            if let Some(kind) = e["kind"].as_str().filter(|_| !e["story"].is_null()) {
+                let kind = if kind == "footer" { StoryKind::Footer } else { StoryKind::Header };
+                let mark = serde_json::from_value(e["mark"].clone()).ok().flatten();
+                match (e["story"].as_str(), e["story"].as_u64()) {
+                    (Some(part), _) => changed |= self.add_story(kind, mark, part).is_some(),
+                    // From a recovery journal of before the section went as a step: its place among them.
+                    (_, Some(i)) if word(&self.doc).is_some_and(|w| w.headers.len() == i as usize) => {
+                        let section = e["section"].as_u64().unwrap_or_default() as usize;
+                        self.new_story(kind, mark).and_then(|i| self.give_header(section, "default", i));
+                        changed = true;
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1001,6 +997,9 @@ fn quote(l: &Lost<WStep>) -> Value {
     tests::QUOTED.set(tests::QUOTED.get() + 1);
     let style = |s: &WStep| if let WStep::Style(s) = s { s.after.clone().or(s.before.clone()) } else { None };
     if let Some(style) = l.steps.iter().find_map(style) {
+        if style.is(ns::W, "sectPr") || style.is(ns::W, "evenAndOddHeaders") {
+            return json!({ "id": l.id, "what": "section" });
+        }
         if !style.is(ns::W, "style") {
             return json!({ "id": l.id, "what": "list" });
         }
@@ -1117,7 +1116,9 @@ fn block_id(b: &Block) -> Option<&str> {
 /// away, or the same words.
 fn merge_blocks(base: &[Block], ours: &[Block], theirs: &[Block]) -> Option<Vec<Block>> {
     let one = |b: &Block, o: &Block, t: &Block| match (b, o, t) {
-        (Block::Paragraph(b), Block::Paragraph(o), Block::Paragraph(t)) => merge::paragraph(b, o, t).map(Block::Paragraph),
+        (Block::Paragraph(b), Block::Paragraph(o), Block::Paragraph(t)) => {
+            super::section_edit::merge_paragraph(b, o, t).map(Block::Paragraph)
+        }
         _ => merge::pick(b, o, t, false),
     };
     if let ([b], [o], [t]) = (base, ours, theirs) {
@@ -1555,7 +1556,7 @@ mod tests {
             r#"<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:pPr><w:sectPr/></w:pPr></w:p>"#,
         )
         .unwrap();
-        p.origin = Origin::new(origin);
+        p.origin = office_core::model::Origin::new(origin);
         assert_eq!(room.views[0].delete_blocks(&[], 1, 1), Err("section"));
         assert_eq!(room.views[0].delete_blocks(&[], 0, 2), Err("section"));
     }

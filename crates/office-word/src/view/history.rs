@@ -189,7 +189,7 @@ pub fn para_hash(p: &Paragraph) -> u64 {
 }
 
 /// Every paragraph of a story (table cells included) in reading order, with its path.
-fn body_paras(blocks: &[Block]) -> Vec<(Path, &Paragraph)> {
+pub(super) fn body_paras(blocks: &[Block]) -> Vec<(Path, &Paragraph)> {
     let mut out = Vec::new();
     let mut at = pos::story_start(blocks).map(|p| p.path);
     while let Some(path) = at {
@@ -563,6 +563,16 @@ fn for_each_para_ref<'a>(blocks: &'a [Block], f: &mut dyn FnMut(&'a Paragraph)) 
             Block::Raw { .. } => {}
         }
     }
+}
+
+/// Takes the paragraphs' ids off, as copies of the ones that have them.
+pub(super) fn drop_ids(blocks: &mut [Block]) {
+    for_each_para(blocks, &mut |p| {
+        if let Some(mut el) = p.origin.get().filter(|el| el.attr_ns(ns::W14, "paraId").is_some()).cloned() {
+            el.remove_attr(ns::W14, "paraId");
+            p.origin = Origin::new(el);
+        }
+    });
 }
 
 /// Calls `f` on every paragraph in `blocks`, in reading order, table cells included.

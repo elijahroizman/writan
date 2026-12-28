@@ -76,7 +76,7 @@ fn track(v: &mut WordView) {
 }
 
 /// That two documents say the same. (Paragraphs that are never shown get their ids when they're read.)
-fn same(a: &Element, b: &Element, what: &str) {
+pub(super) fn same(a: &Element, b: &Element, what: &str) {
     let bare = |root: &Element| {
         let xml = root.to_xml_string();
         [" w14:paraId=", " xmlns:"].iter().fold(xml, |xml, name| {
