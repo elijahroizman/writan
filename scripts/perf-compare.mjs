@@ -133,6 +133,7 @@ const noTableStyles = (main) => main.tableStyleMs === null
 const noArrays = (main) => main.arrays === false
 // Or show the comments on cells.
 const noComments = (main) => main.comments === null
+const noAnimations = (main) => main.animations === null
 const noCopies = (main) => main.copyMs === null
 // Or add subtotals to a list.
 const noSubtotals = (main) => main.subtotals === null
@@ -253,6 +254,7 @@ const ALL_SCENARIOS = [
   { name: 'replace text in 1,000 slide frames', type: 'pptx-replace', seconds: [12, 21], metrics: [ms('replaceMs', 5), ms('undoMs', 5), ...mt, ...mem] },
   { name: 'large deck', type: 'pptx', seconds: [16, 23], metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'edit text beside charts and SmartArt', type: 'pptx-charts', seconds: [16, 58], metrics: [ms('editMedianMs', 0.5, 1.25), ms('editP90Ms', 1, 1.35), ...mt, ...mem] },
+  { name: 'animate, type and save in a deck with five animations a slide', type: 'pptx-animations', file: 'normal-deck.pptx', seconds: [10, 14], metrics: [ms('typeMs', 1), ms('saveMs', 8), ...['addMs', 'animatedTypeMs'].map((m) => ({ ...ms(m, 1), mainCannot: noAnimations })), ...['animatedSaveMs', 'playMs'].map((m) => ({ ...ms(m, 8), mainCannot: noAnimations }))] },
   { name: 'type and save in a deck with five comments a slide', type: 'pptx-comments', file: 'normal-deck.pptx', seconds: [10, 14], metrics: [ms('typeMs', 1), { ...ms('addMs', 1), mainCannot: noComments }, ms('saveMs', 8), { ...ms('commentSaveMs', 8), mainCannot: noComments }] },
   { name: 'jump to first and last slides', type: 'pptx-navigation', seconds: [11, 26], metrics: [ms('jumpMedianMs', 6), ...mem] },
   { name: 'play the slideshow', type: 'pptx-present', file: 'normal-deck.pptx', seconds: [20, 34], metrics: [ms('presentMs', 6), ms('turnMedianMs', 4), ...mem] },

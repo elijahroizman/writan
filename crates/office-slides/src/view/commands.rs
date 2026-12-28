@@ -36,6 +36,7 @@ use super::draw::{Boxed, Drawer, Map};
 use super::placeholder;
 use super::text::{TextFlow, LVL_NAMES};
 use super::{find_frame, find_frame_mut, from_blocks, new_frame_id, text_blocks, Editing, SStep, Sel, SlidesView};
+use crate::timing::Timing;
 
 pub(super) fn px_emu(v: f64) -> Emu {
     Emu((v * 9525.0).round() as i64)
@@ -118,6 +119,9 @@ struct FrameClipboard {
     origins: Vec<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     charts: Option<ClipboardCharts>,
+    /// How they're animated ([`crate::timing::copied`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    animations: Vec<(usize, crate::timing::Start, String)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -197,6 +201,7 @@ impl SlidesView {
         let mut after = before.clone();
         f(&mut after);
         follow_text(&before, &mut after);
+        crate::timing::follow(&before, &mut after);
         // Origins never make two slides unequal, so a change only to a frame's XML (a crop that
         // keeps the picture's box) shows as a new origin.
         if after == before && after.origin.id() == before.origin.id() && same_origins(&after.frames, &before.frames) {
@@ -711,6 +716,21 @@ impl SlidesView {
         }
     }
 
+    /// A slide's animations.
+    pub fn animations(&self, index: usize) -> Vec<crate::timing::SequenceView> {
+        self.slides().get(index).map(|s| Timing::of(s).views(&s.frames)).unwrap_or_default()
+    }
+
+    /// Changes a slide's animations, and answers where those it was about are now.
+    pub fn animate(&mut self, index: usize, op: &crate::timing::Op) -> Result<Vec<crate::timing::Place>, String> {
+        let Some(slide) = self.slides().get(index) else { return Err("Animations go on slides, not on layouts".into()) };
+        let mut timing = Timing::of(slide);
+        let places = timing.change(op, &slide.frames)?;
+        let timing = timing.write(&slide.frames);
+        self.change_slide(index, None, |s| crate::timing::put(s, timing));
+        Ok(places)
+    }
+
     // ---- picking frames ----
 
     fn drawer_boxes(&mut self, _host: &mut dyn Measurer, index: usize) -> Vec<(u32, Boxed)> {
@@ -937,6 +957,8 @@ impl SlidesView {
         let mut new_ids = Vec::new();
         let seed = self.frame_seed();
         self.change_slide(active, None, |s| {
+            let from: Vec<u32> = copies.iter().map(|f| f.id).collect();
+            let animated = crate::timing::copied(s, &from);
             let mut ids_alloc = IdAlloc::from_frames(&s.frames, seed);
             let copies: Vec<Frame> = copies
                 .into_iter()
@@ -951,6 +973,7 @@ impl SlidesView {
                 })
                 .collect();
             s.frames.extend(copies);
+            crate::timing::paste(s, &animated, &new_ids);
         });
         if !new_ids.is_empty() {
             self.sel.frames = new_ids;
@@ -1060,7 +1083,8 @@ impl SlidesView {
         if origins.iter().all(Option::is_none) {
             origins.clear();
         }
-        serde_json::to_string(&FrameClipboard { frames, media, origins, charts }).unwrap_or_else(|_| "[]".into())
+        let animations = crate::timing::copied(s, &frames.iter().map(|f| f.id).collect::<Vec<_>>());
+        serde_json::to_string(&FrameClipboard { frames, media, origins, charts, animations }).unwrap_or_else(|_| "[]".into())
     }
 
     /// Frames from the clipboard, put on the active slide and picked.
@@ -1068,7 +1092,7 @@ impl SlidesView {
         let Ok(clipboard) = serde_json::from_str::<FrameClipboard>(json) else {
             return false;
         };
-        let FrameClipboard { mut frames, mut media, origins, charts } = clipboard;
+        let FrameClipboard { mut frames, mut media, origins, charts, animations } = clipboard;
         restore_origins(&mut frames, origins);
         let active = self.sel.active;
         if frames.is_empty() || self.slide(active).is_none() {
@@ -1157,6 +1181,7 @@ impl SlidesView {
                 new_ids.push(f.id);
                 s.frames.push(f);
             }
+            crate::timing::paste(s, &animations, &new_ids);
         });
         self.end_group();
         self.sel.frames = new_ids;

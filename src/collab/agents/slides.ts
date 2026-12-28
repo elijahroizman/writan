@@ -6,6 +6,7 @@
 import { dateField } from '../../engine/dates'
 import { DESIGNS } from '../../engine/slides/designs'
 import type { ChartGrouping, ChartInfo, ChartKind, ChartTable, Element, Footers, SlideComment, SlideCommentOp, SlidesEngine } from '../../engine/slides/engine'
+import { ANIMATE_SLIDE, animateSlide, animationLines } from './animations'
 import { ALT, altArg, altNow, type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { boxesLike } from '../../check/titles'
 import { tableOf } from '../../editors/pptx/chartKinds'
@@ -88,6 +89,7 @@ export const SLIDES_TOOLS: Tool[] = [
       required: ['document', 'slide'],
     },
   },
+  ANIMATE_SLIDE,
   {
     name: 'edit_section',
     description: 'PowerPoint: adds, renames, moves or removes a section of slides. Give `before` to add one, or `section` to change one that’s there.',
@@ -464,7 +466,7 @@ function slideLines(e: SlidesEngine, i: number): string[] {
   const s = e.slides[i]
   const { own, color } = e.background(i)
   const lines = placeLines(e, i, `Slide ${i + 1}${s.layoutName ? ` (layout ${s.layoutName})` : ''}${own && color ? ` (background ${color})` : ''}${s.hidden ? ' (hidden)' : ''}`, s.notes)
-  return [...lines, ...commentLines(s.comments)]
+  return [...lines, ...animationLines(e, i), ...commentLines(s.comments)]
 }
 
 /** A slide's comments, each with its number, what it's on and its replies. */
@@ -1370,6 +1372,8 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
       return setChart(e, args)
     case 'comment_slide':
       return commentSlide(e, slideIndex(e, int(args, 'slide')), args, author)
+    case 'animate_slide':
+      return animateSlide(e, slideIndex(e, int(args, 'slide')), args)
     case 'delete_slide': {
       const i = slideIndex(e, int(args, 'slide'))
       if (e.slides.length === 1) throw new ToolError('That’s the only slide; a presentation needs one.')
@@ -1411,7 +1415,7 @@ export interface SlidesSnapshot {
   size: string
   sections: string
   design: string
-  slides: { id: string; revision: number; shapes: Map<string, string>; order: string[]; notes: string; comments: string }[]
+  slides: { id: string; revision: number; shapes: Map<string, string>; order: string[]; notes: string; animations: string; comments: string }[]
 }
 
 export function snapshotSlides(e: SlidesEngine): SlidesSnapshot {
@@ -1429,7 +1433,7 @@ export function snapshotSlides(e: SlidesEngine): SlidesSnapshot {
       }
       const els = elementsOf(e, i)
       walk(els)
-      return { id: s.id, revision: s.revision, shapes, order: els.map((el) => el.id), notes: s.notes, comments: commentLines(s.comments).join('\n') }
+      return { id: s.id, revision: s.revision, shapes, order: els.map((el) => el.id), notes: s.notes, animations: animationLines(e, i).join('\n'), comments: commentLines(s.comments).join('\n') }
     }),
   }
 }
@@ -1450,7 +1454,7 @@ export function slidesChanges(a: SlidesSnapshot, b: SlidesSnapshot): string {
       out.push(`Slide ${i + 1} is new.`)
       return
     }
-    if (old.s.revision === s.revision && old.s.notes === s.notes && old.s.comments === s.comments) return
+    if (old.s.revision === s.revision && old.s.notes === s.notes && old.s.animations === s.animations && old.s.comments === s.comments) return
     const lines: string[] = []
     for (const [sid, line] of s.shapes) {
       const was = old.s.shapes.get(sid)
@@ -1459,6 +1463,7 @@ export function slidesChanges(a: SlidesSnapshot, b: SlidesSnapshot): string {
     }
     for (const [sid, line] of old.s.shapes) if (!s.shapes.has(sid)) lines.push(`  - deleted ${line}`)
     if (old.s.notes !== s.notes) lines.push(`  notes now: ${clip(s.notes, 300) || '(none)'}`)
+    if (old.s.animations !== s.animations) lines.push(`  animations now: ${s.animations ? `\n${s.animations}` : '(none)'}`)
     if (old.s.comments !== s.comments) lines.push(`  comments now: ${s.comments ? `\n${s.comments}` : '(none)'}`)
     const kept = s.order.filter((sid) => old.s.order.includes(sid))
     if (kept.join() !== old.s.order.filter((sid) => s.order.includes(sid)).join()) lines.push(`  restacked, back to front now: ${s.order.map((sid) => `"${sid}"`).join(', ')}`)

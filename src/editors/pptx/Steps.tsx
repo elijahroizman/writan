@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { AnimationStep, SlidesEngine } from '../../engine/slides/engine'
-import { showSteps } from './animations'
+import type { SlidesEngine } from '../../engine/slides/engine'
+import { showSteps } from './animations/player'
+import type { AnimationStep } from './animations/steps'
 
 /** A drawn slide shown as it is after `done` animation steps, with step `done` playing if `play`. */
 export function Steps({ engine, steps, done, play, children }: { engine: SlidesEngine; steps: readonly AnimationStep[]; done: number; play: boolean; children: ReactNode }) {

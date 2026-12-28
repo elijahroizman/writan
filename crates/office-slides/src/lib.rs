@@ -5,13 +5,13 @@
 //!   its text's formatting at each outline level) and what the theme's colors map to, put
 //!   together in [`resolve`] and [`color`]; adding slides on a layout ([`add_slide`]).
 //! - **Speaker notes** ([`notes`], [`set_notes`]).
-//! - **Transitions** ([`transition`], [`set_transition`]), which frames are animated, and the
-//!   steps the slideshow plays them in ([`animation_steps`]).
+//! - **Transitions** ([`transition`], [`set_transition`]) and **animations** ([`timing`]).
 //!
 //! Add [`Decks`] to a compiler to have it read and write all this.
 
 pub mod sections;
 pub mod templates;
+pub mod timing;
 pub mod view;
 
 use std::collections::{HashMap, HashSet};
@@ -925,102 +925,6 @@ pub fn set_transition(slide: &mut Slide, t: Option<&Transition>) {
     slide.origin = Origin::new(root);
 }
 
-/// One click's worth of a slide's animations: the effects a click starts (or, for `auto`, that
-/// start by themselves when the previous step, or the slide, has finished).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AnimationStep {
-    /// Starts without a click: the step's first effect is "with" or "after previous".
-    pub auto: bool,
-    pub effects: Vec<Effect>,
-    /// The frame whose click starts it, for an interactive sequence.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trigger: Option<u32>,
-}
-
-/// One animation effect on a frame.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Effect {
-    /// The frame it animates.
-    pub frame: u32,
-    /// `entr`, `exit`, `emph` or `path` (PowerPoint's `presetClass`).
-    pub class: String,
-    /// PowerPoint's preset number: 1 Appear, 2 Fly, 10 Fade, 22 Wipe…
-    pub preset: u32,
-    /// The preset's variant, such as the direction a Fly comes from.
-    pub subtype: u32,
-    /// When it starts, after the step starts.
-    pub delay_ms: u32,
-    pub duration_ms: u32,
-    /// The paragraph of the frame's text it animates, when the text builds a paragraph at a time.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub paragraph: Option<u32>,
-}
-
-impl AnimationStep {
-    /// How long the step takes, from its start to its last effect's end.
-    pub fn duration_ms(&self) -> u32 {
-        self.effects.iter().map(|e| e.delay_ms.saturating_add(e.duration_ms)).max().unwrap_or(0)
-    }
-}
-
-fn cond_delay(ctn: &Element) -> u32 {
-    ctn.child(ns::P, "stCondLst")
-        .into_iter()
-        .flat_map(|l| l.children_named(ns::P, "cond"))
-        .find_map(|c| c.attr("delay").and_then(|d| d.parse::<u32>().ok()))
-        .unwrap_or(0)
-}
-
-/// The time nodes under a time node: the `cTn` of each `par`, `seq` or behavior below it.
-fn child_ctns(ctn: &Element) -> impl Iterator<Item = &Element> {
-    ctn.child(ns::P, "childTnLst")
-        .into_iter()
-        .flat_map(|l| l.elements())
-        .filter_map(|e| e.child(ns::P, "cTn").or_else(|| e.child(ns::P, "cBhvr").and_then(|b| b.child(ns::P, "cTn"))))
-}
-
-/// An effect node's effect, one per paragraph when it targets a range of the frame's text.
-fn effect(ctn: &Element, class: &str, delay_ms: u32) -> Vec<Effect> {
-    let Some(target) = ctn.descendant(ns::P, "spTgt") else { return Vec::new() };
-    let Some(frame) = target.attr("spid").and_then(|i| i.parse().ok()) else { return Vec::new() };
-    let range = target.child(ns::P, "txEl").and_then(|t| t.child(ns::P, "pRg")).and_then(|r| {
-        let at = |name: &str| r.attr(name).and_then(|v| v.parse::<u32>().ok());
-        Some((at("st")?, at("end")?))
-    });
-    let duration_ms =
-        child_ctns(ctn).filter_map(|b| Some(cond_delay(b).saturating_add(b.attr("dur")?.parse::<u32>().ok()?))).max().unwrap_or(0);
-    let number = |name: &str| ctn.attr(name).and_then(|v| v.parse().ok()).unwrap_or(0);
-    let effect = Effect {
-        frame,
-        class: class.to_string(),
-        preset: number("presetID"),
-        subtype: number("presetSubtype"),
-        delay_ms: delay_ms.saturating_add(cond_delay(ctn)),
-        duration_ms,
-        paragraph: None,
-    };
-    match range {
-        Some((st, end)) if st <= end => {
-            (st..=end.min(st.saturating_add(1000))).map(|p| Effect { paragraph: Some(p), ..effect.clone() }).collect()
-        }
-        _ => vec![effect],
-    }
-}
-
-/// The effects under a time node, in order, with their start after `offset`.
-fn effects(ctn: &Element, offset: u32, out: &mut Vec<(Effect, Option<String>)>) {
-    for c in child_ctns(ctn) {
-        if let Some(class) = c.attr("presetClass") {
-            let node = c.attr("nodeType").map(str::to_string);
-            out.extend(effect(c, class, offset).into_iter().map(|e| (e, node.clone())));
-        } else {
-            effects(c, offset.saturating_add(cond_delay(c)), out);
-        }
-    }
-}
-
 /// The ids of every frame whose text the slide animates a paragraph at a time (walked once per slide).
 pub fn animated_text_frames(slide: &Slide) -> HashSet<u32> {
     fn walk(el: &Element, out: &mut HashSet<u32>) {
@@ -1038,76 +942,6 @@ pub fn animated_text_frames(slide: &Slide) -> HashSet<u32> {
         walk(timing, &mut out);
     }
     out
-}
-
-/// The steps one sequence time node holds. `trigger` is the frame whose click starts an
-/// interactive sequence, and `None` for the slide's main sequence.
-fn sequence_steps(seq: &Element, trigger: Option<u32>) -> Vec<AnimationStep> {
-    child_ctns(seq)
-        .filter_map(|group| {
-            let mut found = Vec::new();
-            effects(group, 0, &mut found);
-            let first = found.first()?.1.clone();
-            let auto = match first.as_deref() {
-                Some("clickEffect") => false,
-                Some(_) => true,
-                None => group
-                    .child(ns::P, "stCondLst")
-                    .is_some_and(|l| l.children_named(ns::P, "cond").all(|c| c.attr("delay") != Some("indefinite"))),
-            };
-            Some(AnimationStep { auto, effects: found.into_iter().map(|(e, _)| e).collect(), trigger })
-        })
-        .collect()
-}
-
-fn sequences<'a>(el: &'a Element, node_type: &str, out: &mut Vec<&'a Element>) {
-    if el.is(ns::P, "seq") {
-        if let Some(ctn) = el.child(ns::P, "cTn").filter(|c| c.attr("nodeType") == Some(node_type)) {
-            out.push(ctn);
-        }
-    }
-    for e in el.elements() {
-        sequences(e, node_type, out);
-    }
-}
-
-/// The animations a slide plays as it's presented, one step per click, from its main sequence.
-/// Animations a click on a shape triggers are in [`interactive_animation_steps`].
-pub fn animation_steps(slide: &Slide) -> Vec<AnimationStep> {
-    let mut seqs = Vec::new();
-    if let Some(timing) = slide.origin.get().and_then(|o| o.child(ns::P, "timing")) {
-        sequences(timing, "mainSeq", &mut seqs);
-    }
-    seqs.first().map(|seq| sequence_steps(seq, None)).unwrap_or_default()
-}
-
-fn has_frame(frames: &[Frame], id: u32) -> bool {
-    frames.iter().any(|frame| {
-        frame.id == id
-            || match &frame.content {
-                FrameContent::Group { frames } => has_frame(frames, id),
-                _ => false,
-            }
-    })
-}
-
-/// The animations clicks on their trigger shapes play, in slide order.
-pub fn interactive_animation_steps(slide: &Slide) -> Vec<AnimationStep> {
-    let mut seqs = Vec::new();
-    if let Some(timing) = slide.origin.get().and_then(|o| o.child(ns::P, "timing")) {
-        sequences(timing, "interactiveSeq", &mut seqs);
-    }
-    seqs.into_iter()
-        .flat_map(|seq| {
-            let trigger = seq
-                .child(ns::P, "stCondLst")
-                .into_iter()
-                .flat_map(|l| l.children_named(ns::P, "cond"))
-                .find_map(|c| c.descendant(ns::P, "spTgt")?.attr("spid")?.parse::<u32>().ok());
-            sequence_steps(seq, trigger)
-        })
-        .filter(|step| step.trigger.is_some_and(|id| has_frame(&slide.frames, id)))
-        .collect()
 }
 
 #[cfg(test)]

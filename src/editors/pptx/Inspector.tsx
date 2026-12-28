@@ -54,7 +54,7 @@ import {
   Video,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { memo, useEffect, useMemo, useState, type ComponentProps } from 'react'
+import { lazy, memo, Suspense, useEffect, useMemo, useState, type ComponentProps } from 'react'
 import { useCollab } from '../../collab/state'
 import { useEngineSelector } from '../../engine/selector'
 import { loadImage } from './loadImage'
@@ -84,8 +84,11 @@ import { LinkedExcelSection } from '../../links/LinkedExcelSection'
 import type { ExcelLink, ExcelLinksController } from '../../links/excelLinks'
 import { MathInspectorSection } from '../../math/MathInspectorSection'
 import { CHART_KINDS, freshName, pasted, tableOf } from './chartKinds'
+import type { AnimatingProps } from './animations/rows'
 import { CommentsSection } from './CommentsPanel'
 import { hasText } from './types'
+
+const AnimationsSection = lazy(() => import('./animations/AnimationsSection').then((m) => ({ default: m.AnimationsSection })))
 
 type TextStyle = Partial<TextLook>
 type ShapeStyle = Partial<ShapeLook>
@@ -126,6 +129,7 @@ export function Inspector({
   onEditMathModal,
   onEditLayouts,
   comments,
+  animating,
 }: {
   deck: Deck
   tabId: string
@@ -150,6 +154,7 @@ export function Inspector({
   onEditMathModal: (id: string) => void
   onEditLayouts: () => void
   comments: Omit<ComponentProps<typeof CommentsSection>, 'engine'>
+  animating: AnimatingProps
 }) {
   const { engine, slides, activeIndex, selectedSlides } = deck
   const el = deck.selectedElement
@@ -207,6 +212,12 @@ export function Inspector({
             ) : null,
           link: count === 1 && el ? <LinkSection engine={engine} elId={el.id} url={el.link?.url} onPlayVideo={onPlayVideo} /> : null,
           comments: design ? null : <CommentsSection engine={engine} {...comments} />,
+          animations:
+            design || !(count || slide?.animated) ? null : (
+              <Suspense fallback={null}>
+                <AnimationsSection engine={engine} {...animating} />
+              </Suspense>
+            ),
           slide:
             count === 0 && !el ? (
               design ? (

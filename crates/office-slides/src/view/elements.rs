@@ -114,12 +114,9 @@ pub struct SlideInfo {
     pub footers: super::footers::Shown,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transition: Option<crate::Transition>,
-    /// What the slideshow animates on the slide, one step per click.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub animations: Vec<crate::AnimationStep>,
-    /// What clicks on their trigger shapes animate.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub triggered_animations: Vec<crate::AnimationStep>,
+    /// Whether anything on it is animated.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub animated: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<super::CommentView>,
     pub revision: u64,
@@ -148,8 +145,7 @@ impl SlidesView {
                 title: self.is_title(s),
                 footers: super::footers::shown(s),
                 transition: crate::transition(s).filter(|t| !t.kind.is_empty() || !t.on_click || t.after_ms.is_some()),
-                animations: crate::animation_steps(s),
-                triggered_animations: crate::interactive_animation_steps(s),
+                animated: crate::timing::animates(s),
                 comments: super::comments::views(s),
                 revision: self.revisions.get(i).copied().unwrap_or(0),
             })
