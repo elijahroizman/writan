@@ -1057,7 +1057,14 @@ pub(crate) fn merge_slide(base: &Slide, ours: &Slide, theirs: &Slide, prefer: bo
             *f = t.clone();
         }
     }
-    let frames = merge::keyed(&base.frames, &ours_frames, &theirs_frames, |f| f.id, |b, o, t| merge_frame(b, o, t, prefer), prefer)?;
+    // Each shape one of them moved took the line attached to it along, which is no change to the line.
+    let both = |b: &Frame, o: &Frame, t: &Frame| {
+        merge_frame(b, o, t, false)
+            .or_else(|| merge_frame(b, o, &super::connect::laid_as(o, t)?, false))
+            .or_else(|| merge_frame(b, o, t, prefer))
+    };
+    let mut frames = merge::keyed(&base.frames, &ours_frames, &theirs_frames, |f| f.id, both, prefer)?;
+    super::connect::follow(&base.frames, &mut frames, &|f| f.shape.xfrm.clone());
     let timing = crate::timing::merged(base, ours, theirs, &frames, prefer)?;
     let mut slide = Slide { frames, ..meta };
     if timing.is_some() {
@@ -1399,6 +1406,28 @@ mod tests {
         room.sync();
         assert_eq!(room.agree()[0].len(), 4 + 5 * 41);
         assert_eq!((height(&room.views[0]), height(&room.views[1])), (b, b));
+    }
+
+    #[test]
+    fn a_line_stays_attached_to_two_shapes_moved_at_once() {
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let mut room = Room::new(&[&["Title"]], 2);
+        let v = &mut room.views[0];
+        let shapes = [100.0, 400.0].map(|x| {
+            let id = v.insert_shape("rect", true, [false; 2]);
+            v.set_box(&mut host, id, super::super::Boxed { x, y: 100.0, w: 100.0, h: 100.0, ..Default::default() });
+            id
+        });
+        let line = v.insert_shape("line", false, [false; 2]);
+        assert!(v.set_end(line, 0, [0.0; 2], Some((shapes[0], 3))) && v.set_end(line, 1, [0.0; 2], Some((shapes[1], 1))));
+        room.sync();
+        room.views[0].move_frames(&mut host, &[shapes[0]], 0.0, 50.0);
+        room.views[1].move_frames(&mut host, &[shapes[1]], 30.0, 0.0);
+        room.sync();
+        room.agree();
+        let x = room.views[1].frame(line).unwrap().shape.xfrm.clone().unwrap();
+        assert_eq!([x.x, x.y, x.width, x.height].map(|v| v.0 / 9525), [200, 150, 230, 50]);
+        assert!(x.flip_v && !x.flip_h);
     }
 
     #[test]

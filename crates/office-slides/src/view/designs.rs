@@ -210,6 +210,7 @@ impl SlidesView {
         let Some(before) = self.slide(index).cloned() else { return };
         let mut after = before.clone();
         f(&mut after);
+        self.follow_lines(&before, &mut after);
         let master = after.part == after.layout;
         to_styles(&before, &mut after, master);
         if merge::same(&before, &after) {

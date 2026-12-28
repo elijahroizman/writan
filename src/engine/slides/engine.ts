@@ -281,6 +281,16 @@ export interface Adjusting {
   handles: [number, number][]
 }
 
+/** What a line's end can be attached to: a shape, its box and where on it lines attach. */
+export type LineSites = [shape: string, box: Omit<Box, 'id'>, sites: [number, number][]]
+
+/** A line while something's dragged: its box, and its outline in that before it's flipped and turned, an SVG path. */
+export interface LinePreview extends Box {
+  flipH: boolean
+  flipV: boolean
+  path: string
+}
+
 /** A frame on a slide, as the inspector reads it. Positions in slide pixels. */
 export interface Element {
   id: string
@@ -305,6 +315,8 @@ export interface Element {
   /** Which of Office's preset shapes it is (`rightArrow`), unless its outline is its own, and the adjustments it sets. */
   preset?: string
   adjust?: ShapeAdjustment[]
+  /** The shapes a line's two ends are attached to. */
+  attached?: [string | null, string | null]
   table?: { rows: number; columns: number; header: boolean; banded: boolean; style: string | null; textStyle?: TextLook }
   text: string
   placeholder?: string
@@ -740,6 +752,22 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   /** What the selected shape would be with one of its handles dragged to a point on the slide. */
   adjusting(handle: number, x: number, y: number): Adjusting | null {
     return JSON.parse(this.doc.adjusting(handle, x, y)) as Adjusting | null
+  }
+
+  /** What lines can be attached to on the slide shown, from the back. */
+  lineSites(): LineSites[] {
+    return JSON.parse(this.doc.lineSites())
+  }
+
+  /** What a line would be with its start (0) or end (1) at a point on the slide, or attached to one of a shape's sites. */
+  lineDragged(id: string, side: 0 | 1, x: number, y: number, to: [shape: string, site: number] | null): LinePreview | null {
+    return JSON.parse(this.doc.lineDragged(Number(id), side, x, y, to ? Number(to[0]) : undefined, to?.[1]))
+  }
+
+  /** The attached lines that go along when objects are moved, as they'd be. */
+  linesFollowing(ids: string[], dx: number, dy: number): LinePreview[] {
+    if (!this.elements.some((el) => el.attached)) return []
+    return JSON.parse(this.doc.linesFollowing(JSON.stringify(ids.map(Number)), dx, dy))
   }
 
   /** Keep only the last chart the inspector requested. */

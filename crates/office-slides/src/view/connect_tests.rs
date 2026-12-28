@@ -1,0 +1,106 @@
+use office_engine::measure::FixedMeasurer;
+
+use super::super::tests::{deck, slide_xml};
+use super::*;
+
+/// A slide with two squares and an elbow between them, from the first's right to the second's left, and their ids.
+fn joined() -> (SlidesView, [u32; 3]) {
+    let mut v = SlidesView::open(&deck(&[&["Title"]])).unwrap();
+    let mut host = FixedMeasurer::default();
+    let mut square = |x: f64, y: f64| {
+        let id = v.insert_shape("rect", true, [false; 2]);
+        v.set_box(&mut host, id, Boxed { x, y, w: 100.0, h: 100.0, ..Default::default() });
+        id
+    };
+    let (a, b) = (square(100.0, 100.0), square(400.0, 300.0));
+    let line = v.insert_shape("bentConnector3", false, [false, true]);
+    assert!(v.set_end(line, 0, [0.0; 2], Some((a, 3))) && v.set_end(line, 1, [0.0; 2], Some((b, 1))));
+    (v, [a, b, line])
+}
+
+fn ends(v: &SlidesView, line: u32) -> [[i64; 2]; 2] {
+    own_ends(v.frame(line).unwrap()).unwrap().map(|p| p.map(|v| v.round() as i64))
+}
+
+fn held(v: &SlidesView, line: u32) -> [Option<Attached>; 2] {
+    attached(v.frame(line).unwrap())
+}
+
+#[test]
+fn a_line_follows_its_shapes_in_one_undo_step() {
+    let mut host = FixedMeasurer::default();
+    let (mut v, [a, b, line]) = joined();
+    assert_eq!((ends(&v, line), held(&v, line)), ([[200, 150], [400, 350]], [Some((a, 3)), Some((b, 1))]));
+    let preview = v.following(&[b], 50.0, -200.0);
+    v.move_frames(&mut host, &[b], 50.0, -200.0);
+    assert_eq!(ends(&v, line), [[200, 150], [450, 150]]);
+    assert_eq!((preview.len(), preview[0].at.w.round()), (1, 250.0));
+    assert!(v.undo());
+    assert_eq!(ends(&v, line), [[200, 150], [400, 350]]);
+    // Resized and turned: a quarter turn puts its left on top, so the line comes from above.
+    v.set_box(&mut host, b, Boxed { x: 400.0, y: 300.0, w: 100.0, h: 100.0, rot: 90.0, ..Default::default() });
+    assert_eq!((ends(&v, line), preset(v.frame(line).unwrap()).as_str()), ([[200, 150], [450, 300]], "bentConnector2"));
+    v.set_box(&mut host, a, Boxed { x: 100.0, y: 100.0, w: 200.0, h: 100.0, ..Default::default() });
+    assert_eq!(ends(&v, line), [[300, 150], [450, 300]]);
+    // Moved along with both, it goes too and stays attached.
+    v.move_frames(&mut host, &[a, b, line], 10.0, 10.0);
+    assert_eq!((ends(&v, line), held(&v, line)), ([[310, 160], [460, 310]], [Some((a, 3)), Some((b, 1))]));
+    let bytes = v.save().unwrap();
+    let xml = slide_xml(&bytes, 0);
+    assert!(xml.contains(&format!(r#"<p:cNvCxnSpPr><a:stCxn id="{a}" idx="3""#)) && xml.contains(r#"prst="bentConnector2""#), "{xml}");
+    let mut back = SlidesView::open(&bytes).unwrap();
+    back.move_frames(&mut host, &[a], 0.0, 20.0);
+    assert_eq!(ends(&back, line), [[310, 180], [460, 310]]);
+}
+
+#[test]
+fn a_line_lets_go_when_its_moved_or_a_shape_is_gone() {
+    let mut host = FixedMeasurer::default();
+    let (mut v, [a, b, line]) = joined();
+    v.sel.frames = vec![a];
+    v.delete_frames();
+    assert_eq!((ends(&v, line), held(&v, line)), ([[200, 150], [400, 350]], [None, Some((b, 1))]));
+    v.undo();
+    assert_eq!(held(&v, line), [Some((a, 3)), Some((b, 1))]);
+    v.move_frames(&mut host, &[line], 0.0, 30.0);
+    assert_eq!((ends(&v, line), held(&v, line)), ([[200, 180], [400, 380]], [None; 2]));
+}
+
+#[test]
+fn copies_are_attached_to_copies() {
+    let (mut v, [a, b, line]) = joined();
+    v.sel.frames = vec![a, line];
+    v.duplicate_frames();
+    let [c, copy] = v.sel.frames[..] else { panic!() };
+    assert_eq!((held(&v, copy), held(&v, line)), ([Some((c, 3)), None], [Some((a, 3)), Some((b, 1))]));
+}
+
+#[test]
+fn a_line_follows_a_shape_in_a_group() {
+    let mut host = FixedMeasurer::default();
+    let (mut v, [a, b, line]) = joined();
+    let other = v.insert_shape("ellipse", true, [false; 2]);
+    v.set_box(&mut host, other, Boxed { x: 400.0, y: 500.0, w: 100.0, h: 100.0, ..Default::default() });
+    v.sel.frames = vec![b, other];
+    v.group(&mut host);
+    let group = v.sel.frames[0];
+    assert_eq!((ends(&v, line), held(&v, line)), ([[200, 150], [400, 350]], [Some((a, 3)), Some((b, 1))]));
+    v.move_frames(&mut host, &[group], 100.0, 0.0);
+    assert_eq!(ends(&v, line), [[200, 150], [500, 350]]);
+    assert_eq!(v.sites().len(), 4, "the title, a square, and both in the group");
+}
+
+#[test]
+fn a_files_own_line_stays_until_its_shape_moves() {
+    let mut host = FixedMeasurer::default();
+    let (mut v, [a, _, line]) = joined();
+    // Its end isn't at the shape, as some apps save it.
+    let index = v.sel.active;
+    v.slides_mut()[index].frames.iter_mut().find(|f| f.id == line).unwrap().shape.xfrm.as_mut().unwrap().x = px_emu(240.0);
+    let was = ends(&v, line);
+    v.set_box(&mut host, 1, Boxed { x: 5.0, y: 5.0, w: 50.0, h: 50.0, ..Default::default() });
+    v.insert_text_box();
+    assert_eq!(ends(&v, line), was);
+    v.move_frames(&mut host, &[a], 0.0, 10.0);
+    assert_eq!(ends(&v, line)[0], [200, 160]);
+}
