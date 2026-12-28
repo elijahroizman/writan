@@ -1858,7 +1858,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             }}
           />
         ) : shapes ? (
-          <ShapePanel key={picked.join()} view={shapes} onChange={changeShapes} onCrop={() => startCrop()} onDelete={() => deleteShapes()} onDuplicate={() => duplicateShapes()} onGroup={groupShapes} draw={(w, h) => engine.doc.shapeOutlines(w, h)} pickPicture={pickFill} />
+          <ShapePanel key={picked.join()} view={shapes} theme={engine.theme} onChange={changeShapes} onCrop={() => startCrop()} onDelete={() => deleteShapes()} onDuplicate={() => duplicateShapes()} onGroup={groupShapes} draw={(w, h) => engine.doc.shapeOutlines(w, h)} pickPicture={pickFill} />
         ) : slicer ? (
           <SlicerPanel key={slicer.name} engine={engine} view={slicer} onChange={(op) => changeSlicer(slicer.name, op)} />
         ) : (
