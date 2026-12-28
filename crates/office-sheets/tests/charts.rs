@@ -719,3 +719,35 @@ fn a_split_pie_keeps_how_its_file_splits_it() {
     assert!(v.undo());
     assert!(part(&v.save().unwrap(), name).unwrap().contains(own));
 }
+
+/// One of a file's becomes the other kind, and a pie in 3-D one of them. What its label says goes by the rows that show.
+#[test]
+fn a_files_pie_changes_to_and_between_split_ones() {
+    let name = "xl/charts/chart1.xml";
+    let look = |variant| ChartPatch { variant: Some(variant), ..Default::default() };
+    let mut v = filled(&["Kind Sold", "a 40", "b 5", "c 30", "d 15", "e 10"]);
+    v.add_chart(0, range("A1:B6"), ChartKind::Pie).unwrap();
+    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+    let xml = String::from_utf8(pkg.part(name).unwrap().to_vec()).unwrap();
+    let solid = xml.replace("c:pieChart>", "c:pie3DChart>").replace(r#"<c:firstSliceAng val="0"/>"#, "");
+    pkg.replace(name, solid.into_bytes()).unwrap();
+    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
+    for (variant, kind) in [(ChartVariant::PieOfPie, "pie"), (ChartVariant::BarOfPie, "bar"), (ChartVariant::PieOfPie, "pie")] {
+        assert!(v.set_chart(0, 0, &look(variant)));
+        let bytes = v.save().unwrap();
+        let xml = part(&bytes, name).unwrap();
+        let own = format!(r#"<c:ofPieChart><c:ofPieType val="{kind}"/><c:varyColors"#);
+        assert!(xml.contains(&own) && !xml.contains("pie3DChart") && xml.matches("ofPieType").count() == 1, "{xml}");
+        v = SheetsView::open(&bytes, "book.xlsx").unwrap();
+        assert_eq!(v.charts(0)[0].variant, variant);
+    }
+    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+    let xml = String::from_utf8(pkg.part(name).unwrap().to_vec()).unwrap();
+    let labels = r#"<c:dLbls><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="1"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>"#;
+    pkg.replace(name, xml.replacen("<c:gapWidth", &format!("{labels}<c:gapWidth"), 1).into_bytes()).unwrap();
+    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
+    v.hide_lines(0, true, 4..=4, true).unwrap();
+    let c = &v.charts(0)[0];
+    let second = &c.groups.as_ref().unwrap()[0].split.as_ref().unwrap().second;
+    assert_eq!((second.as_slice(), c.series[0].look.as_ref().unwrap().other.as_ref().unwrap().0.as_str()), (&[2, 3][..], "Other, 40"));
+}

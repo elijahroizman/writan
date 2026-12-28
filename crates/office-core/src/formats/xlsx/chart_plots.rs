@@ -418,8 +418,8 @@ pub(super) fn replot(root: &mut Element, source: &ChartSource, look: &ChartLook,
             taken[k] = true;
             olds[k]
         });
-        // Another kind of surface is another element, and a chart in 3-D stays so.
-        let old = old.filter(|g| g.local == new.local || solid_shape(g));
+        // Another kind of surface is another element, and a chart in 3-D stays so, but for a pie that's split.
+        let old = old.filter(|g| g.local == new.local || solid_shape(g) && new.local != "ofPieChart");
         if let Some(old) = old {
             group = old.clone();
             deep |= solid_shape(old);
@@ -431,6 +431,7 @@ pub(super) fn replot(root: &mut Element, source: &ChartSource, look: &ChartLook,
                 ("radarStyle", &[]),
                 ("scatterStyle", &[]),
                 ("wireframe", &[]),
+                ("ofPieType", &[]),
                 ("overlap", &["barDir", "grouping", "varyColors", "ser", "dLbls", "gapWidth"]),
             ] {
                 let (is, will) = (val(&group, name).map(str::to_string), new.child(ns::C, name));

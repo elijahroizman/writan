@@ -981,11 +981,18 @@ impl SheetsView {
                             *v = None;
                         }
                         let name = data.name.unwrap_or_else(|| format!("Series {}", i + 1));
+                        let shown = both(shown_values, set.inside.as_deref().filter(|_| !scatter));
                         let mut look = ink.map(|s| {
                             let mut ink = SeriesInk::new(s, theme.as_ref());
                             let cells = ref_cells(sheets, &ser.values);
-                            let split = look.and_then(|l| l.groups.get(s.group)?.extra.as_ref()?.split.as_ref()?.of(&values));
-                            let other = split.map(|p| p.second.iter().filter_map(|&i| values[i]).map(f64::abs).sum());
+                            // A split pie goes by what shows, as it's drawn.
+                            let split = look.and_then(|l| l.groups.get(s.group)?.extra.as_ref()?.split.as_ref());
+                            let other = split.and_then(|split| {
+                                let mut left = values.clone();
+                                shown.iter().for_each(|shown| keep(&mut left, shown));
+                                let second = split.of(&left)?.second;
+                                Some(second.into_iter().filter_map(|i| left[i]).filter(|v| v.is_finite()).map(f64::abs).sum())
+                            });
                             ink.labels = labels(s, &name, &set.names, &values, other, |i, v, format| match (format, &cells) {
                                 (Some(f), _) => numfmt::format(&Value::Number(v), f, dates).text,
                                 (None, Some((sheet, cells))) if i < cells.len() => crate::display(doc, *sheet, cells[i]),
@@ -997,7 +1004,7 @@ impl SheetsView {
                             ink
                         });
                         let mut bars: Vec<[Vec<Option<f64>>; 2]> = ser.errors.iter().map(|e| error_cells(sheets, e)).collect();
-                        if let Some(shown) = both(shown_values, set.inside.as_deref().filter(|_| !scatter)) {
+                        if let Some(shown) = shown {
                             keep(&mut values, &shown);
                             keep(&mut sizes, &shown);
                             // One amount for every point stays one.

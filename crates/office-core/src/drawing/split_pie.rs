@@ -82,7 +82,7 @@ impl Split {
             return None;
         }
         let these = |is: &dyn Fn(usize) -> bool| (0..values.len()).filter(|&i| is(i)).collect::<Vec<_>>();
-        let last = |n: usize| these(&|i| i + n >= values.len());
+        let last = |n: usize| these(&|i| i >= values.len().saturating_sub(n));
         let second = match &self.by {
             By::Value(at) => these(&|i| part(i) < *at),
             By::Percent(at) => these(&|i| part(i) / total * 100.0 < *at),
@@ -136,6 +136,7 @@ mod tests {
         let values = [40.0, 5.0, 30.0, 15.0, 10.0];
         let split = |kind: &str, more: &str| read(&format!(r#"<c:splitType val="{kind}"/>{more}"#), &values).second;
         assert_eq!(split("pos", r#"<c:splitPos val="3"/>"#), [2, 3, 4]);
+        assert_eq!(split("pos", r#"<c:splitPos val="1e30"/>"#), [0, 1, 2, 3, 4]);
         assert_eq!(split("val", r#"<c:splitPos val="15"/>"#), [1, 4]);
         assert_eq!(split("percent", r#"<c:splitPos val="16"/>"#), [1, 3, 4]);
         assert_eq!(split("cust", r#"<c:custSplit><c:secondPiePt val="0"/><c:secondPiePt val="3"/></c:custSplit>"#), [0, 3]);
