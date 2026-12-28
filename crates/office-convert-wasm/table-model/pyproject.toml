@@ -1,0 +1,5 @@
+[project]
+name = "table-model"
+version = "0"
+requires-python = ">=3.11"
+dependencies = ["numpy", "orjson", "pillow", "scipy", "torch>=2.6"]

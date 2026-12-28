@@ -25,6 +25,8 @@ The quarry samples were taken from the lower terrace only.
 `
 
 const { browser, page, logs } = await launch({ tauri: false })
+const models = []
+page.on('request', (request) => /tableModel/.test(request.url()) && models.push(request.url()))
 try {
   await page.goto(BASE)
   await page.waitForFunction(() => !!window.__workspace && !!window.__loadPdfOcrTestApi)
@@ -67,6 +69,29 @@ try {
 
   // The Word editor shows it.
   await page.locator('.docx-page').first().waitFor()
+
+  // Labs has the network find tables, and only then is it loaded.
+  assert.deepEqual(models, [], 'The table model stays on the server while its switch is off')
+  await page.keyboard.press('Control+,')
+  await page.locator('.settings').getByText('Labs', { exact: true }).first().click()
+  const labs = page.getByRole('switch', { name: 'AI tables in PDF to Word' })
+  await labs.waitFor()
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT })
+  assert.equal(await labs.getAttribute('aria-checked'), 'false', 'It starts off')
+  await labs.click()
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.settings')).labs.pdfTables), true, 'The switch is remembered')
+  const again = await page.evaluate(async () => {
+    const { convert } = await window.__loadPdfOcrTestApi()
+    const tab = window.__workspace.useWorkspace.getState().tabs.find((t) => t.kind === 'pdf')
+    const start = performance.now()
+    const { bytes } = await convert.convertTab(tab, 'docx')
+    return { ms: performance.now() - start, bytes: Array.from(bytes) }
+  })
+  assert.equal(models.length, 1, 'The conversion loads the model')
+  const second = await (await JSZip.loadAsync(Buffer.from(again.bytes))).file('word/document.xml').async('string')
+  const found = [...(second.match(/<w:tbl>[\s\S]*?<\/w:tbl>/)?.[0] ?? '').matchAll(/<w:tr[ >][\s\S]*?<\/w:tr>/g)].map((r) => [...r[0].matchAll(/<w:tc>[\s\S]*?<\/w:tc>/g)].map((c) => text(c[0])))
+  assert.deepEqual(found, rows, 'It reads the same table')
+  console.log(`PASS the table model converts it too (${Math.round(again.ms)} ms)`)
 
   assert.ok(!logs.some((line) => line.startsWith('[pageerror]')), logs.join('\n'))
   console.log('PASS PDF opens as an editable Word document, and a note exports to PDF and Word')

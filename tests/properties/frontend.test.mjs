@@ -291,6 +291,47 @@ property('PDF figure rows match the first eligible pair in paint order', tuple(a
   assert.deepEqual(mergeFigureRows(figures, text, area), scanFigureRows(figures, text, area))
 })
 
+test('PDF shading with level and upright edges becomes rectangles', async () => {
+  const { rectangles } = await load('editors/pdf/engine/paths.ts')
+  const box = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+  assert.deepEqual(rectangles([box(10, 20, 100, 30)]), [{ x: 10, y: 20, w: 100, h: 30 }])
+  // An L: its foot is wider than the rest.
+  const l = rectangles([[[0, 0], [40, 0], [40, 20], [100, 20], [100, 50], [0, 50]]])
+  assert.deepEqual(l, [{ x: 0, y: 0, w: 40, h: 20 }, { x: 0, y: 20, w: 100, h: 30 }])
+  // A frame has a hole, and separate boxes stay apart.
+  assert.equal(rectangles([box(0, 0, 100, 100), box(10, 10, 80, 80)]).reduce((sum, b) => sum + b.w * b.h, 0), 100 * 100 - 80 * 80)
+  assert.equal(rectangles([box(0, 0, 10, 10), box(30, 0, 10, 10)]).length, 2)
+})
+
+test('PDF table hints keep the display coordinates and reading order of data rows', async () => {
+  const { tableHints } = await load('editors/pdf/engine/tableHints.ts')
+  const data = [['Item', 'Qty', 'Cost'], ['Cable', '2', '10'], ['Motor', '5', '40'], ['Pump', '3', '60']]
+  const fragments = data.flatMap((row, i) => row.map((text, j) => ({
+    x: 80 + 100 * j, baseline: 112 + 16 * i, w: 6 * text.length, size: 11,
+    spans: [{ text, font: 'Arial', bold: i === 0, italic: false }],
+  })))
+  const page = { width: 612, height: 792, fragments, rules: [] }
+  const hints = tableHints(page)
+  assert.equal(hints.length, 1)
+  assert.deepEqual(hints[0].rows, data.map(row => row.join('')))
+  assert.equal(hints[0].last, 'Pump360')
+  const [, top, , bottom] = hints[0].bbox
+  assert.ok(top <= 112 && bottom >= 160 && bottom < 180)
+  assert.deepEqual(tableHints({ ...page, fragments: fragments.map(f => ({ ...f, invisible: true })) }), [])
+})
+
+test('table hints are only looked for on pages that can have a table', async () => {
+  const { mayHaveTable } = await load('editors/pdf/engine/tableHintsClient.ts')
+  const at = (x, baseline, w) => ({ x, y: baseline - 8, w, h: 10, baseline, size: 10, spans: [{ text: 'x' }] })
+  const rows = (cells) => [100, 114, 128, 142].flatMap(y => cells.map(([x, w]) => at(x, y, w)))
+  const page = (fragments, rules = []) => ({ width: 612, height: 792, fragments, rules })
+  assert.equal(mayHaveTable(page(rows([[50, 500]]))), false, 'one column of prose')
+  assert.equal(mayHaveTable(page(rows([[50, 240], [320, 235]]))), false, 'two columns of prose')
+  assert.equal(mayHaveTable(page(rows([[50, 240], [320, 30]]))), true, 'a label beside a number')
+  const line = { x: 50, y: 90, w: 500, h: 1 }
+  assert.equal(mayHaveTable(page(rows([[50, 240], [320, 235]]), [line, line, line])), true, 'lines')
+})
+
 // ── editors/pdf/ocr.ts
 
 const tricky = oneOf(unicode(20), string(['İ', 'ß', 'ǅ', 'Σ', '‘', '’', '“', '”', '–', '—', ' ', 'A', 'a', '😀', 'ﬃ', '\ud800'], 12))
