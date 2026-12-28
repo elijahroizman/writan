@@ -5,8 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use super::color::{said, say};
 use super::shape::{LN, SP_PR};
-use super::{Color, Rgb, Rgba, Theme};
+use super::{Color, Rgba, Theme};
 use crate::formats::common::media_ref;
 use crate::units::{parse_bool, Percent};
 use crate::xml::{ns, Element, Node};
@@ -202,36 +203,6 @@ fn write(el: &mut Element, name: &str, unit: f64, value: f64, none: f64) {
 /// An angle from 0 to less than 360, also once it's in 60,000ths of a degree.
 fn angle(degrees: f64) -> f64 {
     ((degrees * DEGREE).round() as i64).rem_euclid(360 * DEGREE as i64) as f64 / DEGREE
-}
-
-/// How a color is said: `#RRGGBB`, or `#RRGGBBAA` for one that's partly clear. One of the theme's says which after
-/// that, and by how many percent it's lighter or darker: `#8FAADC@accent1+40`, `#2F5597@accent1-25`.
-pub fn say(color: &Color, shown: Rgba) -> String {
-    let alpha = (shown.alpha * 100.0).round();
-    let clear = if alpha < 100.0 { format!("{:02X}", (alpha * 255.0 / 100.0).round() as u8) } else { String::new() };
-    let of = color.shade().map_or_else(String::new, |(name, by)| if by == 0 { format!("@{name}") } else { format!("@{name}{by:+}") });
-    format!("#{}{clear}{of}", shown.rgb.hex())
-}
-
-/// The color [`say`] says, where the theme's name for one counts and not what it comes to.
-pub fn said(text: &str) -> Option<Color> {
-    let (plain, of) = text.split_once('@').map_or((text, None), |(plain, of)| (plain, Some(of)));
-    let digits = plain.strip_prefix('#').unwrap_or(plain);
-    let color = match of {
-        Some(of) => {
-            let (name, by) = of.split_at(of.find(['+', '-']).unwrap_or(of.len()));
-            Color::shaded(name, if by.is_empty() { 0 } else { by.parse().ok()? })?
-        }
-        None => Color::rgb(Rgb::parse(digits.get(..6)?)?),
-    };
-    match digits.get(6..) {
-        None | Some("") => Some(color),
-        Some(a) if a.len() == 2 => {
-            let percent = (u8::from_str_radix(a, 16).ok()? as f64 * 100.0 / 255.0).round() as i32;
-            Some(if percent < 100 { color.with("alpha", percent * PERCENT as i32) } else { color })
-        }
-        _ => None,
-    }
 }
 
 /// The colors in markup, and what each comes to.

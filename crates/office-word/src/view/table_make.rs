@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use super::commands::align_from;
 use super::extras::valign;
-use super::para_make::{fill, side_color, Side};
-use super::resolve::{paint_color, table_flags};
+use super::para_make::{color_side, fill, side_color, Side};
+use super::resolve::{put_color, say_color, table_flags, FILL, INK};
 use super::style_make::new_id;
 use super::table_looks::{id_of, is_table, names, style as words_own};
 use super::WordView;
@@ -86,21 +86,26 @@ fn w(name: &str, v: &str) -> Element {
     Element::new(ns::W, name).with_attr(ns::W, "val", v)
 }
 
+/// A border by its side, which the strict format calls the start and end.
+fn side<'a>(all: &'a Element, name: &str) -> Option<&'a Element> {
+    let strict = match name {
+        "left" => "start",
+        "right" => "end",
+        name => name,
+    };
+    all.child(ns::W, name).or_else(|| all.child(ns::W, strict))
+}
+
 /// The borders in a `w:tblBorders` or `w:tcBorders`, over the ones in `under`.
 fn lay_borders(under: &mut Option<Vec<Side>>, el: Option<&Element>) {
     let Some(el) = el else { return };
     let sides = under.get_or_insert_default();
     for name in SIDES {
-        let strict = match name {
-            "left" => "start",
-            "right" => "end",
-            name => name,
-        };
-        let Some(b) = el.child(ns::W, name).or_else(|| el.child(ns::W, strict)) else { continue };
+        let Some(b) = side(el, name) else { continue };
         sides.retain(|s| s.side != name);
         let line = val(b).unwrap_or("single");
         let size = b.attr_ns(ns::W, "sz").and_then(|v| v.parse().ok()).unwrap_or(4);
-        let color = side_color(b.attr_ns(ns::W, "color").unwrap_or("auto"));
+        let color = side_color(b);
         // A side a part turns off is said too, as the whole table may have it.
         let line = if line == "nil" { "none" } else { line };
         sides.push(Side { side: name.into(), line: line.into(), size, color, space: None });
@@ -114,7 +119,7 @@ fn lay(under: &mut PartDraft, el: &Element, theme: &Theme) {
         under.size = run.size.map(|s| s.half_points()).or(under.size);
         under.bold = run.bold.or(under.bold);
         under.italic = run.italic.or(under.italic);
-        under.color = run.color.map(|c| paint_color(Some(theme), &c).rgb.hex()).or(under.color.take());
+        under.color = run.color.map(|c| say_color(Some(theme), &c)).or(under.color.take());
     }
     if let Some(align) = el.child(ns::W, "pPr").map(read_para_props).and_then(|p| p.align) {
         use office_core::model::Align::*;
@@ -159,7 +164,9 @@ fn change(el: &mut Element, set: &PartDraft, whole: bool) {
     if let Some(color) = &set.color {
         rpr.clear(ns::W, &["color"]);
         if !color.is_empty() {
-            rpr.place(w("color", color), RPR);
+            let mut el = Element::new(ns::W, "color");
+            put_color(&mut el, "val", INK, color);
+            rpr.place(el, RPR);
         }
     }
     let mut ppr = own(el, "pPr");
@@ -174,6 +181,7 @@ fn change(el: &mut Element, set: &PartDraft, whole: bool) {
             if whole { (&mut tbl, "tblBorders", TABLE_SIDES, TABLE) } else { (&mut tc, "tcBorders", CELL_SIDES, CELL) };
         let mut all = holder.child(ns::W, name).cloned().unwrap_or_else(|| Element::new(ns::W, name));
         for s in sides.iter().filter(|s| SIDES.contains(&s.side.as_str())) {
+            let was = side(&all, &s.side).cloned();
             all.clear(ns::W, &[s.side.as_str()]);
             match s.side.as_str() {
                 "left" => all.clear(ns::W, &["start"]),
@@ -185,16 +193,11 @@ fn change(el: &mut Element, set: &PartDraft, whole: bool) {
             if s.line.is_empty() {
                 continue;
             }
-            let line = w(&s.side, if off { "nil" } else { &s.line });
-            let line = if off {
-                line
-            } else {
-                line.with_attr(ns::W, "sz", s.size.clamp(2, 96).to_string()).with_attr(ns::W, "space", "0").with_attr(
-                    ns::W,
-                    "color",
-                    side_color(&s.color),
-                )
-            };
+            let mut line = w(&s.side, if off { "nil" } else { &s.line });
+            if !off {
+                line = line.with_attr(ns::W, "sz", s.size.clamp(2, 96).to_string()).with_attr(ns::W, "space", "0");
+                color_side(&mut line, &s.color, was.as_ref());
+            }
             all.place(line, order);
         }
         if all.elements().next().is_some() {
@@ -208,7 +211,9 @@ fn change(el: &mut Element, set: &PartDraft, whole: bool) {
         tc.clear(ns::W, &["shd"]);
         // None is said too, as what's under it may have one.
         let color = if color.is_empty() { "auto" } else { color };
-        tc.place(w("shd", "clear").with_attr(ns::W, "color", "auto").with_attr(ns::W, "fill", color), CELL);
+        let mut shd = w("shd", "clear").with_attr(ns::W, "color", "auto");
+        put_color(&mut shd, "fill", FILL, color);
+        tc.place(shd, CELL);
     }
     if let Some(v) = set.valign {
         tc.place(w("vAlign", ["top", "center", "bottom"][v.min(2) as usize]), CELL);

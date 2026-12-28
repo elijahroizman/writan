@@ -1,7 +1,7 @@
 //! Editing commands: moving the caret, typing, formatting, lists, tables, pictures, links,
 //! page setup, headers and footers, find and replace, undo.
 
-use office_core::drawing::{Color, ColorBase, Rgb};
+use office_core::drawing::{said, Color, ColorBase, Rgb};
 use office_core::formats::docx::cell_mark;
 use office_core::model::{Block, Cell, Image, Inline, Link, Origin, Paragraph, Row, RunProps, Strike, Table};
 use office_core::units::{Emu, FontSize, Percent};
@@ -1708,9 +1708,9 @@ impl WordView {
         self.format(&move |r| r.spacing = (!styled).then_some(spacing));
     }
 
-    /// `RRGGBB`, or `auto` for the automatic color.
+    /// `RRGGBB`, with the theme's name for one of its (`8FAADC@accent1+40`), or `auto` for the automatic color.
     pub fn set_color(&mut self, hex: &str) {
-        let c = Rgb::parse(hex).map(Color::rgb);
+        let c = said(hex);
         self.format(&move |r| r.color = c.clone());
     }
 
@@ -2793,7 +2793,7 @@ impl WordView {
             TableOp::Fill(color) => {
                 for (r, c) in &sel_cells {
                     if let Some(cell) = t.rows.get_mut(*r).and_then(|x| x.cells.get_mut(*c)) {
-                        cell.fill = color.as_deref().and_then(Rgb::parse).map(Color::rgb);
+                        cell.fill = color.as_deref().and_then(said);
                     }
                 }
             }

@@ -1030,12 +1030,7 @@ impl WordView {
             // As it was written, unless it's changed since it was read.
             let shd = was.origin.get().and_then(|o| o.path(ns::W, &["tcPr", "shd"]));
             let read = shd.filter(|s| office_core::formats::docx::read_shading(s) == was.fill).cloned();
-            let fill = read.or_else(|| {
-                let c = was.fill.as_ref()?;
-                let hex = super::resolve::paint_color(self.doc.theme.as_ref(), c).rgb.hex();
-                let shd = Element::new(ns::W, "shd").with_attr(ns::W, "val", "clear").with_attr(ns::W, "color", "auto");
-                Some(shd.with_attr(ns::W, "fill", hex))
-            });
+            let fill = read.or_else(|| Some(office_core::formats::docx::write_shading(was.fill.as_ref()?, &self.theme())));
             let fill = ("shd", fill, was.fill != now.fill);
             mark(&was.origin, &mut now.origin, ["tc", "tcPr", "tcPrChange"], styles::CELL, fill);
         }

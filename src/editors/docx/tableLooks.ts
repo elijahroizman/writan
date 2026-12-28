@@ -3,6 +3,7 @@
 
 import type { CSSProperties } from 'react'
 import type { TablePart, TablePartLook } from '../../engine/word/engine'
+import { plainColor } from '../../lib/themeColors'
 
 type Parts = Record<string, TablePartLook>
 type Line = NonNullable<TablePartLook['borders']>[number]
@@ -45,7 +46,7 @@ function partsOf(on: Record<TablePart, boolean>, r: number, c: number, rows: num
 const css = (l: Line | undefined) => {
   if (!l || l.line === 'none') return undefined
   const line = /^(dashed|dotted|double)$/.test(l.line) ? l.line : 'solid'
-  return `${Math.max(line === 'double' ? 3 : 1, l.size / 8)}px ${line} #${l.color === 'auto' ? '000000' : l.color}`
+  return `${Math.max(line === 'double' ? 3 : 1, l.size / 8)}px ${line} #${l.color === 'auto' ? '000000' : plainColor(l.color)}`
 }
 
 /** How the cell in a row and column looks. */
@@ -60,12 +61,12 @@ export function cellStyle(parts: Parts, on: Record<TablePart, boolean>, r: numbe
     ;['top', 'right', 'bottom', 'left'].forEach((s, i) => (lines[i] = side(edges[i] ? s : i % 2 ? 'insideV' : 'insideH') ?? lines[i]))
   }
   return {
-    background: look.fill ? `#${look.fill}` : undefined,
+    background: look.fill ? `#${plainColor(look.fill)}` : undefined,
     borderTop: css(lines[0]),
     borderRight: css(lines[1]),
     borderBottom: css(lines[2]),
     borderLeft: css(lines[3]),
-    color: `#${look.color || '000000'}`,
+    color: `#${plainColor(look.color || '000000')}`,
     fontWeight: look.bold ? 600 : 400,
     fontStyle: look.italic ? 'italic' : undefined,
     fontFamily: look.font || undefined,

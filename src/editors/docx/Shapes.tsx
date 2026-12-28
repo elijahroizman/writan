@@ -7,7 +7,7 @@ import { Section, SelectField } from '../../components/ui'
 import type { Looks, LooksPatch } from '../../engine/looks'
 import type { WordEngine } from '../../engine/word/engine'
 import { loadImage } from '../../engine/word/Pages'
-import { useDocxEditor, useWordSelector } from '../../engine/word/react'
+import { useDocxEditor, useThemeColors, useWordSelector } from '../../engine/word/react'
 import { pickImages } from '../../lib/platform'
 import { Act, ActGrid } from '../blocks'
 import { EffectFields, FillFields, LineFields } from '../shapes/LookFields'
@@ -63,6 +63,7 @@ function Sections() {
   const packed = useWordSelector((e) => e.doc.shapeInfo() ?? '', '')
   const info = useMemo(() => (packed ? (JSON.parse(packed) as ShapeInfo) : null), [packed])
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  const theme = useThemeColors()
   if (!editor || !info) return null
   const { kind, wrap, side, looks, accent } = info
   const run = (draft: { do: string; [key: string]: unknown }) => void editor.run({ cmd: 'shape', draft })
@@ -95,11 +96,11 @@ function Sections() {
       {kind !== 'other' && (
         <>
           <Section title={kind === 'shape' || kind === 'group' ? 'Fill & line' : 'Outline'}>
-            {(kind === 'shape' || kind === 'group') && <FillFields label="Fill" look={looks.fill} accent={accent} pickPicture={() => pickPicture(editor)} onChange={(fill) => look({ fill })} />}
-            <LineFields look={looks.line} ends={kind === 'line'} accent={accent} onChange={(line) => look({ line })} />
+            {(kind === 'shape' || kind === 'group') && <FillFields label="Fill" look={looks.fill} accent={accent} theme={theme} pickPicture={() => pickPicture(editor)} onChange={(fill) => look({ fill })} />}
+            <LineFields look={looks.line} ends={kind === 'line'} accent={accent} theme={theme} onChange={(line) => look({ line })} />
           </Section>
           <Section title="Effects" collapsible defaultOpen={!!effects && Object.values(effects).some(Boolean)}>
-            <EffectFields look={effects} accent={accent} onChange={(effects) => look({ effects })} />
+            <EffectFields look={effects} accent={accent} theme={theme} onChange={(effects) => look({ effects })} />
           </Section>
         </>
       )}

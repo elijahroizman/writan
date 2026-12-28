@@ -1860,6 +1860,11 @@ button.section-title:hover {
   overscroll-behavior: contain;
 }
 
+/* One opened in a dialog is over it. */
+:is(.menu-backdrop, .menu).in-modal {
+  z-index: 301;
+}
+
 /* Icons to pick from, such as shapes. */
 .menu.grid {
   display: grid;

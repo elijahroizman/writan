@@ -71,7 +71,7 @@ export const TEXT_FORMAT = {
   italic: { type: 'boolean' },
   underline: { type: 'boolean' },
   strikethrough: { type: 'boolean' },
-  color: { type: 'string', description: 'Like "#1F4E79", or in a presentation the theme’s, like "accent1", "accent1+40" (40% lighter) or "tx1".' },
+  color: { type: 'string', description: 'Like "#1F4E79", or in Word and PowerPoint the theme’s, like "accent1", "accent1+40" (40% lighter) or "tx1".' },
   align: { type: 'string', enum: ['left', 'center', 'right', 'justify'] },
 }
 

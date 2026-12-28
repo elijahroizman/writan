@@ -523,6 +523,36 @@ slategrey 708090 snow fffafa springgreen 00ff7f steelblue 4682b4 tan d2b48c teal
 tomato ff6347 turquoise 40e0d0 violet ee82ee wheat f5deb3 white ffffff whitesmoke f5f5f5 yellow ffff00 \
 yellowgreen 9acd32";
 
+/// How a color is said: `#RRGGBB`, or `#RRGGBBAA` for one that's partly clear. One of the theme's says which after
+/// that, and by how many percent it's lighter or darker: `#8FAADC@accent1+40`, `#2F5597@accent1-25`.
+pub fn say(color: &Color, shown: Rgba) -> String {
+    let alpha = (shown.alpha * 100.0).round();
+    let clear = if alpha < 100.0 { format!("{:02X}", (alpha * 255.0 / 100.0).round() as u8) } else { String::new() };
+    let of = color.shade().map_or_else(String::new, |(name, by)| if by == 0 { format!("@{name}") } else { format!("@{name}{by:+}") });
+    format!("#{}{clear}{of}", shown.rgb.hex())
+}
+
+/// The color [`say`] says, where the theme's name for one counts and not what it comes to.
+pub fn said(text: &str) -> Option<Color> {
+    let (plain, of) = text.split_once('@').map_or((text, None), |(plain, of)| (plain, Some(of)));
+    let digits = plain.strip_prefix('#').unwrap_or(plain);
+    let color = match of {
+        Some(of) => {
+            let (name, by) = of.split_at(of.find(['+', '-']).unwrap_or(of.len()));
+            Color::shaded(name, if by.is_empty() { 0 } else { by.parse().ok()? })?
+        }
+        None => Color::rgb(Rgb::parse(digits.get(..6)?)?),
+    };
+    match digits.get(6..) {
+        None | Some("") => Some(color),
+        Some(a) if a.len() == 2 => {
+            let percent = (u8::from_str_radix(a, 16).ok()? as f64 * 100.0 / 255.0).round() as i32;
+            Some(if percent < 100 { color.with("alpha", percent * 1000) } else { color })
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,7 +5,7 @@ import { ArrowRightToLine, FoldVertical, PanelBottom, PanelLeft, PanelRight, Pan
 import { useMemo, useState, type ReactNode } from 'react'
 import { Button, Checkbox, IconButton, NumberField, SelectField } from '../../components/ui'
 import type { ParaFormat, ParaSide, TabStop } from '../../engine/word/engine'
-import { useDocxEditor, useWordSelector } from '../../engine/word/react'
+import { useDocxEditor, useThemeColors, useWordSelector } from '../../engine/word/react'
 import { showError } from '../../lib/platform'
 import { ColorDots, TEXT_COLORS, Tools } from '../blocks'
 import { LINES } from './borderLines'
@@ -91,6 +91,7 @@ function Borders({ format, set, back }: { format: ParaFormat; set: (set: Partial
   const [last, setLast] = useState<Omit<ParaSide, 'side'>>({ line: 'single', size: 4, color: 'auto' })
   // Which side the line, width and color are for: one of them, or all.
   const [picked, setPicked] = useState<ParaSide['side'] | null>(null)
+  const theme = useThemeColors()
   const only = on.find((s) => s.side === picked)
   const shown = only ?? on[0]
   const look = shown ? { line: shown.line, size: shown.size, color: shown.color } : last
@@ -141,9 +142,9 @@ function Borders({ format, set, back }: { format: ParaFormat; set: (set: Partial
           </div>
         </>
       )}
-      <ColorDots label="Border color" value={look.color === 'auto' ? '000000' : look.color} colors={TEXT_COLORS} onChange={(color) => line({ color })} />
+      <ColorDots label="Border color" value={look.color === 'auto' ? '000000' : look.color} colors={TEXT_COLORS} theme={theme} onChange={(color) => line({ color })} />
       <span className="field-caption">Shading</span>
-      <ColorDots label="Shading" value={format.shading} colors={SHADES} onChange={(shading) => set({ shading })}>
+      <ColorDots label="Shading" value={format.shading} colors={SHADES} theme={theme} onChange={(shading) => set({ shading })}>
         <IconButton label="No shading" size="sm" disabled={format.shading === ''} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ shading: '' })}>
           <SquareDashed size={14} />
         </IconButton>

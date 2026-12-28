@@ -5,7 +5,7 @@
 
 import { ChevronDown, FileText } from 'lucide-react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, InputHTMLAttributes, TextareaHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { createContext, Fragment, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { DocKind } from '../lib/kinds'
 import { KINDS } from '../lib/kinds'
@@ -498,6 +498,9 @@ function nextRow(items: HTMLElement[], at: number, down: boolean) {
   return row.filter(({ r }) => Math.abs(r.top - row[0].r.top) < 1).sort((a, b) => Math.abs(a.r.left - from.left) - Math.abs(b.r.left - from.left))[0]?.i ?? at
 }
 
+/** Whether something is in a `Modal`, so that its menus go over that one. */
+const InModal = createContext(false)
+
 /**
  * A small popover menu anchored to a point or element. With `align: 'end'` its right edge sits at `x`.
  * Pass `opener`, the control that opened it, and the menu takes focus: the first item is focused,
@@ -522,6 +525,7 @@ export function PopoverMenu({
   const intentTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [pos, setPos] = useState(anchor)
   const managesFocus = opener != null
+  const over = useContext(InModal) ? 'in-modal' : ''
 
   const clearIntent = () => {
     if (intentTimer.current !== undefined) {
@@ -591,9 +595,9 @@ export function PopoverMenu({
 
   return createPortal(
     <>
-      <div className="menu-backdrop" onMouseDown={onClose} onContextMenu={(e) => (e.preventDefault(), onClose())} />
+      <div className={`menu-backdrop ${over}`} onMouseDown={onClose} onContextMenu={(e) => (e.preventDefault(), onClose())} />
       <div
-        className={`menu ${columns ? 'grid' : ''}`}
+        className={`menu ${columns ? 'grid' : ''} ${over}`}
         ref={ref}
         style={{ left: pos.x, top: pos.y, gridTemplateColumns: columns && `repeat(${columns}, 1fr)` }}
         role="menu"
@@ -746,7 +750,8 @@ export function Modal({
   useEffect(() => {
     if (!closeOnEscape) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || !close.current) return
+      // A menu of its own that's open closes first.
+      if (e.key !== 'Escape' || !close.current || document.querySelector('.menu.in-modal')) return
       e.preventDefault()
       close.current()
     }
@@ -764,7 +769,7 @@ export function Modal({
         onClose?.()
       }}
     >
-      {children}
+      <InModal value={true}>{children}</InModal>
     </div>
   )
 }
