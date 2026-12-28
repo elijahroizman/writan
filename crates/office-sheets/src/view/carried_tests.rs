@@ -509,6 +509,7 @@ fn sparklines_are_shared() {
         assert!(room.views[0].undo());
         room.sync();
         assert_eq!(sparks(&room.views[0], 0), sparks(&room.views[1], 0));
+        assert!(sparks(&room.views[0], 0).iter().any(|s| s.starts_with("D1=")), "the one it took out is back");
     }
 }
 

@@ -4,7 +4,7 @@
 //! then stays as it is. So it never stands in the way of the cells: they're in the same change, and
 //! while sharing someone may have changed a name or a rule meanwhile.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use office_core::formats::xlsx::comments;
 use office_core::model::{CellRef, Origin, Range, Sheet};
@@ -12,6 +12,7 @@ use office_core::xml::{ns, Element, Node};
 use serde::{Deserialize, Serialize};
 
 use super::carried::{joined, on_cells};
+use super::carried_sparks::{all_sparks, first_in, past_theirs, sources};
 use super::rules::new_worksheet;
 use super::{CStep, SheetsView};
 use crate::formula::MovedRange;
@@ -292,12 +293,13 @@ impl Pieces {
 
     /// A change to which cells a rule is on, as it is for the rule there now, when someone else has changed that
     /// since. `None` when it's another change, or nobody has. A rule someone deleted stays that.
-    fn rule_now(&self, from: &[Element], to: &[Element]) -> Option<(Vec<Element>, Vec<Element>)> {
-        let [was] = from else { return None };
-        if self.place == Place::Spark && self.find(&self.key(was)).is_none() {
-            let live: Vec<&Element> = self.slots.iter().flatten().map(|(_, e)| e).collect();
-            return super::carried_sparks::sparks_now(was, to, &live);
+    /// `back` takes one back.
+    fn rule_now(&self, from: &[Element], to: &[Element], back: bool) -> Option<(Vec<Element>, Vec<Element>)> {
+        if self.place == Place::Spark {
+            let gone = from.iter().any(|e| self.find(&self.key(e)).is_none());
+            return gone.then(|| super::carried_sparks::sparks_now(from, to, &self.all(), back)).flatten();
         }
+        let [was] = from else { return None };
         if matches!(self.place, Place::Link | Place::Comment) || self.find(&self.key(was)).is_some() {
             return None;
         }
@@ -330,6 +332,10 @@ impl Pieces {
     /// The cells its elements are on.
     fn cells(&self) -> Vec<Range> {
         self.slots.iter().flatten().flat_map(|(_, e)| self.place.area(e)).collect()
+    }
+
+    fn all(&self) -> Vec<&Element> {
+        self.slots.iter().flatten().map(|(_, e)| e).collect()
     }
 
     fn any_on(&self, cells: &[Range]) -> bool {
@@ -581,10 +587,15 @@ impl SheetsView {
 
     /// Changes the names and rules that still say what they did, as a step.
     pub(super) fn followed(&mut self, names: &[NameMove], rules: &[RuleMove]) -> CStep {
+        self.followed_as(names, rules, false)
+    }
+
+    /// [`Self::followed`], where `back` takes back a change, or makes it again.
+    pub(super) fn followed_as(&mut self, names: &[NameMove], rules: &[RuleMove], back: bool) -> CStep {
         let markup = |v: &SheetsView| v.sheets().iter().map(|s| s.origin.clone()).collect::<Vec<_>>();
         let said = |v: &SheetsView| (crate::names(&v.doc).to_vec(), v.doc.origin.clone());
         let before = (markup(self), said(self));
-        let (names, rules) = self.follow(names, rules, false);
+        let (names, rules) = self.follow_as(names, rules, false, back);
         // A comment goes back to just what it was on its own, and its sheet's markup can be long.
         if names.is_empty() && rules.iter().all(RuleMove::is_comment) {
             return CStep::Follow { names, rules, whole: Whole::default() };
@@ -620,6 +631,11 @@ impl SheetsView {
 
     /// Changes the names and rules that still say what they did, and gives those.
     pub(super) fn follow(&mut self, names: &[NameMove], rules: &[RuleMove], undo: bool) -> (Vec<NameMove>, Vec<RuleMove>) {
+        self.follow_as(names, rules, undo, undo)
+    }
+
+    /// [`Self::follow`], with `back` for a change that takes one back, or makes it again: what someone changed since stays.
+    fn follow_as(&mut self, names: &[NameMove], rules: &[RuleMove], undo: bool, back: bool) -> (Vec<NameMove>, Vec<RuleMove>) {
         let mut done = (Vec::new(), Vec::new());
         for n in names {
             let (from, to) = if undo { (&n.to, &n.from) } else { (&n.from, &n.to) };
@@ -645,7 +661,13 @@ impl SheetsView {
         let mut lists: Vec<(usize, Pieces, bool)> = Vec::new();
         // The cells that have links in the last of those one was put in.
         let mut linked: Option<(usize, Vec<Range>)> = None;
-        for r in rules {
+        // The cells of each sheet with a sparkline that these leave there.
+        let mut taken: HashMap<usize, HashSet<CellRef>> = HashMap::new();
+        let leaving = |sheet: usize| -> HashSet<_> {
+            let own = rules.iter().filter(|r| r.place == Place::Spark && r.sheet == sheet);
+            own.flat_map(|r| if undo { &r.to } else { &r.from }).flat_map(all_sparks).collect()
+        };
+        for &r in &rules {
             let (from, to) = if undo { (&r.to, &r.from) } else { (&r.from, &r.to) };
             let known = lists.iter().position(|(sheet, p, _)| (*sheet, p.place) == (r.sheet, r.place));
             let i = match (known, self.sheets().get(r.sheet)) {
@@ -694,7 +716,16 @@ impl SheetsView {
                     merged = (Vec::new(), free);
                     (&[][..], merged.1.as_slice())
                 }
-                _ => match lists[i].1.rule_now(from, to) {
+                Place::Spark => {
+                    let (from, to) = lists[i].1.rule_now(from, to, back).unwrap_or_else(|| (from.clone(), to.clone()));
+                    let taken = taken.entry(r.sheet).or_insert_with(|| {
+                        let leaving = leaving(r.sheet);
+                        lists[i].1.all().into_iter().flat_map(all_sparks).filter(|s| !leaving.contains(s)).map(|s| s.0).collect()
+                    });
+                    merged = (first_in(&from, &to, &sources(&from, &to), taken), from);
+                    (merged.1.as_slice(), merged.0.as_slice())
+                }
+                _ => match lists[i].1.rule_now(from, to, back) {
                     Some(now) => {
                         merged = now;
                         (merged.0.as_slice(), merged.1.as_slice())
@@ -723,8 +754,9 @@ impl SheetsView {
     }
 }
 
-/// Takes changes to comments to the sheets and cells those went to with `others`, someone's cut and paste.
+/// Takes changes to comments and sparklines to the sheets and cells those went to with `others`, someone's changes.
 pub(super) fn to_their_sheets(rules: &mut [RuleMove], others: &[RuleMove]) {
+    past_theirs(rules, others);
     let of = |els: &[Element], name: &str| els.first().and_then(|e| e.attr(name)).map(str::to_string);
     let one = |r: &&RuleMove| r.is_comment();
     for went in others.iter().filter(one).filter(|r| r.to.is_empty()) {
