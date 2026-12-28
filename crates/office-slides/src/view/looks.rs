@@ -207,7 +207,8 @@ impl SlidesView {
             FillLook::None => return Some(self.ink_on(active, &self.background_color(active)?)),
             FillLook::Color { hex } => said(hex)?,
             FillLook::Gradient(g) => {
-                let colors: Vec<Rgb> = g.stops.iter().filter_map(|s| Rgb::parse(s.1.get(..7)?)).collect();
+                let colors: Vec<Rgb> =
+                    g.stops.iter().filter_map(|s| Some(crate::color(&self.doc, self.shown()?, &said(&s.1)?).rgb)).collect();
                 let n = colors.len().max(1) as u32;
                 let mean = |of: fn(&Rgb) -> u8| (colors.iter().map(|c| of(c) as u32).sum::<u32>() / n) as u8;
                 Color::rgb(Rgb(mean(|c| c.0), mean(|c| c.1), mean(|c| c.2)))
