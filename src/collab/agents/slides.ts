@@ -368,6 +368,7 @@ function setChart(e: SlidesEngine, args: Args): Answer {
   const was = given ? e.chartInfo(i, Number(findShape(e, i, given).el.id)) : null
   if (given && !was) throw new ToolError(`Shape "${given}" isn’t a chart.`)
   // All of it before anything changes, as what's done by then would stay.
+  if (was?.newer && was.grows && (kind || grouping || (data && !was.growsSeries && data.series.length !== was.series.length))) throw new ToolError(`This kind of chart can’t become another${was.growsSeries ? '' : ', and shows one series. Its rows can change'}.`)
   if (was && !was.growsSeries && was.grows && (kind || grouping || (data && data.series.length !== was.series.length))) throw new ToolError(`A stock chart keeps its kind and its ${was.series.length} series. Its rows can change.`)
   if (was && !was.grows && (data || kind || grouping)) throw new ToolError('Writan can’t change this chart’s kind, or how much data it has.')
   if (was && !was.kind && !kind && legend) throw new ToolError('Writan can’t move this chart’s legend.')

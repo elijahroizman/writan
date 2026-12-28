@@ -1333,7 +1333,7 @@ function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number;
   }
   return (
     <Section title="Chart">
-      {chart.grows && (
+      {chart.grows && !chart.newer && (
         <SelectField
           label="Type"
           value={kind < 0 ? null : String(kind)}

@@ -578,3 +578,211 @@ fn a_series_keeps_its_look_through_one_change_after_another() {
     assert_eq!(now["series"][0]["colors"][1], "#654321");
     assert_eq!(info(&reopen(&mut v), id), now);
 }
+
+/// A new chart's deck with one of the kinds Office 2016 brought in its place, on the same workbook: `data` and
+/// `series` as they're in its part.
+fn newer(data: &str, series: &str) -> (SlidesView, u32) {
+    let mut v = SlidesView::blank();
+    let id = v.insert_chart(ChartKind::Column, ChartGrouping::Standard);
+    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+    let part = pkg.part_names().find(|p| p.starts_with("ppt/charts/chart")).unwrap().to_string();
+    let rid = pkg.related(&part, "package").unwrap().remove(0).0.id;
+    let xml = format!(
+        r#"<cx:chartSpace xmlns:cx="{}" xmlns:a="{}" xmlns:r="{}"><cx:chartData><cx:externalData r:id="{rid}" cx:autoUpdate="0"/>{data}</cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion>{series}</cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#,
+        ns::CX,
+        ns::A,
+        ns::R
+    );
+    pkg.put(&part, xml.into_bytes(), "application/vnd.ms-office.chartex+xml");
+    let slide = "ppt/slides/slide1.xml";
+    let mut rels = pkg.rels(slide).unwrap();
+    rels.0.iter_mut().find(|r| r.is("chart")).unwrap().rel_type = "http://schemas.microsoft.com/office/2014/relationships/chartEx".into();
+    pkg.put_rels(slide, &rels);
+    let markup = String::from_utf8(pkg.part(slide).unwrap().to_vec()).unwrap();
+    let markup = markup.replace("<c:chart ", &format!(r#"<cx:chart xmlns:cx="{}" "#, ns::CX));
+    pkg.replace(slide, markup.into_bytes()).unwrap();
+    (SlidesView::open(&pkg.to_bytes().unwrap()).unwrap(), id)
+}
+
+fn points(texts: &[&str]) -> String {
+    let points = texts.iter().enumerate().filter(|(_, t)| !t.is_empty());
+    let points: String = points.map(|(i, t)| format!(r#"<cx:pt idx="{i}">{t}</cx:pt>"#)).collect();
+    format!(r#"<cx:lvl ptCount="{}">{points}</cx:lvl>"#, texts.len())
+}
+
+fn dimension(tag: &str, kind: &str, f: &str, levels: &[&[&str]]) -> String {
+    let levels: String = levels.iter().map(|l| points(l)).collect();
+    format!(r#"<cx:{tag} type="{kind}"><cx:f>Sheet1!{f}</cx:f>{levels}</cx:{tag}>"#)
+}
+
+const QUARTERS: [&str; 4] = ["Category 1", "Category 2", "Category 3", "Category 4"];
+
+#[test]
+fn a_waterfall_takes_rows_and_keeps_its_totals() {
+    let source =
+        dimension("strDim", "cat", "$A$2:$A$5", &[&QUARTERS]) + &dimension("numDim", "val", "$B$2:$B$5", &[&["4.3", "2.5", "3.5", "4.5"]]);
+    let series = r#"<cx:series layoutId="waterfall" uniqueId="{00000000-1111-4222-8333-444444444444}"><cx:tx><cx:txData><cx:f>Sheet1!$B$1</cx:f><cx:v>Series 1</cx:v></cx:txData></cx:tx><cx:dataPt idx="1"/><cx:dataPt idx="3"/><cx:dataId val="0"/><cx:layoutPr><cx:subtotals><cx:idx val="0"/><cx:idx val="3"/></cx:subtotals></cx:layoutPr></cx:series>"#;
+    let (mut v, id) = newer(&format!(r#"<cx:data id="0">{source}</cx:data>"#), series);
+    let was = info(&v, id);
+    assert_eq!((&was["grows"], &was["growsSeries"], &was["newer"], &was["kind"]), (&json!(true), &json!(false), &json!(true), &Json::Null));
+    let colors = was["series"][0]["colors"].as_array().unwrap();
+    assert!(colors[0] == colors[3] && colors[1] == colors[2] && colors[0] != colors[1], "totals have a color of their own: {colors:?}");
+    // The second goes, and one comes before the last.
+    let mut t = ChartTable {
+        categories: ["Category 1", "Category 3", "New", "Category 4"].map(String::from).into(),
+        series: vec![TableSeries {
+            name: "Cash".into(),
+            values: vec![Some(4.3), Some(3.5), Some(-2.0), Some(4.5)],
+            from: Some(0),
+            ..Default::default()
+        }],
+        rows: Some(vec![Some(0), Some(2), None, Some(3)]),
+        tracked: true,
+        ..Default::default()
+    };
+    set(&mut v, id, serde_json::to_string(&t).unwrap());
+    let (xml, cells, _) = saved(&v.save().unwrap());
+    assert!(xml.contains(r#"<cx:subtotals><cx:idx val="0"/><cx:idx val="3"/></cx:subtotals>"#), "{xml}");
+    assert!(xml.contains(r#"</cx:tx><cx:dataPt idx="3"/><cx:dataId val="0"/>"#), "{xml}");
+    assert_eq!((cells[0][1].as_str(), cells[3][0].as_str(), cells[3][1].as_str(), cells[3][2].as_str()), ("Cash", "New", "#-2", "#1.8"));
+    // One more than there were, and it's the same opened again.
+    t.categories.push("After".into());
+    t.series[0].values.push(Some(1.0));
+    t.rows = Some(vec![Some(0), Some(1), Some(2), Some(3), None]);
+    set(&mut v, id, serde_json::to_string(&t).unwrap());
+    let (xml, cells, _) = saved(&v.save().unwrap());
+    assert!(
+        xml.contains("<cx:f>Sheet1!$A$2:$A$6</cx:f>") && xml.contains("<cx:f>Sheet1!$B$2:$B$6</cx:f>") && xml.contains(r#"ptCount="5""#),
+        "{xml}"
+    );
+    assert_eq!((cells[5][0].as_str(), cells[5][1].as_str()), ("After", "#1"));
+    let again = reopen(&mut v);
+    assert_eq!(data(&again, id), data(&v, id));
+    // It stays what it is, with its one series.
+    for (kind, count) in [(Some(ChartKind::Column), 1), (None, 2)] {
+        let two = ChartTable { kind, series: vec![t.series[0].clone(); count], tracked: false, ..t.clone() };
+        let value = serde_json::to_string(&two).unwrap();
+        assert!(!v.edit_chart(id, ChartEdit { field: ChartField::Table, series: 0, point: 0, value }));
+    }
+    assert!(v.undo() && v.undo());
+    assert_eq!(info(&v, id), was);
+}
+
+#[test]
+fn boxes_and_whiskers_take_series_and_treemaps_keep_their_levels() {
+    let cats = dimension("strDim", "cat", "$A$2:$A$5", &[&QUARTERS]);
+    let one = |i: usize, f: &str| {
+        let values = dimension("numDim", "val", &format!("${f}$2:${f}$5"), &[&["1", "2", "3", "4"]]);
+        let values = values.replace("</cx:f>", &format!("</cx:f><cx:nf>Sheet1!${f}$1</cx:nf>"));
+        let data = format!(r#"<cx:data id="{i}">{cats}{values}</cx:data>"#);
+        let series = format!(
+            r#"<cx:series layoutId="boxWhisker" uniqueId="{{0000000{i}-1111-4222-8333-444444444444}}" formatIdx="{i}"><cx:tx><cx:txData><cx:f>Sheet1!${f}$1</cx:f><cx:v>Series {}</cx:v></cx:txData></cx:tx><cx:dataId val="{i}"/></cx:series>"#,
+            i + 1
+        );
+        (data, series)
+    };
+    let (a, b) = (one(0, "B"), one(1, "C"));
+    let (mut v, id) = newer(&(a.0 + &b.0), &(a.1 + &b.1));
+    assert_eq!(info(&v, id)["growsSeries"], true);
+    let series = |name: &str, n: f64, from| TableSeries { name: name.into(), values: vec![Some(n); 5], from, ..Default::default() };
+    let t = ChartTable {
+        categories: ["a", "a", "b", "b", "b"].map(String::from).into(),
+        series: vec![series("Kept", 2.0, Some(1)), series("Added", 3.0, None), series("Third", 4.0, None)],
+        tracked: true,
+        ..Default::default()
+    };
+    set(&mut v, id, serde_json::to_string(&t).unwrap());
+    let (xml, cells, _) = saved(&v.save().unwrap());
+    for one in [
+        r#"<cx:data id="1">"#,
+        "<cx:f>Sheet1!$B$2:$B$6</cx:f><cx:nf>Sheet1!$B$1</cx:nf>",
+        "<cx:f>Sheet1!$D$2:$D$6</cx:f><cx:nf>Sheet1!$D$1</cx:nf>",
+        r#"<cx:data id="3">"#,
+        r#"uniqueId="{00000003-1111-4222-8333-444444444444}" formatIdx="3""#,
+        "<cx:f>Sheet1!$D$2:$D$6</cx:f>",
+        "<cx:f>Sheet1!$D$1</cx:f><cx:v>Third</cx:v>",
+    ] {
+        assert!(xml.contains(one), "{one} {xml}");
+    }
+    assert!(!xml.contains(r#"<cx:data id="0">"#), "{xml}");
+    assert_eq!(
+        (&cells[0][..4], &cells[5][..4]),
+        (&["", "Kept", "Added", "Third"].map(String::from)[..], &["b", "#2", "#3", "#4"].map(String::from)[..])
+    );
+    assert_eq!(data(&reopen(&mut v), id), data(&v, id));
+
+    // A treemap's leaves are beside the branches they're on.
+    let levels: [&[&str]; 2] = [&["Leaf 1", "Leaf 2", "Leaf 3", "Leaf 4"], &["Stem 1", "", "Stem 2", ""]];
+    let tree = dimension("strDim", "cat", "$A$2:$B$5", &levels) + &dimension("numDim", "size", "$C$2:$C$5", &[&["1", "2", "3", "4"]]);
+    let series = r#"<cx:series layoutId="treemap"><cx:tx><cx:txData><cx:f>Sheet1!$C$1</cx:f><cx:v>Series 2</cx:v></cx:txData></cx:tx><cx:dataId val="0"/></cx:series>"#;
+    let (mut v, id) = newer(&format!(r#"<cx:data id="0">{tree}</cx:data>"#), series);
+    assert_eq!(info(&v, id)["groups"], json!([["Stem 1", "", "Stem 2", ""]]));
+    let t = ChartTable {
+        categories: ["Leaf 1", "Leaf 2", "Leaf 3", "Leaf 4", "Leaf 5"].map(String::from).into(),
+        groups: vec![["Stem 1", "", "Stem 2", "", "Stem 3"].map(String::from).into()],
+        series: vec![series_of("Series 2", &[1., 2., 3., 4., 5.])],
+        ..Default::default()
+    };
+    set(&mut v, id, serde_json::to_string(&t).unwrap());
+    let (xml, cells, _) = saved(&v.save().unwrap());
+    assert!(xml.contains("<cx:f>Sheet1!$A$2:$B$6</cx:f>") && xml.contains(r#"<cx:pt idx="4">Stem 3</cx:pt>"#), "{xml}");
+    assert_eq!(cells[5][..3], ["Stem 3", "Leaf 5", "#5"]);
+    assert_eq!(info(&reopen(&mut v), id)["groups"], json!([["Stem 1", "", "Stem 2", "", "Stem 3"]]));
+}
+
+fn series_of(name: &str, values: &[f64]) -> TableSeries {
+    TableSeries { name: name.into(), values: values.iter().map(|v| Some(*v)).collect(), ..Default::default() }
+}
+
+#[test]
+fn other_newer_charts_take_rows() {
+    // A Pareto chart's line follows its columns, a histogram has no categories, and a map says which place each is.
+    let values = dimension("numDim", "val", "$B$2:$B$5", &[&["4", "2", "3", "5"]]);
+    let named = |layout: &str, rest: &str| {
+        format!(
+            r#"<cx:series layoutId="{layout}"><cx:tx><cx:txData><cx:f>Sheet1!$B$1</cx:f><cx:v>Series 1</cx:v></cx:txData></cx:tx><cx:dataId val="0"/></cx:series>{rest}"#
+        )
+    };
+    let line = r#"<cx:series layoutId="paretoLine" ownerIdx="0"><cx:axisId val="2"/></cx:series>"#;
+    let cats = dimension("strDim", "cat", "$A$2:$A$5", &[&QUARTERS]);
+    let places = dimension("strDim", "entityId", "$C$2:$C$5", &[&["p1", "p2", "p3", "p4"]]);
+    let map = format!("{cats}{places}{}", values.replace(r#"type="val""#, r#"type="colorVal""#));
+    for (layout, source, rest) in [
+        ("clusteredColumn", format!("{cats}{values}"), line),
+        ("clusteredColumn", values.clone(), ""),
+        ("funnel", format!("{cats}{values}"), ""),
+        ("regionMap", map.clone(), ""),
+        ("regionMap", map.replace("<cx:f>Sheet1!$C$2:$C$5</cx:f>", ""), ""),
+    ] {
+        let has = source.contains("strDim");
+        let (mut v, id) = newer(&format!(r#"<cx:data id="0">{source}</cx:data>"#), &named(layout, rest));
+        assert_eq!(info(&v, id)["series"].as_array().unwrap().len(), 1, "{layout}");
+        assert_eq!((&info(&v, id)["grows"], &info(&v, id)["growsSeries"]), (&json!(true), &json!(false)), "{layout}");
+        let t = ChartTable {
+            categories: if has { ["x", "Category 1", "Category 3"].map(String::from).into() } else { vec![String::new(); 3] },
+            series: vec![series_of("Series 1", &[9., 4., 3.])],
+            rows: Some(vec![None, Some(0), Some(2)]),
+            ..Default::default()
+        };
+        set(&mut v, id, serde_json::to_string(&t).unwrap());
+        let (xml, cells, _) = saved(&v.save().unwrap());
+        assert_eq!(xml.contains("strDim"), has, "{xml}");
+        assert_eq!(xml.contains("paretoLine"), !rest.is_empty());
+        assert_eq!([cells[1][1].as_str(), cells[3][1].as_str(), cells[4][1].as_str()], ["#9", "#3", ""], "{layout}");
+        if layout == "regionMap" {
+            assert!(xml.contains(r#"<cx:lvl ptCount="3"><cx:pt idx="1">p1</cx:pt><cx:pt idx="2">p3</cx:pt></cx:lvl>"#), "{xml}");
+        }
+        if source.contains("$C$2") {
+            assert_eq!([cells[1][2].as_str(), cells[2][2].as_str(), cells[3][2].as_str(), cells[4][2].as_str()], ["", "p1", "p3", ""]);
+        }
+        assert_eq!(data(&reopen(&mut v), id), data(&v, id));
+    }
+    // Data all over the place goes on a sheet of its own.
+    let apart = cats.replace("$A$2:$A$5", "$E$9:$E$12").replace("<cx:f>", r#"<cx:f dir="row">"#) + &values;
+    let (mut v, id) = newer(&format!(r#"<cx:data id="0">{apart}</cx:data>"#), &named("funnel", ""));
+    let t = ChartTable { categories: vec!["a".into(), "b".into()], series: vec![series_of("S", &[1., 2.])], ..Default::default() };
+    set(&mut v, id, serde_json::to_string(&t).unwrap());
+    let (xml, ..) = saved(&v.save().unwrap());
+    assert!(xml.contains("<cx:f>'Chart data'!$A$2:$A$3</cx:f>") && xml.contains("<cx:f>'Chart data'!$B$2:$B$3</cx:f>"), "{xml}");
+    assert_eq!(data(&reopen(&mut v), id), data(&v, id));
+}
