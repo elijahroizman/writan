@@ -793,7 +793,6 @@ const GUARDED: Record<string, SheetPart | null> = {
   columnWidth: 'formatColumns', fitColumns: 'formatColumns', rowHeight: 'formatRows', deleteVisibleRows: 'deleteRows',
   sort: 'sort', // (The engine looks at which cells move.)
   setFilter: 'autoFilter', clearFilter: 'autoFilter', reapplyFilter: 'autoFilter',
-  linkTyped: 'insertHyperlinks',
   comment: 'objects', addChart: 'objects', setChart: 'objects', moveChart: 'objects', deleteChart: 'objects',
   groupLines: null, foldGroup: null, showLevels: null, clearOutline: null, setSummary: null, merge: null,
   toggleFilter: null, createTable: null, setValidation: null, clearValidation: null,
@@ -922,11 +921,8 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
       this.askSlicers({ slicer: 'hold' })
     }
     const out = JSON.parse(this.doc.command(JSON.stringify(cmd))) as T
-    // It works out itself which cells it fills.
-    if (out === false && (cmd.cmd === 'autofill' || cmd.cmd === 'autofillDoubleClick')) {
-      const { source, target } = cmd as unknown as { source: typeof WHOLE; target?: typeof WHOLE }
-      if (this.isLocked(cmd.sheet as number, target ?? { ...source, r0: source.r1 + 1, r1: source.r1 + 1 })) this.onRefused?.(PROTECTED)
-    }
+    // Only the engine knows which cells filling goes to.
+    if (out === 'locked') this.onRefused?.(PROTECTED)
     if (slicers) {
       if (TAKES_AWAY.has(cmd.cmd)) this.askSlicers({ slicer: 'tidy' })
       this.askSlicers({ slicer: 'settle' })
@@ -1302,6 +1298,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
       case 'setLink':
         return needs('insertHyperlinks') ?? locked(c.range)
       case 'linkTip':
+      case 'linkTyped':
         return needs('insertHyperlinks') ?? locked({ r0: c.row, c0: c.col, r1: c.row, c1: c.col })
       case 'hideLines':
         return needs(c.rows ? 'formatRows' : 'formatColumns')

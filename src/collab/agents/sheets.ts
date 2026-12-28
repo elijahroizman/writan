@@ -1118,10 +1118,10 @@ export function replaceInSheets(e: SheetsEngine, find: string, by: string): stri
     return found.length ? `“${find}” is only in formulas, which replace_text leaves as they are. Use write_cells.` : `“${find}” isn’t in the workbook.`
   }
   const locked = values.filter((m) => e.isLocked(m.sheet, { r0: m.row, c0: m.col, r1: m.row, c1: m.col })).length
-  e.run({ cmd: 'replaceAll', text: by })
+  const replaced = e.run<number>({ cmd: 'replaceAll', text: by })
   e.run({ cmd: 'find', query: '' })
   const left = found.length - values.length
-  return `Replaced in ${plural(values.length - locked, 'cell')}.${locked ? ` ${plural(locked, 'cell is', 'cells are')} locked on a protected sheet, and stayed.` : ''}${left ? ` ${plural(left, 'more match', 'more matches')} ${left === 1 ? 'is' : 'are'} in formulas, which replace_text leaves as they are.` : ''}`
+  return `Replaced in ${plural(replaced, 'cell')}.${locked ? ` ${plural(locked, 'cell is', 'cells are')} locked on a protected sheet, and stayed.` : ''}${left ? ` ${plural(left, 'more match', 'more matches')} ${left === 1 ? 'is' : 'are'} in formulas, which replace_text leaves as they are.` : ''}`
 }
 
 /** The column and row headers' size in grid pixels, as the editor draws them (Grid.tsx). */
