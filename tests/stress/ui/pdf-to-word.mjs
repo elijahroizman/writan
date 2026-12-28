@@ -167,6 +167,11 @@ try {
   // One the page's edge cuts is what can be seen of it.
   const cut = field('/FT/Tx/F 4/V(Secret)').replace('80 660 400 690', '500 660 1000 690')
   assert.doesNotMatch(await convertPage(words(720, 'A form'), '/Annots[7 0 R]', [cut]), /Secret/)
+  const drawn = (said) => ['8 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 320 30]/Resources<</Font<</F 5 0 R>>>>', `BT /F 12 Tf 4 10 Td (${said}) Tj ET`]
+  const stale = async (rest, said) => { const [head, body] = drawn(said); return convertPage(words(720, 'A form'), '/Annots[7 0 R]', [field(`${rest}/AP<</N 8 0 R>>`), `${head}/Length ${body.length}>>stream\n${body}\nendstream endobj`]) }
+  const answer = await stale('/FT/Tx/Ff 1/F 4/V(Secret)', 'Visible answer')
+  assert.match(answer, /Visible answer/, 'And what it’s drawn with, over what the file says is in it')
+  assert.doesNotMatch(answer, /Secret/)
   console.log('PASS form fields say what the page shows')
 
   const look = (drawing) => `8 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 220 60]/Resources<</Font<</F 5 0 R>>/ExtGState<</Clear<</ca 0>>>>>>/Length ${drawing.length}>>stream\n${drawing}\nendstream endobj`
@@ -175,9 +180,17 @@ try {
   const note = (said) => `/Subtype/FreeText/F 4/DA(/Helv 12 Tf 0 g)/Contents(${said})`
   assert.match(await mark(note('Typed on it'), typed('Typed on it')), /Typed on it/, 'Text typed on a page is text')
   assert.equal(media, 0)
-  assert.doesNotMatch(await mark(note('Secret'), typed('Approved')), /Secret/, 'What it shows counts, not what it says')
+  const shown = await mark(note('Secret'), typed('Approved'))
+  assert.match(shown, /Approved/, 'What it shows counts, not what it says')
+  assert.doesNotMatch(shown, /Secret/)
+  assert.doesNotMatch(await mark(note('Secret'), `${typed('Secret')} 0 0 220 60 re f`), /Secret/, 'Painted over')
   assert.equal(media, 1)
+  assert.doesNotMatch(await mark(note('Secret'), `q 0 0 2 2 re W n ${typed('Secret')} Q`), /Secret/, 'Or cut off')
   assert.doesNotMatch(await mark(note('Secret'), typed('Secret', '/Clear gs')), /Secret/, 'What can’t be seen stays so')
+  // Where a drawing has its corner makes no difference.
+  const moved = (cover) => convertPage(words(720, 'A page'), '/Annots[7 0 R]', [`7 0 obj<</Type/Annot/Rect[80 600 300 660]${note('Private')}/AP<</N 8 0 R>>>>endobj`, look(`BT 0 g /F 12 Tf 304 540 Td (Private) Tj ET ${cover}`).replace('/BBox[0 0 220 60]', '/BBox[300 500 520 560]')])
+  assert.match(await moved(''), /Private/)
+  assert.doesNotMatch(await moved('300 500 220 60 re f'), /Private/)
   const square = '1 0 0 rg 10 10 200 40 re f'
   await mark('/Subtype/Stamp/F 1', square)
   assert.equal(media, 1, 'A stamp is there')

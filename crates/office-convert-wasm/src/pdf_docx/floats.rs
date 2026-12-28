@@ -306,7 +306,7 @@ pub(super) fn shape(float: &Float, id: usize) -> Option<Element> {
                 concat!(
                     r#"<wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm{}><a:off x="0" y="0"/><a:ext cx="{}" cy="{}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#,
                     r#"<a:noFill/><a:ln><a:noFill/></a:ln></wps:spPr><wps:txbx><w:txbxContent>{}</w:txbxContent></wps:txbx>"#,
-                    r#"<wps:bodyPr rot="0" vert="{}" wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr" anchorCtr="0"/>"#
+                    r#"<wps:bodyPr rot="0" vert="{}" wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr" anchorCtr="0"/>"#
                 ),
                 turn,
                 emu(b.w),
