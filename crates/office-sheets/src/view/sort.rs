@@ -195,6 +195,9 @@ impl SheetsView {
         let overlaps = |r: &Range| {
             r.start.row <= data.end.row && data.start.row <= r.end.row && r.start.col <= data.end.col && data.start.col <= r.end.col
         };
+        if self.locked_in(sheet, data) {
+            return Err("Some of these cells are locked. Unprotect the sheet in the inspector, under Sheet, to sort them.".into());
+        }
         let s = &self.sheets()[sheet];
         if s.merges.iter().any(overlaps) {
             return Err("Cells to sort can't be merged. Unmerge them first.".into());

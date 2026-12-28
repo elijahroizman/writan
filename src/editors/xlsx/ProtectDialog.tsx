@@ -44,12 +44,21 @@ async function isPassword(engine: SheetsEngine, sheet: number, password: string)
 
 export default function ProtectDialog({ engine, sheet, onClose }: { engine: SheetsEngine; sheet: number; onClose: () => void }) {
   const [on] = useState(() => !engine.protectionOf(sheet))
+  // Someone it's shared with can change this meanwhile, or move the sheet.
+  const state = () => [engine.sheets[sheet]?.name, engine.doc.protection(sheet), engine.doc.passwordCheck(sheet)].join()
+  const [was] = useState(state)
   const [allows, setAllows] = useState<SheetPart[]>(['selectLockedCells', 'selectUnlockedCells'])
   const [password, setPassword] = useState('')
   const [again, setAgain] = useState('')
   const [wrong, setWrong] = useState('')
   const [busy, setBusy] = useState(false)
   const typing = (set: (text: string) => void) => (e: React.ChangeEvent<HTMLInputElement>) => (set(e.currentTarget.value), setWrong(''))
+
+  // As in Excel, whoever can select locked cells can select the others.
+  const pick = (part: SheetPart, to: boolean) => {
+    const parts: SheetPart[] = to ? (part === 'selectLockedCells' ? [part, 'selectUnlockedCells'] : [part]) : part === 'selectUnlockedCells' ? [part, 'selectLockedCells'] : [part]
+    setAllows([...allows.filter((a) => !parts.includes(a)), ...(to ? parts : [])])
+  }
 
   const save = async () => {
     if (on && password !== again) return setWrong('The two passwords aren’t the same.')
@@ -59,6 +68,7 @@ export default function ProtectDialog({ engine, sheet, onClose }: { engine: Shee
       const salt = crypto.getRandomValues(new Uint8Array(16))
       const hash = on && password ? await (await import('../../engine/crypt/client')).restrictionHash(password, salt, ALGORITHM, TIMES, true) : null
       if (engine.disposed) return
+      if (state() !== was) return setWrong('Someone changed the sheet meanwhile. Close this and look again.')
       engine.run({ cmd: 'protect', sheet, draft: { on, allows, ...(hash ? { hash: bytesToBase64(hash), salt: bytesToBase64(salt), spins: TIMES } : {}) } })
       onClose()
     } catch {
@@ -76,7 +86,7 @@ export default function ProtectDialog({ engine, sheet, onClose }: { engine: Shee
           <span className="field-caption">People can still</span>
           <div className="grid-2">
             {PARTS.map(([part, label]) => (
-              <Checkbox key={part} label={label} checked={allows.includes(part)} onChange={(to) => setAllows(to ? [...allows, part] : allows.filter((a) => a !== part))} />
+              <Checkbox key={part} label={label} checked={allows.includes(part)} onChange={(to) => pick(part, to)} />
             ))}
           </div>
           <Hint as="p">Excel and Writan hold people to this. The file isn’t encrypted, so other apps may not.</Hint>

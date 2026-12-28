@@ -317,6 +317,10 @@ pub trait Book {
     fn formula(&mut self, _sheet: Option<&str>, _row: u32, _col: u32) -> Option<String> {
         None
     }
+    /// Whether a protected sheet keeps a cell's formula from showing.
+    fn hides_formula(&self, _sheet: Option<&str>, _row: u32, _col: u32) -> bool {
+        false
+    }
     /// The rows of `r0..=r1` that SUBTOTAL leaves out: those a filter hides and, for `by_hand`,
     /// those someone hid.
     fn hidden_rows(&mut self, _sheet: Option<&str>, _r0: u32, _r1: u32, _by_hand: bool) -> HashSet<u32> {
@@ -398,6 +402,9 @@ impl Book for Context<'_> {
     }
     fn formula(&mut self, sheet: Option<&str>, row: u32, col: u32) -> Option<String> {
         self.book.formula(sheet, row, col)
+    }
+    fn hides_formula(&self, sheet: Option<&str>, row: u32, col: u32) -> bool {
+        self.book.hides_formula(sheet, row, col)
     }
     fn hidden_rows(&mut self, sheet: Option<&str>, r0: u32, r1: u32, by_hand: bool) -> HashSet<u32> {
         self.book.hidden_rows(sheet, r0, r1, by_hand)

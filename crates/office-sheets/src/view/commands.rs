@@ -1172,6 +1172,7 @@ impl SheetsView {
             || p.size.is_some()
             || p.color.is_some()
             || [p.bold, p.italic, p.underline, p.strike] != [None; 4];
+        let guarded = p.whole.is_some() && self.protection(sheet).is_some();
         self.cell_changes(sheet, cells, |v, at| {
             // Formatting inside the cell would hide a change to the whole of it.
             if font {
@@ -1193,7 +1194,11 @@ impl SheetsView {
                 }
             }
             let mut f = crate::excel(&v.doc).map(|x| x.styles.format(old_style)).unwrap_or_default();
+            let (locked, hidden) = (f.locked, f.hidden);
             apply_patch(&mut f, p, at, range);
+            if guarded {
+                (f.locked, f.hidden) = (locked, hidden);
+            }
             set_format(&mut v.doc, sheet, at, &f);
             if no_borders {
                 let new_style = crate::sheet(&v.doc, sheet).and_then(|s| s.cell(at)).and_then(|c| c.style);
@@ -1813,7 +1818,7 @@ impl SheetsView {
             let (r, c) = if single { (0, 0) } else { (dest.row - at.start.row, dest.col - at.start.col) };
             v.put_input(sheet, dest, rows[r as usize][c as usize]);
         });
-        if kind == PasteKind::All {
+        if kind == PasteKind::All && self.takes_links(sheet) {
             self.link_typed(sheet, &cells);
         }
         None
