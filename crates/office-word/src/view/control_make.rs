@@ -310,13 +310,14 @@ impl WordView {
             }
         }
         if !accept {
-            // The day in a date that was rejected isn't the one it says now. (Which that is, it doesn't say.)
-            let says = |blocks: &[Block]| {
+            // The day in a date that was rejected isn't the one it says now. (Which that is, it doesn't say.) What was
+            // deleted counts as said before, as another day can look the same.
+            let says = |blocks: &[Block], deleted: bool| {
                 let mut out = Vec::new();
-                super::control_edit::said(blocks, &mut Vec::new(), &mut out);
+                super::control_edit::said(blocks, &mut Vec::new(), &mut out, deleted);
                 out.into_iter().filter_map(|(c, says)| Some((marks::key(c)?.to_string(), says))).collect::<Vec<_>>()
             };
-            let (was, now) = (says(before), says(after));
+            let (was, now) = (says(before, true), says(after, true));
             super::control_edit::change_all(after, &|c| {
                 let of = |all: &[(String, String)]| all.iter().find(|(k, _)| marks::key(c) == Some(k)).map(|(_, says)| says.clone());
                 let changed = ControlKind::of(c) == ControlKind::Date && of(&was) != of(&now);
@@ -434,7 +435,7 @@ impl WordView {
     }
 
     fn remove_control(&mut self, f: &Found) -> bool {
-        if no_delete(&f.control) {
+        if no_delete(&f.control) || self.locked_in(f) {
             self.refused += 1;
             return false;
         }
@@ -505,6 +506,10 @@ impl WordView {
             }
         }
         if to.same_content(&f.control) {
+            return false;
+        }
+        if content.is_some() && self.locked_in(f) {
+            self.refused += 1;
             return false;
         }
         match content {

@@ -83,8 +83,8 @@ pub(super) fn lines(p: &Paragraph) -> Vec<(&Element, u32, u32)> {
     out.into_iter().map(|(control, from, to)| (control, from, to.unwrap_or(at))).collect()
 }
 
-/// Each control in some blocks with what it says there, tracked deletions left out.
-pub(super) fn said<'a>(blocks: &'a [Block], open: &mut Vec<usize>, out: &mut Vec<(&'a Element, String)>) {
+/// Each control in some blocks with what it says there, with or without what a tracked change `deleted`.
+pub(super) fn said<'a>(blocks: &'a [Block], open: &mut Vec<usize>, out: &mut Vec<(&'a Element, String)>, deleted: bool) {
     fn enter<'a>(control: &'a Element, out: &mut Vec<(&'a Element, String)>) -> usize {
         let there = out.iter().position(|(c, _)| marks::key(c) == marks::key(control));
         there.unwrap_or_else(|| {
@@ -107,7 +107,7 @@ pub(super) fn said<'a>(blocks: &'a [Block], open: &mut Vec<usize>, out: &mut Vec
                         }
                     } else {
                         let says = match inline {
-                            Inline::Text(r) if r.tracked.deleted.is_some() => "",
+                            Inline::Text(r) if r.tracked.deleted.is_some() && !deleted => "",
                             Inline::Text(r) => &r.text,
                             _ if super::fields::is_mark(inline) => "",
                             _ => "\u{FFFC}",
@@ -122,7 +122,7 @@ pub(super) fn said<'a>(blocks: &'a [Block], open: &mut Vec<usize>, out: &mut Vec
                 for cell in t.rows.iter().flat_map(|r| &r.cells) {
                     let outside = open.len();
                     open.extend(marks::around(cell).map(|c| enter(c, out)).collect::<Vec<_>>());
-                    said(&cell.blocks, open, out);
+                    said(&cell.blocks, open, out, deleted);
                     open.truncate(outside);
                 }
             }
@@ -419,7 +419,7 @@ impl WordView {
     /// have the next: it was made before the count began again.
     pub(super) fn new_control_key(&self) -> String {
         let mut there = Vec::new();
-        self.stories().for_each(|story| said(self.blocks(story), &mut Vec::new(), &mut there));
+        self.stories().for_each(|story| said(self.blocks(story), &mut Vec::new(), &mut there, false));
         loop {
             let key = format!("n{}", self.spare_id());
             let taken = |c: &Element| marks::key(c).and_then(|k| k.split('.').next()) == Some(&key);
@@ -429,18 +429,26 @@ impl WordView {
         }
     }
 
+    /// The controls a control is in, and first itself.
+    fn around(&self, f: &Found) -> Vec<Found> {
+        self.controls_at(&self.control_range(f).anchor).into_iter().skip_while(|o| o.key != f.key).collect()
+    }
+
+    /// Whether what a control is in keeps anything there from changing.
+    pub(super) fn locked_in(&self, f: &Found) -> bool {
+        self.around(f).iter().skip(1).any(|o| no_edit(&o.control))
+    }
+
     /// Whether a lock keeps a control from being filled in: its own, that of one it's in, or that of one in it, which
-    /// would go.
+    /// would go. (Tracked, one in a line stays.)
     pub(super) fn shut(&self, f: &Found) -> bool {
-        let all = self.control_range(f);
-        let around: Vec<Found> = self.controls_at(&all.anchor).into_iter().skip_while(|o| o.key != f.key).collect();
+        let (all, around) = (self.control_range(f), self.around(f));
         let goes = |o: &Found| {
             let own = self.control_range(o);
-            own.anchor >= all.anchor && own.focus <= all.focus && !around.iter().any(|a| a.key == o.key)
+            let stays = self.tracking() && matches!(o.site, Site::Line(..));
+            !stays && own.anchor >= all.anchor && own.focus <= all.focus && !around.iter().any(|a| a.key == o.key)
         };
-        no_edit(&f.control)
-            || around.iter().any(|o| no_edit(&o.control))
-            || self.all_controls().iter().any(|o| no_delete(&o.control) && goes(o))
+        no_edit(&f.control) || self.locked_in(f) || self.all_controls().iter().any(|o| no_delete(&o.control) && goes(o))
     }
 
     /// A number no other copy gives something of its own. It's one of those for tracked changes, but no change to sign.
@@ -500,7 +508,7 @@ impl WordView {
             }
             let of = |blocks| {
                 let mut out = Vec::new();
-                said(blocks, &mut Vec::new(), &mut out);
+                said(blocks, &mut Vec::new(), &mut out, false);
                 out
             };
             if locked && plain(&s.removed) != plain(&s.inserted) {
