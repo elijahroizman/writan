@@ -6428,81 +6428,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn subtotals_go_in_around_what_someone_does_meanwhile() {
-        type Edit = fn(&mut SheetsView);
-        let cases: [(&str, Edit, &str, &str); 5] = [
-            ("nothing", |_| {}, "A1", "Region"),
-            ("typed in the list", |v| v.set_input(0, at("C3"), "x7"), "C3", "x7"),
-            ("typed under it", |v| v.set_input(0, at("B20"), "x"), "B23", "x"),
-            ("put a row in over it", |v| v.shift_rows(0, 0, 1), "C5", "=SUBTOTAL(9,C3:C4)"),
-            ("wrote about it elsewhere", |v| v.set_input(1, at("A1"), "=Sheet1!C5"), "C8", "=SUBTOTAL(9,C2:C7)"),
-        ];
-        for (what, edit, cell, says_now) in cases {
-            for first in [0, 1] {
-                let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
-                let rows = ["Region|Item|Sold", "East|a|1", "East|b|2", "West|a|4", "West|b|5"];
-                for (r, row) in rows.iter().enumerate() {
-                    row.split('|').enumerate().for_each(|(c, text)| v.set_input(0, CellRef::new(r as u32, c as u32), text));
-                }
-                v.add_sheet();
-                let mut room = Room::new(&v.save().unwrap(), 2);
-                let how = crate::view::subtotal::Subtotals { function: 9, columns: vec![2], ..Default::default() };
-                room.views[0].subtotal(0, Range::parse("A2").unwrap(), &how).unwrap();
-                edit(&mut room.views[1]);
-                room.send(first);
-                room.send(1 - first);
-                room.sync();
-                room.agree();
-                for v in &mut room.views {
-                    assert_eq!(v.collab_lost(), json!([]), "{what}, {first} first");
-                    assert_eq!(says(v, cell), says_now, "{what}, {first} first");
-                    assert_eq!(v.grid(0).row_groups.len(), 3, "{what}, {first} first");
-                    if what.starts_with("wrote") {
-                        assert_eq!(crate::formula(&v.doc, 1, at("A1")).as_deref(), Some("Sheet1!C6"), "{first} first");
-                    }
-                }
-                // They come out again, and what someone did stays.
-                assert!(room.views[0].undo(), "{what}, {first} first");
-                room.sync();
-                room.agree();
-                let v = &mut room.views[1];
-                let top = u32::from(what.contains("over it"));
-                let list: Vec<_> = (0..5).map(|r| says(v, &CellRef::new(top + r, 0).to_string())).collect();
-                assert_eq!(
-                    (v.grid(0).row_groups.len(), list.join("|").as_str()),
-                    (0, "Region|East|East|West|West"),
-                    "{what}, {first} first"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn one_group_of_subtotals_moves_the_names_under_it() {
-        for first in [0, 1] {
-            let mut room = named_items(2);
-            let how = crate::view::subtotal::Subtotals { by: 2, function: 3, columns: vec![3], header: Some(false), ..Default::default() };
-            (0..3).for_each(|r| {
-                room.views[0].set_input(0, CellRef::new(r, 2), "same");
-                room.views[0].set_input(0, CellRef::new(r, 3), "1");
-            });
-            room.sync();
-            let named = |v: &SheetsView| crate::names(&v.doc).iter().map(|n| n.formula.clone()).collect::<Vec<_>>();
-            let was = named(&room.views[0]);
-            room.views[0].subtotal(0, Range::parse("C1").unwrap(), &how).unwrap();
-            assert_ne!(named(&room.views[0]), was);
-            room.views[1].set_input(0, at("H1"), "theirs");
-            room.send(first);
-            room.send(1 - first);
-            room.sync();
-            room.agree();
-            for v in &room.views {
-                assert_eq!((v.collab_lost(), says(v, "H1")), (json!([]), "theirs".into()), "{first} first");
-            }
-        }
-    }
-
     /// Two people who change a sheet's page setup at once each keep what they changed, in the file's order.
     #[test]
     fn page_setup_options_changed_at_once_all_stay() {
@@ -6613,41 +6538,6 @@ mod tests {
         room.agree();
         for v in &mut room.views {
             assert_eq!((says(v, "A31"), says(v, "B31"), v.grid(0).height(30)), (String::new(), "theirs".into(), 0.0));
-        }
-    }
-
-    #[test]
-    fn an_agents_subtotals_and_groups_come_out_around_a_persons_edits() {
-        let how = crate::view::subtotal::Subtotals { function: 9, columns: vec![2], breaks: true, ..Default::default() };
-        for theirs in [None, Some(("C4", "C5", "x7")), Some(("B20", "B23", "x"))] {
-            let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
-            let rows = ["Region|Item|Sold", "East|a|1", "East|b|2", "West|a|4", "West|b|5"];
-            for (r, row) in rows.iter().enumerate() {
-                row.split('|').enumerate().for_each(|(c, text)| v.set_input(0, CellRef::new(r as u32, c as u32), text));
-            }
-            let mut room = Room::new(&v.save().unwrap(), 2);
-            room.views[1].collab_watch("c0");
-            let list = |v: &SheetsView| (0..5).map(|r| says(v, &CellRef::new(r, 0).to_string())).collect::<Vec<_>>().join("|");
-            let before = list(&room.views[0]);
-            room.views[0].subtotal(0, Range::parse("A2").unwrap(), &how).unwrap();
-            room.views[0].hide_lines(0, true, 10..=12, true).unwrap();
-            room.views[0].fold_group(0, true, 2, 4, true).unwrap();
-            room.sync();
-            if let Some((_, now, text)) = theirs {
-                room.views[1].set_input(0, at(now), text);
-                room.sync();
-            }
-            let undone = room.views[1].collab_undo("c0", 0, false);
-            assert_eq!(undone.kept, 0, "{theirs:?}");
-            room.sync();
-            room.agree();
-            for v in &mut room.views {
-                assert_eq!((list(v), v.grid(0).row_groups.len(), v.grid(0).heights.len()), (before.clone(), 0, 0), "{theirs:?}");
-                assert!(v.page_setup(0).row_breaks.is_empty());
-                if let Some((was, _, text)) = theirs {
-                    assert_eq!(says(v, was), text, "{theirs:?}");
-                }
-            }
         }
     }
 

@@ -56,6 +56,18 @@ try {
   check('columns fold too', (await view.locator('.sg-colhead').allTextContents()).slice(0, 3).join('') === 'ADE')
   await button('Open columns B to C').click()
 
+  const outline = async (item) => {
+    await button('Group').click()
+    await page.getByRole('menuitem', { name: item, exact: true }).click()
+  }
+  const above = () => page.evaluate(() => !!window.__sheets.geometryOf(0).info.summaryAbove)
+  await outline('Put total rows above')
+  check('where totals go can change', await above())
+  await outline('Put total rows below')
+  await outline('Clear outline')
+  check('clearing the outline takes every group away', (await view.locator('.sg-strip').count()) === 0 && !(await above()))
+  await page.evaluate(() => window.__sheets.run({ cmd: 'undo' }))
+
   await pick(1, 7)
   await group('Ungroup rows 2 to 8')
   await group('Ungroup rows 2 to 8')

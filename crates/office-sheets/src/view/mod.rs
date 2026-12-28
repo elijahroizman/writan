@@ -39,7 +39,6 @@ mod slicers;
 pub(crate) mod sort;
 pub mod spark_edit;
 mod sparks;
-pub mod subtotal;
 mod table_look;
 mod trends;
 mod turned;
