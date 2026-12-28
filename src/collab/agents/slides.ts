@@ -31,7 +31,7 @@ const box = { x: BOX.x, y: BOX.y, width: BOX.width, height: BOX.height }
 const CHART_KINDS: ChartKind[] = ['column', 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter']
 const CHART_GROUPINGS: Record<string, ChartGrouping> = { standard: 'standard', stacked: 'stacked', percent: 'percentStacked' }
 const LEGENDS = ['none', 'right', 'bottom', 'top', 'left']
-const COMMENT_ACTIONS = ['add', 'reply', 'edit', 'resolve', 'reopen', 'react', 'delete']
+const COMMENT_ACTIONS = ['add', 'reply', 'edit', 'resolve', 'reopen', 'delete']
 
 export const SLIDES_TOOLS: Tool[] = [
   {
@@ -75,7 +75,7 @@ export const SLIDES_TOOLS: Tool[] = [
   },
   {
     name: 'comment_slide',
-    description: 'PowerPoint: adds a comment to a slide, a shape or some of its words, or answers, changes, resolves, reacts to or deletes one. read_document lists them.',
+    description: 'PowerPoint: adds a comment to a slide, a shape or some of its words, or answers, changes, resolves or deletes one. read_document lists them.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -86,7 +86,6 @@ export const SLIDES_TOOLS: Tool[] = [
         shape: { type: 'string', description: 'For add: the shape it’s on. Default: the slide.' },
         words: { type: 'string', description: 'For add: the words in the shape it’s on.' },
         text: { type: 'string', description: 'For add, reply and edit, which changes your own last one in the thread.' },
-        emoji: { type: 'string', description: 'For react: like "👍". Yours is taken back if it’s there already.' },
       },
       required: ['document', 'slide'],
     },
@@ -541,9 +540,6 @@ function commentSlide(e: SlidesEngine, i: number, args: Args, author: string): A
       const own = [on, ...on.replies].findLast((p) => p.author === author)
       if (!own) throw new ToolError('None of that thread is yours. Reply instead.')
       op = { do: 'edit', on: on.id, post: own.id === on.id ? undefined : own.id, text }
-    } else if (action === 'react') {
-      const emoji = need(str(args, 'emoji'), 'the emoji')
-      op = { do: 'react', on: on.id, emoji, react: !on.reactions?.some((r) => r.emoji === emoji && r.by.includes(author)), author }
     } else if (action === 'delete') op = { do: 'delete', on: on.id }
     else op = { do: 'resolve', on: on.id, resolved: action === 'resolve' }
   }

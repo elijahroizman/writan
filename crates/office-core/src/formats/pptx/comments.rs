@@ -292,19 +292,6 @@ pub fn task(comment: &Element) -> Option<Task> {
     (!to.is_empty() || due.is_some() || done).then_some(Task { to, due, done })
 }
 
-/// What a presentation knows someone by, from what's in `slides`: a comment, a reaction or a task of theirs.
-pub fn person(slides: &[Slide], name: &str) -> String {
-    fn find(el: &Element, name: &str) -> Option<String> {
-        if el.attr("by") == Some(name) {
-            return el.attr("authorId").map(str::to_string);
-        }
-        let of = el.attr("to").and_then(|to| to.split('\n').position(|n| n == name));
-        let of = of.and_then(|i| el.attr("assignedTo")?.split_whitespace().nth(i));
-        of.map(str::to_string).or_else(|| el.elements().find_map(|e| find(e, name)))
-    }
-    slides.iter().flat_map(list).find_map(|c| find(c, name)).unwrap_or_else(|| id_of(&clean(name)))
-}
-
 // ---- what it's on ----
 
 /// What a comment is on: a shape, by its id, and some of its text, or else the slide.

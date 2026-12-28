@@ -145,8 +145,6 @@ export type SlideCommentOp =
   | { do: 'edit'; on: string; post?: string; text: string }
   | { do: 'resolve'; on: string; resolved: boolean }
   | { do: 'delete'; on: string; post?: string }
-  | { do: 'react'; on: string; post?: string; emoji: string; react: boolean; author: string }
-
   | { do: 'place'; on: string; x: number; y: number }
 
 export interface SlideInfo {
@@ -778,8 +776,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   /** Changes a slide's comments, or says why it can't. */
   comment(index: number, op: SlideCommentOp): string | null {
     // PowerPoint's ids and times.
-    const date = new Date().toISOString()
-    const made = op.do === 'add' || op.do === 'reply' ? { id: `{${crypto.randomUUID().toUpperCase()}}`, date } : op.do === 'react' ? { date } : {}
+    const made = op.do === 'add' || op.do === 'reply' ? { id: `{${crypto.randomUUID().toUpperCase()}}`, date: new Date().toISOString() } : {}
     return this.run<{ error?: string } | null>({ cmd: 'comment', index, op: { ...op, ...made } })?.error ?? null
   }
 

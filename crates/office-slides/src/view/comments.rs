@@ -6,7 +6,7 @@
 //!
 //! [`SStep::Slide`]: super::SStep::Slide
 
-use office_core::formats::pptx::comments::{self, Anchor, Doer};
+use office_core::formats::pptx::comments::{self, Anchor};
 use office_core::model::{Frame, FrameContent, Inline, Origin, Slide, Table};
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
@@ -100,15 +100,6 @@ pub enum CommentOp {
     Delete {
         on: String,
         post: Option<String>,
-    },
-    /// Adds or takes back `author`'s reaction to it or a reply.
-    React {
-        on: String,
-        post: Option<String>,
-        emoji: String,
-        react: bool,
-        author: String,
-        date: String,
     },
     /// Moves its mark, in pixels from the corner of what it's on.
     Place {
@@ -395,15 +386,6 @@ impl SlidesView {
                     all.retain(|c| comments::id(c) != on);
                 }
             },
-            CommentOp::React { on, post, emoji, react, author, date } => {
-                if emoji.is_empty() || emoji.chars().count() > 16 {
-                    return Err("That isn’t a reaction".into());
-                }
-                let uri = self.slides().iter().flat_map(comments::list).find_map(reactions_id).map(str::to_string);
-                let id = comments::person(self.slides(), author);
-                let own = comments::find_mut(find(&mut all, on)?, post.as_ref().unwrap_or(on)).ok_or("That reply is gone")?;
-                comments::react(own, emoji, &Doer { name: author, id: &id, at: date }, *react, uri.as_deref());
-            }
             CommentOp::Place { on, x, y } => {
                 let emu = |v: f64| super::commands::px_emu(v.clamp(-10_000.0, 10_000.0));
                 comments::set_place(find(&mut all, on)?, (emu(*x), emu(*y)));
@@ -412,11 +394,6 @@ impl SlidesView {
         self.change_slide(index, None, |s| origin_mut(s, |root| comments::put_list(root, all)));
         Ok(())
     }
-}
-
-/// The extension a thread has reactions in.
-fn reactions_id(comment: &Element) -> Option<&str> {
-    std::iter::once(comment).chain(comments::replies(comment)).find_map(comments::reactions_id)
 }
 
 /// A place in a text box's text, as [`comments::text`] counts it.
