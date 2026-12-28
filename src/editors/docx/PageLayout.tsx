@@ -206,13 +206,14 @@ interface ColumnsChange {
 
 function Columns({ setup, disabled, set }: { setup: PageSetup; disabled: boolean; set: (columns: ColumnsChange) => void }) {
   const { count, spaceTwips: space, line, widthsTwips: widths } = setup.columns
-  const own = widths.length > 0
+  // (A file can have widths for other than its columns.)
+  const own = count > 1 && widths.length === count
   const inches = (label: string, value: number, onCommit: (twips: number) => void) => (
     <NumberField label={label} value={value / TWIPS_PER_INCH} precision={2} step={0.1} min={0} max={22} disabled={disabled} onCommit={(v) => onCommit(Math.round(v * TWIPS_PER_INCH))} />
   )
   const alike = (): [number, number][] => {
     const room = setup.pageWidthTwips - setup.marginsTwips.left - setup.marginsTwips.right
-    const width = Math.floor((room - space * (count - 1)) / count)
+    const width = Math.max(NARROWEST, Math.floor((room - space * (count - 1)) / count))
     return Array.from({ length: count }, (_, i) => [width, i < count - 1 ? space : 0])
   }
   // What one gets, the column beside it gives, so they still fill the page.

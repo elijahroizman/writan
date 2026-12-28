@@ -138,7 +138,7 @@ fn mark_changes(p: &Paragraph) -> (Option<Change>, Option<Change>) {
 }
 
 /// Marks a paragraph's mark deleted, keeping another author's insertion of it.
-fn delete_mark(p: &mut Paragraph, c: &Change) {
+pub(super) fn delete_mark(p: &mut Paragraph, c: &Change) {
     let mut o = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
     let ppr = o.child_or_insert(ns::W, "pPr");
     if ppr.child(ns::W, "rPr").is_none() {
@@ -147,6 +147,11 @@ fn delete_mark(p: &mut Paragraph, c: &Change) {
     ppr.child_mut(ns::W, "rPr").unwrap().place(change_element("del", c), RPR);
     p.mark = Some(p.mark.clone().unwrap_or_default());
     p.origin = Origin::new(o);
+}
+
+/// Whether a paragraph's mark was put in by the author `ids` are for, and isn't accepted yet.
+pub(super) fn own_new_mark(p: &Paragraph, ids: &ChangeIds) -> bool {
+    p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "rPr", "ins"])).is_some_and(|m| ids.own_mark(m))
 }
 
 /// Sets (or with `None`, clears) the change on a paragraph's mark.

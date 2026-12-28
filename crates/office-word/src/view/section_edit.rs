@@ -40,6 +40,24 @@ pub(crate) fn set_section_end(p: &mut Paragraph, end: Option<Element>) {
     p.origin = Origin::new(origin);
 }
 
+/// Two changes to one paragraph put together, each made from `base`. Those to the section it ends are too, setting by
+/// setting: `ours` counts where both changed one.
+pub(super) fn merge_paragraph(base: &Paragraph, ours: &Paragraph, theirs: &Paragraph) -> Option<Paragraph> {
+    let all = [base, ours, theirs];
+    if let [Some(b), Some(o), Some(t)] = all.map(section_end) {
+        if !b.same_content(o) && !b.same_content(t) && !o.same_content(t) {
+            let end = sections::merge(o, b, t)?;
+            let [base, ours, theirs] = all.map(|p| {
+                let mut p = p.clone();
+                set_section_end(&mut p, Some(end.clone()));
+                p
+            });
+            return office_engine::merge::paragraph(&base, &ours, &theirs);
+        }
+    }
+    office_engine::merge::paragraph(base, ours, theirs)
+}
+
 impl WordView {
     /// Which section the caret is in.
     pub(super) fn section_here(&self) -> usize {
@@ -187,23 +205,59 @@ impl WordView {
         there.then_some(end as usize)
     }
 
+    /// Whether the end of the paragraph at `at` has no paragraph after it to join, for Delete with changes tracked.
+    pub(super) fn before_table(&self, at: &Pos, forward: bool) -> bool {
+        forward && !matches!(self.blocks(self.story).get(at.path.0[0] as usize + 1), Some(Block::Paragraph(_)))
+    }
+
     /// Takes out the section break at the end of the body's block `at`. The text before it goes on in the section after.
     pub(super) fn remove_break(&mut self, at: usize) {
-        // Tracked, it's the end of the paragraph that's deleted.
-        let next =
-            [at, at + 1].map(|i| self.blocks(StoryId::Body).get(i).and_then(|b| if let Block::Paragraph(p) = b { Some(p) } else { None }));
-        if let (true, [Some(p), Some(_)]) = (self.tracking(), next) {
-            let end = Pos::new(Path(vec![at as u32]), office_engine::text::len(p));
-            let sel = Selection { anchor: end, focus: Pos::new(Path(vec![at as u32 + 1]), 0) };
-            let caret = self.sel.clone();
-            let e = Edit { selection: Some(caret), ..self.delete_sel(&sel) };
-            return self.record(e.splices, e.selection, None);
+        if self.tracking() {
+            return self.remove_tracked_break(at);
         }
         let root = self.blocks_mut(StoryId::Body);
         if let Some(s) = edit::change_para(root, &Path(vec![at as u32]), |p| set_section_end(p, None)) {
             self.history.seal();
             self.record_as(StoryId::Body, vec![s], (self.story, self.sel.clone()), None);
         }
+    }
+
+    /// Tracked, it's the end of the paragraph that's deleted.
+    fn remove_tracked_break(&mut self, at: usize) {
+        let body = self.blocks(StoryId::Body);
+        let (Some(Block::Paragraph(p)), Some(next)) = (body.get(at), body.get(at + 1)) else { return };
+        let (blocks, len) = (body.len(), office_engine::text::len(p));
+        let path = Path(vec![at as u32]);
+        let mut caret = self.sel.clone();
+        let splices = if matches!(next, Block::Paragraph(_)) {
+            let sel = Selection { anchor: Pos::new(path, len), focus: Pos::new(Path(vec![at as u32 + 1]), 0) };
+            self.delete_sel(&sel).splices
+        } else {
+            // There's no paragraph after it for that to join it to.
+            let mut ids = self.change_ids();
+            let own = super::track::own_new_mark(p, &ids);
+            let root = self.blocks_mut(StoryId::Body);
+            let splice = match own {
+                true if len == 0 => Some(edit::replace(root, &[], at as u32, 1, Vec::new())),
+                true => edit::change_para(root, &path, |p| set_section_end(p, None)),
+                false => edit::change_para(root, &path, |p| super::track::delete_mark(p, &ids.take())),
+            };
+            self.ids_used(ids);
+            splice.into_iter().collect()
+        };
+        // The caret stays in its text, which a paragraph of one's own that goes takes along.
+        if self.story == StoryId::Body && self.blocks(StoryId::Body).len() < blocks {
+            for end in [&mut caret.anchor, &mut caret.focus].into_iter().filter(|end| end.path.0[0] > at as u32) {
+                if end.path.0[..] == [at as u32 + 1] {
+                    end.offset += len;
+                }
+                end.path.0[0] -= 1;
+            }
+        }
+        self.history.seal();
+        let here = (self.story, self.sel.clone());
+        self.sel = caret;
+        self.record_as(StoryId::Body, splices, here, None);
     }
 
     // ---- headers and footers ----

@@ -132,7 +132,9 @@ fn merge_block(base: &Block, ours: &Block, theirs: &Block, kept: &mut usize) -> 
     let merged = match (base, ours, theirs) {
         // The person put back what the agent changed: that's not typing it twice.
         (_, Block::Paragraph(o), Block::Paragraph(t)) if merge::same_paragraph(o, t) => return ours.clone(),
-        (Block::Paragraph(b), Block::Paragraph(o), Block::Paragraph(t)) => merge::paragraph(b, o, t).map(Block::Paragraph),
+        (Block::Paragraph(b), Block::Paragraph(o), Block::Paragraph(t)) => {
+            super::section_edit::merge_paragraph(b, o, t).map(Block::Paragraph)
+        }
         (Block::Table(b), Block::Table(o), Block::Table(t)) => merge_table(b, o, t).map(Block::Table),
         _ => None,
     };
@@ -295,30 +297,6 @@ impl Story {
         self.slots.append(&mut after);
         Some(())
     }
-}
-
-/// `p` with the section settings `now` has: headers and footers are added to them outside the
-/// undo steps, so what the steps say may be behind.
-fn with_section(mut p: Paragraph, now: &Paragraph) -> Paragraph {
-    let section = |p: &Paragraph| p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "sectPr"])).cloned();
-    let (was, is) = (section(&p), section(now));
-    if was.as_ref().map(Element::to_xml_string) == is.as_ref().map(Element::to_xml_string) {
-        return p;
-    }
-    let mut root = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
-    if root.child(ns::W, "pPr").is_none() {
-        root.children.insert(0, office_core::xml::Node::Element(Element::new(ns::W, "pPr")));
-    }
-    if let Some(ppr) = root.child_mut(ns::W, "pPr") {
-        ppr.children.retain(|n| !matches!(n, office_core::xml::Node::Element(e) if e.is(ns::W, "sectPr")));
-        if let Some(is) = is {
-            // Before the paragraph's own formatting change, which comes last.
-            let at = ppr.children.iter().position(|n| matches!(n, office_core::xml::Node::Element(e) if e.is(ns::W, "pPrChange")));
-            ppr.children.insert(at.unwrap_or(ppr.children.len()), office_core::xml::Node::Element(is));
-        }
-    }
-    p.origin = Origin::new(root);
-    p
 }
 
 impl WordView {
@@ -648,10 +626,7 @@ impl WordView {
             } else {
                 // Or its other half stays, and the agent took it away later.
                 let half = if is.is_none() && stays(&s.groups) { s.gone.map(|(_, b)| b) } else { None };
-                match (s.without.or(half).as_deref(), &is) {
-                    (Some(Block::Paragraph(p)), Some(Block::Paragraph(n))) => Some(Block::Paragraph(with_section(p.clone(), n))),
-                    (w, _) => w.cloned(),
-                }
+                s.without.or(half).as_deref().cloned()
             };
             let changed = match (&was, &is) {
                 (Some(a), Some(b)) => !same(a, b),

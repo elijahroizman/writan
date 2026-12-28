@@ -1529,6 +1529,7 @@ function pageLayout(e: WordEngine, paras: Para[], at: At, args: Args): Answer {
   const [first, even] = [bool(args, 'first_page_header'), bool(args, 'even_page_headers')]
   const [joins, breaks] = [bool(args, 'remove_section_break') === true, bool(args, 'column_break') === true]
   if (from === undefined && (to !== undefined || start || joins || breaks)) throw new ToolError('Give from, the paragraph it’s at.')
+  if (to !== undefined && (start || joins || breaks)) throw new ToolError('section_break, remove_section_break and column_break are at one paragraph: give from without to.')
   const a = from === undefined ? undefined : para(paras, from)
   const b = to === undefined ? undefined : para(paras, to)
   if (from !== undefined && to !== undefined && to < from) throw new ToolError('to comes after from.')
@@ -1776,6 +1777,9 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       const now = JSON.parse(e.doc.watermark() ?? 'null') as Watermark | null
       const said = (w: Watermark | null) => (!w ? 'There’s no watermark' : w.picture ? 'The watermark is a picture' : `The watermark says “${clip(w.text)}”`)
       const text = str(args, 'text')
+      const [size, scale] = [num(args, 'size'), num(args, 'scale')]
+      if (size !== undefined && (size < 1 || size > 1638)) throw new ToolError('size is 1 to 1638 points.')
+      if (scale !== undefined && (scale < 1 || scale > 1000)) throw new ToolError('scale is 1 to 1000 percent.')
       if (!picture && text === undefined) {
         if (['font', 'size', 'color', 'diagonal', 'semitransparent', 'scale', 'washout'].some((k) => args[k] !== undefined)) throw new ToolError('Give the watermark’s text or picture too.')
         return { text: `${said(now)}.` }
@@ -1783,8 +1787,8 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       const color = str(args, 'color')
       const part = picture && e.doc.addWatermarkPicture(picture.bytes, picture.type)
       const mark = picture
-        ? { picture: part, scale: num(args, 'scale') ?? null, washout: bool(args, 'washout') ?? true }
-        : { text, font: str(args, 'font') ?? 'Calibri', size: num(args, 'size') ?? null, color: color === undefined ? 'C0C0C0' : hexColor(color, 'color').toUpperCase(), diagonal: bool(args, 'diagonal') ?? true, faded: bool(args, 'semitransparent') ?? true }
+        ? { picture: part, scale: scale ?? null, washout: bool(args, 'washout') ?? true }
+        : { text, font: str(args, 'font') ?? 'Calibri', size: size ?? null, color: color === undefined ? 'C0C0C0' : hexColor(color, 'color').toUpperCase(), diagonal: bool(args, 'diagonal') ?? true, faded: bool(args, 'semitransparent') ?? true }
       if (picture && !part) throw new ToolError('That isn’t a picture Writan can put in a document.')
       if (!e.run({ cmd: 'layout', draft: { change: 'watermark', mark: picture || text?.trim() ? mark : null } })) throw new ToolError('This document can’t have a watermark.')
       return { text: picture || text?.trim() ? 'Done. view_document shows it.' : now ? 'Took the watermark out.' : 'There’s no watermark to take out.' }

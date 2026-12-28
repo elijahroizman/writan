@@ -1133,7 +1133,9 @@ impl WordView {
                     {
                         // Backspace at the start of a list item takes it out of the list first, as Word does.
                         Plan::Unlist
-                    } else if let (Some(end), false) = (self.break_beside(&at, len, forward), self.tracking()) {
+                    } else if let (Some(end), false) =
+                        (self.break_beside(&at, len, forward), self.tracking() && !self.before_table(&at, forward))
+                    {
                         Plan::Unbreak(end)
                     } else if forward && at.offset >= len {
                         match pos::next_para(blocks, &at.path)
