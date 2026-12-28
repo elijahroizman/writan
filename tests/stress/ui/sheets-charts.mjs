@@ -1,6 +1,6 @@
 // Radar, stock, bubble, surface and combo charts, trendlines and error bars: made and changed in the
 // inspector, drawn, undone, there after a crash and after saving, and in a PDF. SHOTS=dir saves screenshots.
-import { launch, start, open, check, done, settled } from './harness.mjs'
+import { launch, start, open, check, done, settled, crash } from './harness.mjs'
 
 const shots = process.env.SHOTS
 const { browser, page, logs } = await launch()
@@ -98,8 +98,7 @@ try {
   })
   check('a PDF has the chart as text', pdf.includes('y = 3.6x + 20') && pdf.includes('Linear (High)'), pdf.slice(0, 400))
 
-  await page.waitForTimeout(2500)
-  await page.reload()
+  await crash(page)
   await page.waitForFunction(() => window.__sheets?.chartsOf(0).length === 1)
   await becomes('it’s the same after a crash', async () => (await drawn()) === was, (same) => same)
   await page.evaluate(() => window.__fake.files.set('/tmp/charts.xlsx', window.__sheets.doc.save()))

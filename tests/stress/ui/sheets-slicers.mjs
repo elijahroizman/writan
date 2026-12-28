@@ -1,6 +1,6 @@
 // Slicers and timelines: adding them to a table and a PivotTable, picking with the pointer and the
 // keyboard, moving and changing them, PivotCharts that follow, and all of it after saving.
-import { launch, start, open, check, done, settled } from './harness.mjs'
+import { launch, start, open, check, done, settled, crash } from './harness.mjs'
 
 const { browser, page, logs } = await launch()
 try {
@@ -114,8 +114,7 @@ try {
   // All of it after saving. The PivotTable's sheet went in front of the list's.
   const state = () => page.evaluate((s) => { const e = window.__sheets; return JSON.stringify([1 - s, s].map((i) => [e.slicersOf(i).map(({ first, ...v }) => v), e.picturesOf(i).map((p) => [p.x, p.y, p.w, p.h]), e.chartsOf(i).map((c) => c.series.map((x) => x.name))])) }, sheet)
   const was = await state()
-  await page.waitForTimeout(2500)
-  await page.reload()
+  await crash(page)
   await page.waitForFunction(() => window.__sheets?.sheets.length === 2)
   await page.evaluate(() => window.__sheets.loadCommands())
   await becomes('it’s all there after a crash', async () => (await state()) === was, (same) => same)
