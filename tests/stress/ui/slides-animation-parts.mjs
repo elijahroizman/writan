@@ -97,26 +97,20 @@ try {
   await add('Entrance')
   await choose('Afterwards', 'Hides')
 
-  // Sounds.
+  // Open a file that already plays a sound on the first effect and stops it on the second.
   await page.evaluate((bytes) => {
-    window.__fake.files.set('/in/Tada.wav', Object.assign(new Uint8Array(bytes), { mtime: 1 }))
-    window.__fake.picked = '/in/Tada.wav'
+    const e = window.__slides
+    const media = e.doc.addPicture(new Uint8Array(bytes), 'audio/wav')
+    e.animate(0, { do: 'set', on: [[0, 0]], sound: { do: 'play', media, name: 'Tada.wav' } })
+    e.animate(0, { do: 'set', on: [[0, 1]], sound: { do: 'stop' } })
+    window.__fake.files.set('/in/Sounds.pptx', Object.assign(e.save(), { mtime: 1 }))
   }, [...wave(300)])
-  await choose('Sound', 'From a file…')
-  await page.waitForFunction(() => window.__slides.animations(0).flatMap((s) => s.effects).some((e) => e.sound?.do === 'play'))
-  check('a sound comes from a file', (await effects())[1].sound.name === 'Tada.wav', JSON.stringify((await effects())[1].sound))
-  await page.waitForTimeout(400)
-  check('and is heard at once', (await page.evaluate(() => window.__heard.join())).includes('play blob:'), await page.evaluate(() => window.__heard.join()))
+  await open(page, ['/in/Sounds.pptx'])
+  await page.waitForFunction(() => window.__slides?.animations(0)?.[0]?.effects[1]?.sound?.do === 'stop')
+  await select(star)
+  await section.getByText('Plays Tada.wav').waitFor()
+  check('the imported sound is shown without a sound picker', !(await field('Sound').count()))
   if (shots) await shot(page, `${shots}/slides-animation-parts-fields.png`)
-  await rows.nth(0).click()
-  await choose('Sound', 'Tada')
-  check('another animation can have it too', (await effects())[0].sound.media === (await effects())[1].sound.media)
-  await rows.nth(1).click()
-  await choose('Sound', 'Stop previous sound')
-  check('one can stop it', (await effects())[1].sound.do === 'stop')
-  await page.evaluate(() => window.__slides.run({ cmd: 'undo' }))
-  check('undo brings the sound back', (await effects())[1].sound.do === 'play')
-  await page.evaluate(() => window.__slides.run({ cmd: 'redo' }))
 
   await present()
   check('nothing shows at first', !(await seen(star)).visible && !(await seen(box)).visible)

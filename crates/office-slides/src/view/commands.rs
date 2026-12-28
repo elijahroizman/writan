@@ -809,11 +809,6 @@ impl SlidesView {
         all
     }
 
-    /// Adds a sound for an animation, and gives what it's called ([`crate::timing::Sound`]).
-    pub fn add_sound(&mut self, bytes: impl Into<std::sync::Arc<[u8]>>) -> String {
-        self.add_media("audio/wav", bytes)
-    }
-
     /// The parts a chart or diagram can come in by.
     fn parts_of(&self, slide: &Slide, id: u32, by: crate::timing::Build) -> Vec<crate::timing::Part> {
         use crate::timing::{Build, Part};

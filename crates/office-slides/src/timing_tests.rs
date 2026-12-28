@@ -525,7 +525,7 @@ fn an_animation_has_a_sound_that_is_saved_and_copied() {
     let mut v = open(&[&["One", "Two"], &["Three"]]);
     add(&mut v, 2, Start::Click);
     let wave: Vec<u8> = b"RIFF\x24\0\0\0WAVEfmt ".iter().copied().chain([7; 40]).collect();
-    let media = v.add_sound(wave.clone());
+    let media = v.add_media("audio/wav", wave.clone());
     let sound = |v: &SlidesView, i: usize, e: usize| v.animations(i)[0].effects[e].sound.clone();
     v.animate(0, &set(&[(0, 0)], Some(After::Hide), Some(Sound::Play { media, name: "chime.wav".into() }))).unwrap();
     let heard = |v: &SlidesView, i: usize, e: usize| match sound(v, i, e) {

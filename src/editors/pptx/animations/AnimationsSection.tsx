@@ -1,15 +1,14 @@
-import { ArrowDown, ArrowLeftRight, ArrowUp, Clock, LogIn, LogOut, Music, Play, Plus, Sparkles, Spline, Trash2 } from 'lucide-react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ArrowDown, ArrowLeftRight, ArrowUp, Clock, LogIn, LogOut, Play, Plus, Sparkles, Spline, Trash2 } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ColorField, Hint, IconButton, LinkButton, NumberField, PopoverMenu, Section, SelectField, Switch } from '../../../components/ui'
 import { useEngineSelector } from '../../../engine/selector'
-import type { AfterAnimation, AnimationBuild, AnimationOp, AnimationSequence, AnimationSound, EffectPlace, Element, SlideEffect, SlidesEngine } from '../../../engine/slides/engine'
-import { pickSound, showError } from '../../../lib/platform'
+import type { AfterAnimation, AnimationBuild, AnimationOp, AnimationSequence, EffectPlace, Element, SlideEffect, SlidesEngine } from '../../../engine/slides/engine'
+import { showError } from '../../../lib/platform'
 import { Act, ActGrid, BlockRow, Tools } from '../../blocks'
 import { alongPath, amountOf, CLASSES, choiceOf, colorOf, effectLabel, kindOf, kindsOf, markupOf, type EffectClass, type EffectKind } from './catalog'
 import { themed } from './colors'
 import { readPath, reversedPath, writePath } from './motionPath'
 import { pickedRow, placesAfter, rowsOf, type AnimatingProps, type Row } from './rows'
-import { isWave, soundsIn } from './sounds'
 
 const ICONS: Record<EffectClass, typeof LogIn> = { entr: LogIn, emph: Sparkles, exit: LogOut, path: Spline }
 /** What a new one of each class is. */
@@ -34,7 +33,6 @@ const AFTERWARDS: { value: AfterAnimation['do']; label: string }[] = [
   { value: 'hide', label: 'Hides' },
   { value: 'hideNext', label: 'Hides on next click' },
 ]
-const FILE = 'file'
 const NO_LIST: AnimationSequence[] = []
 
 const nameOf = (el: Element | undefined) => el?.text.split('\n').find((t) => t.trim())?.trim() || el?.name || 'Object'
@@ -271,47 +269,11 @@ function EffectFields({ engine, row, els, change, onDraw }: {
       {effect.pieces && <NumberField label={effect.pieces === 'words' ? 'Between words' : 'Between letters'} suffix="%" step={5} min={0} max={1000} value={effect.gap ?? 0} onCommit={(gap) => set({ gap })} />}
       <SelectField label="Afterwards" value={after.do} options={AFTERWARDS} onChange={(v) => set({ after: v === 'dim' ? { do: v, color: 'A6A6A6' } : ({ do: v } as AfterAnimation) })} />
       {after.do === 'dim' && <ColorField value={themed(after.color, engine.theme)} label="Color afterwards" onChange={(color) => set({ after: { do: 'dim', color } })} />}
-      <SoundField key={places[0].join()} engine={engine} sound={effect.sound ?? { do: 'none' }} onChange={(sound) => change(places, [(on) => ({ do: 'set', on, sound })], sound.do === 'play')} />
+      {effect.sound?.do === 'play' && <Hint as="p">Plays {effect.sound.name || 'a sound'}</Hint>}
+      {effect.sound?.do === 'stop' && <Hint as="p">Stops the previous sound</Hint>}
       {effect.path && (
         <ActGrid columns={1}>
           <Act icon={<ArrowLeftRight size={15} />} label="Reverse path" onClick={() => change(places, [(on) => ({ do: 'set', on, path: writePath(reversedPath(readPath(effect.path!))) })], true)} />
-        </ActGrid>
-      )}
-    </>
-  )
-}
-
-/** What's heard as an effect starts: a sound the presentation has, or one from a file. */
-function SoundField({ engine, sound, onChange }: { engine: SlidesEngine; sound: AnimationSound; onChange: (sound: AnimationSound) => void }) {
-  // A file was asked for, and isn't chosen yet: a web page may open its file chooser only on a click.
-  const [choosing, setChoosing] = useState(false)
-  // Changes come with a new sound to show, so that's when to look for others.
-  const sounds = useMemo(() => soundsIn(engine), [engine, sound])
-  const pick = async () => {
-    const file = await pickSound()
-    if (!file || engine.disposed) return
-    const bytes = new Uint8Array(await file.arrayBuffer())
-    if (engine.disposed) return
-    if (!isWave(bytes)) return void showError('PowerPoint plays only WAV files with animations.', 'Couldn’t add the sound')
-    setChoosing(false)
-    onChange({ do: 'play', media: engine.doc.addSound(bytes), name: file.name })
-  }
-  const choose = (v: string) => {
-    setChoosing(v === FILE)
-    if (v === FILE) void pick()
-    else onChange(sounds.find((s) => s.media === v) ?? ({ do: v } as AnimationSound))
-  }
-  return (
-    <>
-      <SelectField
-        label="Sound"
-        value={choosing ? FILE : sound.do === 'play' ? sound.media : sound.do}
-        options={[{ value: 'none', label: 'None' }, { value: 'stop', label: 'Stop previous sound' }, ...sounds.map((s) => ({ value: s.media, label: s.name.replace(/\.wav$/i, '') || 'Sound' })), { value: FILE, label: 'From a file…' }]}
-        onChange={choose}
-      />
-      {choosing && (
-        <ActGrid columns={1}>
-          <Act icon={<Music size={15} />} label="Choose sound" onClick={() => void pick()} />
         </ActGrid>
       )}
     </>
