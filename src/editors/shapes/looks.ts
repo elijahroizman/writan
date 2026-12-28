@@ -111,7 +111,7 @@ export const ROTATIONS: { camera: string; label: string; rotation: Angles }[] = 
 export const UNTURNED = { camera: 'orthographicFront', rotation: [0, 0, 0] as Angles, lens: 45 }
 
 /** Whether there's anything to a shape's three dimensions. */
-export const isSolid = (s: SolidLook) => !!s.bevel || !!s.bottom || s.depth > 0 || s.contour > 0 || s.camera !== UNTURNED.camera || s.rotation.some(Boolean)
+export const isSolid = (s: SolidLook) => !!s.bevel || !!s.bottom || s.depth > 0 || s.contour > 0 || s.camera !== UNTURNED.camera || s.rotation.some(Boolean) || s.material === 'clear' || s.material === 'translucentPowder'
 
 /** The preset that says the same as `look`, by its name. */
 export const presetOf = <T extends object>(presets: { label: string; look: T }[], look: T) =>

@@ -669,10 +669,15 @@ impl SolidLook {
         }
     }
 
-    /// Whether there's nothing to it: not raised, turned, deep or outlined.
+    /// Whether there's nothing to it: not raised, turned, deep, outlined or see-through.
     pub fn flat(&self) -> bool {
         let none = self.bevel.is_none() && self.bottom.is_none() && self.depth == 0.0 && self.contour == 0.0;
-        none && self.rotation == [0.0; 3] && matches!(self.camera.as_str(), "orthographicFront" | "perspectiveFront")
+        none && !self.turned() && !matches!(self.material.as_str(), "clear" | "translucentPowder")
+    }
+
+    /// Whether what's on it isn't where it would be on a flat shape.
+    pub fn turned(&self) -> bool {
+        self.rotation != [0.0; 3] || !matches!(self.camera.as_str(), "orthographicFront" | "perspectiveFront")
     }
 
     /// Has `props` say this, which now says all of `was`. Without anything to say, and unless it `inherits` a look, it

@@ -94,6 +94,13 @@ impl SlidesView {
         }
     }
 
+    /// How a frame looks in three dimensions.
+    pub(super) fn solid_look(&self, index: usize, id: u32) -> Option<SolidLook> {
+        let slide = self.slide(index)?;
+        let f = super::find_frame(&slide.frames, id).filter(|f| has(f)[3])?;
+        self.reading(slide, None, |reader, paint| Some(SolidLook::read(&self.full_props(slide, f, paint.theme()), reader)))
+    }
+
     fn looks_of(&self, slide: &Slide, f: &Frame) -> Looks {
         self.reading(slide, slide.relationship_part(), |reader, paint| {
             let props = self.full_props(slide, f, paint.theme());

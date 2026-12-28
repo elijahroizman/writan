@@ -1378,7 +1378,7 @@ fn plain_picture(f: &Frame) -> bool {
         let bare = |e: Option<&Element>, names: &[&str]| e.is_none_or(|e| names.iter().all(|n| e.child(ns::A, n).is_none()));
         let fill = o.child(ns::P, "blipFill");
         o.child(ns::P, "style").is_none()
-            && bare(o.child(ns::P, "spPr"), &["custGeom", "effectLst", "effectDag"])
+            && bare(o.child(ns::P, "spPr"), &["custGeom", "effectLst", "effectDag", "scene3d", "sp3d"])
             && bare(fill, &["tile"])
             && bare(fill.and_then(|e| e.child(ns::A, "blip")), &["alphaModFix", "grayscl", "biLevel", "duotone", "lum"])
             && fill.is_none_or(|e| e.attr("rotWithShape").is_none())
