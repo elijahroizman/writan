@@ -203,6 +203,8 @@ fn cross_references_say_what_word_has_them_say() {
     let last = v.body().len() - 1;
     for (to, part, show, place, want, instr) in [
         (heading, "whole", "text", false, "Later", r"REF _Ref200000001 \h"),
+        // (With text, "above" would be all it says once it's updated.)
+        (heading, "whole", "text", true, "Later", r"REF _Ref200000001 \h"),
         (heading, "whole", "page", false, "2", r"PAGEREF _Ref200000001 \h"),
         (heading, "whole", "place", false, "above", r"REF _Ref200000001 \p \h"),
         (heading, "whole", "page", true, "above", r"PAGEREF _Ref200000001 \p \h"),
@@ -414,6 +416,63 @@ fn a_bookmark_on_a_whole_paragraph_ends_in_the_next() {
             doc(&[para("Normal", &(start.to_string() + &run("One"))), para("Normal", &next), para("Normal", &field("REF All"))].concat());
         update(&mut v);
         assert_eq!(says(&v)[2], want);
+    }
+}
+
+/// How Word 365 writes these, from files it updated: docx4j's clause-numbers probes.
+#[test]
+fn clause_numbers_are_put_together_as_word_does() {
+    let levels = |texts: &[(&str, &str)]| {
+        let one = |(i, (format, text)): (usize, &(&str, &str))| {
+            format!(r#"<w:lvl w:ilvl="{i}"><w:start w:val="1"/><w:numFmt w:val="{format}"/><w:lvlText w:val="{text}"/></w:lvl>"#)
+        };
+        texts.iter().enumerate().map(one).collect::<String>()
+    };
+    let legal = levels(&[("decimal", "%1."), ("decimalZero", "%1.%2"), ("lowerLetter", "(%3)"), ("lowerRoman", "(%4)")]);
+    let outline = levels(&[("decimal", "%1."), ("lowerLetter", "%2."), ("lowerRoman", "%3.")]);
+    let words = levels(&[("decimal", "Step %1:"), ("lowerLetter", "%2.")]);
+    let deleted = r#"<w:rPr><w:del w:id="7" w:author="Bo"/></w:rPr>"#;
+    // The levels of a list's paragraphs, whether each is deleted, and what references after it say of one of them:
+    // relative to the last in the list, and in full.
+    for (list, items, nth, relative, full) in [
+        // Each level counts, though nothing is at 1.01, and the reference leaves that out.
+        (&legal, &[(0, false), (2, false), (3, false), (1, false), (3, false)][..], 1, "(a)", "1(a)"),
+        (&legal, &[(0, false), (2, false), (3, false), (1, false), (3, false)], 2, "(a)(i)", "1(a)(i)"),
+        (&legal, &[(0, false), (2, false), (3, false), (1, false), (3, false)], 3, "1.02", "1.02"),
+        (&legal, &[(0, false), (2, false), (3, false), (1, false), (3, false)], 4, "(i)", "1.02(i)"),
+        // The stop between two letters or digits stays.
+        (&outline, &[(0, false), (1, false), (0, false), (1, false)], 1, "1.a", "1.a"),
+        (&outline, &[(0, false), (1, false), (0, false), (1, false)], 3, "a", "2.a"),
+        (&words, &[(0, false), (1, false)], 0, "Step 1:", "Step 1:"),
+        (&words, &[(0, false), (1, false)], 1, "a", "Step 1:a"),
+        // One that's deleted isn't counted, and what's left of it is the next one's.
+        (&legal, &[(0, false), (0, true), (2, false), (0, false)], 1, "1(a)", "1(a)"),
+        (&legal, &[(0, false), (0, true), (2, false), (0, false)], 3, "2", "2"),
+    ] {
+        let mut v = doc(&run_para("x"));
+        let num = crate::add_list(&mut v.doc, crate::ListKind::Numbers);
+        let mut body = String::new();
+        for (i, (level, gone)) in items.iter().enumerate() {
+            let mark = if i == nth { r#"<w:bookmarkStart w:id="1" w:name="It"/><w:bookmarkEnd w:id="1"/>"# } else { "" };
+            let ppr =
+                format!(r#"<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{num}"/></w:numPr>{}"#, if *gone { deleted } else { "" });
+            body += &format!("<w:p><w:pPr>{ppr}</w:pPr>{mark}{}</w:p>", run("item"));
+        }
+        for instr in [r"REF It \r", r"REF It \w"] {
+            body += &para("Normal", &format!("{}{}{}", begin(instr), run("?"), code("end")));
+        }
+        crate::set_list(&mut v.doc, 0, Some((&num, 0)));
+        let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        let part = |pkg: &office_core::opc::Package, name: &str| String::from_utf8(pkg.part(name).unwrap().to_vec()).unwrap();
+        let numbering = part(&pkg, "word/numbering.xml");
+        let (a, b) = (numbering.find("<w:lvl ").unwrap(), numbering.find("</w:abstractNum>").unwrap());
+        pkg.replace("word/numbering.xml", format!("{}{list}{}", &numbering[..a], &numbering[b..]).into_bytes()).unwrap();
+        let xml = part(&pkg, "word/document.xml");
+        let (a, b) = (xml.find("<w:p ").unwrap(), xml.rfind("</w:p>").unwrap() + 6);
+        pkg.replace("word/document.xml", format!("{}{body}{}", &xml[..a], &xml[b..]).into_bytes()).unwrap();
+        let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+        update(&mut v);
+        assert_eq!(says(&v)[items.len()..], [relative, full], "{items:?} {nth}");
     }
 }
 

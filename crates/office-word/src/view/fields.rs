@@ -441,11 +441,18 @@ pub(super) struct Bookmark {
 pub(super) struct Targets {
     /// By name in lower case: Word doesn't tell those apart.
     marks: HashMap<String, Bookmark>,
-    /// Where each numbered paragraph of the body stands in its list.
-    places: HashMap<Path, Place>,
+    /// Where each numbered paragraph of the body stands in its list, in order.
+    places: std::collections::BTreeMap<Path, Place>,
+    /// The ones with a number that isn't worked out here.
+    counted: Vec<Path>,
 }
 
 impl Targets {
+    /// Whether what a bookmark is on has a number.
+    pub fn numbered(&self, name: &str) -> bool {
+        self.mark(name).is_some_and(|m| self.places.contains_key(&m.path))
+    }
+
     pub fn mark(&self, name: &str) -> Option<&Bookmark> {
         self.marks.get(&name.to_lowercase())
     }
@@ -662,12 +669,20 @@ impl WordView {
             }
         }
         if let Some(w) = word(&self.doc) {
-            let places = w.numbering.places(paras.iter().map(|(_, p, _)| crate::list_of(&self.doc, p)));
-            out.places = paras
-                .into_iter()
-                .zip(places)
-                .filter_map(|((path, p, _), place)| Some((path, place.filter(|_| !counts_itself(&p.content))?)))
-                .collect();
+            let lists: Vec<_> = paras.iter().map(|(_, p, _)| crate::counted(p, crate::list_of(&self.doc, p))).collect();
+            let places = w.numbering.places(lists.iter().cloned());
+            // What's left of a paragraph with its mark deleted is the next one's.
+            let mut next = None;
+            for (((path, p, _), place), list) in paras.into_iter().zip(places).zip(lists).rev() {
+                let gone = list.is_some_and(|(_, level)| level & crate::numbering::GONE != 0);
+                let place = if gone { next.clone() } else { place };
+                next.clone_from(&place);
+                if counts_itself(&p.content) {
+                    out.counted.push(path);
+                } else if let Some(place) = place {
+                    out.places.insert(path, place);
+                }
+            }
         }
         out
     }
@@ -862,10 +877,17 @@ impl WordView {
                 let (kind, id) = target.note.as_ref()?;
                 self.extras.note_label(*kind, id)
             }
-            _ => {
-                let from = targets.places.get(path).filter(|_| story == StoryId::Body);
-                self.number_shown(targets.places.get(&target.path)?, from, want)?
-            }
+            _ if targets.counted.contains(&target.path) => return None,
+            _ => match targets.places.get(&target.path) {
+                Some(to) => {
+                    // It counts as in the last item of the same list before it, or the one it's in.
+                    let here = self.body_place(story, path, offset).map(|p| p.path);
+                    let from = here.and_then(|here| targets.places.range(..=here).rev().map(|(_, p)| p).find(|p| p.list == to.list));
+                    self.number_shown(to, from, want)?
+                }
+                // As Word has it.
+                None => "0".into(),
+            },
         };
         if want.place && !matches!(want.shows, Shows::Text | Shows::Page) {
             out = format!("{out} {}", place(self)?);
@@ -995,21 +1017,34 @@ impl WordView {
             Shows::Number => parts.len().saturating_sub(1),
             // The levels the reference is in itself go without saying.
             Shows::RelativeNumber => from.map_or(0, |from| {
-                let shared = |level: usize| from.list == to.list && level <= from.level && from.counts[..=level] == to.counts[..=level];
+                let shared = |level: usize| to.under[level].is_some() && from.under[level] == to.under[level];
                 parts.iter().take(parts.len().saturating_sub(1)).take_while(|(level, _)| shared(*level)).count()
             }),
             _ => 0,
         };
         let parts = &parts[skip..];
-        // "SECTION 3: " is "SECTION 3 " in a reference: Word takes the stop off, not the space after it.
+        // "SECTION 3: " is "SECTION 3 " in a reference, and "Step 1:" itself.
         let ending = parts.last().map_or("", |(_, label)| &label[label.trim_end().len()..]);
+        let stops: &[char] = if ending.is_empty() { &['.'] } else { &['.', ':'] };
         let parts: Vec<&str> = parts.iter().map(|(_, label)| label.trim()).collect();
-        let number = match &want.between {
-            Some(between) => parts.iter().map(|p| p.trim_end_matches('.')).collect::<Vec<_>>().join(between),
-            None => parts.concat(),
-        };
-        let number = if want.bare { super::style_ref::bare(&number) } else { number };
-        Some(number.trim_end_matches(['.', ':']).to_string() + ending)
+        let mut number = String::new();
+        for part in parts {
+            match &want.between {
+                Some(between) if !number.is_empty() => {
+                    number.truncate(number.trim_end_matches('.').len());
+                    number.push_str(between);
+                }
+                // "2." and "a." are 2.a, and "1." and "(a)" 1(a).
+                _ if !part.starts_with(char::is_alphanumeric) => number.truncate(number.trim_end_matches('.').len()),
+                _ => {}
+            }
+            number.push_str(part);
+        }
+        if want.bare {
+            let counted = word(&self.doc)?.numbering.levels(&to.num)?.get(to.level).is_some_and(|l| l.format != "none");
+            number = if counted { super::style_ref::bare(&number) } else { "0".into() };
+        }
+        Some(number.trim_end_matches(stops).to_string() + ending)
     }
 
     /// Puts `new` in place of a field's result, tracked with tracking on.
