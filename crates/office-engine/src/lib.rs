@@ -24,6 +24,7 @@ pub mod html;
 pub mod measure;
 pub mod merge;
 pub mod on_demand;
+pub mod outline;
 pub mod painter;
 pub mod para;
 pub mod pos;

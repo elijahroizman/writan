@@ -18,7 +18,7 @@ impl Seg {
         }
     }
 
-    fn at(&self, from: Pt, t: f64) -> Pt {
+    pub fn at(&self, from: Pt, t: f64) -> Pt {
         match *self {
             Seg::Line(p) => mix(from, p, t),
             Seg::Cubic(a, b, c) => {
@@ -244,17 +244,17 @@ impl Run {
     }
 }
 
-/// `text` with numbers for its `~`s and strings for its `^`s (see [`office_engine::html::put`]).
+/// `text` with numbers for its `~`s and strings for its `^`s (see [`crate::html::put`]).
 pub fn text(text: &str, numbers: &[f64], strings: &[&str]) -> String {
     let mut out = String::new();
-    office_engine::html::put(&mut out, text, numbers, strings);
+    crate::html::put(&mut out, text, numbers, strings);
     out
 }
 
 /// Outlines as SVG, moved by (`dx`, `dy`).
 pub fn write(runs: &[Run], dx: f64, dy: f64) -> String {
     let mut out = String::new();
-    let at = |out: &mut String, letter: &str, v: Pt| office_engine::html::put(out, "^~ ~", &[v[0] + dx, v[1] + dy], &[letter]);
+    let at = |out: &mut String, letter: &str, v: Pt| crate::html::put(out, "^~ ~", &[v[0] + dx, v[1] + dy], &[letter]);
     for run in runs {
         at(&mut out, "M", run.start);
         for seg in &run.segs {
@@ -276,14 +276,14 @@ mod tests {
 
     #[test]
     fn reads_what_the_engine_writes() {
-        for name in office_engine::geometry::preset_names() {
-            let g = office_engine::geometry::preset(name, 200.0, 100.0, &[]).unwrap();
+        for name in crate::geometry::preset_names() {
+            let g = crate::geometry::preset(name, 200.0, 100.0, &[]).unwrap();
             for path in &g.paths {
                 let runs = parse(&path.d);
                 assert!(!runs.is_empty(), "{name}: {}", path.d);
             }
         }
-        let g = office_engine::geometry::preset("ellipse", 200.0, 100.0, &[]).unwrap();
+        let g = crate::geometry::preset("ellipse", 200.0, 100.0, &[]).unwrap();
         let b = bounds(&parse(&g.paths[0].d)).unwrap();
         for (got, want) in b.into_iter().zip([0.0, 0.0, 200.0, 100.0]) {
             assert!((got - want).abs() < 0.1, "{b:?}");

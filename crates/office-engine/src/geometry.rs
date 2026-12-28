@@ -10,6 +10,7 @@
 //! Each preset is compiled into indexed operands the first time it's drawn, so rendering it again
 //! allocates only the returned paths and their strings. Custom XML uses the same compiler.
 
+pub mod freeform;
 mod handles;
 mod warp;
 
