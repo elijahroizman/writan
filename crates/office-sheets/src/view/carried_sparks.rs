@@ -304,7 +304,8 @@ pub(super) fn past_theirs(rules: &mut [RuleMove], others: &[RuleMove]) {
 pub(super) fn first_in(from: &[Element], to: &[Element], source: &HashMap<Spark, Spark>, taken: &mut HashSet<CellRef>) -> Vec<Element> {
     let had: HashSet<Spark> = from.iter().flat_map(all_sparks).collect();
     had.iter().for_each(|s| _ = taken.remove(&s.0));
-    let new: Vec<Spark> = to.iter().flat_map(all_sparks).filter(|s| !had.contains(s)).collect();
+    // Which one it is says whether it moved: another that shows the same can have been in its cell.
+    let new: Vec<Spark> = to.iter().flat_map(all_sparks).filter(|s| source.get(s) != Some(s)).collect();
     let was = |s: &Spark| source.get(s).filter(|was| had.contains(was));
     let mut stay: HashSet<&Spark> = new.iter().filter(|s| taken.contains(&s.0)).collect();
     // One that stays has its cell, so another can't go there either.

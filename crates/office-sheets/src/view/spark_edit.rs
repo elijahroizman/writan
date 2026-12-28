@@ -804,8 +804,26 @@ mod tests {
             room.send(1 - first);
             room.sync();
             for v in room.views.iter_mut() {
-                assert_eq!(groups(v).join(" ").matches('=').count(), if first == 0 { 5 } else { 4 }, "{first} first: {:?}", groups(v));
-                assert!(groups(v)[0].contains("=A4:E4"), "{first} first: {:?}", groups(v));
+                let all = |from: u32| (0..4).map(|i| format!(" G{}=A{1}:E{1}", from + i, i + 1)).collect::<String>();
+                let now = [vec![format!("line:{}", all(1)), "column: G5=A2:E2".into()], vec![format!("line:{}", all(2))]];
+                assert_eq!(groups(v), now[first], "{first} first");
+            }
+            // The same with two that show the same cells.
+            let mut v = book();
+            for to in ["G1", "G2"] {
+                done(&mut v, json!({ "spark": "add", "data": "A1:E1", "to": to, "kind": "line" }));
+            }
+            done(&mut v, json!({ "spark": "group", "range": "G1:G2", "together": true }));
+            let bytes = v.save().unwrap();
+            let mut room = TestRoom::from_views((0..2).map(|_| SheetsView::open(&bytes, "book.xlsx").unwrap()).collect());
+            done(&mut room.views[0], json!({ "spark": "add", "data": "A2:E2", "to": "G3", "kind": "column" }));
+            done(&mut room.views[1], json!({ "spark": "move", "range": "G1:G1", "to": "G2:G3" }));
+            room.send(first);
+            room.send(1 - first);
+            room.sync();
+            let now = [vec!["line: G1=A1:E1 G2=A1:E1", "column: G3=A2:E2"], vec!["line: G2=A1:E1 G3=A1:E1"]];
+            for v in room.views.iter_mut() {
+                assert_eq!(groups(v), now[first], "{first} first");
             }
 
             let mut room = shared();
