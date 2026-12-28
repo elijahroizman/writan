@@ -388,7 +388,7 @@ impl SlidesView {
                     let (rows, columns) = grid(t);
                     if let (Some(y), Some(x), Some(end)) = (rows.get(r as usize), columns.get(c as usize), columns.get(c as usize + 1)) {
                         // At the cell's right end, where there's most often room.
-                        let x = (end - 26 * 9525).max(*x);
+                        let x = (end - 44 * 9525).max(*x);
                         comments::set_place(&mut made, (Emu(x), Emu(y + 2 * 9525)));
                     }
                 }

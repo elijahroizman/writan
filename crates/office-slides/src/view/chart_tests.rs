@@ -371,6 +371,13 @@ fn bubbles_grow_with_their_sizes() {
     assert_eq!(cells[3], ["#3", "#9", "#2", "#9", "#2"]);
     let mut v = reopen(&mut v);
     assert_eq!(info(&v, id)["series"][2]["sizes"], json!(["5", "5", "5"]));
+    // As columns, it has no sizes, which stay in the workbook.
+    let columns = ChartTable { kind: Some(ChartKind::Column), ..table_of(&v, id) };
+    put(&mut v, id, &columns);
+    let (xml, cells, _) = saved(&v.save().unwrap());
+    assert!(!xml.contains("bubble") && xml.contains("<c:f>Sheet1!$B$2:$B$4</c:f>"), "{xml}");
+    assert_eq!(cells[1][2], "#10");
+    assert!(v.undo());
     // The first series and row taken out: what's left moves up, and keeps its look.
     edit(&mut v, id, ChartField::Color, 1, 0, "#123456");
     let mut t = table_of(&v, id);
@@ -483,6 +490,14 @@ fn series_in_rows_and_in_two_kinds_grow_in_place() {
     put(&mut v, id, &t);
     let xml = saved(&v.save().unwrap()).0;
     assert!(!xml.contains("<c:barChart>") && xml.matches("<c:ser>").count() == 2, "{xml}");
+    // One of two kinds can be made one of another.
+    assert!(v.undo());
+    let all = ChartTable { kind: Some(ChartKind::Area), ..table_of(&v, id) };
+    put(&mut v, id, &all);
+    let xml = saved(&v.save().unwrap()).0;
+    assert!(!xml.contains("<c:barChart>") && xml.contains("<c:areaChart>") && xml.matches("<c:ser>").count() == 3, "{xml}");
+    assert!(v.undo());
+    put(&mut v, id, &t);
     assert_eq!(info(&v, id)["series"][0]["name"], "Goal");
 }
 

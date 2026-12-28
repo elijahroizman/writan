@@ -14,8 +14,16 @@ pub(super) struct Names {
     blocks: Vec<(usize, Block)>,
     /// Clockwise, in degrees.
     turn: f64,
-    /// The room they take beside the plot.
+    /// The room they take beside the plot, with their groups.
     pub room: f64,
+    /// The groups the categories are in past their names, the narrowest first.
+    groups: Vec<Level>,
+}
+
+/// Groups side by side: the first and last category of each, and its name.
+struct Level {
+    spans: Vec<(usize, usize, Option<Block>)>,
+    room: f64,
 }
 
 /// The text's own turn, if the file sets one. PowerPoint writes -1000 degrees for "automatic".
@@ -62,7 +70,7 @@ impl Names {
         let step = skip.max((px * 1.15 / row).ceil() as usize).max(1);
         let blocks: Vec<_> = (0..n).step_by(step).filter_map(|j| Some((j, fit(ctx, style, &name(j), most, row * step as f64)?))).collect();
         let room = blocks.iter().map(|(_, b)| b.w).fold(0., f64::max) + px * 0.5;
-        Names { blocks, turn: 0., room }
+        Names { blocks, turn: 0., room, groups: Vec::new() }
     }
 
     /// Names under (or over) a plot, `slot` pixels apart, in at most `most` pixels.
@@ -119,13 +127,75 @@ impl Names {
             let room = slot * step as f64 - 2.;
             let blocks: Vec<_> = (0..n).step_by(step).filter_map(|j| Some((j, fit(ctx, style, &name(j), room, most)?))).collect();
             let room = blocks.iter().map(|(_, b)| b.h).fold(px, f64::max) + gap;
-            return Names { blocks, turn, room };
+            return Names { blocks, turn, room, groups: Vec::new() };
         }
         step = step.max((px * 1.15 / sin.max(0.2) / slot).ceil() as usize);
         let blocks: Vec<_> =
             (0..n).step_by(step).filter_map(|j| Some((j, fit(ctx, style, &name(j), (most / sin.max(0.05)).min(most * 5.), 0.)?))).collect();
         let room = blocks.iter().map(|(_, b)| b.w * sin + b.h * cos).fold(px, f64::max) + gap;
-        Names { blocks, turn, room }
+        Names { blocks, turn, room, groups: Vec::new() }
+    }
+
+    /// Puts the groups of `n` categories past their names, the widest of `groups` last. Categories are `slot` pixels
+    /// apart.
+    pub fn grouped(mut self, ctx: &mut Ctx, style: StyleId, groups: &[Vec<String>], n: usize, slot: f64) -> Names {
+        let px = ctx.styles.get(style).full_px;
+        for level in groups.iter().rev() {
+            let starts: Vec<usize> = (0..n).filter(|i| *i == 0 || level.get(*i).is_some_and(|t| !t.is_empty())).collect();
+            let ends = starts.iter().skip(1).copied().chain([n]);
+            let spans: Vec<_> = starts
+                .iter()
+                .zip(ends)
+                .map(|(from, end)| {
+                    let width = (end - from) as f64 * slot - px * 0.3;
+                    (*from, end - 1, level.get(*from).filter(|t| !t.is_empty()).and_then(|t| fit(ctx, style, t, width.max(px), px * 2.6)))
+                })
+                .collect();
+            let room = spans.iter().filter_map(|s| s.2.as_ref()).map(|b| b.h).fold(px, f64::max) + px * 0.35;
+            self.room += room;
+            self.groups.push(Level { spans, room });
+        }
+        self
+    }
+
+    /// Draws the groups of the names, and what's between them with `rule`. It's all as for [`Names::draw`].
+    pub fn draw_groups(
+        &self,
+        ctx: &mut Ctx,
+        (side, edge, after): (bool, f64, bool),
+        at: impl Fn(usize) -> Option<f64>,
+        rule: &Rule,
+        out: &mut Vec<Item>,
+    ) {
+        let way = if after { 1. } else { -1. };
+        let mut from = self.own_room();
+        let point = |along: f64, away: f64| if side { (edge + away * way, along) } else { (along, edge + away * way) };
+        for level in &self.groups {
+            let last = level.spans.last().map_or(0, |s| s.1);
+            let half = at(0).zip(at(last)).filter(|_| last > 0).map_or(0., |(a, z)| (z - a) / last as f64 / 2.);
+            for (first, end, name) in &level.spans {
+                let Some((a, z)) = at(*first).zip(at(*end)) else { continue };
+                for line in std::iter::once(a - half).chain((*end == last).then_some(z + half)) {
+                    rule.draw(out, point(line, 0.), point(line, from + level.room));
+                }
+                let Some(b) = name else { continue };
+                let (x, y) = point((a + z) / 2., from + level.room / 2.);
+                if side {
+                    let mut items = Vec::new();
+                    b.draw(ctx, -(b.width - b.w) / 2., 0., &mut items);
+                    let (x, y, w, h) = (r(x - b.w / 2.), r(y - b.h / 2.), r(b.w), r(b.h));
+                    out.push(Item::Group { x, y, w, h, rot: 270., fh: false, fv: false, clip: false, id: None, items });
+                } else {
+                    b.draw(ctx, x - b.width / 2., y - b.h / 2., out);
+                }
+            }
+            from += level.room;
+        }
+    }
+
+    /// The room without the groups.
+    fn own_room(&self) -> f64 {
+        self.room - self.groups.iter().map(|g| g.room).sum::<f64>()
     }
 
     /// Draws the names next to the plot's edge. `at` is each category's place on the slide along
@@ -133,13 +203,13 @@ impl Names {
     pub fn draw(&self, ctx: &mut Ctx, side: bool, edge: f64, after: bool, at: impl Fn(usize) -> Option<f64>, out: &mut Vec<Item>) {
         for (j, b) in &self.blocks {
             let Some(at) = at(*j) else { continue };
-            let gap = self.room - self.blocks.iter().map(|(_, b)| if side { b.w } else { b.h }).fold(0., f64::max);
+            let gap = self.own_room() - self.blocks.iter().map(|(_, b)| if side { b.w } else { b.h }).fold(0., f64::max);
             if side {
                 let gap = gap.max(0.);
                 let left = if after { edge + gap } else { edge - gap - b.w };
                 b.draw(ctx, left - (b.width - b.w) / 2., at - b.h / 2., out);
             } else if self.turn == 0. {
-                let y = if after { edge + self.room - self.tallest() } else { edge - self.room + self.tallest() - b.h };
+                let y = if after { edge + self.own_room() - self.tallest() } else { edge - self.own_room() + self.tallest() - b.h };
                 b.draw(ctx, at - b.width / 2., y, out);
             } else {
                 // The end nearer the plot sits at the category: the last letter when the text climbs.
