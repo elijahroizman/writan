@@ -138,6 +138,11 @@ try {
   // Two big slanted shapes with a word between them.
   const shapes = '0.8 0.9 1 rg 0 0 m 612 0 l 0 380 l h f 612 792 m 0 792 l 612 412 l h f'
   assert.match(await convertPage(`${shapes}${words(396, 'Approved')}`), /Approved/)
+  const squares = [40, 60, 80].map((x) => ` ${x} 40 8 8 re f ${x} 740 8 8 re f`).join('')
+  assert.match(await convertPage(`${shapes}${squares}${words(396, 'Approved')}`), /Approved/, 'With more to the shapes, too')
+  // Words that can't be seen, over a shape.
+  const secret = `${words(700, 'Seen')} BT 3 Tr /F 12 Tf 72 300 Td (Secret) Tj ET`
+  assert.doesNotMatch(await convertPage(`0.8 0.9 1 rg 0 0 m 612 0 l 0 700 l h f${secret}`), /Secret/)
   console.log('PASS a page never becomes a picture of its words')
 
   const field = (rest) => `7 0 obj<</Type/Annot/Subtype/Widget/T(Field)/Rect[80 660 400 690]/DA(/F 12 Tf 0 g)${rest}>>endobj`
@@ -145,6 +150,8 @@ try {
   assert.match(await form('/FT/Tx/F 4/V(Seen)'), /Seen/)
   assert.doesNotMatch(await form('/FT/Tx/F 2/V(Secret)'), /Secret/, 'A hidden field stays hidden')
   assert.doesNotMatch(await form('/FT/Tx/F 32/V(Secret)'), /Secret/)
+  const outside = field('/FT/Tx/F 4/V(Secret)').replace('80 660 400 690', '700 660 1000 690')
+  assert.doesNotMatch(await convertPage(words(720, 'A form'), '/Annots[7 0 R]', [outside]), /Secret/, 'So does one off the page')
   assert.match(await form('/FT/Ch/Ff 131072/F 4/Opt[[(US)(United States)][(CA)(Canada)]]/V(CA)'), /Canada/, 'What a list shows, not its code')
   assert.match(await form('/FT/Ch/Ff 2097152/F 4/Opt[(First)(Second)(Third)]/V[(First)(Third)]/I[0 2]'), /First, Third/, 'Everything picked')
   console.log('PASS form fields say what the page shows')
