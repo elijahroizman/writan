@@ -36,6 +36,8 @@ import {
   Plus,
   StickyNote,
   Strikethrough,
+  Subscript,
+  Superscript,
   Trash2,
   Underline,
   Unlink,
@@ -71,8 +73,9 @@ import type { PageSetup } from '../../engine/sheets/pages'
 import { changePage } from '../../engine/sheets/setPage'
 import type { SheetFunction } from '../../engine/sheets/functions'
 import { COMMON, FUNCTIONS, functionByName } from '../../engine/sheets/functions'
-import type { EditorHooks } from '../../engine/sheets/Grid'
-import { Grid, SHEETS_CLIPBOARD } from '../../engine/sheets/Grid'
+import type { CellParts, EditorHooks } from '../../engine/sheets/Grid'
+import { letterPatch, lookAt, relook, retyped, sameLook, textOf, type TextLook, type TextRun } from '../../engine/sheets/runs'
+import { Grid, LOOK_KEYS, SHEETS_CLIPBOARD } from '../../engine/sheets/Grid'
 import type { ShapeOp, ShapeView } from '../../engine/sheets/shapes'
 import { showDialog } from '../../lib/dialogs'
 import { useFieldSpelling } from '../../lib/fieldSpelling'
@@ -119,6 +122,14 @@ const PivotFilter = preloadable(() => import('./PivotFilter'))
 const SlicerPanel = preloadable(() => import('./SlicerPanel'))
 const SlicerDialog = preloadable(() => import('./SlicerDialog'))
 
+interface DraftStep {
+  text: string
+  runs?: TextRun[]
+  at: [number, number]
+  /** When it was typed: letters soon after one another are one step. None for a change to how it looks. */
+  typed?: number
+}
+
 /** A cell being typed in: what's typed so far, and what the cell said before. */
 interface Draft {
   text: string
@@ -128,9 +139,19 @@ interface Draft {
   col: number
   /** Its own text is being changed, not typed over. */
   inPlace: boolean
+  /** How the cell's text looks, and its parts once they look different. */
+  base: TextLook
+  runs?: TextRun[]
+  /** Some of it looks different than it did in the cell. */
+  restyled?: boolean
+  /** What undo and redo go back to while it's typed in. */
+  steps: DraftStep[]
+  undone: DraftStep[]
   /** Someone deleted the cell. */
   gone?: boolean
 }
+
+const isChanged = (d: Draft) => d.text !== d.original || !!d.restyled
 
 /** Whether one change to a text left some of it. With neither end left, or one new letter, it was all replaced. */
 const keepsAnEnd = (was: string, now: string) => now !== '' && ((now.length > 1 && was[0] === now[0]) || was.at(-1) === now.at(-1))
@@ -205,6 +226,15 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const markDirty = useWorkspace((s) => s.markDirty)
   const [editing, setEditing] = useState<string | null>(null)
   const draft = useRef<Draft | null>(null)
+  /** The cell being typed in, once parts of its text look different. */
+  const [parts, setParts] = useState<CellParts | null>(null)
+  /** What's selected in it, and how the start of that looks. */
+  const letters = useRef<[number, number] | null>(null)
+  const lettersAre = useRef<TextLook | null>(null)
+  /** The cell they're in, when they were selected in the formula bar. */
+  const lettersOf = useRef('')
+  const cellNow = () => [engine.state.sheet, ...engine.state.focus].join()
+  const [letterLook, setLetterLook] = useState<TextLook | null>(null)
   const [zoom, setZoom] = useState(1)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
   const [filterMenu, setFilterMenu] = useState<{ row: number; col: number; anchor: { x: number; y: number } } | null>(null)
@@ -227,6 +257,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     return engine.subscribe(() => {
       // Someone else's rows, columns or sheets moved the cell being typed in, or what it refers to.
       const d = draft.current
+      if (!d && letters.current && lettersOf.current !== cellNow()) noteLetters(null)
       const moved = d && engine.doc.typingMoved(d.text, d.original)
       if (d && moved) {
         const { at, text, original } = JSON.parse(moved) as { at: [number, number, number] | null; text: string; original: string }
@@ -245,7 +276,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       if (engine.editRevision !== revision || engine.state.dirty !== dirty) {
         revision = engine.editRevision
         dirty = engine.state.dirty
-        markDirty(tab.id, dirty || !!(draft.current && draft.current.text !== draft.current.original))
+        markDirty(tab.id, dirty || !!(draft.current && isChanged(draft.current)))
       }
     })
   }, [engine, markDirty, tab.id])
@@ -296,12 +327,82 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     setDismissed(null)
     const el = editorEl.current
     if (text !== null && el) setCaret(el.selectionStart ?? text.length)
+    // Typed in the formula bar, or in a cell whose text looks the same all through.
+    const d = draft.current
+    if (d?.runs && text !== null) {
+      d.runs = text && !text.startsWith('=') ? retyped(d.runs, text) : undefined
+      showParts(d, null)
+    }
     setDraft(text)
+  }
+
+  const noteLetters = (at: [number, number] | null) => {
+    const d = draft.current
+    letters.current = at && at[1] > at[0] && !engine.state.csv && !(d?.text ?? engine.cell?.input ?? '').startsWith('=') ? at : null
+    let look: TextLook | null = null
+    if (letters.current) {
+      // In the formula bar before anything is typed, they're the cell's own.
+      const { base, runs } = d ?? engine.cellText(engine.state.sheet, ...engine.state.focus)
+      look = runs ? lookAt(runs, ...letters.current) : base
+      if (!Object.keys(look).length) look = base
+    }
+    lettersAre.current = look
+    lettersOf.current = cellNow()
+    setLetterLook((was) => (was && look && sameLook(was, look) ? was : look))
+  }
+  const showParts = (d: Draft, at: [number, number] | null) => setParts(d.runs ? { runs: d.runs, base: d.base, at } : null)
+
+  /** Changes how the letters selected in the cell being typed in look. False when none are. */
+  const formatLetters = (patch: Record<string, unknown>): boolean => {
+    const at = letters.current
+    const change = letterPatch(patch)
+    if (!at || !change) return false
+    if (!draft.current) setDraft(engine.cell?.input ?? '')
+    const d = draft.current!
+    // Undoing the first one leaves it open as it is, with the rest to redo.
+    d.runs ??= [{ text: d.text, look: {} }]
+    d.steps.push({ text: d.text, runs: d.runs, at })
+    d.undone = []
+    d.runs = relook(d.runs, ...at, d.base, change)
+    d.restyled = true
+    showParts(d, at)
+    noteLetters(at)
+    markDirty(tab.id, true)
+    return true
+  }
+  const onParts = (runs: TextRun[], at: [number, number]) => {
+    const d = draft.current
+    if (!d) return
+    const text = textOf(runs)
+    const last = d.steps.at(-1)
+    if (text !== d.text) {
+      const now = Date.now()
+      if (last?.typed && now - last.typed < 1000) last.typed = now
+      else d.steps.push({ text: d.text, runs: d.runs, at: letters.current ?? at, typed: now })
+      d.undone = []
+    }
+    // A formula is typed in the plain box, which helps with it.
+    d.runs = text.startsWith('=') ? undefined : runs
+    showParts(d, null)
+    setDraft(text)
+  }
+  const stepDraft = (back: boolean) => {
+    const d = draft.current
+    const [from, to] = d ? (back ? [d.steps, d.undone] : [d.undone, d.steps]) : []
+    const step = from?.pop()
+    if (!d || !step) return
+    to!.push({ text: d.text, runs: d.runs, at: letters.current ?? step.at })
+    d.runs = step.runs
+    showParts(d, step.at)
+    setDraft(step.text)
+    noteLetters(step.at)
   }
 
   /** Stops following the cell being typed in, whose text goes in or is dropped now. */
   const endDraft = () => {
     draft.current = null
+    setParts(null)
+    noteLetters(null)
     engine.doc.typingEnded()
   }
 
@@ -325,27 +426,32 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       const { sheet, focus: [row, col] } = engine.state
       const original = engine.cell?.input ?? ''
       const inPlace = text === original || (document.activeElement === formulaInput.current && keepsAnEnd(original, text))
-      draft.current = { text, original, sheet, row, col, inPlace }
+      const { base, runs } = engine.cellText(sheet, row, col)
+      const d: Draft = { text, original, sheet, row, col, inPlace, base, runs: inPlace && runs ? retyped(runs, text) : undefined, steps: [], undone: [] }
+      draft.current = d
+      const bar = formulaInput.current
+      const at = (document.activeElement === bar && bar?.selectionStart) || text.length
+      if (d.runs) showParts(d, [at, at])
       engine.doc.typingStarted(sheet, row, col)
     }
     setEditing(text)
-    markDirty(tab.id, engine.state.dirty || !!(draft.current && draft.current.text !== draft.current.original))
+    markDirty(tab.id, engine.state.dirty || !!(draft.current && isChanged(draft.current)))
   }
 
   /** Whether the cell's validation stops what's being typed in it. */
   const refuses = () => {
     const d = draft.current
-    return !!d && d.text !== d.original && engine.validate(d.sheet, d.row, d.col, d.text, d.inPlace)?.style === 'stop'
+    return !!d && isChanged(d) && engine.validate(d.sheet, d.row, d.col, d.text, d.inPlace, d.runs)?.style === 'stop'
   }
   const flushDraft = () => {
     const d = draft.current
     if (!d) return
     endDraft()
     setEditing(null)
-    if (keepIfGone(d) || d.text === d.original) return
+    if (keepIfGone(d) || !isChanged(d)) return
     // With no chance to ask, a value the cell's validation stops is dropped rather than put in.
-    if (engine.validate(d.sheet, d.row, d.col, d.text, d.inPlace)?.style === 'stop') return
-    engine.type(d.sheet, d.row, d.col, d.text, d.inPlace)
+    if (engine.validate(d.sheet, d.row, d.col, d.text, d.inPlace, d.runs)?.style === 'stop') return
+    engine.type(d.sheet, d.row, d.col, d.text, d.inPlace, d.runs)
   }
 
   /** Before saving: puts in what's being typed, or leaves it in its cell when that doesn't allow it. */
@@ -362,7 +468,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     [engine],
   )
   const format = useCallback(
-    (patch: Record<string, unknown>) => run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch }),
+    (patch: Record<string, unknown>) => {
+      if (!actionsRef.current.formatLetters(patch)) run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch })
+    },
     [engine, run],
   )
 
@@ -386,15 +494,15 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     const next: [number, number] =
       move === 'down' ? [g.shownRow(r + 1, 1) ?? r, c] : move === 'up' ? [g.shownRow(r - 1, -1) ?? r, c] : move === 'right' ? [r, g.shownCol(c + 1, 1) ?? c] : move === 'left' ? [r, g.shownCol(c - 1, -1) ?? c] : [r, c]
     const put = () => {
-      engine.type(targetSheet, r, c, text, d?.inPlace)
+      engine.type(targetSheet, r, c, text, d?.inPlace, d?.runs)
       // Back on the cell's sheet, if a reference took the view to another.
       engine.run({ cmd: 'select', sheet: targetSheet, anchor: next, focus: next })
     }
-    if (d && text === d.original) {
+    if (d && text === d.original && !d.restyled) {
       engine.run({ cmd: 'select', sheet: targetSheet, anchor: next, focus: next })
       return
     }
-    const refusal = engine.validate(targetSheet, r, c, text, d?.inPlace)
+    const refusal = engine.validate(targetSheet, r, c, text, d?.inPlace, d?.runs)
     if (!refusal) return put()
     // As Excel does: Stop refuses the value, Warning asks, Information tells and takes it.
     const message = refusal.message ?? 'This value doesn’t match the data validation rules for this cell.'
@@ -639,8 +747,13 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       const c = el.selectionStart ?? 0
       if (pointer.current && pendingCaret.current === null && c !== pointer.current.end) pointer.current = null
       setCaret(c)
+      noteLetters([c, el.selectionEnd ?? c])
     },
     onKeyDown: assistKey,
+    onParts,
+    onLetters: noteLetters,
+    onLook: (key) => void formatLetters({ [key]: !lettersAre.current?.[key] }),
+    onHistory: stepDraft,
   }
 
   const canPoint = () => {
@@ -986,10 +1099,15 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   // What a crash left half typed is open again as it was, for the person to enter or drop.
   useEffect(() => {
     if (!tab.openEntry) return
-    const [sheet, row, col, text] = JSON.parse(tab.openEntry) as [number, number, number, string]
+    const [sheet, row, col, text, runs, restyled] = JSON.parse(tab.openEntry) as [number, number, number, string, TextRun[]?, boolean?]
     useWorkspace.setState((s) => ({ tabs: s.tabs.map((t) => (t.id === tab.id ? { ...t, openEntry: undefined } : t)) }))
     goTo({ sheet, row, col })
     edit(text)
+    const d = draft.current
+    if (d && runs) {
+      Object.assign(d, { runs, restyled })
+      showParts(d, [text.length, text.length])
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine])
   const stepFind = (d: number) => {
@@ -1028,7 +1146,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         committedBytes: async () => engine.save(),
         openEntry: () => {
           const d = draft.current
-          return d && d.text !== d.original ? JSON.stringify([d.sheet, d.row, d.col, d.text]) : null
+          return d && isChanged(d) ? JSON.stringify([d.sheet, d.row, d.col, d.text, d.runs, d.restyled]) : null
         },
         refuses,
         markSaved: () => {
@@ -1048,17 +1166,22 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         zoom: (dir) => zoomStep(dir),
         actions: {
           ...painterActions(() => (draft.current ? null : engine)),
-          'text.bold': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch: { bold: !engine.cell?.bold } }),
-          'text.italic': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch: { italic: !engine.cell?.italic } }),
+          'text.bold': () => actionsRef.current.toggleLook('bold'),
+          'text.italic': () => actionsRef.current.toggleLook('italic'),
           'xlsx.comment': () => actionsRef.current.comments.add(false),
           'xlsx.link': () => actionsRef.current.askLink(),
           'xlsx.note': () => actionsRef.current.comments.add(true),
-          'text.underline': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch: { underline: !engine.cell?.underline } }),
+          'text.underline': () => actionsRef.current.toggleLook('underline'),
         },
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [tab.id, engine, markDirty],
   )
+
+  const toggleLook = (key: 'bold' | 'italic' | 'underline') => {
+    const patch = { [key]: !(lettersAre.current ?? engine.cell)?.[key] }
+    if (!formatLetters(patch) && !draft.current) engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch })
+  }
 
   const finishSheetRename = (index: number, name?: string) => {
     setRenamingSheet(null)
@@ -1413,6 +1536,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     finishSheetRename,
     assistKey,
     zoomStep,
+    formatLetters,
+    toggleLook,
     setChart,
     openSparks,
     changeSparks,
@@ -1452,6 +1577,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     finishSheetRename,
     assistKey,
     zoomStep,
+    formatLetters,
+    toggleLook,
     setChart,
     openSparks,
     changeSparks,
@@ -1481,6 +1608,10 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         onFocus: (el: HTMLTextAreaElement | HTMLInputElement) => actionsRef.current.editorHooks.onFocus(el),
         onCaret: (el: HTMLTextAreaElement | HTMLInputElement) => actionsRef.current.editorHooks.onCaret(el),
         onKeyDown: (e: React.KeyboardEvent) => actionsRef.current.editorHooks.onKeyDown(e),
+        onParts: (runs, at) => actionsRef.current.editorHooks.onParts?.(runs, at),
+        onLetters: (at) => actionsRef.current.editorHooks.onLetters?.(at),
+        onLook: (key) => actionsRef.current.editorHooks.onLook?.(key),
+        onHistory: (back) => actionsRef.current.editorHooks.onHistory?.(back),
       } satisfies EditorHooks,
       onChartMenu: (index: number, x: number, y: number) => actionsRef.current.chartMenu(index, x, y),
       onFilter: (row: number, col: number, button: DOMRect) => actionsRef.current.openFilter(row, col, button),
@@ -1659,6 +1790,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
               sortFilter={stableInspector.sortFilter}
               pivots={stablePivots}
               onOpenBordersMenu={stableInspector.onOpenBordersMenu}
+              letterLook={letterLook}
               draftComment={draftComment}
               noteAsked={noteAsked}
               comments={stableComments}
@@ -1678,9 +1810,10 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           onCaret={stableFormula.onCaret}
           onEdit={stableFormula.onEdit}
           onCommit={stableFormula.onCommit}
+          onLook={stableGrid.editorHooks.onLook}
           assistKey={stableFormula.assistKey}
         />
-        <div className="sheet-grid" ref={gridRef}>
+        <div className="sheet-grid" ref={gridRef} onFocus={() => !draft.current && letters.current && noteLetters(null)}>
           <Grid
             engine={engine}
             zoom={zoom}
@@ -1694,6 +1827,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             onPoint={stableGrid.onPoint}
             refBoxes={refBoxes}
             editorHooks={stableGrid.editorHooks}
+            parts={parts}
             charts={charts}
             selectedChart={chartSel}
             onSelectChart={stableGrid.onSelectChart}
@@ -1953,6 +2087,7 @@ const SheetFormulaBar = memo(function SheetFormulaBar({
   onCaret,
   onEdit,
   onCommit,
+  onLook,
   assistKey,
 }: {
   engine: SheetsEngine
@@ -1962,6 +2097,7 @@ const SheetFormulaBar = memo(function SheetFormulaBar({
   onCaret: (el: HTMLInputElement) => void
   onEdit: (text: string | null) => void
   onCommit: (text: string, move: 'down' | 'right' | 'up' | 'left' | 'none') => void
+  onLook: (key: 'bold' | 'italic' | 'underline') => void
   assistKey: (e: React.KeyboardEvent) => boolean
 }) {
   const { address, input } = useEngineSelector(
@@ -1990,7 +2126,11 @@ const SheetFormulaBar = memo(function SheetFormulaBar({
             e.stopPropagation()
             return
           }
-          if (e.key === 'Enter') {
+          const look = (isMac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey && LOOK_KEYS[e.key.toLowerCase()]
+          if (look) {
+            e.preventDefault()
+            onLook(look)
+          } else if (e.key === 'Enter') {
             e.preventDefault()
             onCommit(editing ?? input, 'down')
           } else if (e.key === 'Escape') {
@@ -2102,7 +2242,7 @@ const SheetCanvasBar = memo(function SheetCanvasBar({
 })
 
 const keepKeysInCells = (e: React.MouseEvent) => {
-  if ((e.target as Element).closest('button') && document.activeElement?.matches('.sg-input')) e.preventDefault()
+  if ((e.target as Element).closest('button') && document.activeElement?.matches('.sg-input, .sg-editor, .formula-input')) e.preventDefault()
 }
 
 const SheetInspector = memo(function SheetInspector({
@@ -2123,6 +2263,7 @@ const SheetInspector = memo(function SheetInspector({
   sortFilter,
   pivots,
   onOpenBordersMenu,
+  letterLook,
   draftComment,
   noteAsked,
   comments,
@@ -2146,6 +2287,8 @@ const SheetInspector = memo(function SheetInspector({
   sortFilter: SortFilterActions
   pivots: PivotActions
   onOpenBordersMenu: (x: number, y: number) => void
+  /** How the letters selected in the cell being typed in look. */
+  letterLook: TextLook | null
   draftComment: DraftComment | null
   noteAsked: { id: string } | null
   comments: CommentActions
@@ -2163,7 +2306,7 @@ const SheetInspector = memo(function SheetInspector({
         sparklines: sparked && <SparkPanel engine={engine} onChange={onSparks} />,
         cells: (
           <CellNumberFormatSection engine={engine} onFormat={onFormat}>
-            <CellTextSection engine={engine} onFormat={onFormat} />
+            <CellTextSection engine={engine} letters={letterLook} onFormat={onFormat} />
           </CellNumberFormatSection>
         ),
         alignment: <CellAlignSection engine={engine} onFormat={onFormat} onRun={onRun} onOpenBordersMenu={onOpenBordersMenu} />,
@@ -2278,12 +2421,14 @@ const CellNumberFormatSection = memo(function CellNumberFormatSection({
 
 const CellTextSection = memo(function CellTextSection({
   engine,
+  letters,
   onFormat,
 }: {
   engine: SheetsEngine
+  letters: TextLook | null
   onFormat: (patch: Record<string, unknown>) => void
 }) {
-  const t = useEngineSelector(
+  const cell = useEngineSelector(
     engine,
     (e) => ({
       font: e.cell?.font ?? 'Calibri',
@@ -2298,6 +2443,7 @@ const CellTextSection = memo(function CellTextSection({
     }),
     { font: 'Calibri', size: 11, bold: false, italic: false, underline: false, strike: false, color: null as string | null, fill: 'null', csv: false },
   )
+  const t = letters ? { ...cell, font: letters.font ?? cell.font, size: letters.size ?? cell.size, bold: !!letters.bold, italic: !!letters.italic, underline: !!letters.underline, strike: !!letters.strike, color: letters.color ?? null } : cell
   const fill = useMemo(() => JSON.parse(t.fill) as FillLook | null, [t.fill])
   const fontOptions = useMemo(
     () => [...new Set([...(t.font ? [t.font] : []), ...FONTS])].map((f) => ({ value: f, label: f })),
@@ -2323,6 +2469,16 @@ const CellTextSection = memo(function CellTextSection({
         <IconButton label="Strikethrough" active={t.strike} onClick={() => onFormat({ strike: !t.strike })}>
           <Strikethrough size={15} />
         </IconButton>
+        {letters && (
+          <>
+            <IconButton label="Superscript" active={letters.vert === 'super'} onClick={() => onFormat({ vert: letters.vert === 'super' ? null : 'super' })}>
+              <Superscript size={15} />
+            </IconButton>
+            <IconButton label="Subscript" active={letters.vert === 'sub'} onClick={() => onFormat({ vert: letters.vert === 'sub' ? null : 'sub' })}>
+              <Subscript size={15} />
+            </IconButton>
+          </>
+        )}
         <ColorButton value={t.color} label="Text color" icon={<Baseline size={15} />} onChange={(hex) => onFormat({ color: hex })} />
         {!t.csv && <ThemeColorsButton theme={engine.theme} value={t.color} onPick={(color) => onFormat({ color })} />}
       </Tools>

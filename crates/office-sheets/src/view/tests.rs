@@ -659,9 +659,9 @@ fn conditional_formats_validation_and_pictures_show() {
     let validation = info.validation.unwrap();
     assert_eq!(validation.list, Some(vec!["Open".to_string(), "Late".into(), "Done".into()]));
     assert_eq!(validation.prompt.as_deref(), Some("Pick a status"));
-    assert_eq!(v.refusal(0, CellRef::new(5, 0), "Lost", false).map(|r| r.message), Some(Some("Pick Open, Late or Done".into())));
-    assert!(v.refusal(0, CellRef::new(5, 0), "late", false).is_none());
-    assert!(v.refusal(0, CellRef::new(5, 1), "anything", false).is_none());
+    assert_eq!(v.refusal(0, CellRef::new(5, 0), "Lost", false, None).map(|r| r.message), Some(Some("Pick Open, Late or Done".into())));
+    assert!(v.refusal(0, CellRef::new(5, 0), "late", false, None).is_none());
+    assert!(v.refusal(0, CellRef::new(5, 1), "anything", false, None).is_none());
     let pictures = v.pictures(0);
     assert_eq!(pictures.len(), 1);
     assert_eq!(pictures[0].media, "xl/media/image1.png");

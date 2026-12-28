@@ -637,7 +637,7 @@ mod tests {
         let info = v.cell_info(0, at("B3"));
         assert_eq!(info.validation.unwrap().list, Some(vec!["Yes".to_string(), "No".into()]));
         assert_eq!(info.validation_rule.as_ref().map(|r| (r.range.as_str(), r.value1.as_str())), Some(("B1:B5", "Yes, No")));
-        assert!(v.refusal(0, at("B3"), "Maybe", false).is_some());
+        assert!(v.refusal(0, at("B3"), "Maybe", false, None).is_some());
         // A number rule on part of the list's cells takes them from it.
         let whole = ValidationSpec {
             kind: "whole".into(),
@@ -649,8 +649,8 @@ mod tests {
             ..Default::default()
         };
         v.set_validation(0, range("B2:B3"), &whole).unwrap();
-        assert!(v.refusal(0, at("B2"), "11", false).is_some());
-        assert!(v.refusal(0, at("B2"), "7", false).is_none());
+        assert!(v.refusal(0, at("B2"), "11", false, None).is_some());
+        assert!(v.refusal(0, at("B2"), "7", false, None).is_none());
         let bytes = v.save().unwrap();
         let sheet = part(&bytes, "xl/worksheets/sheet1.xml");
         assert!(

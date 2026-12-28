@@ -933,10 +933,47 @@ impl SheetsView {
         self.change_cells(sheet, &[at], |v, at| v.put_typed(sheet, at, &input, true));
     }
 
+    /// Puts in text whose parts can look different, which stays text even if it looks like a number.
+    pub fn set_runs(&mut self, sheet: usize, at: CellRef, runs: &[super::rich::TextRun]) {
+        let input: String = runs.iter().map(|r| r.text.as_str()).collect();
+        let csv = self.kind == office_core::model::Kind::Csv;
+        let value = super::rich::value(runs).filter(|_| !csv && !input.starts_with('=') && !input.trim().is_empty());
+        self.change_cells(sheet, &[at], |v, at| {
+            let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
+            let cell = new_cell(s, at);
+            match &value {
+                Some(value) => {
+                    cell.value = value.clone();
+                    cell.formula = None;
+                    cell.origin = Default::default();
+                    cell.spilled = Default::default();
+                }
+                None => {
+                    // The parts it had aren't to be found in the new text.
+                    cell.value = Value::Empty;
+                    v.put_input(sheet, at, &input);
+                }
+            }
+        });
+    }
+
+    /// How a cell's text looks, for changing it.
+    pub fn cell_text(&self, sheet: usize, at: CellRef) -> super::rich::CellText {
+        let cell = self.sheets().get(sheet).and_then(|s| s.cell(at)).filter(|c| !crate::cell_has_formula(c) && !c.spilled.yes());
+        super::rich::read(&self.doc, &format_of(&self.doc, sheet, at).font, cell.map(|c| &c.value))
+    }
+
     /// Why typing `input` into the cell at `at`, or changing its text to that `in_place`, would be
     /// refused by its data validation. Formulas aren't checked: their results are only known once
-    /// they're in.
-    pub fn refusal(&self, sheet: usize, at: CellRef, input: &str, in_place: bool) -> Option<crate::validation::Refusal> {
+    /// they're in. `parts` says whether parts of it look different, which makes it text, when that's known.
+    pub fn refusal(
+        &self,
+        sheet: usize,
+        at: CellRef,
+        input: &str,
+        in_place: bool,
+        parts: Option<bool>,
+    ) -> Option<crate::validation::Refusal> {
         let trimmed = input.trim();
         let system = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
         if trimmed.starts_with('=') || trimmed.is_empty() {
@@ -947,7 +984,7 @@ impl SheetsView {
         if rule.kind == "list" && rule.items(&self.doc, sheet, at, self.now).iter().any(|i| i.to_lowercase() == trimmed.to_lowercase()) {
             return None;
         }
-        let value = if self.edited_runs(sheet, at, input, in_place).is_some() {
+        let value = if parts.unwrap_or_else(|| self.edited_runs(sheet, at, input, in_place).is_some()) {
             Value::Text(input.into())
         } else if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
             Value::Bool(trimmed.eq_ignore_ascii_case("true"))

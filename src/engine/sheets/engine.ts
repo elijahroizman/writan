@@ -13,6 +13,7 @@ import type { ThemeColors } from '../../lib/themeColors'
 import type { PaintItem, PaintStyle } from '../paint'
 import { cutWent, type SheetClipboard } from './clipboard'
 import type { HeaderPart, PageFields, PageSetup } from './pages'
+import { letterPatch, relook, type TextLook, type TextRun } from './runs'
 import type { ShapeOp, ShapesView } from './shapes'
 import type { SparkOp, SparkView } from './sparks'
 import type { SliceOf, SliceOp, SlicerStyle, SlicerView } from './slicer'
@@ -1309,8 +1310,9 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   }
 
   /** Why typing `text` into a cell would be refused by its data validation, or null. */
-  validate(sheet: number, row: number, col: number, text: string, inPlace = false): Refusal | null {
-    return JSON.parse(this.doc.validate(sheet, row, col, text, inPlace)) as Refusal | null
+  validate(sheet: number, row: number, col: number, text: string, inPlace = false, runs?: TextRun[]): Refusal | null {
+    const parts = runs?.some((r) => Object.keys(r.look).length)
+    return JSON.parse(this.doc.validate(sheet, row, col, text, inPlace, parts)) as Refusal | null
   }
 
   /** A range as clipboard data. `moveId` marks a cut, which one paste moves. */
@@ -1377,11 +1379,31 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   }
 
   /** Puts what a person typed in a cell. An address becomes a link, which undo takes off first. */
-  type(sheet: number, row: number, col: number, text: string, inPlace?: boolean) {
+  type(sheet: number, row: number, col: number, text: string, inPlace?: boolean, runs?: TextRun[]) {
     // Its link goes too.
     if (!text) return this.run<void>({ cmd: 'clear', sheet, range: { r0: row, c0: col, r1: row, c1: col } })
-    this.run({ cmd: 'input', sheet, row, col, text, inPlace })
+    this.run(runs ? { cmd: 'setRuns', sheet, row, col, runs } : { cmd: 'input', sheet, row, col, text, inPlace })
     if (!text.startsWith('=') && /@|^\s*(https?:|mailto:|www\.)/i.test(text)) this.run({ cmd: 'linkTyped', sheet, row, col })
+  }
+
+  /** How a cell's text looks, and its parts if they look different. */
+  cellText(sheet: number, row: number, col: number): { base: TextLook; text?: string; runs?: TextRun[] } {
+    return JSON.parse(this.doc.cellText(sheet, row, col)) as { base: TextLook; text?: string; runs?: TextRun[] }
+  }
+
+  /** Changes how a part of a cell's text looks, everywhere it's in it, or says why it can't. */
+  formatPart(sheet: number, r: { r0: number; c0: number; r1: number; c1: number }, part: string, patch: Record<string, unknown>): string | null {
+    const change = letterPatch(patch)
+    if (!change) return 'Part of a cell’s text can only have what letters have, such as bold or a color.'
+    if (r.r0 !== r.r1 || r.c0 !== r.c1) return 'Give one cell to format part of its text.'
+    const { base, text, runs } = this.cellText(sheet, r.r0, r.c0)
+    if (this.state.csv || text === undefined) return 'Only text can have parts that look different, not a number or a formula.'
+    let now = runs ?? [{ text, look: {} }]
+    let at = part ? text.indexOf(part) : -1
+    if (at < 0) return `The cell doesn’t have “${part}”. It says “${text}”.`
+    for (; at >= 0; at = text.indexOf(part, at + part.length)) now = relook(now, at, at + part.length, base, change)
+    this.run({ cmd: 'setRuns', sheet, row: r.r0, col: r.c0, runs: now })
+    return null
   }
 
   linkAt(sheet: number, row: number, col: number): CellLink | null {

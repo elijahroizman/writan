@@ -7,8 +7,9 @@ import { createElement } from 'react'
 import { typeOf } from '../../engine/sheets/chartParts'
 import { type CellComment, type CellCommentOp, type CellLink, type ChartSeries, type ChartView, type ErrorView, fillPatch, type Group, type SheetsEngine, type TableView, type TrendView } from '../../engine/sheets/engine'
 import { formatCode } from '../../engine/sheets/formatCode'
-import { codesOf, type HeaderRun, joinSections, sectionsOf, sectionText, withText } from '../../engine/sheets/headerCodes'
+import { codesOf, joinSections, sectionsOf, sectionText, withText } from '../../engine/sheets/headerCodes'
 import { type CommentsAs, type ErrorsAs, lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
+import type { TextRun } from '../../engine/sheets/runs'
 import { changePage, printedSetup } from '../../engine/sheets/setPage'
 import type { PaintItem, PaintStyle } from '../../engine/paint'
 import { columnName } from '../../lib/columnName'
@@ -64,10 +65,13 @@ export const SHEETS_TOOLS: Tool[] = [
         sheet,
         range,
         like: { type: 'string', description: 'Cells on the sheet to copy all the formatting of, conditional formatting too, before the rest. A block of them repeats over `range`, with its merged cells.' },
+        part: { type: 'string', description: 'Formats only this part of the text in the one cell `range` names, like "2" in "H2O", everywhere it’s in it. With bold, italic, underline, strikethrough, superscript, subscript, font, size or color.' },
         bold: { type: 'boolean' },
         italic: { type: 'boolean' },
         underline: { type: 'boolean' },
         strikethrough: { type: 'boolean' },
+        superscript: { type: 'boolean', description: 'With `part`.' },
+        subscript: { type: 'boolean', description: 'With `part`.' },
         font: { type: 'string', description: 'Like "Arial".' },
         size: { type: 'number', description: 'In points.' },
         color: { type: 'string', description: 'Like "#1F4E79", or "" for automatic. Here and in fill and border_color, also the theme’s, like "accent1", "accent1+40" (40% lighter) or "tx1".' },
@@ -632,7 +636,7 @@ const fail = (why: string): never => {
 /** Text in a header, or a list of parts that look different, in Excel's codes. */
 function headerCodes(was: string, given: unknown, normal: number): string {
   if (!Array.isArray(given)) return withText(was, String(given ?? ''))
-  const runs = given.map((part: Record<string, unknown>): HeaderRun => {
+  const runs = given.map((part: Record<string, unknown>): TextRun => {
     const color = part?.color === undefined ? undefined : hexColor(String(part.color), 'color').replace('#', '').toUpperCase()
     const size = part?.size === undefined ? undefined : Math.round(Number(part.size))
     if (size !== undefined && !(size >= 1 && size <= 409)) throw new ToolError('size is from 1 to 409 points.')
@@ -831,9 +835,19 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
       const merge = bool(args, 'merge')
       const like = str(args, 'like')
       const link = str(args, 'link')?.trim()
-      if (!Object.keys(patch).length && merge === undefined && !like && link === undefined) throw new ToolError('Give what to change: like, bold, italic, underline, strikethrough, font, size, color, fill, align, vertical_align, wrap, shrink, number_format, borders, border_color, link or merge.')
+      if (!Object.keys(patch).length && merge === undefined && !like && link === undefined && args.superscript === undefined && args.subscript === undefined) throw new ToolError('Give what to change: like, bold, italic, underline, strikethrough, font, size, color, fill, align, vertical_align, wrap, shrink, number_format, borders, border_color, link or merge.')
       const address = link ? addressFor(link, e) : null
       if (link && !address) throw new ToolError('link is a web or email address, a file beside the workbook, or a place like #Sheet2!A1.')
+      const part = str(args, 'part')
+      const [sup, sub] = [bool(args, 'superscript'), bool(args, 'subscript')]
+      if (part === undefined && (sup !== undefined || sub !== undefined)) throw new ToolError('superscript and subscript are for a part of a cell’s text. Give part.')
+      if (part !== undefined) {
+        if (sup !== undefined || sub !== undefined) patch.vert = sup ? 'super' : sub ? 'sub' : null
+        const refused = like || link !== undefined || merge !== undefined ? 'part takes only what letters can have.' : e.formatPart(s, r, part, patch)
+        if (refused) throw new ToolError(refused)
+        selectRange(e, s, r)
+        return { text: `Formatted “${part}” in ${refName(r.r0, r.c0)}.` }
+      }
       const from = like ? rangeOf(like) : null
       // A block goes on whole, so one that doesn't fit would go past the range.
       if (from && ((r.r1 - r.r0 + 1) % (from.r1 - from.r0 + 1) || (r.c1 - r.c0 + 1) % (from.c1 - from.c0 + 1))) throw new ToolError('range has to hold a whole number of the blocks in like. Give one cell in like for all of range, or a range as big as like.')

@@ -75,6 +75,7 @@ pub use find::Found;
 pub use lines::Stats;
 pub use links::LinkView;
 pub use print::PrintRange;
+pub use rich::{CellText, TextLook, TextRun};
 pub use rules::{valid_table_name, TableView};
 pub use sort::{SortKey, SortPlan};
 
