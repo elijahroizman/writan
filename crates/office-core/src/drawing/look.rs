@@ -5,8 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::shape::{LN, SP_PR};
 pub use super::color::{said, say};
+use super::shape::{LN, SP_PR};
 use super::{Color, Rgba, Theme};
 use crate::formats::common::media_ref;
 use crate::units::{parse_bool, Percent};

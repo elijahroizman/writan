@@ -1847,6 +1847,11 @@ button.section-title:hover {
   z-index: 100;
 }
 
+/* One opened from a dialog is over it. */
+body:has(.modal-layer-dialog) > :is(.menu-backdrop, .menu) {
+  z-index: 301;
+}
+
 .menu {
   position: fixed;
   z-index: 101;

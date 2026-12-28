@@ -746,7 +746,8 @@ export function Modal({
   useEffect(() => {
     if (!closeOnEscape) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || !close.current) return
+      // A menu that's open over it closes first.
+      if (e.key !== 'Escape' || !close.current || document.querySelector('.menu')) return
       e.preventDefault()
       close.current()
     }

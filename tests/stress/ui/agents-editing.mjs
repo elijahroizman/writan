@@ -341,6 +341,11 @@ try {
   await codex.call('undo', { document: docId })
   check('format_text copies a paragraph’s formatting with `like`, under a style given with it', !alike.error && /Heading ?2/.test(alike.text.split('\n')[0]), alike.text)
   check('…and every paragraph in the range', !heading.error && !/bold/.test(heading.text.split('\n')[0]), heading.text)
+  const themeInk = await codex.call('format_text', { document: docId, from: 2, find: 'dish', color: 'accent1+40' })
+  const themeShading = await codex.call('format_paragraphs', { document: docId, from: 2, shading: 'accent4+80' })
+  await codex.call('undo', { document: docId })
+  await codex.call('undo', { document: docId })
+  check('in a Word document a color can be the theme’s', !themeInk.error && /color [0-9A-F]{6}@accent1\+40/.test(themeInk.text) && !themeShading.error && /@accent4\+80/.test(themeShading.text), `${themeInk.text}\n${themeShading.text}`)
   const callout = await codex.call('edit_style', { document: docId, name: 'Callout', like: 2, color: '#C00000', small_caps: true, letter_spacing: 1.5, space_before: 12 })
   check('edit_style makes a style like a paragraph, which goes in it', !callout.error && /Made the style “Callout”.*small caps.*color C00000.*1\.5pt apart.*12pt before/.test(callout.text), callout.text)
   const styled = (await codex.call('read_document', { document: docId })).text

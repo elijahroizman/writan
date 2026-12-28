@@ -193,7 +193,9 @@ fn colors_can_be_the_themes() {
     set(&mut v, json!({ "borders": [{ "side": "top", "line": "single", "size": 8, "color": dark }], "shading": "FFF2CC@accent4+80" }));
     let now = format(&v);
     assert_eq!((&now["borders"][0]["color"], &now["shading"]), (&json!(dark), &json!("FFF2CC@accent4+80")));
-    let xml = |v: &mut WordView| String::from_utf8(Package::read(&v.save().unwrap()).unwrap().part("word/document.xml").unwrap().to_vec()).unwrap();
+    let xml = |v: &mut WordView| {
+        String::from_utf8(Package::read(&v.save().unwrap()).unwrap().part("word/document.xml").unwrap().to_vec()).unwrap()
+    };
     let there = |v: &mut WordView, what: &str| {
         let xml = xml(v);
         assert!(xml.contains(what), "{what} isn't in {xml}");
