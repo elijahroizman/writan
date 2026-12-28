@@ -72,7 +72,7 @@ try {
   await page.keyboard.press('Enter')
   const alert = page.getByRole('dialog', { name: 'Can’t change this cell' })
   check('a value can’t be typed over', /part of a PivotTable/.test(await alert.innerText()))
-  await alert.getByRole('button', { name: 'OK' }).click()
+  await alert.getByRole('button', { name: 'OK', exact: true }).click()
 
   // The filter button: only some items, then the largest.
   await view.getByRole('button', { name: /^Sort and filter PivotTable1/ }).first().click()

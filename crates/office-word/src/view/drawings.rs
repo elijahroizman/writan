@@ -895,7 +895,8 @@ impl<'a> Shapes<'a> {
             Some(pkg) => read_blocks_to_show(pkg, part, content).into(),
             None => Arc::new([]),
         };
-        let lists: Vec<_> = blocks.iter().map(|b| if let Block::Paragraph(p) = b { list_of(self.doc, p) } else { None }).collect();
+        let lists: Vec<_> =
+            blocks.iter().map(|b| if let Block::Paragraph(p) = b { crate::counted(p, list_of(self.doc, p)) } else { None }).collect();
         let labels = word(self.doc).map(|w| w.numbering.labels(lists)).unwrap_or_default();
         let labels = labels.into_iter().enumerate().filter_map(|(i, l)| Some((Path::top(i as u32), l?))).collect();
         let outside = self.specs.enter_box(color, !wrap);

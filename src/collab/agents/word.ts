@@ -8,10 +8,11 @@ import type { LevelDraft, ListLook, ListStyle, TablePart, TablePartLook, TableSt
 import { LINES } from '../../editors/docx/borderLines'
 import { FORMATS as NUMBERS, PRESETS, sample } from '../../editors/docx/lists'
 import { ID, idsOf } from './ids'
-import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, HIGHLIGHTS, int, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
+import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, HIGHLIGHTS, int, MARK, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen, wordsIn } from './common'
 import type { PageSetup } from '../../engine/word/react'
 import { draw } from './picture'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
+import { REFERENCE_TOOLS, referenceTool } from './references'
 
 const TABLE_ACTIONS: Record<string, string> = {
   add_row_above: 'insertRowAbove',
@@ -401,7 +402,10 @@ export const WORD_TOOLS: Tool[] = [
       required: ['document', 'paragraph'],
     },
   },
+  ...REFERENCE_TOOLS,
 ]
+
+const REFERENCE_NAMES = new Set(REFERENCE_TOOLS.map((t) => t.name))
 
 // ── Reading
 
@@ -416,25 +420,32 @@ interface Para {
   startsPage?: boolean
 }
 
-const paragraphsOf = (e: WordEngine) => JSON.parse(e.doc.paragraphs()) as Para[]
+const paragraphsOf = (e: WordEngine) =>
+  (JSON.parse(e.doc.paragraphs()) as (Para & { marks?: number[] })[]).map(({ marks, ...p }): Para => {
+    if (!marks) return p
+    const text = p.text.split('')
+    for (const i of marks) text[i] = MARK
+    return { ...p, text: text.join('') }
+  })
+
 const samePath = (a: number[], b: number[]) => a.length === b.length && a.every((x, i) => x === b[i])
 /** Whether two paragraphs are in the same list of blocks (the body, or one table cell). */
 const sameList = (a: number[], b: number[]) => a.length === b.length && a.slice(0, -1).every((x, i) => x === b[i])
 /** Whether paragraph `b` comes straight after `a` in the same list, with no other block between. */
 const nextTo = (a: number[], b: number[]) => sameList(a, b) && b[b.length - 1] === a[a.length - 1] + 1
 
-const shown = (t: string) => t.replace(/￼/g, '[picture]').replace(/\f/g, '[page break]')
+const shown = (t: string) => t.replaceAll(MARK, '').replace(/￼/g, '[picture]').replace(/\f/g, '[page break]')
 
 /** A paragraph's text, with the alt text of what's in it. */
 function described(e: WordEngine, p: Para): string {
   if (!p.text.includes('￼')) return shown(p.text)
   const alts = altTexts(e, p)
   let k = 0
-  return shown(p.text.replace(/￼/g, () => alts[k++].map((alt) => (altNow(alt ?? undefined) ? `[picture, ${altNow(alt!)}]` : '￼')).join('')))
+  return shown(p.text.replace(/￼/g, () => alts[k++].map((alt) => (typeof alt === 'string' ? alt : altNow(alt ?? undefined) ? `[picture, ${altNow(alt!)}]` : '￼')).join('')))
 }
 
-/** The alt text of what's at each ￼ in a paragraph: one thing, or several drawings anchored together. Null for what can't have any. */
-const altTexts = (e: WordEngine, p: Para) => JSON.parse(e.doc.altTexts(Uint32Array.from(p.path))) as (AltText | null)[][]
+/** The alt text of what's at each ￼ in a paragraph: one thing, or several drawings anchored together. Null for what can't have any, and what it says for text. */
+const altTexts = (e: WordEngine, p: Para) => JSON.parse(e.doc.altTexts(Uint32Array.from(p.path))) as (AltText | string | null)[][]
 
 /** The alt text of the table a paragraph is in, or null when it can't have any. */
 const tableAlt = (e: WordEngine, p: Para) => JSON.parse(e.doc.tableAltText(Uint32Array.from(p.path))) as AltText | null
@@ -739,17 +750,15 @@ function formatWord(e: WordEngine, args: Args, at: At, history?: History): Answe
     return { text: `Formatted ${fromN === toN ? `paragraph ${fromN}` : `paragraphs ${fromN}–${toN}`}: ${looks(e)}.`, after: afterParas(e, fromN, toN, history) }
   }
   // Only the text found, each time it's there: paragraph formatting (align, lists) goes to its paragraph.
-  const q = find.toLowerCase()
-  if (!paras.slice(fromN - 1, toN).some((p) => p.text.toLowerCase().includes(q))) throw new ToolError(`“${find}” isn’t in ${fromN === toN ? `paragraph ${fromN}` : `paragraphs ${fromN}–${toN}`}.`)
+  if (!paras.slice(fromN - 1, toN).some((p) => wordsIn(p.text, find).length)) throw new ToolError(`“${find}” isn’t in ${fromN === toN ? `paragraph ${fromN}` : `paragraphs ${fromN}–${toN}`}.`)
   let count = 0
   grouped(e, () => {
     copy()
     restyle()
     for (let n = fromN; n <= toN; n++) {
       const p = paras[n - 1]
-      const low = p.text.toLowerCase()
-      for (let at = low.indexOf(q); at >= 0; at = low.indexOf(q, at + q.length)) {
-        select(e, [p.path, at], [p.path, at + q.length])
+      for (const [from, to] of wordsIn(p.text, find)) {
+        select(e, [p.path, from], [p.path, to])
         paint()
         if (style?.character) e.run({ cmd: 'style', id: style.styleId })
         applyFormat(e, args)
@@ -1150,7 +1159,8 @@ function selectObject(e: WordEngine, n: number, which: number): AltText | undefi
       select(e, [p.path, at], [p.path, at + 1])
       e.doc.pickDrawing(nth)
       e.refresh()
-      return here[nth] ?? undefined
+      const alt = here[nth]
+      return typeof alt === 'string' ? undefined : (alt ?? undefined)
     }
     nth -= here.length
   }
@@ -1579,7 +1589,7 @@ function pageLayout(e: WordEngine, paras: Para[], at: At, args: Args): Answer {
 }
 
 export async function wordTool(e: WordEngine, name: string, args: Args, local: boolean, history?: History): Promise<Answer> {
-  if (name === 'edit_style' || name === 'format_paragraphs' || name === 'edit_list' || name === 'edit_table' || name === 'edit_table_style' || name === 'edit_page_layout' || name === 'set_watermark') await whileOpen(e, e.loadCommands())
+  if (name === 'edit_style' || name === 'format_paragraphs' || name === 'edit_list' || name === 'edit_table' || name === 'edit_table_style' || name === 'edit_page_layout' || name === 'set_watermark' || REFERENCE_NAMES.has(name)) await whileOpen(e, e.loadCommands())
   // Undoing a change to a header leaves it open, and the tools work in the text.
   if (e.state.headerFooter) e.run({ cmd: 'exitHeaderFooter' })
   // Before the paragraphs are looked up: others may change the document while a picture comes.
@@ -1593,6 +1603,9 @@ export async function wordTool(e: WordEngine, name: string, args: Args, local: b
 }
 
 async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args: Args, local: boolean, pictures: BulletPictures, history?: History): Promise<Answer> {
+  if (REFERENCE_NAMES.has(name)) {
+    return referenceTool(e, name, args, { now: () => paragraphsOf(e), at: (k) => at(k), pick: (n) => void selectObject(e, n, 1), after: (from, to) => afterParas(e, from, to, history) })
+  }
   switch (name) {
     case 'insert_paragraphs': {
       const after = afterOf(args, paras, at)

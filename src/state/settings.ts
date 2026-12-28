@@ -36,6 +36,7 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'text', label: 'Text' },
     { id: 'paragraph', label: 'Paragraph' },
     { id: 'insert', label: 'Insert' },
+    { id: 'references', label: 'References' },
     { id: 'header-footer', label: 'Header & footer', when: 'In a header or footer' },
     { id: 'equation', label: 'Equation', when: 'With an equation selected' },
     { id: 'image', label: 'Image', when: 'With an image selected' },

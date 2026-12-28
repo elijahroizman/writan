@@ -260,6 +260,17 @@
   min-height: 0;
 }
 
+/* What there is to refer to, which can go on for pages. */
+.reference-dialog {
+  width: min(440px, calc(100% - 32px));
+}
+
+.reference-items {
+  height: 200px;
+  overflow-y: auto;
+  align-content: start;
+}
+
 .style-fields {
   display: grid;
   gap: 8px;

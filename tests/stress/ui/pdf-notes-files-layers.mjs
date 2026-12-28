@@ -59,7 +59,7 @@ try {
   await files.nth(0).getByRole('button', { name: /^Save/ }).click()
   await page.getByText('can’t replace the PDF you have open').waitFor()
   assert.ok(!(await page.evaluate((path) => window.__fake.files.has(path), file)))
-  await page.getByRole('button', { name: 'OK' }).click()
+  await page.getByRole('button', { name: 'OK', exact: true }).click()
 
   console.log('Notes, attached files and layers can be read, opened and switched.')
 } finally {

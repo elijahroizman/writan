@@ -365,6 +365,16 @@ export function Pages({ engine, zoom, scroller }: Props) {
       } else void openExternal(href)
       return
     }
+    // And so does one on a cross-reference.
+    if (isMac ? e.metaKey : e.ctrlKey) {
+      const { page, x, y } = pagePoint(e.clientX, e.clientY)
+      const name = engine.doc.referenceAt(page, x, y)
+      if (name && engine.runAndReveal({ cmd: 'goToBookmark', name }, 'top')) {
+        e.preventDefault()
+        engine.focus()
+        return
+      }
+    }
     e.preventDefault()
     inputRef.current?.focus({ preventScroll: true })
     const handle = target.closest<HTMLElement>('.wp-handle')
@@ -990,11 +1000,18 @@ function contentsItems(engine: WordEngine, at: { page: number; x: number; y: num
   const block = !engine.state.headerFooter && engine.state.note === null ? engine.doc.contentsAt(at.page, at.x, at.y) : undefined
   if (block === undefined) return []
   return [
-    { label: 'Update table', onSelect: () => updateContents(engine, block, false) },
-    { label: 'Update page numbers only', onSelect: () => updateContents(engine, block, true) },
-    { label: 'Remove table', onSelect: () => removeContents(engine, block) },
+    { label: 'Update table', onSelect: () => withTables(engine, () => updateContents(engine, block, false)) },
+    { label: 'Update page numbers only', onSelect: () => withTables(engine, () => updateContents(engine, block, true)) },
+    { label: 'Remove table', onSelect: () => withTables(engine, () => removeContents(engine, block)) },
   ]
 }
+
+/** Runs `then` once the code for tables of contents is here. */
+const withTables = (engine: WordEngine, then: () => void) =>
+  void engine.loadCommands().then(
+    () => engine.disposed || then(),
+    () => showError('Check your internet connection and try again.', 'Writan couldn’t change the table'),
+  )
 
 function removeContents(engine: WordEngine, block: number) {
   if (!engine.runAndReveal<boolean>({ cmd: 'removeContents', block })) void showMessage('Writan can’t remove this table on its own, so it was left as it is.', 'Remove table').then(() => engine.focus())

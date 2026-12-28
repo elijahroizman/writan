@@ -33,6 +33,12 @@ Shared layout, drawing and editing engine (`crates/office-engine`) over the [off
   - Headers go by their part's name in what's sent (`story_name`): copies make them in different orders.
   - A watermark is a drawing in every header, named as Word names its own, which is how Word and Writan find it.
 
+- **Word's fields (`office-word/src/view/fields.rs`, `refs.rs`, `toc.rs`):** A field stays the markup it was read as: its marks and code are characters in the paragraph's flat text that nothing shows, and its result is text between them. `fields` finds them, and `Kept` says how each is written.
+  - Someone's tracked insertion can hold a whole field, which stays one piece of markup. Only its result is replaced there. A tracked new field goes in that way too, so it's one change to accept or reject.
+  - What deletes text goes through `with_whole_fields`, so a field never loses only its start or end. `past_marks` has Backspace and Delete skip the marks, and `find` reads over them.
+  - Captions in text boxes count where the box is anchored. To change one, `go_in` opens the box as if someone were editing it, and `go_back` returns to where the caret was.
+  - All but reading fields is in Word's second file. The page and the agents' tools load it first (`loadCommands`).
+
 - **Footnotes and columns (`office-word/src/view/paginate.rs`):** Each `NoteSlice` says which column it's in and how wide that is, so a note that goes on from one width to another is laid out again from what's on the pages (`note_widths`, `WordView::note_across`). Notes go under their own column of text. When the section has them across the page (`w15:footnoteColumns`), the page is filled first, and filled again with less text until its notes fit (`Cutter::notes_across`). Columns before a continuous break are made level by filling the page again at different heights (`Cutter::level`).
 
 - **Headers that name headings (`office-word/src/view/style_ref.rs`):** `STYLEREF` shows text from the page it's on, so a header's height can depend on what the page holds. A page is first filled with the room its header takes with the text before it, and again with the room it turns out to need (`Cutter::heads_fit`). `PageCheckpoint::refs` keeps what the text before a page had for its header: the pages after an edit are kept only when that's the same. A section that starts on an odd or an even page gets an empty page before it when it needs one (`add_blanks`).

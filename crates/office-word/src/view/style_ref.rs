@@ -31,7 +31,7 @@ struct StyleRef {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Case {
+pub(super) enum Case {
     Upper,
     Lower,
     /// Each word's first letter.
@@ -41,7 +41,7 @@ enum Case {
 }
 
 impl Case {
-    fn of(name: &str) -> Option<Case> {
+    pub fn of(name: &str) -> Option<Case> {
         Some(match name.to_ascii_lowercase().as_str() {
             "upper" => Case::Upper,
             "lower" => Case::Lower,
@@ -51,7 +51,7 @@ impl Case {
         })
     }
 
-    fn write(self, s: &str) -> String {
+    pub fn write(self, s: &str) -> String {
         let mut before = None;
         let each = |c: char| {
             let first = before.replace(c).is_none_or(|b: char| self == Case::Caps && b.is_whitespace());
@@ -63,6 +63,16 @@ impl Case {
             }
         };
         s.chars().map(each).collect()
+    }
+}
+
+/// A number without the words around it: "Section 1.01" is 1.01, and "Article IV" is IV.
+pub(super) fn bare(number: &str) -> String {
+    let mut words = number.split_whitespace().filter(|w| w.contains(|c: char| c.is_ascii_digit())).peekable();
+    if words.peek().is_some() {
+        words.collect()
+    } else {
+        number.split_whitespace().last().unwrap_or("").to_string()
     }
 }
 
@@ -462,9 +472,7 @@ impl WordView {
             }
         }
         if want.bare {
-            // "Section 1.01" is 1.01, and "Article IV" is IV.
-            let mut words = out.split_whitespace().filter(|w| w.contains(|c: char| c.is_ascii_digit())).peekable();
-            out = if words.peek().is_some() { words.collect() } else { out.split_whitespace().last().unwrap_or("").to_string() };
+            out = bare(&out);
         }
         Some(out.trim_end_matches('.').to_string())
     }
