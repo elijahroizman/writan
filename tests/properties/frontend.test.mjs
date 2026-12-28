@@ -320,6 +320,15 @@ test('PDF table hints keep the display coordinates and reading order of data row
   assert.deepEqual(tableHints({ ...page, fragments: fragments.map(f => ({ ...f, invisible: true })) }), [])
 })
 
+test('font names say which text is bold or slanted', async () => {
+  const { BOLD_NAME, ITALIC_NAME } = await load('editors/pdf/engine/fontNames.ts')
+  const bold = ['Arial-BoldMT', 'TimesNewRomanPS-BoldItalicMT', 'NimbusRomNo9L-Medi', 'NimbusRomNo9L-MediItal', 'URWGothicL-Demi', 'URWGothicL-DemiObli', 'HelveticaNeueLTStd-Bd']
+  const plain = ['ArialMT', 'NimbusRomNo9L-Regu', 'NimbusRomNo9L-ReguItal', 'FranklinGothic-Medium', 'HelveticaNeueLTStd-Md', 'URWGothicL-Book']
+  for (const name of bold) assert.ok(BOLD_NAME.test(name), name)
+  for (const name of plain) assert.ok(!BOLD_NAME.test(name), name)
+  assert.deepEqual([...bold, ...plain].filter((name) => ITALIC_NAME.test(name)), ['TimesNewRomanPS-BoldItalicMT', 'NimbusRomNo9L-MediItal', 'URWGothicL-DemiObli', 'NimbusRomNo9L-ReguItal'])
+})
+
 test('table hints are only looked for on pages that can have a table', async () => {
   const { mayHaveTable } = await load('editors/pdf/engine/tableHintsClient.ts')
   const at = (x, baseline, w) => ({ x, y: baseline - 8, w, h: 10, baseline, size: 10, spans: [{ text: 'x' }] })
