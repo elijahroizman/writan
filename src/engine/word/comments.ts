@@ -1,5 +1,5 @@
-// What the comments panel (src/editors/docx/Comments.tsx) needs from the document: its
-// paragraphs, finding text in them, highlighting ranges, selecting text, and the saved file.
+// What the comments panel (src/editors/docx/Comments.tsx) needs from the document: its comments
+// and paragraphs, what's selected, and highlighting and selecting text.
 // Offsets here are JavaScript string offsets into each paragraph's text.
 
 import { sorted, type CommentOp, type EngineComment, type SharedComments } from '../../editors/docx/sharedComments'
@@ -12,52 +12,45 @@ export interface ParagraphInfo {
   blockId: string
 }
 
-export interface TextMatch {
-  paragraphIndex: number
-  blockId: string
+/** Some of a paragraph's text. */
+export interface TextPart extends ParagraphInfo {
   start: number
-  end: number
 }
 
 export interface HighlightRange {
+  /** What it belongs to: ranges can share one. */
+  index: number
   blockId: string
   start: number
-  length: number
-  expectedText?: string
+  end: number
 }
 
 export interface HighlightOptions {
   color: string
   activeColor?: string
   activeIndex?: number
-  className?: string
-  priority?: number
 }
 
 export interface CommentEditor {
-  save(): Promise<Uint8Array>
-  /** Whether the document has comments at all. */
+  /** Whether the document's file has comments at all. */
   hasComments(): boolean
-  query(q: { type: 'paragraphs' }): ParagraphInfo[]
-  query(q: { type: 'selection' }): { from: { paraId: string }; to: { paraId: string } } | null
-  query(q: { type: 'selectedText' }): string
-  findMatches(text: string, opts?: { matchCase?: boolean }): TextMatch[]
-  setHighlights(name: string, ranges: HighlightRange[], opts: HighlightOptions): void
-  clearHighlights(name: string): void
-  getHighlightsAt(x: number, y: number): { name: string; index: number; rect: { left: number; top: number; width: number; height: number } }[]
-  selectMatch(m: Omit<TextMatch, 'paragraphIndex'>): { ok: boolean }
-  scrollToAnchor(a: { paraId: string }): void
-  /** Two numbers that go up when a comment changes, and when one changes or moves. Null until the document is first shared: the engine keeps the comments from then on. */
-  sharedVersion(): [number, number] | null
-  shared(): SharedComments | null
-  /** Does something to a comment the engine keeps. Answers its id, or null when it isn't there any more. */
+  /** Starts keeping the file's comments. */
+  keepComments(): void
+  /** Two numbers that go up when a comment changes, and when one changes or moves. Null until there's a comment. */
+  commentsVersion(): [number, number] | null
+  comments(): SharedComments | null
+  /** Does something to a comment. Answers its id, or null when it isn't there any more. */
   comment(op: CommentOp): string | null
   /** Whether the document lets people comment on it. */
   mayComment(): boolean
+  paragraphs(): ParagraphInfo[]
+  /** The selected text in the body, less what's empty. */
+  selected(): TextPart[]
+  select(from: { blockId: string; offset: number }, to: { blockId: string; offset: number }): void
+  setHighlights(name: string, ranges: HighlightRange[], opts: HighlightOptions): void
+  getHighlightsAt(x: number, y: number): { name: string; index: number; rect: { left: number; top: number; width: number; height: number } }[]
   /** Puts the keyboard back in the document. */
   focus(): void
-  /** The selection's first line on screen. */
-  selectionRect(): { left: number; top: number; width: number; height: number } | null
 }
 
 const pathOf = (blockId: string) => blockId.split('.').map(Number)
@@ -76,48 +69,38 @@ export function commentEditor(engine: WordEngine): CommentEditor {
     cache = { revision: engine.revision, paragraphs: list }
     return list
   }
-  const editor: CommentEditor = {
-    save: async () => engine.save(),
+  return {
     hasComments: () => engine.doc.hasComments(),
-    query: ((q: { type: string }) => {
-      if (q.type === 'paragraphs') return paragraphs()
+    keepComments: () => engine.doc.keepComments(),
+    commentsVersion: () => {
+      const v = engine.doc.commentsVersion()
+      return v ? [v[0], v[1]] : null
+    },
+    comments: () => {
+      const json = engine.doc.comments()
+      return json === undefined ? null : sorted(JSON.parse(json) as EngineComment[])
+    },
+    comment: (op) => engine.comment(op),
+    mayComment: () => engine.doc.mayComment(),
+    paragraphs,
+    selected: () => {
       const sel = JSON.parse(engine.doc.selection()) as { anchor: [number[], number]; focus: [number[], number]; body: boolean }
-      if (!sel.body) return q.type === 'selectedText' ? '' : null
+      if (!sel.body) return []
       const list = paragraphs()
-      const byPath = (p: number[]) => list.find((x) => x.blockId === p.join('.'))
       const [a, b] = comparePos(sel.anchor, sel.focus) <= 0 ? [sel.anchor, sel.focus] : [sel.focus, sel.anchor]
-      if (q.type === 'selection') {
-        const from = byPath(a[0])
-        const to = byPath(b[0])
-        return from && to ? { from: { paraId: from.paraId }, to: { paraId: to.paraId } } : null
-      }
-      // The selected text, paragraphs on their own lines.
       const ia = list.findIndex((x) => x.blockId === a[0].join('.'))
       const ib = list.findIndex((x) => x.blockId === b[0].join('.'))
-      if (ia < 0 || ib < 0) return ''
-      if (ia === ib) return list[ia].text.slice(a[1], b[1])
-      const parts = [list[ia].text.slice(a[1])]
-      for (let i = ia + 1; i < ib; i++) parts.push(list[i].text)
-      parts.push(list[ib].text.slice(0, b[1]))
-      return parts.join('\n')
-    }) as CommentEditor['query'],
-    findMatches: (text, opts) => {
-      const out: TextMatch[] = []
-      if (!text) return out
-      const needle = opts?.matchCase ? text : text.toLowerCase()
-      paragraphs().forEach((p, i) => {
-        const hay = opts?.matchCase ? p.text : p.text.toLowerCase()
-        for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + 1)) out.push({ paragraphIndex: i, blockId: p.blockId, start: at, end: at + text.length })
+      if (ia < 0) return []
+      return list.slice(ia, ib + 1).flatMap((p, i) => {
+        const start = i === 0 ? a[1] : 0
+        const text = p.text.slice(start, ia + i === ib ? b[1] : undefined)
+        return text ? [{ ...p, start, text }] : []
       })
-      return out
     },
+    select: (from, to) => void engine.runAndReveal({ cmd: 'select', anchor: [pathOf(from.blockId), from.offset], focus: [pathOf(to.blockId), to.offset] }),
     setHighlights: (name, ranges, opts) => {
       engine.markStyles[name] = { color: opts.color, activeColor: opts.activeColor, activeId: opts.activeIndex !== undefined && opts.activeIndex >= 0 ? String(opts.activeIndex) : undefined }
-      engine.run({ cmd: 'setMarks', set: name, marks: ranges.map((r, i) => [String(i), pathOf(r.blockId), r.start, r.start + r.length]) })
-    },
-    clearHighlights: (name) => {
-      delete engine.markStyles[name]
-      engine.run({ cmd: 'setMarks', set: name, marks: [] })
+      engine.run({ cmd: 'setMarks', set: name, marks: ranges.map((r) => [String(r.index), pathOf(r.blockId), r.start, r.end]) })
     },
     getHighlightsAt: (x, y) => {
       const at = engine.pagePoint?.(x, y)
@@ -133,34 +116,8 @@ export function commentEditor(engine: WordEngine): CommentEditor {
       }
       return out
     },
-    selectMatch: (m) => {
-      engine.runAndReveal({ cmd: 'select', anchor: [pathOf(m.blockId), m.start], focus: [pathOf(m.blockId), m.end] })
-      return { ok: true }
-    },
-    sharedVersion: () => {
-      const v = engine.doc.commentsVersion()
-      return v ? [v[0], v[1]] : null
-    },
-    shared: () => {
-      const json = engine.doc.comments()
-      return json === undefined ? null : sorted(JSON.parse(json) as EngineComment[])
-    },
-    comment: (op) => engine.comment(op),
-    mayComment: () => engine.doc.mayComment(),
     focus: () => engine.focus(),
-    selectionRect: () => {
-      const r = engine.overlay.rects[0]
-      if (!r || !engine.toClient) return null
-      const tl = engine.toClient(r[0], r[1], r[2])
-      const br = engine.toClient(r[0], r[1] + r[3], r[2] + r[4])
-      return { left: tl.x, top: tl.y, width: br.x - tl.x, height: br.y - tl.y }
-    },
-    scrollToAnchor: ({ paraId }) => {
-      const p = paragraphs().find((x) => x.paraId === paraId)
-      if (p) engine.runAndReveal({ cmd: 'goTo', path: pathOf(p.blockId) })
-    },
   }
-  return editor
 }
 
 function comparePos(a: [number[], number], b: [number[], number]) {

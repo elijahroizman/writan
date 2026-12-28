@@ -131,17 +131,8 @@ import './docx.css'
 const POPUPS = { hyperlink: () => <LinkPopover /> }
 
 export default function DocxTab({ tab, active }: EditorProps) {
-  const commentsChanged = useRef(false)
-  const docChanged = useRef(false)
   const markDirty = useWorkspace((s) => s.markDirty)
-  const comments = useMemo(() => {
-    let store!: CommentStore
-    store = new CommentStore((dirty) => {
-      commentsChanged.current = dirty
-      markDirty(tab.id, docChanged.current || dirty)
-    })
-    return store
-  }, [tab.id, markDirty])
+  const comments = useMemo(() => new CommentStore(), [tab.id])
   useEffect(() => () => comments.dispose(), [comments])
   const hostCache = useRef<{ engine: WordEngine; host: CommentEditor } | null>(null)
   const hostFor = useCallback((engine: WordEngine) => {
@@ -162,8 +153,6 @@ export default function DocxTab({ tab, active }: EditorProps) {
       popups={POPUPS}
       onReady={(editor) => {
         if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) Object.assign(window, { __docxEditor: editor })
-        commentsChanged.current = false
-        docChanged.current = false
         comments.load(hostFor(editor), tab.bytes)
         editor.doc.recoveryStart()
         replayLog(editor, tab)
@@ -174,11 +163,10 @@ export default function DocxTab({ tab, active }: EditorProps) {
       onError={() => documentFailed(tab.id, 'parse')}
       onChange={(change) => {
         if (change.source === 'load') return
-        docChanged.current = change.revision !== 0
-        markDirty(tab.id, docChanged.current || commentsChanged.current)
+        markDirty(tab.id, change.revision !== 0)
       }}
     >
-      <DocxWorkbench tab={tab} active={active} comments={comments} commentsChanged={commentsChanged} hostFor={hostFor} />
+      <DocxWorkbench tab={tab} active={active} comments={comments} hostFor={hostFor} />
     </DocxEditor.Root>
   )
 }
@@ -225,9 +213,8 @@ function DocxWorkbench({
   tab,
   active,
   comments,
-  commentsChanged,
   hostFor,
-}: EditorProps & { comments: CommentStore; commentsChanged: React.MutableRefObject<boolean>; hostFor: (engine: WordEngine) => CommentEditor }) {
+}: EditorProps & { comments: CommentStore; hostFor: (engine: WordEngine) => CommentEditor }) {
   const editor = useDocxEditor()
   useShared(tab.id, editor)
   useTrackedName(editor, active)
@@ -285,15 +272,15 @@ function DocxWorkbench({
   useEffect(() => {
     if (!editor) return
     let revision = editor.editRevision
-    let last = editor.state.dirty || commentsChanged.current
+    let last = editor.state.dirty
     return editor.subscribe(() => {
-      const next = editor.state.dirty || commentsChanged.current
+      const next = editor.state.dirty
       if (editor.editRevision === revision && next === last) return
       revision = editor.editRevision
       last = next
       useWorkspace.getState().markDirty(tab.id, next)
     })
-  }, [editor, tab.id, commentsChanged])
+  }, [editor, tab.id])
   const zoomRef = useRef(zoom)
   zoomRef.current = zoom
   const stageRef = useRef<HTMLDivElement>(null)
@@ -371,14 +358,10 @@ function DocxWorkbench({
     max: 4,
   })
 
-  // Starts keeping edits for crash recovery, on top of a saved copy, which has the comments'
-  // markers. The engine's document doesn't have those of comments made here.
+  // Starts keeping edits for crash recovery, on top of a saved copy.
   const startRecovery = useCallback(() => {
     commentsVerAtReset.current = comments.getEditVersion()
-    const doc = editorRef.current?.doc
-    doc?.recoveryStart()
-    const marked = hostRef.current ? comments.markedParagraphs(hostRef.current) : undefined
-    if (marked) doc?.recoveryMarked(marked)
+    editorRef.current?.doc.recoveryStart()
   }, [comments])
 
   useEffect(
@@ -397,8 +380,6 @@ function DocxWorkbench({
         },
         markSaved: () => {
           editorRef.current?.run({ cmd: 'markSaved' })
-          comments.markSaved()
-          commentsChanged.current = false
           linksChangedRef.current = false
           startRecovery()
         },
@@ -470,7 +451,7 @@ function DocxWorkbench({
           },
         },
       }),
-    [tab.id, comments, commentsChanged, startRecovery],
+    [tab.id, comments, startRecovery],
   )
 
   // Comments follow their text as the document changes.
@@ -478,7 +459,7 @@ function DocxWorkbench({
   useEditorEvent('change', () => {
     window.clearTimeout(relocateTimer.current)
     // One someone made or changed shows at once.
-    if (hostRef.current && comments.sharedChanged(hostRef.current)) comments.relocate(hostRef.current)
+    if (hostRef.current && comments.changed(hostRef.current)) comments.relocate(hostRef.current)
     if (!comments.hasWork()) return
     relocateTimer.current = window.setTimeout(() => hostRef.current && comments.relocate(hostRef.current), 300)
   })

@@ -671,14 +671,14 @@ test('truncated UTF-32LE is flagged malformed and refuses silent UTF-16LE lossy 
 const commentSet = map(
   tuple(array(tuple(elements(['', 'p0', 'p1', 'p2', 'p3', 'p4', 'p5']), bool()), 10), array(tuple(elements(['p0', 'p1', 'p2', 'p3', 'p4', 'p5', 'gone']), elements(['p0', 'p1', 'p2', 'p3', 'p4', 'p5', 'gone'])), 12)),
   ([notes, links]) => ({
-    notes: notes.map(([paraId, inFile], i) => ({ id: String(i), author: 'A', date: '', text: `note ${i}`, paraId, inFile })),
+    notes: notes.map(([paraId], i) => ({ id: String(i), author: 'A', date: '', text: `note ${i}`, paraId })),
     parentOf: new Map(links),
-    done: new Set(notes.filter(([, inFile]) => inFile).map(([p]) => p)),
+    done: new Set(notes.filter(([, resolved]) => resolved).map(([p]) => p)),
   }),
 )
 
 property('every comment lands in exactly one thread, even with reply cycles', commentSet, ({ notes, parentOf, done }) => {
-  const anchorOf = (id) => ({ paraId: '', index: Number(id) % 3, start: Number(id), text: '' })
+  const anchorOf = (id) => ({ index: Number(id) % 3, start: Number(id), text: '' })
   const threads = buildThreads(notes, parentOf, done, anchorOf)
   const seen = threads.flatMap((t) => [t.id, ...t.replies.map((r) => r.id)])
   assert.deepEqual([...seen].sort(), notes.map((n) => n.id).sort(), 'a comment vanished or doubled')
@@ -696,11 +696,11 @@ property('every comment lands in exactly one thread, even with reply cycles', co
 
 test('an 8,000-note Word comment thread resolves in linear time (M6)', () => {
   const n = 8000
-  const notes = Array.from({ length: n }, (_, i) => ({ id: String(i), author: 'A', date: '', text: `n${i}`, paraId: `p${i}`, inFile: true }))
+  const notes = Array.from({ length: n }, (_, i) => ({ id: String(i), author: 'A', date: '', text: `n${i}`, paraId: `p${i}` }))
   const parentOf = new Map()
   for (let i = 1; i < n; i++) parentOf.set(`p${i}`, `p${i - 1}`)
   const start = performance.now()
-  const threads = buildThreads(notes, parentOf, new Set(), () => ({ paraId: '', index: 0, start: 0, text: '' }))
+  const threads = buildThreads(notes, parentOf, new Set(), () => ({ index: 0, start: 0, text: '' }))
   const elapsed = performance.now() - start
   assert.equal(threads.length, 1)
   assert.equal(threads[0].id, '0')
@@ -1124,8 +1124,8 @@ property('LaTeX spelling keeps every offset and reads from where it is asked', s
 const { sharedThreads, numbered, sorted } = await load('editors/docx/sharedComments.ts')
 
 test('shared comments: the file’s and the new ones, in the order of their text', () => {
-  const note = (id, extra) => ({ id, author: 'Wes', date: '', text: id, paraId: `P${id}`, inFile: true, ...extra })
-  const anchor = { paraId: 'x', index: 3, start: 0, text: 'old' }
+  const note = (id, extra) => ({ id, author: 'Wes', date: '', text: id, paraId: `P${id}`, ...extra })
+  const anchor = { index: 3, start: 0, text: 'old' }
   const file = [note('0', { replies: [note('1'), note('2')], resolved: false, anchor }), note('3', { replies: [note('4')], resolved: true, anchor }), note('5', { replies: [], resolved: false, anchor })]
   const made = (id, thread, number) => ({ id, number, thread, paraId: id, author: 'Bo', date: '', text: id })
   const shared = {
