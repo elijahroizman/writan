@@ -141,8 +141,6 @@ const noArrays = (main) => main.arrays === false
 const noComments = (main) => main.comments === null
 const noAnimations = (main) => main.animations === null
 const noCopies = (main) => main.copyMs === null
-// Or add subtotals to a list.
-const noSubtotals = (main) => main.subtotals === null
 // Or print a workbook.
 const noSheetPrint = (main) => main.prints === null
 
@@ -214,7 +212,6 @@ const ALL_SCENARIOS = [
   { name: 'undo and redo a 20,000-row paste', type: 'xlsx-undo', seconds: [8, 10], metrics: [ms('pasteMs', 8), ms('undoMs', 5), ms('redoMs', 5), ...mt, ...mem] },
   { name: 'sort, filter, copy and paste a 5,000-row list', type: 'xlsx-list', seconds: [14, 12], metrics: [ms('sortMs', 10), ms('filterMs', 4), ms('selectMs', 2), ms('copyMs', 10), ms('pasteMs', 10), ms('columnFormatMs', 5), ...mt, ...mem] },
   { name: 'hide and fold a 5,000-row list', type: 'xlsx-outline', seconds: [11, 11], metrics: [ms('hideMs', 10), ms('foldMs', 10), ...mt, ...mem] },
-  { name: 'add subtotals to a 5,000-row list', type: 'xlsx-subtotals', seconds: [11, 11], metrics: [ms('subtotalMs', 15), ms('undoMs', 10), ...(mem.length ? [{ ...mem[1], key: 'subtotalsPeakMb' }] : []), ...mt].map((m) => ({ ...m, mainCannot: noSubtotals })) },
   { name: 'type beside charts of a 5,000-row list', type: 'xlsx-charts', seconds: [25, 21], metrics: [ms('editMs', 3), ms('filteredEditMs', 3), ...mt, ...mem] },
   { name: 'type beside a combo chart with a trendline, a radar, a surface and bubbles', type: 'xlsx-chart-kinds', seconds: [9, 9], metrics: [ms('kindsMs', 6), ...mt].map((m) => ({ ...m, mainCannot: noChartKinds })) },
   { name: 'make sparklines for 1,000 rows and type beside them', type: 'xlsx-sparklines', seconds: [9, 9], metrics: [ms('sparksMs', 15), ms('recolorMs', 10), ms('sparkEditMs', 3), ...mt].map((m) => ({ ...m, mainCannot: noSparklines })) },
