@@ -2,9 +2,9 @@
 //! action settings have it.
 
 use office_core::formats::common::{rel_attr, slide_ref, SLIDE_JUMP};
-use office_core::model::{Frame, Origin, Slide};
+use office_core::model::{Frame, FrameContent, Origin, Slide};
 use office_core::opc::Package;
-use office_core::xml::{ns, Element};
+use office_core::xml::{ns, Element, Node};
 
 use super::commands::for_each_origin;
 use super::painter::shape_markup;
@@ -31,7 +31,7 @@ pub(super) fn jump_of(pkg: Option<&Package>, part: Option<&str>, f: &Frame) -> O
 }
 
 /// The slide a jump's `r:id` names, as [`slide_ref`] does.
-fn named(pkg: Option<&Package>, part: Option<&str>, id: &str) -> Option<String> {
+pub(super) fn named(pkg: Option<&Package>, part: Option<&str>, id: &str) -> Option<String> {
     if office_core::formats::common::from_slide_ref(id).is_some() {
         return Some(id.to_string());
     }
@@ -45,11 +45,42 @@ pub(super) fn show_jump(to: &str) -> Element {
 
 /// Puts `click` in a frame's markup, or takes away what's there.
 pub(super) fn put_click(el: &mut Element, click: Option<Element>) {
-    let Some(c) = el.elements_mut().find(|e| e.local.starts_with("nv")).and_then(|nv| nv.child_mut(ns::P, "cNvPr")) else { return };
+    if !el.elements().any(|e| e.local.starts_with("nv")) {
+        // A picture put in this session, which has none yet.
+        let locks = Element::new(ns::A, "picLocks").with_attr("", "noChangeAspect", "1");
+        let nv = Element::new(ns::P, "nvPicPr").with_child(Element::new(ns::P, "cNvPr"));
+        let nv = nv.with_child(Element::new(ns::P, "cNvPicPr").with_child(locks)).with_child(Element::new(ns::P, "nvPr"));
+        el.children.insert(0, Node::Element(nv));
+    }
+    let Some(c) = el.elements_mut().find(|e| e.local.starts_with("nv")).map(|nv| nv.child_or_insert(ns::P, "cNvPr")) else { return };
     c.clear(ns::A, &["hlinkClick"]);
     if let Some(click) = click {
         c.place(click, &[&["hlinkClick"], &["hlinkHover"], &["extLst"]]);
     }
+}
+
+/// Takes away what a click does in a frame's markup, for one that was given a link or lost it: all of it without a link,
+/// and with one, what isn't a link too.
+pub(super) fn drop_action(f: &mut Frame) {
+    if !click_of(f).is_some_and(|c| f.link.is_none() || c.attr("action").is_some()) {
+        return;
+    }
+    if let Some(mut el) = f.origin.get().cloned() {
+        put_click(&mut el, None);
+        f.origin = Origin::new(el);
+    }
+}
+
+/// Where a click on each of these frames, and the ones in them, goes.
+pub(super) fn jumps(pkg: Option<&Package>, part: Option<&str>, frames: &[Frame]) -> Vec<Option<String>> {
+    let mut out = Vec::new();
+    for f in frames {
+        out.push(jump_of(pkg, part, f));
+        if let FrameContent::Group { frames } = &f.content {
+            out.extend(jumps(pkg, part, frames));
+        }
+    }
+    out
 }
 
 /// Has every jump to a slide in a frame say which one it is, and not by a relationship of the slide it's on, so it
@@ -57,7 +88,7 @@ pub(super) fn put_click(el: &mut Element, click: Option<Element>) {
 pub(super) fn name_jumps(f: &mut Frame, name: &dyn Fn(&str) -> Option<String>) {
     fn walk(el: &mut Element, name: &dyn Fn(&str) -> Option<String>) {
         el.children.retain_mut(|n| {
-            let office_core::xml::Node::Element(e) = n else { return true };
+            let Node::Element(e) = n else { return true };
             let jumps = matches!(e.local.as_str(), "hlinkClick" | "hlinkMouseOver" | "hlinkHover")
                 && e.attr("action").is_some_and(|a| a.eq_ignore_ascii_case(SLIDE_JUMP));
             if !jumps {
@@ -95,7 +126,9 @@ impl SlidesView {
     /// Has a click on a shape, line or picture go somewhere in the show: one of [`PLACES`], or with `slide`, to that one.
     /// Neither takes away what a click did.
     pub fn set_jump(&mut self, id: u32, place: Option<&str>, slide: Option<usize>) -> bool {
-        if place.is_some_and(|p| !PLACES.contains(&p)) || slide.is_some_and(|i| i >= self.slides().len()) {
+        // A layout's or master's can't go to a slide: it would be left with nowhere to go once that's deleted.
+        let to = slide.is_none_or(|i| i < self.slides().len() && self.sel.active < super::DESIGNS);
+        if place.is_some_and(|p| !PLACES.contains(&p)) || !to {
             return false;
         }
         if self.frame(id).and_then(shape_markup).is_none() {
@@ -104,9 +137,10 @@ impl SlidesView {
         self.begin_group();
         let mut click = place.map(show_jump);
         if let Some(i) = slide {
-            // A new slide has no name yet, and saving would give it one too late.
+            // A new slide has no name yet, and saving would give it one too late. Two people naming one at once come to
+            // the same.
             if self.slides()[i].part.is_none() {
-                let part = crate::free_part_in(&self.doc, &[], self.new_part_seed().as_deref());
+                let part = crate::free_part_in(&self.doc, &[], self.notes_part_seed(i).as_deref());
                 self.change_slide(i, None, |s| s.part = Some(part));
             }
             let part = self.slides()[i].part.clone().unwrap_or_default();
@@ -180,6 +214,70 @@ mod tests {
         back.delete_slides(&[1]);
         let bytes = back.save().unwrap();
         assert!(!slide_xml(&bytes, 0).contains("hlinkClick") && !slide_xml(&bytes, 1).contains("hlinkClick"));
+    }
+
+    #[test]
+    fn a_new_pictures_click_is_saved_and_the_picture_whole() {
+        let mut v = SlidesView::open(&deck(&[&["One"], &["Two"]])).unwrap();
+        let id = v.insert_image(vec![0x89, 0x50, 0x4E, 0x47, 1], "image/png", 10.0, 10.0, "Picture");
+        assert!(v.set_jump(id, None, Some(1)));
+        let bytes = v.save().unwrap();
+        let xml = slide_xml(&bytes, 0);
+        let parts = ["<a:picLocks noChangeAspect=\"1\"/>", "<a:stretch><a:fillRect/></a:stretch>", "ppaction://hlinksldjump"];
+        assert!(parts.iter().all(|p| xml.contains(p)), "{xml}");
+        let mut back = SlidesView::open(&bytes).unwrap();
+        assert!(jump(&mut back, 0, id).unwrap().starts_with("slide:"));
+    }
+
+    #[test]
+    fn a_slides_history_has_its_clicks() {
+        let mut v = SlidesView::open(&deck(&[&["One"], &["Two"]])).unwrap();
+        let id = v.insert_shape("actionButtonBlank", true, [false; 2]);
+        assert!(v.set_jump(id, None, Some(1)));
+        let version = v.save().unwrap();
+        let mut v = SlidesView::open(&version).unwrap();
+        let part = v.slides()[0].part.clone().unwrap();
+        let was = v.slide_hash(&part);
+        assert_eq!(super::super::history::slide_state(&version, &part).unwrap(), was);
+        assert!(v.set_jump(id, Some("endshow"), None));
+        assert_ne!(v.slide_hash(&part), was);
+        assert_eq!(v.restore_slide(&version, &part), Ok(true));
+        assert!(jump(&mut v, 0, id).unwrap().starts_with("slide:"));
+        assert!(v.frame(id).unwrap().origin.get().unwrap().child(ns::P, "style").is_some());
+        assert_eq!(v.restore_slide(&version, &part), Ok(false));
+    }
+
+    #[test]
+    fn layouts_have_no_clicks_to_slides_that_can_go() {
+        let mut v = super::super::tests::themed();
+        v.set_active(0);
+        let id = v.insert_shape("actionButtonBlank", true, [false; 2]);
+        assert!(v.set_jump(id, None, Some(1)));
+        let copied = v.copy_frames();
+        v.set_active(super::super::DESIGNS);
+        assert!(v.paste_frames(&copied));
+        let id = v.selection().frames[0];
+        assert_eq!(jump(&mut v, super::super::DESIGNS, id), None);
+        assert!(!v.set_jump(id, None, Some(1)) && v.set_jump(id, Some("nextslide"), None));
+        // One a file has goes with its slide.
+        let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        let slide = v.slides()[1].part.clone().unwrap();
+        let layout = v.slides()[0].layout.clone().unwrap();
+        let rid = pkg.relate(&layout, "slide", &slide).unwrap();
+        let xml = String::from_utf8(pkg.part(&layout).unwrap().to_vec()).unwrap();
+        let at = xml
+            .find("</p:cNvPr>")
+            .map(|i| (i, ""))
+            .or_else(|| xml.rfind("<p:cNvPr ").map(|i| (i + xml[i..].find("/>").unwrap(), ">")))
+            .unwrap();
+        let click = format!(r#"{}<a:hlinkClick r:id="{rid}" action="ppaction://hlinksldjump"/>"#, at.1);
+        let rest = if at.1.is_empty() { xml[at.0..].to_string() } else { format!("</p:cNvPr>{}", &xml[at.0 + 2..]) };
+        pkg.replace(&layout, format!("{}{click}{rest}", &xml[..at.0]).into_bytes()).unwrap();
+        let mut v = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
+        v.delete_slides(&[1]);
+        let saved = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        assert!(!String::from_utf8(saved.part(&layout).unwrap().to_vec()).unwrap().contains("hlinksldjump"));
+        assert!(saved.rels(&layout).unwrap().get(&rid).is_none());
     }
 
     #[test]

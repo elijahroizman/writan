@@ -1037,8 +1037,9 @@ function placeOf(e: SlidesEngine, link: string): { place?: string; slide?: numbe
 
 function setClick(e: SlidesEngine, id: string, link: string) {
   const to = placeOf(e, link)
-  if (to) e.run({ cmd: 'jump', id: Number(id), place: to.place ?? null, slide: to.slide ?? null })
-  else e.run({ cmd: 'link', id: Number(id), url: link.trim() || null })
+  if (to) {
+    if (!e.run<boolean>({ cmd: 'jump', id: Number(id), place: to.place ?? null, slide: to.slide ?? null })) throw new ToolError('Something on a layout or master can’t link to one slide. Put it on the slides instead.')
+  } else e.run({ cmd: 'link', id: Number(id), url: link.trim() || null })
 }
 
 /** edit_shape: everything given, checked before anything changes, as one change. */

@@ -32,11 +32,19 @@ use super::footers::kind_of;
 use super::painter::{shape_markup, SHAPE};
 use super::{SStep, Sel, SlidesView, DESIGNS};
 
+/// What a slide is once a change to it is taken back: as it was, but for its part if it got one, as others may have
+/// linked to it since.
+pub(super) fn taken_back(before: &Slide, after: &Slide) -> Slide {
+    Slide { part: before.part.clone().or_else(|| after.part.clone()), ..before.clone() }
+}
+
 impl SStep {
     /// The step that takes the change back.
     pub(crate) fn inverse(&self) -> SStep {
         match self {
-            SStep::Slide { index, before, after } => SStep::Slide { index: *index, before: after.clone(), after: before.clone() },
+            SStep::Slide { index, before, after } => {
+                SStep::Slide { index: *index, before: after.clone(), after: Box::new(taken_back(before, after)) }
+            }
             SStep::InsertSlides { at, slides } => {
                 SStep::RemoveSlides { removed: slides.iter().enumerate().map(|(k, s)| (at + k, s.clone())).collect(), fallback: None }
             }

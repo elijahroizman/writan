@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use office_core::drawing::{Color, Fill, Rgb, Xfrm};
-use office_core::formats::common::{from_media_ref, from_slide_ref, media_ref, name_pictures, SLIDE_JUMP};
+use office_core::formats::common::{from_media_ref, from_slide_ref, media_ref, name_pictures};
 use office_core::formats::{
     common::names_parts,
     dml::{keep_link_color, PPR},
@@ -330,7 +330,7 @@ impl SlidesView {
         match step {
             SStep::Slide { index, before, after } => {
                 if let Some(s) = self.slides_mut().get_mut(*index) {
-                    *s = if undo { (**before).clone() } else { (**after).clone() };
+                    *s = if undo { super::collab::taken_back(before, after) } else { (**after).clone() };
                 }
                 self.touch(*index);
                 if slide_meta_changed(before, after) {
@@ -1167,16 +1167,18 @@ impl SlidesView {
             .collect();
         let Some(media) = media else { return "[]".into() };
         let mut origins = Vec::new();
+        let mut jumps = false;
         for f in &mut frames {
             strip_raw_rel_attrs(f);
             for_each_origin(f, &mut |o| {
+                jumps |= o.get().is_some_and(super::clicks::jumps_to_slide);
                 origins.push(o.get().filter(|el| !names_parts_besides_media(el)).map(Element::to_xml_string));
             });
         }
         if origins.iter().all(Option::is_none) {
             origins.clear();
         }
-        let deck = origins.iter().flatten().any(|xml| xml.contains(SLIDE_JUMP)).then(|| self.clipboard_scope()).flatten();
+        let deck = jumps.then(|| self.clipboard_scope()).flatten();
         serde_json::to_string(&FrameClipboard { frames, media, origins, charts, animations, deck }).unwrap_or_else(|_| "[]".into())
     }
 
@@ -1187,7 +1189,8 @@ impl SlidesView {
         };
         let FrameClipboard { mut frames, mut media, origins, charts, animations, deck } = clipboard;
         restore_origins(&mut frames, origins);
-        let ours = deck.is_some() && self.chart_clipboard_scope.get() == Some(&deck);
+        // A layout's or master's click can't go to a slide, which could be deleted.
+        let ours = deck.is_some() && self.chart_clipboard_scope.get() == Some(&deck) && self.sel.active < super::DESIGNS;
         frames.iter_mut().for_each(|f| super::clicks::name_jumps(f, &|id| ours.then(|| id.to_string())));
         let active = self.sel.active;
         if frames.is_empty() || self.slide(active).is_none() {
@@ -1592,12 +1595,7 @@ impl SlidesView {
         self.change_slide(self.sel.active, None, |s| {
             if let Some(f) = find_frame_mut(&mut s.frames, id) {
                 f.link = link;
-                if let Some(mut el) =
-                    f.origin.get().filter(|_| super::clicks::jump_of(None, None, f).is_some() || f.link.is_none()).cloned()
-                {
-                    super::clicks::put_click(&mut el, None);
-                    f.origin = Origin::new(el);
-                }
+                super::clicks::drop_action(f);
             }
         });
     }
@@ -3184,7 +3182,7 @@ fn drop_layers(el: &mut Element) {
 
 /// Whether markup names other parts, not counting pictures that it names by their media, slides it names by their
 /// parts, and the empty id of a click that goes elsewhere in the show.
-fn names_parts_besides_media(el: &Element) -> bool {
+pub(super) fn names_parts_besides_media(el: &Element) -> bool {
     let named = |a: &office_core::xml::Attr| {
         a.ns.as_deref().is_some_and(|n| ns::same(n, ns::R))
             && !a.is_ns_decl()
