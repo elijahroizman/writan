@@ -583,7 +583,8 @@ fn line(paint: &Paint, ln: &Element) -> Option<BorderLine> {
         None => return None,
     };
     let w = ln.attr("w").and_then(|w| w.parse::<f64>().ok()).map(|w| w / 9525.0).unwrap_or(1.0);
-    Some(BorderLine { width: w.max(0.5), color, style: "solid" })
+    let dash = ln.child(ns::A, "prstDash").and_then(|d| d.attr("val"));
+    Some(BorderLine { width: w.max(0.5), color, style: super::draw::dash_name(dash) })
 }
 
 /// How a table looks: columns, each cell's fill, borders, margins and anchoring. The fills that aren't

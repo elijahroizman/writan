@@ -1,12 +1,13 @@
 // The dialog that makes a table style, or changes one: how each part of a table in it looks.
 
 import '../../components/share.css'
-import { AlignCenter, AlignLeft, AlignRight, Bold, Italic, PanelBottom, PanelLeft, PanelRight, PanelTop, Rows2, Columns2, Square, SquareDashed } from 'lucide-react'
+import { AlignCenter, AlignLeft, AlignRight, Bold, Italic, Square, SquareDashed } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Button, IconButton, Modal, NumberField, SelectField, TextField } from '../../components/ui'
 import type { StyleAnswer, TablePartLook, TableState, TableStyleDraft, TableStyleInfo, WordEngine } from '../../engine/word/engine'
 import { useFontFamily } from '../../engine/word/react'
 import { ColorDots, TEXT_COLORS, Tools } from '../blocks'
+import { SIDES } from '../tableBorders'
 import { LINES } from './borderLines'
 import { PARTS } from './tableLooks'
 import { TablePicture } from './TableStyles'
@@ -19,14 +20,6 @@ const FILLS = [
   { hex: '1F3864', name: 'Dark blue' },
   { hex: '404040', name: 'Dark gray' },
 ]
-const SIDES = [
-  ['top', 'Top border', PanelTop],
-  ['bottom', 'Bottom border', PanelBottom],
-  ['left', 'Left border', PanelLeft],
-  ['right', 'Right border', PanelRight],
-  ['insideH', 'Borders between rows', Rows2],
-  ['insideV', 'Borders between columns', Columns2],
-] as const
 const ALIGNMENTS = [
   ['left', 'Align left', AlignLeft],
   ['center', 'Center', AlignCenter],
