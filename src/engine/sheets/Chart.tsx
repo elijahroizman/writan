@@ -270,6 +270,15 @@ type Plotted = ChartSeries & { index: number; base: number[]; tops: (number | nu
 /** The ends of error bars around a value, in shares when it's one of a whole. */
 const endsOf = (wholes: number[], value: number, end: [number, number], i: number) => end.map((d) => value + d / (wholes[i] || 1))
 
+/** The values an axis takes in for a series: its own, its error bars' and its trendlines'. */
+function reachOf(g: ChartGroup & { wholes: number[] }, s: Plotted) {
+  const values = padded(g, s.tops.filter((v): v is number => v !== null && Number.isFinite(v)))
+  // Most have neither, and can have thousands of points.
+  if (!s.errors && !s.trends) return values
+  const bars = (s.errors ?? []).filter((e) => !e.x).flatMap((e) => e.ends.flatMap((end, i) => (end && s.tops[i] != null ? endsOf(g.wholes, s.tops[i]!, end, i) : [])))
+  return [...values, ...bars, ...(s.trends ?? []).flatMap((t) => t.points.map((p) => p[1]))]
+}
+
 /** Values, and room around them for most of each bubble. */
 function padded(g: ChartGroup, values: number[]) {
   if (g.kind !== 'bubble' || !values.length) return values
@@ -335,9 +344,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
     if (scales.has(g.y.id)) continue
     const on = layers.filter((o) => o.y.id === g.y.id)
     const percent = on.every((o) => o.percent)
-    // The axis takes in error bars, trendlines and most of each bubble too.
-    const reach = (o: (typeof layers)[number], s: Plotted) => (s.errors ?? []).filter((e) => !e.x).flatMap((e) => e.ends.flatMap((end, i) => (end && s.tops[i] != null ? endsOf(o.wholes, s.tops[i]!, end, i) : [])))
-    const data = on.flatMap((o) => o.series.flatMap((s) => [...padded(o, s.tops.filter(present)), ...reach(o, s), ...(s.trends ?? []).flatMap((t) => t.points.map((p) => p[1]))]))
+    const data = on.flatMap((o) => o.series.flatMap((s) => reachOf(o, s)))
     scales.set(g.y.id, { ...scaleOf(data, g.y, horizontal ? across : down, { percent, zero: on.some((o) => o.kind === 'area') }), percent, look: g.y })
   }
   const xOf = (s: { x: (number | null)[] | null; values: (number | null)[] }) => s.x ?? s.values.map((_, i) => i + 1)
@@ -347,7 +354,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
     // Dots on a chart's categories count them from 1.
     if ((g.x.categories || g.x.deleted) && n) xScales.set(g.x.id, { ticks: [], at: turned(g.x, (v) => (v - 0.5) / n), base: 0 })
     else if (!xScales.has(g.x.id)) {
-      const data = dots.filter((o) => o.x.id === g.x.id).flatMap((o) => o.series.flatMap((s) => { const at = xOf(s); return [...padded(o, at.filter(present)), ...(s.trends ?? []).flatMap((t) => t.points.map((p) => p[0])), ...(s.errors ?? []).filter((e) => e.x).flatMap((e) => e.ends.flatMap((end, i) => (end && present(at[i]) ? [at[i]! + end[0], at[i]! + end[1]] : [])))] }))
+      const data = dots.filter((o) => o.x.id === g.x.id).flatMap((o) => o.series.flatMap((s) => { const at = xOf(s); if (!s.errors && !s.trends) return padded(o, at.filter(present)); return [...padded(o, at.filter(present)), ...(s.trends ?? []).flatMap((t) => t.points.map((p) => p[0])), ...(s.errors ?? []).filter((e) => e.x).flatMap((e) => e.ends.flatMap((end, i) => (end && present(at[i]) ? [at[i]! + end[0], at[i]! + end[1]] : [])))] }))
       xScales.set(g.x.id, scaleOf(data, g.x, across, { fit: true }))
     }
   }
@@ -641,7 +648,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
           const v = s.tops[i]
           if (v == null) continue
           const middle = columnAt(i, si) + thick / 2
-          errorBars(g, s, i, horizontal ? [valuePos(v), middle] : [middle, valuePos(v)], valuePos, horizontal)
+          if (s.errors) errorBars(g, s, i, horizontal ? [valuePos(v), middle] : [middle, valuePos(v)], valuePos, horizontal)
           const a = inPlot(valuePos(g.stacked ? s.base[i] : zero))
           const b = inPlot(valuePos(v))
           const size = Math.abs(b - a)
@@ -709,7 +716,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
         if (p) points.push({ p, i })
         if (p || blanks !== 'span') last = p
       }
-      for (const { p, i } of points) errorBars(g, s, i, p, valuePos, horizontal && !hasX(g.kind))
+      if (s.errors) for (const { p, i } of points) errorBars(g, s, i, p, valuePos, horizontal && !hasX(g.kind))
       trendlines(s, ([across, v]) => (hasX(g.kind) ? [left + x!.at(across) * w, valuePos(v)] : [along(across), valuePos(v)]))
       if (g.kind !== 'area' && s.look?.labels) for (const { p, i } of points) label(s.look, `l${s.index}-${i}`, i, p)
       const out = ([x, y]: Point) => x < left - 1 || x > right + 1 || y < top - 1 || y > bottom + 1
