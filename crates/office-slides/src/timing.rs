@@ -1072,7 +1072,24 @@ fn collect(el: &Element, out: &mut Vec<Fx>, first: &mut bool) {
         _ => Start::With,
     };
     *first = false;
-    out.push(Fx { start, el: el.clone() });
+    // What waits for the effect itself says so without its id, which copies, and others' changes, don't have.
+    let own = node.attr("presetClass").and(node.attr("id")).map(str::to_string);
+    let mut el = el.clone();
+    if let Some(id) = own {
+        each_wait(&mut el, &mut |tn| {
+            if tn.attr("val") == Some(&id) {
+                tn.set_attr("", "val", EFFECT);
+            }
+        });
+    }
+    out.push(Fx { start, el });
+}
+
+fn each_wait(el: &mut Element, f: &mut dyn FnMut(&mut Element)) {
+    if el.is(P, "tn") {
+        f(el);
+    }
+    el.elements_mut().for_each(|e| each_wait(e, f));
 }
 
 /// Whether something that follows an effect dims or hides its shape.

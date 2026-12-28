@@ -270,7 +270,7 @@ function EffectFields({ engine, row, els, change, onDraw }: {
       {effect.pieces && <NumberField label={effect.pieces === 'words' ? 'Between words' : 'Between letters'} suffix="%" step={5} min={0} max={1000} value={effect.gap ?? 0} onCommit={(gap) => set({ gap })} />}
       <SelectField label="Afterwards" value={after.do} options={AFTERWARDS} onChange={(v) => set({ after: v === 'dim' ? { do: v, color: 'A6A6A6' } : ({ do: v } as AfterAnimation) })} />
       {after.do === 'dim' && <ColorField value={themed(after.color, engine.theme)} label="Color afterwards" onChange={(color) => set({ after: { do: 'dim', color } })} />}
-      <SoundField engine={engine} sound={effect.sound ?? { do: 'none' }} onChange={(sound) => change(places, [(on) => ({ do: 'set', on, sound })], sound.do === 'play')} />
+      <SoundField key={places[0].join()} engine={engine} sound={effect.sound ?? { do: 'none' }} onChange={(sound) => change(places, [(on) => ({ do: 'set', on, sound })], sound.do === 'play')} />
       {effect.path && (
         <ActGrid columns={1}>
           <Act icon={<ArrowLeftRight size={15} />} label="Reverse path" onClick={() => change(places, [(on) => ({ do: 'set', on, path: writePath(reversedPath(readPath(effect.path!))) })], true)} />
