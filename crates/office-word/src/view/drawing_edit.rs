@@ -289,10 +289,15 @@ pub(super) fn drop_older(xml: &mut Element, to: &[usize]) {
     }
 }
 
-/// What the file calls a shape or picture in a group, or all of one without a name.
-pub(super) fn member_of(el: &Element) -> String {
-    let named = el.elements().flat_map(|e| std::iter::once(e).chain(e.elements())).find(|e| e.local == "cNvPr");
-    named.map_or_else(|| el.to_xml_string(), |n| format!("{} {}", n.attr("id").unwrap_or_default(), n.attr("name").unwrap_or_default()))
+/// What the file calls a shape or picture in a group.
+pub(super) fn member_name(el: &Element) -> Option<String> {
+    let named = el.elements().flat_map(|e| std::iter::once(e).chain(e.elements())).find(|e| e.local == "cNvPr")?;
+    Some(format!("{} {}", named.attr("id").unwrap_or_default(), named.attr("name").unwrap_or_default()))
+}
+
+/// That, or all of one without a name.
+fn member_of(el: &Element) -> String {
+    member_name(el).unwrap_or_else(|| el.to_xml_string())
 }
 
 /// Where in a group the one that's called `name` is.

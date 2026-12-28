@@ -956,7 +956,7 @@ impl WordView {
     /// its end with `to_end` (typing over a selection, Delete), or its start.
     fn delete_sel_to(&mut self, sel: &Selection, to_end: bool) -> Edit {
         // What's put in while a drawing is selected goes next to its anchor.
-        if *sel == self.sel && self.selected_floating().is_some() {
+        if *sel == self.sel && self.held_drawing().is_some() {
             return Edit { splices: Vec::new(), selection: Some(Selection::caret(sel.ordered().1)) };
         }
         if self.tracking() {
@@ -1124,6 +1124,8 @@ impl WordView {
             if self.selected_floating().is_some() {
                 return self.delete_drawing(id);
             }
+            // (It was all there was in the group, which goes as text does.)
+            self.picked_in.clear();
         }
         let sel = self.sel.clone();
         if !sel.is_collapsed() {
@@ -1949,9 +1951,9 @@ impl WordView {
 
     /// Pastes blocks copied from Writan (JSON), or plain text if they can't be read.
     pub fn paste(&mut self, text: &str, json: Option<&str>) {
-        // (In the text of a shape that's picked in a group, and not in place of the group.)
-        if !self.picked_in.is_empty() && self.held_drawing().is_some() && !self.open_selected() {
-            return;
+        // (In the text of a shape that's picked in a group, if it has any.)
+        if !self.picked_in.is_empty() {
+            self.open_selected();
         }
         let blocks: Option<Vec<Block>> = json.and_then(|j| serde_json::from_str(j).ok());
         match blocks {
