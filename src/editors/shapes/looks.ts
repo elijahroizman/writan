@@ -15,6 +15,13 @@ export const PATTERNS = list({
   dotGrid: 'Dotted grid', dotDmnd: 'Dotted diamond', shingle: 'Shingle', trellis: 'Trellis', sphere: 'Sphere', smGrid: 'Small grid', lgGrid: 'Large grid', smCheck: 'Small checkerboard', lgCheck: 'Large checkerboard', openDmnd: 'Outlined diamond', solidDmnd: 'Solid diamond',
 })
 
+/** Excel's patterns for cells, by its names for them. */
+export const CELL_PATTERNS = list({
+  darkGray: '75% gray', mediumGray: '50% gray', lightGray: '25% gray', gray125: '12.5% gray', gray0625: '6.25% gray',
+  darkHorizontal: 'Horizontal stripes', darkVertical: 'Vertical stripes', darkDown: 'Reverse diagonal stripes', darkUp: 'Diagonal stripes', darkGrid: 'Diagonal crosshatch', darkTrellis: 'Thick diagonal crosshatch',
+  lightHorizontal: 'Thin horizontal stripes', lightVertical: 'Thin vertical stripes', lightDown: 'Thin reverse diagonal stripes', lightUp: 'Thin diagonal stripes', lightGrid: 'Thin horizontal crosshatch', lightTrellis: 'Thin diagonal crosshatch',
+})
+
 export const DASHES = list({ solid: 'Solid', sysDot: 'Round dots', sysDash: 'Square dots', dash: 'Dashes', dashDot: 'Dash dot', lgDash: 'Long dashes', lgDashDot: 'Long dash dot', lgDashDotDot: 'Long dash dot dot' })
 
 export const HEADS = list({ none: 'None', triangle: 'Arrow', arrow: 'Open arrow', stealth: 'Stealth arrow', diamond: 'Diamond', oval: 'Oval' })
