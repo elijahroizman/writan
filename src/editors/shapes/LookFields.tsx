@@ -3,9 +3,9 @@
 import { Image as ImageIcon, Trash2 } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
 import { Button, ColorField, IconButton, NumberField, SelectField, Switch } from '../../components/ui'
-import type { EffectsLook, FillLook, GradientLook, HeadLook, LineLook, PictureLook, TileLook } from '../../engine/looks'
+import type { EffectsLook, FillLook, GradientLook, HeadLook, LineLook, PictureLook, SolidLook, TileLook } from '../../engine/looks'
 import { Act, ActGrid, BlockRow } from '../blocks'
-import { across, asSolidAs, DASHES, FROM, GRADIENTS, HEADS, HEAD_SIZES, mainColor, newGradient, opacityOf, PATTERNS, presetOf, REFLECTIONS, SHADOWS, TILE_ALIGN, TILE_FLIP, withOpacity } from './looks'
+import { across, asSolidAs, BEVELS, DASHES, FROM, GRADIENTS, HEADS, HEAD_SIZES, LIGHTS, mainColor, MATERIALS, newGradient, opacityOf, PATTERNS, presetOf, REFLECTIONS, ROTATIONS, SHADOWS, TILE_ALIGN, TILE_FLIP, UNTURNED, withOpacity } from './looks'
 import './looks.css'
 
 /** A color and how solid it is. */
@@ -333,6 +333,70 @@ export function EffectFields({ look, accent, onChange }: { look: EffectsLook | n
         {points('Soft edges', look && (soft ?? 0), (size) => onChange({ soft: size || null }))}
       </div>
       {glow && <Tint hex={glow.color} label="Glow color" onChange={(color) => onChange({ glow: { ...glow, color } })} />}
+    </>
+  )
+}
+
+/** A shape's bevel, how it's turned, its depth and contour, and what it's made of. */
+export function SolidFields({ look, accent, onChange }: { look: SolidLook | null; accent: string; onChange: (patch: Partial<SolidLook>) => void }) {
+  const NONE = { value: 'none', label: 'None' }
+  const { bevel = null, camera, rotation = [0, 0, 0] } = look ?? {}
+  const turned = !!look && (camera !== UNTURNED.camera || rotation.some(Boolean))
+  const same = (r: (typeof ROTATIONS)[number]) => r.camera === camera && r.rotation.every((a, i) => Math.abs(a - rotation[i]) < 0.05)
+  const preset = !look ? null : turned ? (ROTATIONS.find(same)?.camera ?? null) : 'none'
+  const points = (label: string, value: number | null, set: (v: number) => void, most = 1584) => <NumberField label={label} suffix="pt" min={0} max={most} precision={1} value={value} onCommit={set} />
+  const angle = (i: number, label: string) => <NumberField label={label} suffix="°" precision={1} value={rotation[i]} onCommit={(v) => onChange({ rotation: rotation.map((a, n) => (n === i ? ((v % 360) + 360) % 360 : a)) as SolidLook['rotation'] })} />
+  const lit = !!look && (turned || !!bevel || look.depth > 0 || look.contour > 0)
+  return (
+    <>
+      <SelectField
+        label="Bevel"
+        value={!look ? null : (bevel?.kind ?? 'none')}
+        placeholder="Mixed"
+        options={[NONE, ...BEVELS]}
+        onChange={(kind) => onChange({ bevel: kind === 'none' ? null : { width: 6, height: 6, ...bevel, kind } })}
+      />
+      {bevel && (
+        <div className="ed-pair">
+          {points('W', bevel.width, (width) => onChange({ bevel: width ? { ...bevel, width } : null }))}
+          {points('H', bevel.height, (height) => onChange({ bevel: height ? { ...bevel, height } : null }))}
+        </div>
+      )}
+      <SelectField
+        label="Rotation"
+        value={preset}
+        placeholder={look ? 'Custom' : 'Mixed'}
+        options={[NONE, ...ROTATIONS.map((r) => ({ value: r.camera, label: r.label }))]}
+        onChange={(to) => {
+          const r = ROTATIONS.find((r) => r.camera === to)
+          onChange(r ? { camera: r.camera, rotation: r.rotation, lens: 45 } : UNTURNED)
+        }}
+      />
+      {look && (
+        <>
+          <div className="ed-pair">
+            {angle(0, 'X')}
+            {angle(1, 'Y')}
+            {angle(2, 'Z')}
+            {camera?.startsWith('perspective') && <NumberField label="Lens" suffix="°" min={0.1} max={120} precision={1} value={look.lens} onCommit={(lens) => onChange({ lens })} />}
+          </div>
+        </>
+      )}
+      <div className="ed-pair">
+        {points('Depth', look && look.depth, (depth) => onChange({ depth }))}
+        {look && look.depth > 0 ? <ColorField value={look.depthColor?.slice(0, 7) ?? null} label="As filled" onChange={(hex) => onChange({ depthColor: `#${hex}` })} /> : <span />}
+        {points('Contour', look && look.contour, (contour) => onChange(contour && !look?.contourColor ? { contour, contourColor: accent } : { contour }))}
+        {look && look.contour > 0 ? <ColorField value={look.contourColor?.slice(0, 7) ?? null} label="Black" onChange={(hex) => onChange({ contourColor: `#${hex}` })} /> : <span />}
+      </div>
+      {lit && (
+        <>
+          <SelectField label="Material" value={look.material} options={MATERIALS} onChange={(material) => onChange({ material })} />
+          <div className="ed-pair end-wide">
+            <NumberField label="∠" suffix="°" value={look.lightAngle} onCommit={(v) => onChange({ lightAngle: ((v % 360) + 360) % 360 })} />
+            <SelectField label="Light" value={look.light} options={LIGHTS} onChange={(light) => onChange({ light })} />
+          </div>
+        </>
+      )}
     </>
   )
 }

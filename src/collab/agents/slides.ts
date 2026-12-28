@@ -1042,7 +1042,7 @@ async function editShape(e: SlidesEngine, args: Args, local: boolean): Promise<A
   if (like && !look) throw new ToolError(`Shape "${like}" has no look to copy.`)
   const alt = altArg(args, el.alt)
   const shapes = planShape(e, id, el, args)
-  if (!move && !looks && link === undefined && !like && !alt && !shapes) throw new ToolError('Give what to change: kind, adjust, x, y, width, height, rotation, flip_horizontal, flip_vertical, layer, like, fill, outline, outline_width, outline_dash, arrowheads, effects, link, alt_text or decorative.')
+  if (!move && !looks && link === undefined && !like && !alt && !shapes) throw new ToolError('Give what to change: kind, adjust, x, y, width, height, rotation, flip_horizontal, flip_vertical, layer, like, fill, outline, outline_width, outline_dash, arrowheads, effects, solid, link, alt_text or decorative.')
   grouped(e, () => {
     move?.()
     if (look) {

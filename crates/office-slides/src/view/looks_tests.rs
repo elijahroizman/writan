@@ -41,6 +41,35 @@ fn set(v: &mut SlidesView, patch: serde_json::Value) -> bool {
     v.set_looks(&serde_json::from_value(patch).unwrap())
 }
 
+#[test]
+fn a_shape_is_raised_turned_and_flat_again() {
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&deck(&[&["Title"]])).unwrap();
+    let id = v.insert_shape("star5", false, [false; 2]);
+    let before = saved(&mut v);
+    let mut drawn = vec![format!("{:?}", v.paint(&mut host, 0).items)];
+    for solid in [
+        json!({ "bevel": { "kind": "circle", "width": 10, "height": 6 } }),
+        json!({ "camera": "perspectiveRelaxed", "rotation": [309.6, 0, 0] }),
+        json!({ "depth": 30, "contour": 2, "contourColor": "#FF0000" }),
+        json!({ "camera": "obliqueTopRight", "rotation": [0, 0, 0], "bevel": null }),
+        json!({ "material": "clear", "light": "harsh" }),
+        json!({ "camera": "orthographicFront", "rotation": [200, 0, 0] }),
+    ] {
+        assert!(set(&mut v, json!({ "solid": solid })));
+        let looks = v.selected_looks().solid;
+        let mut back = SlidesView::open(&v.save().unwrap()).unwrap();
+        back.select_frames(vec![id]);
+        assert_eq!(back.selected_looks().solid, looks);
+        let items = format!("{:?}", back.paint(&mut host, 0).items);
+        assert!(!drawn.contains(&items) && !items.contains("NaN"), "{solid}");
+        drawn.push(items);
+    }
+    assert!(!set(&mut v, json!({ "solid": { "material": "\"" } })));
+    assert!(set(&mut v, json!({ "solid": { "depth": 0, "contour": 0, "rotation": [0, 0, 0] } })));
+    assert_eq!(saved(&mut v), before, "nothing of it is left");
+}
+
 fn saved(v: &mut SlidesView) -> String {
     slide_xml(&v.save().unwrap(), 0)
 }

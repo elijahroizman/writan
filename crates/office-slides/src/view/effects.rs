@@ -290,7 +290,7 @@ fn plain(m: [f64; 6]) -> Option<[f64; 6]> {
 }
 
 /// Items in a layer just big enough for them.
-fn layer(items: Vec<Item>, size: &dyn Fn(u32) -> f64, look: Layer) -> Option<Item> {
+pub(super) fn layer(items: Vec<Item>, size: &dyn Fn(u32) -> f64, look: Layer) -> Option<Item> {
     Some(layer_in(extent(&items, size)?, items, look))
 }
 
@@ -527,7 +527,7 @@ fn solidity(items: &[Item]) -> f64 {
 }
 
 /// The outlines of everything filled.
-fn covering(items: &[Item]) -> String {
+pub(super) fn covering(items: &[Item]) -> String {
     items
         .iter()
         .filter_map(|i| match i {
