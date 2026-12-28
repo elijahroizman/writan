@@ -47,7 +47,7 @@ import { LayerButtons } from '../shapes/LayerButtons'
 import { TextFields } from '../shapes/TextFields'
 import { loadImage } from './loadImage'
 import { pickImages, showError } from '../../lib/platform'
-import { Act, ActGrid, BlockRow, ColorDots, Count, FormatPainter, InspectorBlocks, NamedColors, Tools } from '../blocks'
+import { Act, ActGrid, BlockRow, ColorDots, Count, FormatPainter, InspectorBlocks, LookGrid, NamedColors, PickDot, Tools } from '../blocks'
 import { UrlField } from '../UrlField'
 import { AltTextSection } from '../AltText'
 import { CheckSection } from '../../check/CheckSection'
@@ -683,23 +683,24 @@ function TableSection({ deck, el, cells }: { deck: Deck; el: Element; cells: Cel
 
   return (
     <Section title="Table" actions={<span className="block-count">{`${data.rows} × ${data.columns}`}</span>}>
-      <div className="table-looks">
-        {looks.map((l) => (
-          <button
-            key={l.id}
-            type="button"
-            title={l.label}
-            aria-label={`${l.label} table style`}
-            className={`table-look ${look?.id === l.id ? 'on' : ''}`}
-            onClick={() => op('style', l.style)}
-          >
-            <span style={{ background: l.header, borderBottom: l.open ? `1.5px solid ${l.text}` : undefined }} />
-            <span style={{ background: l.band, boxShadow: `inset 0 -1px ${l.line}` }} />
-            <span style={{ background: l.body, boxShadow: `inset 0 -1px ${l.line}` }} />
-            <span style={{ background: l.band }} />
-          </button>
-        ))}
-      </div>
+      <LookGrid
+        label="Table styles"
+        looks={looks.map((l) => ({
+          id: l.id,
+          name: l.label,
+          label: `${l.label} table style`,
+          on: look?.id === l.id,
+          picture: (
+            <>
+              <span style={{ background: l.header, borderBottom: l.open ? `1.5px solid ${l.text}` : undefined }} />
+              <span style={{ background: l.band, boxShadow: `inset 0 -1px ${l.line}` }} />
+              <span style={{ background: l.body, boxShadow: `inset 0 -1px ${l.line}` }} />
+              <span style={{ background: l.band }} />
+            </>
+          ),
+          onPick: () => op('style', l.style),
+        }))}
+      />
       <div className="grid-2">
         <Button className={header ? 'active-chip' : ''} onClick={() => op('header')}>
           Header row
@@ -1357,7 +1358,7 @@ function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number;
               <TextEntry label={`Value ${i + 1}`} numeric value={String(v ?? '')} commit={(text) => edit('value', text, i)} onPaste={paste(i)} />
               {bubbles && <TextEntry label={`Size ${i + 1}`} numeric value={current.sizes[i] ?? ''} commit={(text) => edit('size', text, i)} onPaste={paste(i, 'size')} />}
               {current.colors[i] && (
-                <input className="pptx-point-color" type="color" aria-label={`Point ${i + 1} color`} value={current.colors[i]} onChange={(e) => edit('pointColor', e.currentTarget.value, i)} />
+                <PickDot label={`Point ${i + 1} color`} title={current.colors[i]} picked={false} value={current.colors[i].replace('#', '')} onChange={(hex) => edit('pointColor', `#${hex}`, i)} />
               )}
               {chart.grows && (
                 <IconButton

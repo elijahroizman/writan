@@ -2,7 +2,8 @@ import { Baseline, Bold, Italic, PanelBottom, SeparatorHorizontal, Strikethrough
 import { memo, useEffect, useRef, useState } from 'react'
 import type React from 'react'
 import { Act, ActGrid, BlockRow, ColorButton } from '../blocks'
-import { Button, Checkbox, IconButton, Modal, NumberField, Section, Segmented, SelectField, Switch, TextField } from '../../components/ui'
+import { Button, Checkbox, IconButton, NumberField, Section, Segmented, SelectField, Switch, TextField } from '../../components/ui'
+import { Dialog } from '../Dialog'
 import { useEngineSelector } from '../../engine/selector'
 import type { SheetsEngine } from '../../engine/sheets/engine'
 import { HEADER_FIELDS, joinSections, sectionsOf, sectionText, type Sections } from '../../engine/sheets/headerCodes'
@@ -322,90 +323,83 @@ export function HeaderDialog({ engine, setup, name, setPage, onClose }: { engine
   const keep = (e: React.MouseEvent) => e.preventDefault()
   const font = look.font ?? normal.name
   return (
-    <Modal onClose={onClose} closeOnEscape layer="dialog">
-      <div className="sort-dialog header-dialog" role="dialog" aria-modal="true" aria-label="Header and footer" onKeyDown={(e: React.KeyboardEvent) => e.key !== 'Escape' && e.key !== 'Tab' && e.stopPropagation()}>
-        <h2>Header and footer of {name}</h2>
-        {kinds.length > 1 && <Segmented value={page} options={kinds} onChange={show} />}
-        <div className="header-look">
-          <SelectField value={font} options={[...new Set([font, normal.name, ...FONTS])].map((f) => ({ value: f, label: f }))} onChange={(f) => format({ font: f === normal.name ? undefined : f })} />
-          <NumberField label={<span className="sr-label">Font size</span>} value={look.size ?? normal.size} step={1} min={1} max={409} onCommit={(v) => format({ size: Math.round(v) === normal.size ? undefined : Math.round(v) })} />
-          <div className="header-tools" onMouseDown={keep}>
-            <IconButton label="Bold" active={!!look.bold} onClick={() => format({ bold: !look.bold })}>
-              <Bold size={15} />
-            </IconButton>
-            <IconButton label="Italic" active={!!look.italic} onClick={() => format({ italic: !look.italic })}>
-              <Italic size={15} />
-            </IconButton>
-            <IconButton label="Underline" active={!!look.underline} onClick={() => format({ underline: look.underline ? undefined : 'single' })}>
-              <Underline size={15} />
-            </IconButton>
-            <IconButton label="Strikethrough" active={!!look.strike} onClick={() => format({ strike: !look.strike })}>
-              <Strikethrough size={15} />
-            </IconButton>
-            <IconButton label="Superscript" active={look.vert === 'super'} onClick={() => format({ vert: look.vert === 'super' ? undefined : 'super' })}>
-              <Superscript size={15} />
-            </IconButton>
-            <IconButton label="Subscript" active={look.vert === 'sub'} onClick={() => format({ vert: look.vert === 'sub' ? undefined : 'sub' })}>
-              <Subscript size={15} />
-            </IconButton>
-          </div>
-          <ColorButton value={look.color?.length === 6 && !/[+-]/.test(look.color) ? `#${look.color}` : null} label="Text color" icon={<Baseline size={15} />} onChange={(hex) => format({ color: hex.replace('#', '').slice(0, 6).toUpperCase() })} />
+    <Dialog title={`Header and footer of ${name}`} size="large" save="Done" enter={false} ownKeys onClose={onClose} onSave={save}>
+      {kinds.length > 1 && <Segmented value={page} options={kinds} onChange={show} />}
+      <div className="header-look">
+        <SelectField value={font} options={[...new Set([font, normal.name, ...FONTS])].map((f) => ({ value: f, label: f }))} onChange={(f) => format({ font: f === normal.name ? undefined : f })} />
+        <NumberField label={<span className="sr-label">Font size</span>} value={look.size ?? normal.size} step={1} min={1} max={409} onCommit={(v) => format({ size: Math.round(v) === normal.size ? undefined : Math.round(v) })} />
+        <div className="header-tools" onMouseDown={keep}>
+          <IconButton label="Bold" active={!!look.bold} onClick={() => format({ bold: !look.bold })}>
+            <Bold size={15} />
+          </IconButton>
+          <IconButton label="Italic" active={!!look.italic} onClick={() => format({ italic: !look.italic })}>
+            <Italic size={15} />
+          </IconButton>
+          <IconButton label="Underline" active={!!look.underline} onClick={() => format({ underline: look.underline ? undefined : 'single' })}>
+            <Underline size={15} />
+          </IconButton>
+          <IconButton label="Strikethrough" active={!!look.strike} onClick={() => format({ strike: !look.strike })}>
+            <Strikethrough size={15} />
+          </IconButton>
+          <IconButton label="Superscript" active={look.vert === 'super'} onClick={() => format({ vert: look.vert === 'super' ? undefined : 'super' })}>
+            <Superscript size={15} />
+          </IconButton>
+          <IconButton label="Subscript" active={look.vert === 'sub'} onClick={() => format({ vert: look.vert === 'sub' ? undefined : 'sub' })}>
+            <Subscript size={15} />
+          </IconButton>
         </div>
-        {['Header', 'Footer'].map((label, row) => (
-          <div className="header-row" key={label}>
-            <span className="field-caption">{label}</span>
-            <div className="header-parts">
-              {PLACES.map((place, p) => (
-                <div className="field header-part" key={`${page}-${place}`}>
-                  <HeaderText
-                    codes={texts[page][row][p]}
-                    normal={normal.size}
-                    label={`${label}, ${place.toLowerCase()}`}
-                    placeholder={place}
-                    handle={(h) => void (fields.current[`${row},${p}`] = h)}
-                    onChange={(codes) => put(row, p, codes)}
-                    onSelect={(l) => {
-                      setAt([row, p])
-                      setLook(l)
-                    }}
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-        ))}
-        <div className="header-fields" role="group" aria-label="Insert" onMouseDown={keep}>
-          {HEADER_FIELDS.map((f) => (
-            <Button key={f.name} onClick={() => field()?.insert(`&[${f.name}]`)}>
-              {f.label}
-            </Button>
-          ))}
-          <Button onClick={() => void addPicture()}>Picture…</Button>
-        </div>
-        {picture && (
-          <>
-            <span className="field-caption">Picture, inches</span>
-            <div className="grid-2">
-              <NumberField label="W" value={inches(picture.width)} precision={2} step={0.25} min={0.05} max={48} onCommit={(v) => resize('width', v)} />
-              <NumberField label="H" value={inches(picture.height)} precision={2} step={0.25} min={0.05} max={48} onCommit={(v) => resize('height', v)} />
-            </div>
-          </>
-        )}
-        <div className="header-options">
-          <Checkbox checked={first} onChange={(on) => toggle('first', on)} label="Different first page" />
-          <Checkbox checked={even} onChange={(on) => toggle('even', on)} label="Different odd and even pages" />
-        </div>
-        <span className="field-caption">From the edge of the page, inches</span>
-        <div className="grid-2">
-          <NumberField label="Header" value={edges[0]} precision={2} step={0.25} min={0} max={48} onCommit={(v) => setEdges([v, edges[1]])} />
-          <NumberField label="Footer" value={edges[1]} precision={2} step={0.25} min={0} max={48} onCommit={(v) => setEdges([edges[0], v])} />
-        </div>
-        {note && <p className="ed-empty" role="alert">{note}</p>}
-        <div className="filter-buttons">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" onClick={save}>Done</Button>
-        </div>
+        <ColorButton value={look.color?.length === 6 && !/[+-]/.test(look.color) ? `#${look.color}` : null} label="Text color" icon={<Baseline size={15} />} onChange={(hex) => format({ color: hex.replace('#', '').slice(0, 6).toUpperCase() })} />
       </div>
-    </Modal>
+      {['Header', 'Footer'].map((label, row) => (
+        <div className="header-row" key={label}>
+          <span className="field-caption">{label}</span>
+          <div className="header-parts">
+            {PLACES.map((place, p) => (
+              <div className="field header-part" key={`${page}-${place}`}>
+                <HeaderText
+                  codes={texts[page][row][p]}
+                  normal={normal.size}
+                  label={`${label}, ${place.toLowerCase()}`}
+                  placeholder={place}
+                  handle={(h) => void (fields.current[`${row},${p}`] = h)}
+                  onChange={(codes) => put(row, p, codes)}
+                  onSelect={(l) => {
+                    setAt([row, p])
+                    setLook(l)
+                  }}
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+      <div className="header-fields" role="group" aria-label="Insert" onMouseDown={keep}>
+        {HEADER_FIELDS.map((f) => (
+          <Button key={f.name} onClick={() => field()?.insert(`&[${f.name}]`)}>
+            {f.label}
+          </Button>
+        ))}
+        <Button onClick={() => void addPicture()}>Picture…</Button>
+      </div>
+      {picture && (
+        <>
+          <span className="field-caption">Picture, inches</span>
+          <div className="grid-2">
+            <NumberField label="W" value={inches(picture.width)} precision={2} step={0.25} min={0.05} max={48} onCommit={(v) => resize('width', v)} />
+            <NumberField label="H" value={inches(picture.height)} precision={2} step={0.25} min={0.05} max={48} onCommit={(v) => resize('height', v)} />
+          </div>
+        </>
+      )}
+      <div className="header-options">
+        <Checkbox checked={first} onChange={(on) => toggle('first', on)} label="Different first page" />
+        <Checkbox checked={even} onChange={(on) => toggle('even', on)} label="Different odd and even pages" />
+      </div>
+      <span className="field-caption">From the edge of the page, inches</span>
+      <div className="grid-2">
+        <NumberField label="Header" value={edges[0]} precision={2} step={0.25} min={0} max={48} onCommit={(v) => setEdges([v, edges[1]])} />
+        <NumberField label="Footer" value={edges[1]} precision={2} step={0.25} min={0} max={48} onCommit={(v) => setEdges([edges[0], v])} />
+      </div>
+      {note && <p className="ed-empty" role="alert">{note}</p>}
+    </Dialog>
   )
 }

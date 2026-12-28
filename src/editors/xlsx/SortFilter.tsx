@@ -6,7 +6,8 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Act, ActGrid } from '../blocks'
-import { Button, Checkbox, IconButton, Modal, Section, SelectField, TextField } from '../../components/ui'
+import { Button, Checkbox, IconButton, Section, SelectField, TextField } from '../../components/ui'
+import { Dialog } from '../Dialog'
 import { useEngineSelector } from '../../engine/selector'
 import type { FilterColumn, FilterCondition, SheetsEngine, SortPlan } from '../../engine/sheets/engine'
 import { columnName } from '../../engine/sheets/engine'
@@ -250,32 +251,25 @@ export function SortDialog({ plan, col, onSort, onClose }: { plan: SortPlan; col
   const change = (i: number, key: Partial<SortKey>) => setKeys(keys.map((k, j) => (j === i ? { ...k, ...key } : k)))
   const unused = plan.columns.find(([c]) => !keys.some((k) => k.col === c))
   return (
-    <Modal onClose={onClose} closeOnEscape layer="dialog">
-      <div className="sort-dialog" role="dialog" aria-modal="true" aria-label="Sort" onKeyDown={(e) => e.key !== 'Escape' && e.key !== 'Tab' && e.stopPropagation()}>
-        <h2>Sort {plan.range}</h2>
-        {keys.map((k, i) => (
-          <div className="sort-level" key={i}>
-            <SelectField label={i ? 'Then by' : 'Sort by'} value={String(k.col)} options={options} onChange={(v) => change(i, { col: Number(v) })} />
-            <SelectField
-              label={<span className="sr-label">Order</span>}
-              value={k.desc ? 'desc' : 'asc'}
-              options={[{ value: 'asc', label: 'A to Z, smallest first' }, { value: 'desc', label: 'Z to A, largest first' }]}
-              onChange={(v) => change(i, { desc: v === 'desc' })}
-            />
-            <IconButton label="Remove this column" size="sm" disabled={keys.length === 1} onClick={() => setKeys(keys.filter((_, j) => j !== i))}>
-              <Trash2 size={14} />
-            </IconButton>
-          </div>
-        ))}
-        <Button disabled={!unused} onClick={() => unused && setKeys([...keys, { col: unused[0], desc: false }])}>
-          <Plus size={14} /> Add a column
-        </Button>
-        <Checkbox checked={header} onChange={setHeader} label="The first row is a header, which stays on top" />
-        <div className="filter-buttons">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" onClick={() => onSort(keys, header)}>Sort</Button>
+    <Dialog title={`Sort ${plan.range}`} size="wide" save="Sort" ownKeys onClose={onClose} onSave={() => onSort(keys, header)}>
+      {keys.map((k, i) => (
+        <div className="sort-level" key={i}>
+          <SelectField label={i ? 'Then by' : 'Sort by'} value={String(k.col)} options={options} onChange={(v) => change(i, { col: Number(v) })} />
+          <SelectField
+            label={<span className="sr-label">Order</span>}
+            value={k.desc ? 'desc' : 'asc'}
+            options={[{ value: 'asc', label: 'A to Z, smallest first' }, { value: 'desc', label: 'Z to A, largest first' }]}
+            onChange={(v) => change(i, { desc: v === 'desc' })}
+          />
+          <IconButton label="Remove this column" size="sm" disabled={keys.length === 1} onClick={() => setKeys(keys.filter((_, j) => j !== i))}>
+            <Trash2 size={14} />
+          </IconButton>
         </div>
-      </div>
-    </Modal>
+      ))}
+      <Button disabled={!unused} onClick={() => unused && setKeys([...keys, { col: unused[0], desc: false }])}>
+        <Plus size={14} /> Add a column
+      </Button>
+      <Checkbox checked={header} onChange={setHeader} label="The first row is a header, which stays on top" />
+    </Dialog>
   )
 }

@@ -4,7 +4,8 @@ import { useState } from 'react'
 import { Button, Checkbox, EmptyState, Segmented, SelectField, TextField } from '../../components/ui'
 import type { CaptionNumbers, RefItem, RefPart, RefShow, RefTarget, References, WordEngine } from '../../engine/word/engine'
 import { CitationDialog } from './Citations'
-import { Dialog } from './Dialog'
+import { PickRow } from '../blocks'
+import { Dialog } from '../Dialog'
 import { showError } from '../../lib/platform'
 
 export type ReferenceDialog = 'caption' | 'reference' | 'bookmark' | 'figures' | 'citation' | 'bibliography'
@@ -160,7 +161,7 @@ function CrossReferenceDialog({ there, run, onClose }: DialogProps) {
   return (
     <Dialog
       title={now ? 'Edit cross-reference' : 'Cross-reference'}
-      size="wide"
+      size="medium"
       onClose={onClose}
       save={now ? 'Save' : 'Insert'}
       ready={!!item}
@@ -182,9 +183,9 @@ function CrossReferenceDialog({ there, run, onClose }: DialogProps) {
           />
           <div className="list ed-list reference-items" role="group" aria-label={kind.label}>
             {kind.items.map((i, k) => (
-              <button key={k} type="button" className={`list-item ${i === item ? 'active' : ''}`} aria-pressed={i === item} onClick={() => setTo(i.to)} onDoubleClick={() => save(i.to)}>
+              <PickRow key={k} active={i === item} onClick={() => setTo(i.to)} onDoubleClick={() => save(i.to)}>
                 <span className="label">{'mark' in i.to ? i.to.mark : [i.number, i.text].filter(Boolean).join(' ') || 'No text'}</span>
-              </button>
+              </PickRow>
             ))}
           </div>
           <SelectField label="Show" value={show.value} options={shows.map(({ value, label }) => ({ value, label }))} onChange={setShow} />
@@ -207,7 +208,7 @@ function BookmarkDialog({ there, run, onClose, editor }: DialogProps & { editor:
   return (
     <Dialog
       title="Bookmark"
-      size="wide"
+      size="medium"
       onClose={onClose}
       save={known ? 'Move here' : 'Add'}
       ready={good}
@@ -223,9 +224,9 @@ function BookmarkDialog({ there, run, onClose, editor }: DialogProps & { editor:
       {names.length > 0 && (
         <div className="list ed-list reference-items" role="group" aria-label="Bookmarks">
           {names.map((n) => (
-            <button key={n} type="button" className={`list-item ${n === known ? 'active' : ''}`} aria-pressed={n === known} onClick={() => setName(n)}>
+            <PickRow key={n} active={n === known} onClick={() => setName(n)}>
               <span className="label">{n}</span>
-            </button>
+            </PickRow>
           ))}
         </div>
       )}

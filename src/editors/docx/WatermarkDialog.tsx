@@ -8,7 +8,7 @@ import { useFontFamily, usePageSetup } from '../../engine/word/react'
 import { shrinkPicture } from '../../lib/pictures'
 import { pickImages, showError } from '../../lib/platform'
 import { ColorDots, TEXT_COLORS } from '../blocks'
-import { Dialog } from './Dialog'
+import { Dialog } from '../Dialog'
 
 /** What Word offers to put there. */
 const WORDS = ['CONFIDENTIAL', 'DO NOT COPY', 'DRAFT', 'SAMPLE', 'URGENT', 'ASAP', 'COPY', 'ORIGINAL', 'PERSONAL', 'TOP SECRET']

@@ -5,6 +5,7 @@ import { memo, useState } from 'react'
 import { Button } from '../../components/ui'
 import type { SlicerStyle } from '../../engine/sheets/slicer'
 import type { PivotStyle } from '../../engine/sheets/pivot'
+import { LookGrid } from '../blocks'
 
 type Style = PivotStyle | SlicerStyle
 const StylePicture = memo(function StylePicture({ style }: { style: Style }) {
@@ -44,13 +45,11 @@ export function StylePicker({ label, value, read, onPick, empty = 'No style' }: 
         <ChevronDown size={14} />
       </Button>
       {styles && (
-        <div className="table-looks ed-table-looks" role="group" aria-label={`${label}s`}>
-          {styles.map((s) => (
-            <button key={s.name} type="button" title={s.name} aria-label={s.name} aria-pressed={s.name === value} className={`table-look ${s.name === value ? 'on' : ''}`} onClick={() => onPick(s.name === value ? '' : s.name)}>
-              <StylePicture style={s} />
-            </button>
-          ))}
-        </div>
+        <LookGrid
+          label={`${label}s`}
+          scroll
+          looks={styles.map((s) => ({ id: s.name, name: s.name, on: s.name === value, picture: <StylePicture style={s} />, onPick: () => onPick(s.name === value ? '' : s.name) }))}
+        />
       )}
     </>
   )
