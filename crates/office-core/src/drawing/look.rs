@@ -358,7 +358,7 @@ impl FillLook {
                 match &g.path {
                     None => {
                         let mut lin = el.child(ns::A, "lin").cloned().unwrap_or_else(|| a("lin").with_attr("", "scaled", "0"));
-                        lin.set_attr("", "ang", (angle(g.angle) * DEGREE).to_string());
+                        write(&mut lin, "ang", DEGREE, angle(g.angle), f64::NAN);
                         el.place(lin, ORDER);
                     }
                     Some(path) if !same => {
@@ -653,6 +653,22 @@ mod tests {
             g.stops[1].1 += "80";
         });
         assert!(xml.contains(r#"<a:schemeClr val="accent2"><a:alpha val="50000"/></a:schemeClr>"#), "{xml}");
+    }
+
+    #[test]
+    fn angles_are_whole_numbers_and_never_all_the_way_around() {
+        reader(|r| {
+            let xml = |angle: f64| {
+                let FillLook::Gradient(mut g) = FillLook::read(&el(GRADIENT), r).unwrap() else { panic!() };
+                g.angle = angle;
+                FillLook::Gradient(g).write(None, r).unwrap().child(ns::A, "lin").unwrap().attr("ang").unwrap().to_string()
+            };
+            for i in 0..2000 {
+                let angle = i as f64 * 0.37 - 180.0;
+                assert!(xml(angle).parse::<i64>().is_ok_and(|v| (0..21_600_000).contains(&v)), "{angle}: {}", xml(angle));
+            }
+            assert_eq!([xml(359.999_999), xml(-90.0), xml(49.0 / 60_000.0)], ["0", "16200000", "49"]);
+        });
     }
 
     #[test]
