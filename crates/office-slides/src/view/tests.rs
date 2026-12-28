@@ -1060,6 +1060,32 @@ fn charts_of_any_size_draw() {
     }
 }
 
+/// A pie with a second pie or bar: the slices that aren't in it and one for the others, which faces it, and then those.
+#[test]
+fn a_split_pie_has_a_second_plot_with_the_slices_its_file_says() {
+    let points: String = [40, 5, 30, 15, 10].iter().enumerate().map(|(i, v)| format!(r#"<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>"#)).collect();
+    let ser = format!(
+        r#"<c:ser><c:idx val="0"/><c:order val="0"/><c:dLbls><c:showVal val="1"/><c:showCatName val="1"/></c:dLbls><c:val><c:numRef><c:f>Data!$B$2:$B$6</c:f><c:numCache><c:ptCount val="5"/>{points}</c:numCache></c:numRef></c:val></c:ser>"#
+    );
+    let paint = |kind: &str| {
+        let rest = r#"<c:splitType val="val"/><c:splitPos val="15"/><c:secondPieSize val="50"/><c:serLines/>"#;
+        let group = format!(r#"<c:ofPieChart><c:ofPieType val="{kind}"/><c:varyColors val="1"/>{ser}{rest}</c:ofPieChart>"#);
+        let bytes = chart_deck(&group, false);
+        chart_items(&SlidesView::open(&bytes).unwrap().paint(&mut FixedMeasurer::default(), 0))
+    };
+    for (kind, turned) in [("pie", 2), ("bar", 0)] {
+        let items = paint(kind);
+        let arcs: Vec<f64> =
+            items.iter().filter_map(|i| if let Item::Path { x, d, .. } = i { d.contains('A').then_some(*x) } else { None }).collect();
+        // 40, 30, 15 and the others, and in the second pie 5 and 10.
+        assert_eq!(arcs.len(), 4 + turned, "{kind}: {items:?}");
+        assert!(arcs[..4].iter().all(|x| *x == arcs[0]) && arcs[4..].iter().all(|x| *x > arcs[0]), "{kind}: {arcs:?}");
+        let lines = items.iter().filter(|i| matches!(i, Item::Line { .. })).count();
+        let said: Vec<&str> = items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.trim()) } else { None }).collect();
+        assert!(lines == 2 && said.iter().any(|t| t.starts_with("Other")), "{kind}: {lines} {said:?}");
+    }
+}
+
 /// The first slide's text box with `body` in it, saved as a deck.
 fn text_box(body: &str) -> Vec<u8> {
     use office_core::opc::Package;

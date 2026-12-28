@@ -153,7 +153,9 @@ pub(super) fn draw(
             match g.local.as_str() {
                 "radarChart" => plots::radar(ctx, &texts, &layer, plot, bounds, build.is_some(), &mut items),
                 "surfaceChart" | "surface3DChart" => plots::surface(&layer, plot, bounds, &mut items),
-                "ofPieChart" => plots::split_pie(&layer, bounds, &mut items),
+                "ofPieChart" => {
+                    plots::split_pie(&layer, bounds, &mut items, (ctx, &texts, dates, b), (place.is_some(), build.is_some()));
+                }
                 _ if radial(g) => {
                     rings(
                         &layer.chart,

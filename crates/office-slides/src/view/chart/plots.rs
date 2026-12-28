@@ -1,4 +1,6 @@
 //! DrawingML plots with their own coordinate systems.
+use office_core::drawing::split_pie::Split;
+
 use super::*;
 
 pub(super) fn depth(out: &mut Vec<Item>, a: Point, z: Point, fill: String, bar: bool) {
@@ -81,33 +83,114 @@ pub(super) fn surface(l: &Layer, plot: &Element, b: Boxed, out: &mut Vec<Item>) 
     }
 }
 
-pub(super) fn split_pie(l: &Layer, b: Boxed, out: &mut Vec<Item>) {
-    let mut chart = l.chart.clone();
-    let cache = &mut chart.series[0].cache;
-    let n = cache.values.len();
-    if n < 2 {
-        rings(&chart, l.group, &l.colors, b, out, None, (false, false));
+/// A pie with some of its slices in a second pie or bar ([`Split`]). `whole` is the chart, and `placed` and `parts` are as
+/// for [`rings`].
+pub(super) fn split_pie(
+    l: &Layer,
+    b: Boxed,
+    out: &mut Vec<Item>,
+    (ctx, texts, dates, whole): (&mut Ctx, &Texts, DateSystem, Boxed),
+    (placed, parts): (bool, bool),
+) {
+    let (s, source) = (&l.chart.series[0], l.xml[0]);
+    let Some(pie) = Split::read(l.group).and_then(|split| split.of(&s.cache.values)) else {
+        return rings(&l.chart, l.group, &l.colors, b, out, Some((ctx, texts, dates, whole)), (placed, parts));
+    };
+    if b.w <= 0. || b.h <= 0. {
         return;
     }
-    let k = number(l.group, "splitPos").unwrap_or((n as f64 / 3.).ceil()).clamp(1., (n - 1) as f64) as usize;
-    let small = cache.values.split_off(n - k);
-    let sum = small.iter().flatten().map(|v| v.abs()).sum::<f64>();
-    cache.values.push(Some(sum));
-    rings(&chart, l.group, &l.colors, Boxed { w: b.w * 0.6, ..b }, out, None, (false, false));
-    if sum == 0. {
-        return;
-    }
-    let right = Boxed { x: b.x + b.w * 0.65, w: b.w * 0.35, ..b };
-    if val(l.group, "ofPieType") == Some("bar") {
-        let mut y = b.y + b.h * 0.8;
-        for (i, v) in small.iter().enumerate() {
-            let next = y - b.h * 0.6 * v.unwrap_or(0.).abs() / sum;
-            rect(out, (right.x + right.w * 0.2, y), (right.x + right.w * 0.8, next), l.colors.at(0, Some(n - k + i)));
-            y = next;
+    let values: Vec<f64> = s.cache.values.iter().map(|v| v.filter(|v| v.is_finite()).map_or(0., f64::abs)).collect();
+    let (n, sum) = (values.len(), values.iter().sum::<f64>());
+    let other: f64 = pie.second.iter().map(|&i| values[i]).sum();
+    // What stands for the second plot in the first looks as the point after the last says.
+    let value = |i: usize| values.get(i).copied().unwrap_or(other);
+    let mut words: std::collections::HashMap<usize, labels::Label> = Default::default();
+    if let Some(labels) = Labels::new(ctx, texts, source, l.group, s, dates, whole) {
+        for i in (0..=n).filter(|&i| value(i) > 0.) {
+            let category = if i == n { Some("Other") } else { s.cache.categories.get(i).map(String::as_str) };
+            words.extend(labels.at(ctx, &Labelled { i, value: value(i), category, share: Some(value(i) / sum) }).map(|w| (i, w)));
         }
-    } else {
-        chart.series[0].cache.values = vec![None; n - k];
-        chart.series[0].cache.values.extend(small);
-        rings(&chart, l.group, &l.colors, right, out, None, (false, false));
     }
+    let outside = words.values().filter(|w| w.place == Some(Place::OutsideEnd) && !placed);
+    let (w, h) = outside.fold((0_f64, 0_f64), |(w, h), l| (w.max(l.w + 6.), h.max(l.h + 4.)));
+    let (right, up) = pie.reach();
+    let room = |of: f64, less: f64| (of - 2. * less).max(of * 0.4);
+    let radius = (room(b.w, w) / (1. + right)).min(room(b.h, h) / 2. / up);
+    let (cx, cy) = (b.x + (b.w - radius * (1. + right)) / 2. + radius, b.y + b.h / 2.);
+
+    let styled = data::styled(source);
+    let edge = |i: usize| texts.outline(styled.get(&i).copied().or(Some(source)));
+    let mut labels = Vec::new();
+    let mut slices = |ctx: &mut Ctx, all: &[usize], start: f64, (x, y): Point, radius: f64, out: &mut Vec<Item>| {
+        let sum: f64 = all.iter().map(|&i| value(i)).sum();
+        let mut a = start;
+        for &i in all.iter().filter(|&&i| value(i) > 0.) {
+            let end = a + value(i) / sum * TAU;
+            let (from, said, mid) = (out.len(), labels.len(), (a + end) / 2.);
+            let mut d = String::new();
+            arc(&mut d, 'M', radius, a, end);
+            d.push_str("L0 0Z");
+            let line = edge(i);
+            out.push(Item::Path {
+                x: r(x),
+                y: r(y),
+                d,
+                fill: Some(l.colors.at(0, Some(i))),
+                stroke: line.as_ref().map(|e| e.0.clone()),
+                sw: line.as_ref().map_or(0., |e| r(e.1)),
+                dash: "solid",
+                ink: false,
+            });
+            mark(out, from, parts, 0, Some(i));
+            if let Some(word) = words.remove(&i) {
+                let past = || radius + (word.w / 2. * mid.cos()).abs() + (word.h / 2. * mid.sin()).abs() + 4.;
+                let far = word.in_slice(a, end, radius, 1.).unwrap_or_else(past);
+                word.draw(ctx, (x + far * mid.cos(), y + far * mid.sin()), &mut labels);
+                mark(&mut labels, said, parts, 0, Some(i));
+            }
+            a = end;
+        }
+    };
+    let ends = out.len();
+    if let Some(upper) = pie.line {
+        let ink = l.group.child(ns::C, "serLines").and_then(|s| texts.outline(Some(s))).map_or_else(|| "#595959".into(), |e| e.0);
+        for side in [1., -1.] {
+            let [from, to] = upper.map(|(x, y)| (cx + radius * x, cy + radius * y * side));
+            line(out, from, to, &ink);
+        }
+        mark(out, ends, parts, 0, Some(n));
+    }
+    let first: Vec<usize> = (0..n).filter(|i| !pie.second.contains(i)).chain([n]).collect();
+    slices(ctx, &first, other / sum * PI, (cx, cy), radius, out);
+    let (x, half) = (cx + radius * pie.x, (radius * pie.half.0, radius * pie.half.1));
+    if !pie.bar {
+        slices(ctx, &pie.second, -PI / 2., (x, cy), half.1, out);
+        out.extend(labels);
+        return;
+    }
+    let mut y = cy + half.1;
+    for &i in pie.second.iter().filter(|&&i| value(i) > 0.) {
+        let (from, said) = (out.len(), labels.len());
+        let next = y - 2. * half.1 * value(i) / other;
+        let line = edge(i);
+        out.push(Item::Path {
+            x: r(x - half.0),
+            y: r(next),
+            d: format!("M0 0H{0}V{1}H0Z", r(2. * half.0), r(y - next)),
+            fill: Some(l.colors.at(0, Some(i))),
+            stroke: line.as_ref().map(|e| e.0.clone()),
+            sw: line.as_ref().map_or(0., |e| r(e.1)),
+            dash: "solid",
+            ink: false,
+        });
+        mark(out, from, parts, 0, Some(i));
+        if let Some(word) = words.remove(&i) {
+            let past = word.place == Some(Place::OutsideEnd);
+            let at = if past { x + half.0 + word.w / 2. + 4. } else { x };
+            word.draw(ctx, (at, (y + next) / 2.), &mut labels);
+            mark(&mut labels, said, parts, 0, Some(i));
+        }
+        y = next;
+    }
+    out.extend(labels);
 }

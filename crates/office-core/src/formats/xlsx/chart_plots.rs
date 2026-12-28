@@ -52,6 +52,8 @@ pub(super) fn variant_of(group: &Element) -> ChartVariant {
         ("surfaceChart", _) => ChartVariant::Contour,
         ("surface3DChart", _) if on(group, "wireframe") => ChartVariant::Wireframe,
         ("bubbleChart", _) if group.children_named(ns::C, "ser").any(|s| on(s, "bubble3D")) => ChartVariant::Shaded,
+        ("ofPieChart", _) if val(group, "ofPieType") == Some("bar") => ChartVariant::BarOfPie,
+        ("ofPieChart", _) => ChartVariant::PieOfPie,
         _ => ChartVariant::Plain,
     }
 }
@@ -708,7 +710,11 @@ impl Chart {
     /// Whether drawing it takes more than [`Chart`] says: how the file that it'd be saved as draws it.
     pub(super) fn needs_look(&self) -> bool {
         let plain = self.kind.stacks() || !self.kind.has_axes() || self.kind == ChartKind::Scatter;
-        self.source.is_some() || !plain || self.combined() || self.series.iter().any(|s| !s.trends.is_empty() || !s.errors.is_empty())
+        self.source.is_some()
+            || !plain
+            || !self.variant.is_plain()
+            || self.combined()
+            || self.series.iter().any(|s| !s.trends.is_empty() || !s.errors.is_empty())
     }
 }
 

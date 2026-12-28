@@ -24,6 +24,11 @@ const SERIES_KINDS = [
   { value: 'scatter', label: 'Scatter' },
 ]
 const VARIANTS: Partial<Record<ChartKind, { value: string; label: string }[]>> = {
+  pie: [
+    { value: 'plain', label: 'Pie' },
+    { value: 'pieOfPie', label: 'Pie of pie' },
+    { value: 'barOfPie', label: 'Bar of pie' },
+  ],
   radar: [
     { value: 'plain', label: 'Lines' },
     { value: 'markers', label: 'Markers' },
