@@ -144,18 +144,7 @@ pub(super) fn draw(ctx: &mut Ctx, style: StyleId, root: &Element, chart: &Chart,
     let mut bars = Vec::new();
     let mut names = Vec::new();
     if waterfall {
-        let totals: std::collections::HashSet<_> = xml
-            .descendant(CX, "subtotals")
-            .into_iter()
-            .flat_map(|t| t.children_named(CX, "idx"))
-            .filter_map(|e| e.attr("val")?.parse::<usize>().ok())
-            .collect();
-        let mut sum = 0.;
-        for (i, v) in values.iter().enumerate() {
-            let start = if totals.contains(&i) { 0. } else { sum };
-            sum = start + v.unwrap_or(0.);
-            bars.push((start, sum, if totals.contains(&i) { 2 } else { usize::from(sum < start) }));
-        }
+        bars = steps(xml, values);
         names = cats.clone();
     } else if !boxes {
         let samples: Vec<_> = values.iter().flatten().copied().collect();
@@ -232,7 +221,7 @@ pub(super) fn draw(ctx: &mut Ctx, style: StyleId, root: &Element, chart: &Chart,
         for (i, &(a, z, idx)) in bars.iter().enumerate() {
             let x = b.x + i as f64 * band;
             let gap = if waterfall { band * 0.12 } else { 0.5_f64.min(band * 0.1) };
-            let fill = colors.points[0].get(&i).or(colors.series[0].as_ref()).unwrap_or(&colors.palette[idx]).clone();
+            let fill = step_color(colors, i, idx);
             rect(out, (x + gap, y(a)), (x + band - gap, y(z)), fill);
             if waterfall && i + 1 < bars.len() {
                 line(out, (x + band - gap, y(z)), (x + band + gap, y(z)), &ink);
@@ -249,6 +238,29 @@ pub(super) fn draw(ctx: &mut Ctx, style: StyleId, root: &Element, chart: &Chart,
             out.push(place(item, b.x + band * (i as f64 + 0.5), b.y + b.h + px, 0.5));
         }
     }
+}
+
+/// Where each bar of a waterfall starts and ends, and its color's place: going up, going down or a total.
+pub(super) fn steps(series: &Element, values: &[Option<f64>]) -> Vec<(f64, f64, usize)> {
+    let totals: std::collections::HashSet<_> = series
+        .descendant(CX, "subtotals")
+        .into_iter()
+        .flat_map(|t| t.children_named(CX, "idx"))
+        .filter_map(|e| e.attr("val")?.parse::<usize>().ok())
+        .collect();
+    let mut sum = 0.;
+    let step = |(i, v): (usize, &Option<f64>)| {
+        let total = totals.contains(&i);
+        let start = if total { 0. } else { sum };
+        sum = start + v.unwrap_or(0.);
+        (start, sum, if total { 2 } else { usize::from(sum < start) })
+    };
+    values.iter().enumerate().map(step).collect()
+}
+
+/// The color of a waterfall's bar.
+pub(super) fn step_color(colors: &SeriesColors, i: usize, place: usize) -> String {
+    colors.points[0].get(&i).or(colors.series[0].as_ref()).unwrap_or(&colors.palette[place]).clone()
 }
 
 // Bing Maps point compression stores signed deltas as a paired integer in five-bit chunks.
