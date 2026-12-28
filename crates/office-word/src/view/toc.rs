@@ -1236,8 +1236,10 @@ impl WordView {
             _ => None,
         };
         // Word's own control goes whole. Another can hold more than the table.
-        let gallery = control.as_ref().and_then(|c| c.child(ns::W, "sdtPr")?.descendant(ns::W, "docPartGallery"));
-        let whole = matches!(gallery.and_then(|g| g.attr_ns(ns::W, "val")), Some("Table of Contents" | "Bibliographies"));
+        let kind = control.as_ref().and_then(|c| c.child(ns::W, "sdtPr"));
+        let gallery = kind.and_then(|k| k.descendant(ns::W, "docPartGallery")?.attr_ns(ns::W, "val"));
+        let whole = matches!(gallery, Some("Table of Contents" | "Bibliographies"))
+            || kind.is_some_and(|k| k.child(ns::W, "bibliography").is_some());
         let Some(Span { first: from, last: to, begin, end, .. }) = Span::find(&left) else { return false };
         if whole {
             left.clear();
@@ -1260,7 +1262,7 @@ impl WordView {
             if left.is_empty() {
                 left.push(el("p", &[]));
             }
-            if let Some(content) = control.child_mut(ns::W, "sdtContent") {
+            if let Some(content) = content_mut(&mut control) {
                 content.children = left.into_iter().map(Node::Element).collect();
             }
             left = vec![control];

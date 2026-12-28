@@ -291,7 +291,7 @@ export function referenceTool(e: WordEngine, name: string, args: Args, paras: Pa
     case 'edit_citation': {
       const { cites } = there()
       const style = str(args, 'style')
-      const named = style === undefined ? undefined : cites.styles.find((s) => s.toLowerCase().startsWith(style.trim().toLowerCase()))
+      const named = style === undefined ? undefined : cites.styles.find((s) => style.trim() && s.toLowerCase().startsWith(style.trim().toLowerCase()))
       if (style !== undefined && !named) throw new ToolError(`style is one of ${cites.styles.join(', ')}.`)
       if (args.paragraph === undefined) {
         if (named) {
