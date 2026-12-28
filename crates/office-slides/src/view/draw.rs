@@ -78,8 +78,13 @@ impl Boxed {
 
     /// Where on the slide the point `fx` across and `fy` down the box is (0 to 1).
     pub fn point(&self, fx: f64, fy: f64) -> (f64, f64) {
-        let at = |f: f64, flip: bool| if flip { 0.5 - f } else { f - 0.5 };
-        let (dx, dy) = (at(fx, self.flip_h) * self.w, at(fy, self.flip_v) * self.h);
+        self.place(fx * self.w, fy * self.h)
+    }
+
+    /// Where on the slide the point `x` across and `y` down the box is, in pixels.
+    pub fn place(&self, x: f64, y: f64) -> (f64, f64) {
+        let at = |v: f64, size: f64, flip: bool| if flip { size / 2.0 - v } else { v - size / 2.0 };
+        let (dx, dy) = (at(x, self.w, self.flip_h), at(y, self.h, self.flip_v));
         let (sin, cos) = self.rot.to_radians().sin_cos();
         (self.x + self.w / 2.0 + dx * cos - dy * sin, self.y + self.h / 2.0 + dx * sin + dy * cos)
     }

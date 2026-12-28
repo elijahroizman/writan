@@ -193,8 +193,7 @@ impl SlidesView {
         let made = freeform::bounds(shape).and_then(|b| Some((b, freeform::geometry(shape, b)?)));
         let Some(([left, top, right, bottom], geometry)) = made else { return false };
         // Where the middle of the new box is on the slide.
-        let part = |v: f64, size: f64| if size > 0.0 { v / size } else { 0.5 };
-        let (cx, cy) = was.point(part((left + right) / 2.0, was.w), part((top + bottom) / 2.0, was.h));
+        let (cx, cy) = was.place((left + right) / 2.0, (top + bottom) / 2.0);
         let (w, h) = (right - left, bottom - top);
         let to = Boxed { x: cx - w / 2.0, y: cy - h / 2.0, w, h, ..was };
         self.change_slide(self.sel.active, None, |s| {

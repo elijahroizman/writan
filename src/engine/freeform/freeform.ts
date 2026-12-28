@@ -30,6 +30,9 @@ export const startDrawing = (engine: Doc, tool: DrawTool) => useFreeform.setStat
 export const editPoints = (engine: Doc, id: string) => useFreeform.setState({ drawing: null, points: { in: engine.styles.prefix, id } })
 export const stopFreeform = () => useFreeform.setState({ drawing: null, points: null })
 
+/** Whether a key is for a field, and not for the page. */
+export const typingElsewhere = (e: KeyboardEvent) => !!(e.target as HTMLElement).closest?.('input, select, textarea:not([data-engine-input]), [contenteditable]')
+
 /** What's being drawn in a document, and the shape in it whose points are being edited. */
 export function useFreeformIn(engine: Doc) {
   const tool = useFreeform((s) => (s.drawing?.in === engine.styles.prefix ? s.drawing.tool : null))

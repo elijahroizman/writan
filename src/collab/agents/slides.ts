@@ -568,7 +568,7 @@ function commentSlide(e: SlidesEngine, i: number, args: Args, author: string): A
 
 /** The outline of a shape that isn't a preset one, unless it has a great many points. */
 function pathLine(e: SlidesEngine, i: number, el: Element): string[] {
-  const own = el.type === 'shape' && !el.preset ? e.shapePoints(el.id, i) : null
+  const own = (el.type === 'shape' || el.type === 'text') && !el.preset && !el.placeholder ? e.shapePoints(el.id, i) : null
   if (!own) return []
   const lines = own.shape.flatMap((f) => f.lines)
   const points = lines.reduce((n, l) => n + l.legs.length, 0)
@@ -1016,11 +1016,11 @@ function planShape(e: SlidesEngine, id: string, el: Element, args: Args): (() =>
   const path = pathArg(args)
   if (path) {
     if (kind !== undefined || adjust.length) throw new ToolError('Give either path, or kind and adjust.')
-    const now = e.shapePoints(id)
-    if (!now || el.mathTag) throw new ToolError(`Shape "${id}" can’t have an outline of its own.`)
-    const lines = path.map((l) => mapped(l, (p) => intoBox(now.box, p)))
+    if (!e.shapePoints(id) || el.mathTag) throw new ToolError(`Shape "${id}" can’t have an outline of its own.`)
     return () => {
-      if (!e.run<boolean>({ cmd: 'points', id: Number(id), shape: [{ ...now.shape[0], lines }] })) throw new ToolError('That path isn’t a shape.')
+      const { box } = e.shapePoints(id)!
+      const lines = path.map((l) => mapped(l, (p) => intoBox(box, p)))
+      if (!e.run<boolean>({ cmd: 'points', id: Number(id), shape: [{ lines }] })) throw new ToolError('That path isn’t a shape.')
     }
   }
   if (kind === undefined && !adjust.length) return null

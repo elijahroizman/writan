@@ -137,7 +137,7 @@ pub fn geometry(shape: &[Freeform], bounds: [f64; 4]) -> Option<Element> {
             for p in line.points() {
                 let [x, y] = at(p);
                 for (axis, side, v, of) in [("X", "w", x, &w), ("Y", "h", y, &h)] {
-                    let formula = format!("*/ {v} {side} {of}");
+                    let formula = if of == "0" { "val 0".into() } else { format!("*/ {v} {side} {of}") };
                     guides.push(a("gd").with_attr("", "name", format!("connsite{axis}{n}")).with_attr("", "fmla", formula));
                 }
                 let pos = a("pos").with_attr("", "x", format!("connsiteX{n}")).with_attr("", "y", format!("connsiteY{n}"));

@@ -170,7 +170,7 @@ fn a_line_whose_points_change_is_a_shape() {
     let mut host = FixedMeasurer::default();
     let mut v = opened();
     let id = v.insert_shape("straightConnector1", false, [false, true]);
-    let mut shape = v.points(&mut host, 0, id).unwrap().0;
+    let (mut shape, at) = v.points(&mut host, 0, id).unwrap();
     let to = shape[0].lines[0].legs[0].to;
     shape[0].lines[0].legs[0].curve = Some([[to[0] / 3.0, -80.0], [to[0] / 1.5, -80.0]]);
     assert!(v.set_points(&mut host, id, &shape));
@@ -178,4 +178,6 @@ fn a_line_whose_points_change_is_a_shape() {
     assert!(!xml.contains("cxnSp") && xml.contains("<p:cNvSpPr/>") && xml.contains("<a:cubicBezTo>") && xml.contains("tailEnd"), "{xml}");
     let e = back.elements(&mut host, 0).remove(1);
     assert_eq!((e.kind, e.height.round(), e.shape_style.unwrap().fill_mode), ("shape", 60.0, "none"));
+    // It bends up from where it was.
+    assert!((e.y + e.height - at.y).abs() < 0.05 && (e.x - at.x).abs() < 0.05, "{} {}", e.y, at.y);
 }
