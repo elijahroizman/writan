@@ -38,6 +38,7 @@ pub(super) fn call(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
             let r = one(a, 0)?;
             let (sheet, r0, r1, c0, c1) = bounds(&r, a)?;
             let mut text = |row, col| match a.cx.formula(sheet.as_deref(), row, col) {
+                Some(_) if a.cx.hides_formula(sheet.as_deref(), row, col) => V::Err("#N/A"),
                 Some(text) => V::Text(format!("={}", crate::formula::display_text(&text)).into()),
                 None => V::Err("#N/A"),
             };

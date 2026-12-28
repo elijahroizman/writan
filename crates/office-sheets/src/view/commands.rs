@@ -45,6 +45,9 @@ pub struct FormatPatch {
     /// Smaller text where it would be wider than its cell. It and `wrap` turn each other off.
     pub shrink: Option<bool>,
     pub number_format: Option<String>,
+    /// On a protected sheet, whether the cell can't be changed and its formula doesn't show.
+    pub locked: Option<bool>,
+    pub hidden: Option<bool>,
     /// `all`, `outside`, `bottom`, `none`.
     pub borders: Option<String>,
     /// From the bottom left to the top right.
@@ -1169,6 +1172,7 @@ impl SheetsView {
             || p.size.is_some()
             || p.color.is_some()
             || [p.bold, p.italic, p.underline, p.strike] != [None; 4];
+        let guarded = p.whole.is_some() && self.protection(sheet).is_some();
         self.cell_changes(sheet, cells, |v, at| {
             // Formatting inside the cell would hide a change to the whole of it.
             if font {
@@ -1190,7 +1194,11 @@ impl SheetsView {
                 }
             }
             let mut f = crate::excel(&v.doc).map(|x| x.styles.format(old_style)).unwrap_or_default();
+            let (locked, hidden) = (f.locked, f.hidden);
             apply_patch(&mut f, p, at, range);
+            if guarded {
+                (f.locked, f.hidden) = (locked, hidden);
+            }
             set_format(&mut v.doc, sheet, at, &f);
             if no_borders {
                 let new_style = crate::sheet(&v.doc, sheet).and_then(|s| s.cell(at)).and_then(|c| c.style);
@@ -1711,6 +1719,7 @@ impl SheetsView {
                 }
                 let held = match reader.as_mut().and_then(|f| f.read(CellRef::new(r, cell.col), cell)) {
                     // For pasting values: with the formula, it makes this one again.
+                    Some(_) if self.hides_formula(sheet, CellRef::new(r, cell.col)) => ClipboardCell::Value(cell.value.clone()),
                     None if remade => ClipboardCell::Formula { formula: String::new(), value: cell.value.clone(), row: None },
                     Some(formula) => {
                         has_formula = true;
@@ -1809,7 +1818,7 @@ impl SheetsView {
             let (r, c) = if single { (0, 0) } else { (dest.row - at.start.row, dest.col - at.start.col) };
             v.put_input(sheet, dest, rows[r as usize][c as usize]);
         });
-        if kind == PasteKind::All {
+        if kind == PasteKind::All && self.takes_links(sheet) {
             self.link_typed(sheet, &cells);
         }
         None
@@ -1817,13 +1826,15 @@ impl SheetsView {
 
     fn paste_clipboard(&mut self, sheet: usize, at: Range, mut clipboard: ClipboardRange, kind: PasteKind) -> Option<String> {
         let source = clipboard.source;
+        // A protected sheet keeps its formats, and with them which cells are locked.
         let values = kind == PasteKind::Values;
+        let plain = self.protection(sheet).is_some();
         let end = CellRef::new(
             at.start.row.saturating_add(source.end.row - source.start.row),
             at.start.col.saturating_add(source.end.col - source.start.col),
         );
         // The formats go too: every cell the block covers takes the copied one's, plain ones as well.
-        let styled = clipboard.styled && !values && self.kind != office_core::model::Kind::Csv;
+        let styled = clipboard.styled && !values && !plain && self.kind != office_core::model::Kind::Csv;
         let new_styles: Vec<u32> = if styled {
             let styles = &mut crate::excel_mut(&mut self.doc).styles;
             clipboard.formats.iter().map(|f| styles.add(f)).collect()
@@ -2104,6 +2115,7 @@ impl SheetsView {
             // A pivot table's cells are only what it works out.
             let pivots = crate::pivots::on_sheet(&self.doc, sheet);
             cells.retain(|&at| !pivots.iter().flatten().any(|r| r.contains(at)));
+            self.keep_open(sheet, &mut cells);
             self.change_cells(sheet, &cells, |v, at| {
                 // An earlier match at this address may have written a formula.
                 if v.sheets()[sheet].cell(at).is_some_and(|c| c.formula.is_some()) {
@@ -3894,6 +3906,8 @@ pub(super) fn apply_patch(f: &mut crate::CellFormat, patch: &FormatPatch, at: Ce
         f.alignment.shrink = s;
         f.alignment.wrap &= !s;
     }
+    f.locked = patch.locked.unwrap_or(f.locked);
+    f.hidden = patch.hidden.unwrap_or(f.hidden);
     if let Some(code) = &patch.number_format {
         f.number_format = code.clone();
     }

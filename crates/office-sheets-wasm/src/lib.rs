@@ -7,6 +7,7 @@ use office_core::model::{CellRef, Kind, Range};
 use office_sheets::eval::DateOrder;
 use office_sheets::rules::{RuleSpec, ValidationSpec};
 use office_sheets::view::page_setup::PagePatch;
+use office_sheets::view::protect::ProtectionDraft;
 use office_sheets::view::{on_demand, ChartPatch, CommentOp, Condition, FormatPatch, Found, PasteKind, SheetsView, SortKey, TextRun};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
@@ -52,6 +53,10 @@ enum Cmd {
         col: u32,
         text: String,
         in_place: Option<bool>,
+    },
+    Protect {
+        sheet: usize,
+        draft: ProtectionDraft,
     },
     SetRuns {
         sheet: usize,
@@ -572,7 +577,7 @@ impl SheetsDoc {
     /// Updates the selection directly without JSON command round-tripping.
     #[wasm_bindgen(js_name = selectCell)]
     pub fn select_cell(&mut self, sheet: usize, ar: u32, ac: u32, fr: u32, fc: u32) {
-        self.view.select(sheet, (ar, ac), (fr, fc));
+        self.view.pick(sheet, (ar, ac), (fr, fc));
     }
 
     /// The theme's colors to pick from, `[[name, "#rrggbb"], …]`.
@@ -757,6 +762,23 @@ impl SheetsDoc {
         self.view.pivot(&mut JsMeasurer(&self.host), ask)
     }
 
+    /// What a sheet lets people do, if it's protected.
+    pub fn protection(&self, sheet: usize) -> Option<String> {
+        self.view.protection(sheet).map(|p| json(&p))
+    }
+
+    /// Whether a range has a locked cell on a protected sheet.
+    #[wasm_bindgen(js_name = lockedIn)]
+    pub fn locked_in(&self, sheet: usize, r0: u32, c0: u32, r1: u32, c1: u32) -> bool {
+        self.view.locked_in(sheet, cells(r0, c0, r1, c1))
+    }
+
+    /// What there is to check the password of a sheet's protection with.
+    #[wasm_bindgen(js_name = passwordCheck)]
+    pub fn password_check(&self, sheet: usize) -> Option<String> {
+        self.view.password_check(sheet).map(|c| json(&c))
+    }
+
     /// Whether a range has some (1) or all (2) of a pivot table's cells, or none (0).
     #[wasm_bindgen(js_name = pivotIn)]
     pub fn pivot_in(&self, sheet: usize, r0: u32, c0: u32, r1: u32, c1: u32) -> u8 {
@@ -876,10 +898,12 @@ impl SheetsDoc {
         let cmd: Cmd = serde_json::from_str(cmd).map_err(err)?;
         let v = &mut self.view;
         let mut out = serde_json::Value::Null;
+        let to = if let Cmd::Autofill { target, .. } = &cmd { Some(target.range()) } else { None };
         match cmd {
-            Cmd::Select { sheet, anchor, focus } => v.select(sheet, anchor, focus),
+            Cmd::Select { sheet, anchor, focus } => v.pick(sheet, anchor, focus),
             Cmd::Input { sheet, row, col, text, in_place: Some(true) } => v.edit_input(sheet, CellRef::new(row, col), &text),
             Cmd::Input { sheet, row, col, text, .. } => v.set_input(sheet, CellRef::new(row, col), &text),
+            Cmd::Protect { sheet, draft } => out = refused(v.protect(sheet, &draft)),
             Cmd::SetRuns { sheet, row, col, runs } => v.set_runs(sheet, CellRef::new(row, col), &runs),
             Cmd::Clear { sheet, range, visible: Some(true) } => v.clear_visible(sheet, range.range()),
             Cmd::Clear { sheet, range, .. } => v.clear(sheet, range.range()),
@@ -922,6 +946,11 @@ impl SheetsDoc {
             }
             Cmd::Paste { sheet, range, text } if !text.is_empty() => v.paste(sheet, range.range(), &text, None),
             Cmd::Paste { .. } => {}
+            Cmd::Autofill { sheet, source, .. } | Cmd::AutofillDoubleClick { sheet, source }
+                if v.fill_locked(sheet, source.range(), to) =>
+            {
+                out = "locked".into()
+            }
             Cmd::Autofill { sheet, source, target } => out = serde_json::json!(v.autofill(sheet, source.range(), target.range())),
             Cmd::AutofillDoubleClick { sheet, source } => out = serde_json::json!(v.autofill_double_click(sheet, source.range())),
             Cmd::Undo => out = serde_json::json!(v.undo()),

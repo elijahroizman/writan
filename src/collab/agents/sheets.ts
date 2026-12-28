@@ -5,7 +5,7 @@
 
 import { createElement } from 'react'
 import { typeOf } from '../../engine/sheets/chartParts'
-import { type CellComment, type CellCommentOp, type CellLink, type ChartSeries, type ChartView, type ErrorView, fillPatch, type Group, type SheetsEngine, type TableView, type TrendView } from '../../engine/sheets/engine'
+import { type CellComment, type CellCommentOp, type CellLink, type ChartSeries, type ChartView, type ErrorView, fillPatch, type Group, PROTECTED, type SheetsEngine, type TableView, type TrendView } from '../../engine/sheets/engine'
 import { formatCode } from '../../engine/sheets/formatCode'
 import { codesOf, joinSections, sectionsOf, sectionText, withText } from '../../engine/sheets/headerCodes'
 import { type CommentsAs, type ErrorsAs, lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
@@ -370,11 +370,11 @@ export function sheetIndex(e: SheetsEngine, name: string | undefined): number {
   return i
 }
 
-const cellOf = (e: SheetsEngine, s: number, r: number, c: number) => JSON.parse(e.doc.cell(s, r, c)) as { input: string; display: string; merged?: boolean; link?: CellLink }
+const cellOf = (e: SheetsEngine, s: number, r: number, c: number) => JSON.parse(e.doc.cell(s, r, c)) as { input: string; display: string; formulaHidden?: boolean; merged?: boolean; link?: CellLink }
 
 function cellText(e: SheetsEngine, s: number, r: number, c: number): string | null {
   const cell = cellOf(e, s, r, c)
-  if (!cell.input) return null
+  if (!cell.input && !cell.formulaHidden) return null
   const link = cell.link && !cell.link.formula && cell.link.address !== cell.display ? ` (links to ${cell.link.address})` : ''
   return cell.input.startsWith('=') ? `${refName(r, c)}: ${cell.input} → ${cell.display}${link}` : `${refName(r, c)}: ${cell.display}${link}`
 }
@@ -602,7 +602,7 @@ export function findInSheets(e: SheetsEngine, find: string, matchCase: boolean):
     for (let r = 0; r < rows && looked < 400_000; r++) {
       for (let c = 0; c < cols && looked < 400_000; c++, looked++) {
         const cell = cellOf(e, s, r, c)
-        if (!cell.input) continue
+        if (!cell.input && !cell.formulaHidden) continue
         const hit = found(cell.display, find, matchCase) ?? (cell.input.startsWith('=') ? found(cell.input, find, matchCase) : null)
         if (!hit) continue
         total++
@@ -738,9 +738,10 @@ function describePage(name: string, p: PageSetup): string {
 const ALIGN: Record<string, string> = { left: 'left', center: 'center', right: 'right', general: '' }
 
 export function sheetsTool(e: SheetsEngine, name: string, args: Args, author: string): Answer {
-  // What the engine won't do in a PivotTable is an answer for the agent, not a dialog for whoever is at the screen.
+  // What the engine won't do in a PivotTable or on a protected sheet is an answer for the agent, not a dialog for whoever is at the screen.
   const told = e.onRefused
-  e.onRefused = () => {
+  e.onRefused = (why) => {
+    if (why === PROTECTED) throw new ToolError(`That wasn’t changed. ${why}`)
     throw new ToolError('Those cells are part of a PivotTable, which works them out. Change it with edit_pivot_table.')
   }
   try {
@@ -1110,15 +1111,17 @@ function editSheet(e: SheetsEngine, tool: string, args: Args): Answer {
 export function replaceInSheets(e: SheetsEngine, find: string, by: string): string {
   if (!find) throw new ToolError('Give the text to find.')
   const found = e.run<{ sheet: number; row: number; col: number }[]>({ cmd: 'find', query: find })
-  const values = found.filter((m) => !cellOf(e, m.sheet, m.row, m.col).input.startsWith('='))
+  const isValue = (m: { sheet: number; row: number; col: number }) => { const cell = cellOf(e, m.sheet, m.row, m.col); return !cell.input.startsWith('=') && !cell.formulaHidden }
+  const values = found.filter(isValue)
   if (!values.length) {
     e.run({ cmd: 'find', query: '' })
     return found.length ? `“${find}” is only in formulas, which replace_text leaves as they are. Use write_cells.` : `“${find}” isn’t in the workbook.`
   }
-  e.run({ cmd: 'replaceAll', text: by })
+  const locked = values.filter((m) => e.isLocked(m.sheet, { r0: m.row, c0: m.col, r1: m.row, c1: m.col })).length
+  const replaced = e.run<number>({ cmd: 'replaceAll', text: by })
   e.run({ cmd: 'find', query: '' })
   const left = found.length - values.length
-  return `Replaced in ${plural(values.length, 'cell')}.${left ? ` ${plural(left, 'more match', 'more matches')} ${left === 1 ? 'is' : 'are'} in formulas, which replace_text leaves as they are.` : ''}`
+  return `Replaced in ${plural(replaced, 'cell')}.${locked ? ` ${plural(locked, 'cell is', 'cells are')} locked on a protected sheet, and stayed.` : ''}${left ? ` ${plural(left, 'more match', 'more matches')} ${left === 1 ? 'is' : 'are'} in formulas, which replace_text leaves as they are.` : ''}`
 }
 
 /** The column and row headers' size in grid pixels, as the editor draws them (Grid.tsx). */

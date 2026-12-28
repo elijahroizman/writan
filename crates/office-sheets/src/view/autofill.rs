@@ -110,15 +110,18 @@ impl SheetsView {
         };
         let system = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
         let dest_range = destination_range(source, target, dir);
-        if self.pivot_in(sheet, dest_range) > 0 {
+        if self.pivot_in(sheet, dest_range) > 0 || self.locked_in(sheet, dest_range) {
             return false;
         }
+
+        // A protected sheet keeps its formats, and what hidden formulas say.
+        let guarded = self.protection(sheet).is_some();
 
         // Read all source cells up front (expanding any shared formulas).
         let mut formulas = SheetFormulas::new(s);
         let mut read = |at| {
             let mut cell = read_source_cell(&self.doc, sheet, s, &mut formulas, at);
-            cell.formula = cell.formula.map(|f| self.typed_formula(sheet, at, f));
+            cell.formula = cell.formula.filter(|_| !self.hides_formula(sheet, at)).map(|f| self.typed_formula(sheet, at, f));
             // Filled with its formula, what an array fills is made again where that goes.
             let anchor = self.calc.as_ref().and_then(|c| c.arrays.children.get(&(sheet, at.row, at.col)));
             let filled = s.cell(at).is_some_and(|c| c.spilled.yes());
@@ -156,7 +159,7 @@ impl SheetsView {
         let mut planned: HashMap<CellRef, FilledCell> = HashMap::new();
         let mut dest_cells: Vec<CellRef> = Vec::new();
         // Which cell each is filled from, where a sparkline may be.
-        let sparks = self.has_sparks(sheet);
+        let sparks = !guarded && self.has_sparks(sheet);
         let mut filled_from: Vec<(CellRef, CellRef)> = Vec::new();
         match dir {
             FillDir::Down | FillDir::Up => {
@@ -217,14 +220,16 @@ impl SheetsView {
             }
             let Some(next) = planned.get(&at) else { return };
             let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
-            if next.formula.is_none() && next.value.is_empty() && next.style.is_none() {
+            if !guarded && next.formula.is_none() && next.value.is_empty() && next.style.is_none() {
                 super::commands::put_cell(s, at, None);
                 return;
             }
-            let cell = s.cell_mut(at);
+            let cell = if guarded { super::commands::new_cell(s, at) } else { s.cell_mut(at) };
             cell.value = next.value.clone();
             cell.formula = None;
-            cell.style = next.style;
+            if !guarded {
+                cell.style = next.style;
+            }
             cell.origin = Default::default();
             cell.inline_str = InlineFlag(false);
             cell.spilled = Default::default();
@@ -285,6 +290,13 @@ impl SheetsView {
     }
 
     /// Fills down on double-click of the fill handle. Returns whether a fill was performed.
+    /// Whether filling would do nothing, as the cells it goes to are locked. Without a `target`, for a double-click.
+    pub fn fill_locked(&self, sheet: usize, source: Range, target: Option<Range>) -> bool {
+        let target = target.or_else(|| self.autofill_double_click_target(sheet, source));
+        let to = target.and_then(|target| resolve_fill_target(source, target));
+        to.is_some_and(|(dir, target)| self.locked_in(sheet, destination_range(source, target, dir)))
+    }
+
     pub fn autofill_double_click(&mut self, sheet: usize, source: Range) -> bool {
         let Some(target) = self.autofill_double_click_target(sheet, source) else {
             return false;

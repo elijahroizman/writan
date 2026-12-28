@@ -361,6 +361,11 @@ export interface CellInfo {
   valign: string | null
   wrap: boolean
   shrink: boolean
+  /** Whether it can't be changed on a protected sheet, and whether its formula doesn't show there. */
+  locked: boolean
+  hidden: boolean
+  /** Its formula is one of those, so `input` is empty. */
+  formulaHidden?: boolean
   diagonalUp: boolean
   diagonalDown: boolean
   /** The color of its borders, if it has any. */
@@ -774,10 +779,29 @@ function serialNow() {
   return (d.getTime() - d.getTimezoneOffset() * 60_000) / 86_400_000 + 25569
 }
 
-/** The commands whose callers say why they didn't run. */
-const SAYS_WHY = new Set(['sort', 'toggleFilter', 'createTable'])
+/** What a protected sheet can still allow, by Excel's names in the file. */
+export type SheetPart = 'selectLockedCells' | 'selectUnlockedCells' | 'formatCells' | 'formatColumns' | 'formatRows' | 'insertColumns' | 'insertRows' | 'insertHyperlinks' | 'deleteColumns' | 'deleteRows' | 'sort' | 'autoFilter' | 'pivotTables' | 'objects' | 'scenarios'
+export interface Protection {
+  password: boolean
+  allows: SheetPart[]
+}
+/** Why a protected sheet refuses something. */
+export const PROTECTED = 'This sheet is protected, and doesn’t allow that. You can unprotect it in the inspector, under Sheet.'
+/** The commands that a protected sheet has to allow, with the part each goes by. Without one it allows none. */
+const GUARDED: Record<string, SheetPart | null> = {
+  format: 'formatCells', paintFormat: 'formatCells', setConditional: 'formatCells', deleteConditional: 'formatCells',
+  columnWidth: 'formatColumns', fitColumns: 'formatColumns', rowHeight: 'formatRows', deleteVisibleRows: 'deleteRows',
+  sort: 'sort', // (The engine looks at which cells move.)
+  setFilter: 'autoFilter', clearFilter: 'autoFilter', reapplyFilter: 'autoFilter',
+  comment: 'objects', addChart: 'objects', setChart: 'objects', moveChart: 'objects', deleteChart: 'objects',
+  groupLines: null, foldGroup: null, showLevels: null, clearOutline: null, setSummary: null, merge: null,
+  toggleFilter: null, createTable: null, setValidation: null, clearValidation: null,
+}
+
+/** The commands whose callers say why they didn't run, or needn't. */
+const SAYS_WHY = new Set(['sort', 'toggleFilter', 'createTable', 'linkTyped', 'comment', 'setLink', 'setConditional', 'deleteConditional', 'setValidation', 'clearValidation', 'setFilter', 'clearFilter', 'reapplyFilter', 'hideLines'])
 /** Those that change nothing themselves, or go back over what others changed. */
-const NO_CHANGE = new Set(['select', 'undo', 'redo', 'beginGroup', 'endGroup', 'copyFormat', 'cut'])
+const NO_CHANGE = new Set(['select', 'protect', 'undo', 'redo', 'beginGroup', 'endGroup', 'copyFormat', 'cut'])
 /** Those that can take away what a slicer picks from. */
 const TAKES_AWAY = new Set(['shiftRows', 'shiftCols', 'deleteVisibleRows', 'deleteSheet'])
 const WHOLE = { r0: 0, c0: 0, r1: 1_048_575, c1: 16_383 }
@@ -862,8 +886,9 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     // A version in the history can be looked around, not changed.
     if (this.readOnly && cmd.cmd !== 'select') return null as T
     const isU32 = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffff_ffff
-    if (cmd.cmd === 'clear' && this.clearsPivots(cmd)) return null as T
-    const refused = this.pivotRefuses(cmd)
+    const kept = this.protectionRefuses(cmd)
+    if (!kept && cmd.cmd === 'clear' && this.clearsPivots(cmd)) return null as T
+    const refused = kept ?? this.pivotRefuses(cmd)
     if (refused) {
       if (!SAYS_WHY.has(cmd.cmd)) this.onRefused?.(refused)
       return { error: refused } as T
@@ -896,6 +921,8 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
       this.askSlicers({ slicer: 'hold' })
     }
     const out = JSON.parse(this.doc.command(JSON.stringify(cmd))) as T
+    // Only the engine knows which cells filling goes to.
+    if (out === 'locked') this.onRefused?.(PROTECTED)
     if (slicers) {
       if (TAKES_AWAY.has(cmd.cmd)) this.askSlicers({ slicer: 'tidy' })
       this.askSlicers({ slicer: 'settle' })
@@ -1101,6 +1128,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   private pivotDo<T>(ask: { ask: string; [key: string]: unknown }): T | PivotRefusal | null {
     if (this.readOnly) return null
     if (!this.module.hasOnDemand()) return { error: 'Check your connection and try again.' }
+    if (this.protectionStops(ask)) return { error: PROTECTED }
     const out = this.askPivots<T | PivotRefusal>(ask)
     this.refresh()
     return out
@@ -1240,6 +1268,66 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     return true
   }
 
+  /** What a sheet lets people do, if it's protected. */
+  protectionOf(sheet = this.state.sheet): Protection | null {
+    const out = this.doc.protection(sheet)
+    return out ? (JSON.parse(out) as Protection) : null
+  }
+
+  /** Whether a protected sheet keeps any cell of a range from changing. */
+  isLocked(sheet: number, r: { r0: number; c0: number; r1: number; c1: number }) {
+    return this.doc.lockedIn(sheet, Math.min(r.r0, r.r1), Math.min(r.c0, r.c1), Math.max(r.r0, r.r1), Math.max(r.c0, r.c1))
+  }
+
+  /** Why a protected sheet doesn't take a command, or null. Microsoft says what each part is for:
+   * https://support.microsoft.com/en-us/office/protect-a-worksheet-3179efdb-1285-4d49-a9c3-f4ca36276de6 */
+  private protectionRefuses(cmd: Record<string, unknown> & { cmd: string }): string | null {
+    const c = cmd as { cmd: string; sheet: number; row: number; col: number; rows: boolean; at: number; n: number; from: number; to: number; range: typeof WHOLE; target: typeof WHOLE }
+    const p = typeof c.sheet === 'number' ? this.protectionOf(c.sheet) : null
+    if (!p) return null
+    const locked = (r: typeof WHOLE) => (this.isLocked(c.sheet, r) ? PROTECTED : null)
+    const needs = (part: SheetPart | null) => (part && p.allows.includes(part) ? null : PROTECTED)
+    const lines = (rows: boolean, from: number, to: number) => locked(rows ? { ...WHOLE, r0: from, r1: to } : { ...WHOLE, c0: from, c1: to })
+    switch (c.cmd) {
+      case 'input':
+      case 'setRuns':
+        return locked({ r0: c.row, c0: c.col, r1: c.row, c1: c.col })
+      case 'clear':
+      case 'cut':
+        return locked(c.range)
+      case 'setLink':
+        return needs('insertHyperlinks') ?? locked(c.range)
+      case 'linkTip':
+      case 'linkTyped':
+        return needs('insertHyperlinks') ?? locked({ r0: c.row, c0: c.col, r1: c.row, c1: c.col })
+      case 'hideLines':
+        return needs(c.rows ? 'formatRows' : 'formatColumns')
+      case 'shiftRows':
+        return c.n > 0 ? needs('insertRows') : (needs('deleteRows') ?? lines(true, c.at, c.at - c.n - 1))
+      case 'shiftCols':
+        return c.n > 0 ? needs('insertColumns') : (needs('deleteColumns') ?? lines(false, c.at, c.at - c.n - 1))
+      case 'deleteVisibleRows':
+        return needs('deleteRows') ?? lines(true, c.from, c.to)
+      default:
+        return c.cmd in GUARDED ? needs(GUARDED[c.cmd]) : null
+    }
+  }
+
+  /** The same for what's asked of the on-demand code. */
+  private protectionStops(ask: { ask: string; [key: string]: unknown }): boolean {
+    const allows = (sheet: number, ...parts: SheetPart[]) => {
+      const p = this.protectionOf(sheet)
+      return !p || parts.some((part) => p.allows.includes(part))
+    }
+    const sheet = ask.sheet as number
+    if (ask.ask === 'refreshAll') return !this.sheets.every((_, i) => allows(i, 'pivotTables') || !this.pivotIn(i, WHOLE))
+    if (ask.ask === 'create') return !!ask.to && !allows((ask.to as number[])[0], 'pivotTables')
+    if (ask.ask === 'sparks') return !allows(sheet)
+    if (ask.ask === 'shapes') return !allows(sheet, 'objects')
+    if (ask.ask === 'slicers') return !allows(sheet, ...(['pick', 'range'].includes((ask.op as SliceOp | undefined)?.do ?? '') ? (['pivotTables', 'autoFilter'] as const) : (['objects'] as const)))
+    return !allows(sheet, 'pivotTables')
+  }
+
   /** Why a command can't be run where a PivotTable is, or null. */
   private pivotRefuses(cmd: Record<string, unknown> & { cmd: string }): string | null {
     const sheet = cmd.sheet as number
@@ -1324,12 +1412,15 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   /** Pastes over a range, the selected cells unless it says. `values` leaves formulas and formats behind. */
   paste(data: SheetClipboard, values = false, { r0, c0, r1, c1 } = this.range, sheet = this.state.sheet) {
     if (this.readOnly) return
-    if (this.pivotIn(sheet, WHOLE)) {
+    const guarded = !!this.protectionOf(sheet)
+    if (guarded || this.pivotIn(sheet, WHOLE)) {
       // As many cells as were copied, or as the text has lines and tabs.
       const copied = rangeOf(/"source":"([A-Z0-9:]+)"/.exec(data.spreadsheet ?? '')?.[1] ?? '')
-      const lines = data.text.split('\n')
+      const lines = data.text.replace(/\r?\n$/, '').split('\n')
       const size = copied ? { rows: copied.r1 - copied.r0 + 1, cols: copied.c1 - copied.c0 + 1 } : { rows: lines.length, cols: lines.reduce((n, l) => Math.max(n, l.split('\t').length), 1) }
-      if (this.pivotIn(sheet, { r0, c0, r1: Math.max(r1, r0 + size.rows - 1), c1: Math.max(c1, c0 + size.cols - 1) })) return this.onRefused?.(IN_PIVOT)
+      const over = { r0, c0, r1: Math.max(r1, r0 + size.rows - 1), c1: Math.max(c1, c0 + size.cols - 1) }
+      if (guarded && this.isLocked(sheet, over)) return this.onRefused?.(PROTECTED)
+      if (this.pivotIn(sheet, over)) return this.onRefused?.(IN_PIVOT)
     }
     const went = this.doc.pasteCells(sheet, r0, c0, r1, c1, data.text, data.spreadsheet ?? undefined, values)
     this.refresh()

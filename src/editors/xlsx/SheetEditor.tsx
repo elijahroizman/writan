@@ -28,6 +28,8 @@ import {
   ExternalLink,
   Italic,
   Link,
+  Lock,
+  LockOpen,
   Merge,
   MessageSquarePlus,
   MessageSquareText,
@@ -61,11 +63,11 @@ import { loadImage } from '../pptx/loadImage'
 import { Act, ActGrid, ColorButton, FormatPainter, InspectorBlocks, painterActions, Tools } from '../blocks'
 import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
-import { Button, CenterState, ColorField, IconButton, NumberField, PopoverMenu, Section, SelectField, TextField, ThemeColorsButton } from '../../components/ui'
+import { Button, CenterState, Checkbox, ColorField, IconButton, NumberField, PopoverMenu, Section, SelectField, TextField, ThemeColorsButton } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
 import type { SelectionStats, SortPlan } from '../../engine/sheets/engine'
 import { forgetCopy, readClipboard } from '../../engine/sheets/clipboard'
-import { cellFill, columnName, fillPatch, SheetsEngine } from '../../engine/sheets/engine'
+import { cellFill, columnName, fillPatch, PROTECTED, SheetsEngine } from '../../engine/sheets/engine'
 import { formatCode } from '../../engine/sheets/formatCode'
 import type { FillLook } from '../../engine/looks'
 import { a1, callAt, canPointAt, nameAt, quoteSheet, REF_COLORS, refsIn } from '../../engine/sheets/formula'
@@ -120,6 +122,7 @@ const PivotPanel = preloadable(() => import('./PivotPanel'))
 const PivotDialogs = preloadable(() => import('./PivotDialogs'))
 const PivotFilter = preloadable(() => import('./PivotFilter'))
 const SlicerPanel = preloadable(() => import('./SlicerPanel'))
+const ProtectDialog = preloadable(() => import('./ProtectDialog'))
 const SlicerDialog = preloadable(() => import('./SlicerDialog'))
 
 interface DraftStep {
@@ -320,8 +323,17 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const [pick, setPick] = useState({ index: 0, moved: false })
   const [dismissed, setDismissed] = useState<number | null>(null)
 
+  /** Whether the cell to type in is locked. Says so, before anything is typed that couldn't go in. */
+  const keepsLocked = () => {
+    const { sheet, focus: [r, c] } = engine.state
+    const locked = engine.isLocked(sheet, { r0: r, c0: c, r1: r, c1: c })
+    if (locked) engine.onRefused?.(PROTECTED)
+    return locked
+  }
+
   /** What the person typed (or null to stop editing). */
   const edit = (text: string | null) => {
+    if (text !== null && !draft.current && keepsLocked()) return
     pointer.current = null
     pendingCaret.current = null
     setDismissed(null)
@@ -357,7 +369,10 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     const at = letters.current
     const change = letterPatch(patch)
     if (!at || !change) return false
-    if (!draft.current) setDraft(engine.cell?.input ?? '')
+    if (!draft.current) {
+      if (keepsLocked()) return true
+      setDraft(engine.cell?.input ?? '')
+    }
     const d = draft.current!
     // Undoing the first one leaves it open as it is, with the rest to redo.
     d.runs ??= [{ text: d.text, look: {} }]
@@ -1470,7 +1485,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       const what = rows ? 'rows' : 'columns'
       return [
         { label: `Hide ${what}`, icon: <EyeOff size={14} />, disabled: rows ? allRows : allCols, onSelect: () => tell(`Can’t hide these ${what}`, { cmd: 'hideLines', sheet, rows, from, to, hide: true }) },
-        { label: `Show hidden ${what}`, icon: <Eye size={14} />, disabled: !g.hidesAny(rows, from, to), onSelect: () => run({ cmd: 'hideLines', sheet, rows, from, to, hide: false }) },
+        { label: `Show hidden ${what}`, icon: <Eye size={14} />, disabled: !g.hidesAny(rows, from, to), onSelect: () => tell(`Can’t show these ${what}`, { cmd: 'hideLines', sheet, rows, from, to, hide: false }) },
         ...groupItems(rows, from, to),
       ]
     }
@@ -1857,6 +1872,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         onNext={() => stepFind(1)}
         onPrev={() => stepFind(-1)}
         onReplace={(by) => {
+          const [on, r, c] = matches.current.subarray(matchIndex * 3)
+          if (matchIndex < matchCount && engine.isLocked(on, { r0: r, c0: c, r1: r, c1: c })) return engine.onRefused?.(PROTECTED)
           run({ cmd: 'replaceMatch', index: matchIndex, text: by })
           runFind(query.current, matchIndex)
         }}
@@ -2671,10 +2688,14 @@ const SheetMetaSection = memo(function SheetMetaSection({
   engine: SheetsEngine
   onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
 }) {
-  const { sheet, name, count } = useEngineSelector(
+  const [protecting, setProtecting] = useState(false)
+  const { sheet, name, count, isProtected, password, locked, hidden } = useEngineSelector(
     engine,
-    (e) => ({ sheet: e.state.sheet, name: e.sheets[e.state.sheet]?.name ?? '', count: e.sheets.filter((s) => !s.hidden).length }),
-    { sheet: 0, name: '', count: 1 },
+    (e) => {
+      const p = e.protectionOf()
+      return { sheet: e.state.sheet, name: e.sheets[e.state.sheet]?.name ?? '', count: e.sheets.filter((s) => !s.hidden).length, isProtected: !!p, password: !!p?.password, locked: !!e.cell?.locked, hidden: !!e.cell?.hidden }
+    },
+    { sheet: 0, name: '', count: 1, isProtected: false, password: false, locked: true, hidden: false },
   )
   return (
     <Section title="Sheet" collapsible defaultOpen={false}>
@@ -2687,6 +2708,21 @@ const SheetMetaSection = memo(function SheetMetaSection({
         }}
         onBlur={(e) => onRun({ cmd: 'renameSheet', sheet, name: e.currentTarget.value })}
       />
+      {!isProtected && (
+        <>
+          <Checkbox label="Lock the selected cells" checked={locked} onChange={(to) => onRun({ cmd: 'format', sheet, range: engine.range, patch: { locked: to } })} />
+          <Checkbox label="Hide their formulas" checked={hidden} onChange={(to) => onRun({ cmd: 'format', sheet, range: engine.range, patch: { hidden: to } })} />
+        </>
+      )}
+      <ActGrid columns={1}>
+        <Act
+          icon={isProtected ? <LockOpen size={15} /> : <Lock size={15} />}
+          label={isProtected ? 'Unprotect sheet' : 'Protect sheet…'}
+          title={isProtected ? undefined : 'Keep locked cells from being changed, and hidden formulas from showing'}
+          onClick={() => (isProtected && !password ? onRun({ cmd: 'protect', sheet, draft: { on: false } }) : setProtecting(true))}
+        />
+      </ActGrid>
+      {protecting && <ProtectDialog engine={engine} sheet={sheet} onClose={() => setProtecting(false)} />}
       <Button variant="danger" block disabled={count <= 1} onClick={() => onRun({ cmd: 'deleteSheet', sheet })}>
         <Trash2 size={14} /> Delete sheet
       </Button>

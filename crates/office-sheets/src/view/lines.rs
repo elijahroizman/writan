@@ -252,9 +252,14 @@ impl SheetsView {
         let mut cells: Vec<CellRef> = cells.into_iter().collect();
         cells.sort_unstable();
         let mut steps: Vec<CStep> = self.format_steps(sheet, range, &cells, patch).into_iter().collect();
+        let guarded = patch.whole.is_some() && self.protection(sheet).is_some();
         let restyle = |v: &mut SheetsView, style: u32| {
             let mut f = crate::excel(&v.doc).map(|x| x.styles.format(style)).unwrap_or_default();
+            let (locked, hidden) = (f.locked, f.hidden);
             super::commands::apply_patch(&mut f, patch, range.start, range);
+            if guarded {
+                (f.locked, f.hidden) = (locked, hidden);
+            }
             crate::excel_mut(&mut v.doc).styles.add(&f)
         };
         if cols {

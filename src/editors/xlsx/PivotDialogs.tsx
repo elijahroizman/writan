@@ -35,10 +35,11 @@ export default function PivotDialogs(props: PivotDialogProps) {
   return <Calculated {...props} view={view} item={dialog.kind === 'item' ? dialog : null} />
 }
 
-function Box({ title, ok, ready = true, onOk, onClose, more, children }: { title: string; ok: string; ready?: boolean; onOk: () => void; onClose: () => void; more?: ReactNode; children: ReactNode }) {
+/** `stays` leaves it open for `onOk` to close. */
+export function Box({ title, ok, ready = true, stays, onOk, onClose, more, children }: { title: string; ok: string; ready?: boolean; stays?: boolean; onOk: () => void; onClose: () => void; more?: ReactNode; children: ReactNode }) {
   const go = () => {
     if (!ready) return
-    onClose()
+    if (!stays) onClose()
     onOk()
   }
   return (

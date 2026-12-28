@@ -180,11 +180,13 @@ impl SheetsView {
     /// Puts what was copied beside the cells' formats on `on`, where the block goes over and over: its merged
     /// cells, its conditional formatting, and the size of its columns or rows.
     fn paint_rest(&mut self, sheet: usize, on: Range, block: (u32, u32), look: &Look) {
+        // A protected sheet that lets cells be formatted takes their formats and rules, not sizes and merges.
+        let guarded = self.protection(sheet).is_some();
         let hidden = self.filtered_out(sheet, on.start.row..=on.end.row);
         let rows = super::filter::visible_runs(on, &hidden).into_iter();
         let shown: Vec<Range> =
             rows.map(|(a, b)| Range { start: CellRef::new(a, on.start.col), end: CellRef::new(b, on.end.col) }).collect();
-        if let Some((cols, lines)) = &look.lines {
+        if let Some((cols, lines)) = look.lines.as_ref().filter(|_| !guarded) {
             let first = if *cols { on.start.col } else { on.start.row };
             let count = if *cols { on.cols() } else { on.rows() };
             for i in (0..count.min(10_000)).filter(|_| look.sizes.len() == lines.len()) {
@@ -196,7 +198,7 @@ impl SheetsView {
                 }
             }
         }
-        if let Some(merges) = &look.merges {
+        if let Some(merges) = look.merges.as_ref().filter(|_| !guarded) {
             let fits = |m: &Range| shown.iter().any(|s| within(m, *s) == Some(*m));
             let one = |m: &Range| (m.end.row - m.start.row, m.end.col - m.start.col);
             let new = merges.iter().flat_map(|m| {
