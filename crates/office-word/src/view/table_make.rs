@@ -86,17 +86,22 @@ fn w(name: &str, v: &str) -> Element {
     Element::new(ns::W, name).with_attr(ns::W, "val", v)
 }
 
+/// A border by its side, which the strict format calls the start and end.
+fn side<'a>(all: &'a Element, name: &str) -> Option<&'a Element> {
+    let strict = match name {
+        "left" => "start",
+        "right" => "end",
+        name => name,
+    };
+    all.child(ns::W, name).or_else(|| all.child(ns::W, strict))
+}
+
 /// The borders in a `w:tblBorders` or `w:tcBorders`, over the ones in `under`.
 fn lay_borders(under: &mut Option<Vec<Side>>, el: Option<&Element>) {
     let Some(el) = el else { return };
     let sides = under.get_or_insert_default();
     for name in SIDES {
-        let strict = match name {
-            "left" => "start",
-            "right" => "end",
-            name => name,
-        };
-        let Some(b) = el.child(ns::W, name).or_else(|| el.child(ns::W, strict)) else { continue };
+        let Some(b) = side(el, name) else { continue };
         sides.retain(|s| s.side != name);
         let line = val(b).unwrap_or("single");
         let size = b.attr_ns(ns::W, "sz").and_then(|v| v.parse().ok()).unwrap_or(4);
@@ -176,7 +181,7 @@ fn change(el: &mut Element, set: &PartDraft, whole: bool) {
             if whole { (&mut tbl, "tblBorders", TABLE_SIDES, TABLE) } else { (&mut tc, "tcBorders", CELL_SIDES, CELL) };
         let mut all = holder.child(ns::W, name).cloned().unwrap_or_else(|| Element::new(ns::W, name));
         for s in sides.iter().filter(|s| SIDES.contains(&s.side.as_str())) {
-            let was = all.child(ns::W, &s.side).cloned();
+            let was = side(&all, &s.side).cloned();
             all.clear(ns::W, &[s.side.as_str()]);
             match s.side.as_str() {
                 "left" => all.clear(ns::W, &["start"]),
