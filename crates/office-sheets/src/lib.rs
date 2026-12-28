@@ -1558,6 +1558,10 @@ impl Book for Workbook<'_> {
         formula(self.doc, self.sheet_index(sheet)?, CellRef::new(row, col))
     }
 
+    fn hides_formula(&self, sheet: Option<&str>, row: u32, col: u32) -> bool {
+        self.sheet_index(sheet).is_some_and(|s| view::protect::hides_formula(self.doc, s, CellRef::new(row, col)))
+    }
+
     fn hidden_rows(&mut self, sheet: Option<&str>, r0: u32, r1: u32, by_hand: bool) -> std::collections::HashSet<u32> {
         let Some(s) = self.sheet_index(sheet) else { return Default::default() };
         let doc = self.doc;

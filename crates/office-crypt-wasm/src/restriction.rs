@@ -1,4 +1,5 @@
-//! The password that takes a restriction off a Word document (`w:documentProtection`). It's only a hash to compare with:
+//! The password that takes a restriction off a Word document (`w:documentProtection`) or a sheet's protection off
+//! (`sheetProtection`, whose password is hashed `plain`). It's only a hash to compare with:
 //! the document isn't encrypted.
 //!
 //! Word first makes the password the 32-bit key older versions had, by [MS-OFFCRYPTO] 2.3.7.4 (`Password Verifier Derivation
@@ -47,8 +48,13 @@ fn older_key(password: &str) -> String {
 const MOST: u32 = 5_000_000;
 
 /// The hash of a password as Word has it, or with `plain` of the password itself, as other apps write it for the newer
-/// attributes. `None` for a hash that isn't known here.
+/// attributes. Without an algorithm it's what Excel had for a sheet before 2013 ([MS-OFFCRYPTO] 2.3.7.1): the older key's
+/// low half, as the file reads it. `None` for a hash that isn't known here.
 pub fn hash(password: &str, algorithm: &str, salt: &[u8], times: u32, plain: bool) -> Option<Vec<u8>> {
+    if algorithm.is_empty() {
+        let key = u16::from_str_radix(&older_key(password)[..4], 16).ok()?;
+        return Some(key.to_le_bytes().to_vec());
+    }
     let hash = Hash::named(algorithm).filter(|_| times <= MOST)?;
     let key = if plain { utf16(password) } else { utf16(&older_key(password)) };
     Some((0..times).fold(hash.of(&[salt, &key]), |last, i| hash.of(&[&last, &i.to_le_bytes()])))
@@ -68,5 +74,7 @@ mod tests {
         assert_ne!(hash("example", "SHA-1", &salt, 100_000, false).unwrap(), is);
         assert!(hash("Example", "1", &salt, 1, false).is_none() && hash("Example", "SHA-1", &salt, u32::MAX, false).is_none());
         assert_eq!(older_key(""), "00000000");
+        // As openpyxl has it for the same password.
+        assert_eq!(hash("test", "", &[], 0, true).unwrap(), [0xCB, 0xEB]);
     }
 }
