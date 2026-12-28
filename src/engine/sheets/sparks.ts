@@ -36,6 +36,7 @@ type On = { r0: number; c0: number; r1: number; c1: number }
 export type SparkOp =
   | { spark: 'add'; data: string; to: string; kind: SparkKind; patch?: SparkPatch }
   | { spark: 'set'; range: On; patch: SparkPatch }
-  | { spark: 'move'; range: On; data: string; to: string }
+  /** What isn't said stays: each goes on showing what it does, or stays in its cell. */
+  | { spark: 'move'; range: On; data?: string; to?: string }
   | { spark: 'clear'; range: On; groups?: boolean }
   | { spark: 'group'; range: On; together: boolean }

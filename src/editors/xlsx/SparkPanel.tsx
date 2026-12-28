@@ -80,8 +80,8 @@ export default function SparkPanel({ engine, onChange }: { engine: SheetsEngine;
     >
       <Segmented value={view.kind} options={SPARK_KINDS} onChange={(kind) => set({ kind })} />
       <div className="ed-pair">
-        {place('Data', view.data, (data) => ({ spark: 'move', range, data, to: view.to ?? '' }))}
-        {place('Cells', view.to, (to) => ({ spark: 'move', range, data: view.data ?? '', to }))}
+        {place('Data', view.data, (data) => ({ spark: 'move', range, data }))}
+        {place('Cells', view.to, (to) => ({ spark: 'move', range, to }))}
       </div>
       {error && <p className="ed-empty" role="alert">{error}</p>}
       <div className="chart-series-row">
