@@ -25,3 +25,10 @@ export async function protectDocument(document: Uint8Array, password: string): P
   if (!('bytes' in res) || !res.bytes) throw new Error('The file couldn’t be protected with its password.')
   return res.bytes
 }
+
+/** The hash of the password that takes a restriction off a Word document (crates/office-crypt-wasm/src/restriction.rs), or null when it's hashed in a way that isn't known here. */
+export async function restrictionHash(password: string, salt: Uint8Array, algorithm: string, times: number, plain = false): Promise<Uint8Array | null> {
+  // (A copy, as the worker takes what it's sent.)
+  const res = await rpc.call({ kind: 'hash', bytes: salt.slice(), password, algorithm, times, plain })
+  return 'bytes' in res ? res.bytes : null
+}

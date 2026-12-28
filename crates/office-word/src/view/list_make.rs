@@ -571,6 +571,9 @@ impl WordView {
 
     /// Adds a picture for bullets, and returns its id for [`LevelDraft::picture`].
     pub fn add_bullet_picture(&mut self, bytes: Vec<u8>, kind: &str) -> Option<String> {
+        if self.refused_here() {
+            return None;
+        }
         let ext = office_core::opc::content_types::types::extension_for(kind)?;
         self.doc.package.as_ref()?;
         // The same in every copy that has the picture.

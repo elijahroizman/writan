@@ -211,6 +211,9 @@ impl WordView {
 
     /// Adds a picture for a watermark to be, and says its part.
     pub(super) fn add_watermark_picture(&mut self, bytes: Vec<u8>, kind: &str) -> Option<String> {
+        if self.refused_here() {
+            return None;
+        }
         let ext = types::extension_for(kind)?;
         super::image_size(&bytes)?;
         // The same in every copy that has the picture.
@@ -222,6 +225,9 @@ impl WordView {
 
     /// Puts `mark` behind the text of every page, in place of the one that's there, or with `None` takes that out.
     pub(super) fn set_watermark(&mut self, mark: Option<&WatermarkDraft>) -> Option<()> {
+        if self.refused_here() {
+            return None;
+        }
         let mark = mark.filter(|m| m.picture.is_some() || !m.text.trim().is_empty());
         let mut steps: Vec<WStep> = Vec::new();
         if let Some(picture) = mark.and_then(|m| m.picture.as_ref()) {

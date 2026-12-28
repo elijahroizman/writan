@@ -159,6 +159,7 @@ const all = [
   ['tests/stress/ui/word-shapes.mjs', 4],
   ['tests/stress/ui/word-citations.mjs', 3],
   ['tests/stress/ui/word-controls.mjs', 4],
+  ['tests/stress/ui/word-restrictions.mjs', 4],
   ['tests/stress/ui/word-paragraphs.mjs', 2],
   ['tests/stress/ui/word-lists.mjs', 2],
   ['tests/stress/ui/word-table-styles.mjs', 2],

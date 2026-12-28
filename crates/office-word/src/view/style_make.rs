@@ -558,6 +558,9 @@ impl WordView {
         let step = StyleStep { id: id.to_string(), at, before, after };
         self.put_step(&step, false);
         let steps = vec![WStep::Style(Box::new(step))];
+        if self.refuse_steps(&steps) {
+            return;
+        }
         self.shared_made(&steps);
         let here = (self.story, self.sel.clone());
         self.history.record(steps, here.clone(), here, None);

@@ -538,7 +538,9 @@ impl WordView {
     /// Takes back an edit that what it's in doesn't allow. Answers whether it did. If not, the edit keeps the controls
     /// it's in right.
     fn refuse(&mut self, story: StoryId, splices: &mut Vec<Splice>) -> bool {
-        if !self.locked_out(story, splices) {
+        // (A paragraph that's split off is in its control only after that.)
+        let locked = self.locked_out(story, splices);
+        if !locked && (self.checked || !self.closed() || super::on_demand::restriction_allows(self, story, splices)) {
             return false;
         }
         let root = self.blocks_mut(story);
@@ -631,7 +633,7 @@ impl WordView {
         }
         let mut styled = false;
         for id in paras.iter().filter_map(|(_, s)| s.as_deref()) {
-            if crate::ensure_style(&mut self.doc, id) {
+            if !self.closed() && crate::ensure_style(&mut self.doc, id) {
                 self.shared_extra(serde_json::json!({ "style": id }));
                 styled = true;
             }
@@ -853,6 +855,7 @@ impl WordView {
         let breaks = if s.contains('\n') { self.breaks_line() } else { None };
         let flat = (breaks == Some(false)).then(|| s.replace('\n', " "));
         let s = flat.as_deref().unwrap_or(s);
+        self.step_into_open();
         let pending = self.pending.take();
         let sel = self.sel.clone();
         let props = pending.or_else(|| {
@@ -1840,6 +1843,10 @@ impl WordView {
             .and_then(|_| pos::prev_para(blocks, &from.path))
             .and_then(|pp| pos::para(blocks, &pp))
             .and_then(|p| crate::list_of(&self.doc, p));
+        if self.closed() && !super::on_demand::may_edit(self, &from) {
+            self.refused += 1;
+            return;
+        }
         let num = kind.map(|k| match prev {
             Some((n, _)) if n != "0" && self.list_kind(&n) == Some(k) => n,
             _ => self.new_list(k),
@@ -2318,10 +2325,24 @@ impl WordView {
 
     /// Resolve every story as one undoable change. The code loads on demand.
     pub fn resolve_revisions(&mut self, accept: bool) -> usize {
+        if self.settled_review() {
+            return 0;
+        }
         super::on_demand::settle_changes(self, None, accept)
     }
 
+    /// Whether changes can't be accepted or rejected, since the document restricts what's done with it. That's noted.
+    fn settled_review(&mut self) -> bool {
+        self.restriction().is_some() && {
+            self.refused += 1;
+            true
+        }
+    }
+
     pub fn resolve_revision(&mut self, index: usize, accept: bool) -> usize {
+        if self.settled_review() {
+            return 0;
+        }
         let Some((story, index, _)) = self.revision_at(index) else { return 0 };
         super::on_demand::settle_changes(self, Some((story, index)), accept)
     }
@@ -3287,6 +3308,7 @@ impl WordView {
         // (A page left blank before a section that starts on an odd one doesn't show the one it has.)
         let story = match existing.or_else(|| self.header_of(p.section, kind, self.page_kind(page))) {
             Some(i) => i,
+            None if self.refused_here() => return false,
             None => {
                 let mark = self.document_look();
                 let Some(i) = self.new_story(kind, mark) else { return false };

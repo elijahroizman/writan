@@ -661,6 +661,7 @@ export class CommentStore {
 
   /** Start a comment on the selected text. Answers false when nothing is selected. */
   begin(editor: Editor) {
+    if (!editor.mayComment()) return false
     const selection = editor.query({ type: 'selection' })
     const selected = editor.query({ type: 'selectedText' })
     if (!selection || !selected.trim() || !('paraId' in selection.from)) return false
@@ -746,6 +747,7 @@ export class CommentStore {
   }
 
   reply(editor: Editor | null, id: string, text: string, author: string) {
+    if (editor && !editor.mayComment()) return
     const t = this.threads.find((x) => x.id === id)
     if (!t || !text.trim()) return
     if (editor?.sharedVersion()) {
@@ -765,6 +767,7 @@ export class CommentStore {
   }
 
   resolve(editor: Editor | null, id: string, resolved: boolean) {
+    if (editor && !editor.mayComment()) return
     if (!this.threads.some((t) => t.id === id && t.resolved !== resolved)) return
     if (editor?.sharedVersion()) {
       const op = (on: boolean): CommentOp => ({ do: 'resolve', id, on })
@@ -777,6 +780,7 @@ export class CommentStore {
   }
 
   remove(editor: Editor | null, id: string, replyId?: string) {
+    if (editor && !editor.mayComment()) return
     const t = this.threads.find((x) => x.id === id)
     if (!t) return
     if (editor?.sharedVersion()) {
@@ -951,7 +955,7 @@ export function useComments(store: CommentStore) {
   return store
 }
 
-function ThreadCard({ store, editor, thread }: { store: CommentStore; editor: Editor | null; thread: Thread }) {
+function ThreadCard({ store, editor, thread, canComment }: { store: CommentStore; editor: Editor | null; thread: Thread; canComment: boolean }) {
   return (
     <CommentCard
       thread={thread}
@@ -959,9 +963,13 @@ function ThreadCard({ store, editor, thread }: { store: CommentStore; editor: Ed
       quote={thread.anchor.text}
       lost={store.lost.has(thread.id)}
       onPick={() => store.focus(editor, thread.id, true)}
-      onResolve={(on) => store.resolve(editor, thread.id, on)}
-      onRemove={(replyId) => store.remove(editor, thread.id, replyId)}
-      onReply={(text, author) => store.reply(editor, thread.id, text, author)}
+      {...(canComment
+        ? {
+            onResolve: (on: boolean) => store.resolve(editor, thread.id, on),
+            onRemove: (replyId?: string) => store.remove(editor, thread.id, replyId),
+            onReply: (text: string, author: string) => store.reply(editor, thread.id, text, author),
+          }
+        : {})}
     />
   )
 }
@@ -974,7 +982,7 @@ export function CommentPeek({ store, id, at }: { store: CommentStore; id: string
 }
 
 /** The inspector's Comments section: add one on the selected text, and every thread in the document. */
-export function CommentsSection({ store, editor, canAdd, children }: { store: CommentStore; editor: Editor | null; canAdd: boolean; children?: ReactNode }) {
+export function CommentsSection({ store, editor, canAdd, canComment, children }: { store: CommentStore; editor: Editor | null; canAdd: boolean; /** Not in a document that's only for reading, or to fill in. */ canComment: boolean; children?: ReactNode }) {
   useComments(store)
   const open = store.threads.filter((t) => !t.resolved).length
   return (
@@ -986,7 +994,7 @@ export function CommentsSection({ store, editor, canAdd, children }: { store: Co
         <IconButton
           label={withKeys('Add comment', 'docx.comment')}
           size="sm"
-          disabled={!canAdd || !editor}
+          disabled={!canAdd || !canComment || !editor}
           onMouseDown={(e) => e.preventDefault() /* keep the selection */}
           onClick={() => editor && store.begin(editor)}
         >
@@ -1014,7 +1022,7 @@ export function CommentsSection({ store, editor, canAdd, children }: { store: Co
         </div>
       )}
       {store.threads.map((t) => (
-        <ThreadCard key={t.id} store={store} editor={editor} thread={t} />
+        <ThreadCard key={t.id} store={store} editor={editor} thread={t} canComment={canComment} />
       ))}
       {children}
     </Section>

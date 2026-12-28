@@ -158,7 +158,7 @@ export function CommentCard({
   onPick: () => void
   onResolve?: (resolved: boolean) => void
   /** Deletes a reply, or the thread. */
-  onRemove: (replyId?: string) => void
+  onRemove?: (replyId?: string) => void
   removeLabel?: string
   onReply?: (text: string, author: string) => void
   onEdit?: (text: string, replyId?: string) => void
@@ -223,9 +223,11 @@ export function CommentCard({
               <Check size={13} />
             </IconButton>
           ))}
-        <IconButton label={removeLabel} size="sm" onClick={() => onRemove()}>
-          <Trash2 size={13} />
-        </IconButton>
+        {onRemove && (
+          <IconButton label={removeLabel} size="sm" onClick={() => onRemove()}>
+            <Trash2 size={13} />
+          </IconButton>
+        )}
       </PostHead>
       {quote && <div className={`comment-quote ${lost ? 'lost' : ''}`}>{quote}</div>}
       {body(thread)}
@@ -235,9 +237,11 @@ export function CommentCard({
             {active && (
               <>
                 {editButton(r)}
-                <IconButton label="Delete reply" size="sm" onClick={() => onRemove(r.id)}>
-                  <Trash2 size={13} />
-                </IconButton>
+                {onRemove && (
+                  <IconButton label="Delete reply" size="sm" onClick={() => onRemove(r.id)}>
+                    <Trash2 size={13} />
+                  </IconButton>
+                )}
               </>
             )}
           </PostHead>

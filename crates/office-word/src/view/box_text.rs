@@ -404,7 +404,9 @@ impl WordView {
         let (n, place) = (open.n, open.place.clone());
         let Some(splice) = self.written_box() else { return };
         let story = self.story;
+        self.checked = true;
         self.record_as(place.story, vec![splice], before, kind);
+        self.checked = false;
         // Read again, for the markup new text and pictures have now.
         self.story = story;
         if self.read_box(n) {

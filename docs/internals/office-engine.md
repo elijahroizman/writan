@@ -50,6 +50,12 @@ Shared layout, drawing and editing engine (`crates/office-engine`) over the [off
   - A control bound to data (`w:dataBinding`) lets go of it once its text changes, or Word would put the data back over it.
   - Putting a control in or taking one away isn't a tracked change. What fills one is.
 
+- **What a Word document lets people do (`office-word/src/restriction.rs`, `view/restrict.rs`):** `w:documentProtection` can leave a document only for reading, for comments, for tracked changes or for filling in its form.
+  - An edit is made and then looked at (`refuse`): what the blocks it touched say outside the parts left open has to be as it was (`restriction_allows`), formatting included. So everything that edits text goes by one rule, agents too. Steps that aren't edits to text, such as a style's, go through `refuse_steps`.
+  - Left open are ranges for everyone (`w:permStart`), and in a form, what's in its controls and old text fields and in sections with `w:formProt` off. Ranges for named people are kept and open nothing.
+  - It's a setting, as tracking is: shared as an `extra`, and not undone.
+  - The password is only compared (`office-crypt-wasm/src/restriction.rs`). Word hashes the 32-bit key older versions made of it, with the salt in front, where [MS-OE376] says it comes after.
+
 - **Footnotes and columns (`office-word/src/view/paginate.rs`):** Each `NoteSlice` says which column it's in and how wide that is, so a note that goes on from one width to another is laid out again from what's on the pages (`note_widths`, `WordView::note_across`). Notes go under their own column of text. When the section has them across the page (`w15:footnoteColumns`), the page is filled first, and filled again with less text until its notes fit (`Cutter::notes_across`). Columns before a continuous break are made level by filling the page again at different heights (`Cutter::level`).
 
 - **Headers that name headings (`office-word/src/view/style_ref.rs`):** `STYLEREF` shows text from the page it's on, so a header's height can depend on what the page holds. A page is first filled with the room its header takes with the text before it, and again with the room it turns out to need (`Cutter::heads_fit`). `PageCheckpoint::refs` keeps what the text before a page had for its header: the pages after an edit are kept only when that's the same. A section that starts on an odd or an even page gets an empty page before it when it needs one (`add_blanks`).

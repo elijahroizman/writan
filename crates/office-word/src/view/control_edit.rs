@@ -417,11 +417,14 @@ impl WordView {
 
     /// A key for a control that's made here, which no other copy gives one of its own.
     pub(super) fn new_control_key(&self) -> String {
-        let mut ids = self.change_ids();
-        let id = ids.take().id;
-        // (It counts as used, though it's no change to sign.)
+        format!("n{}", self.spare_id())
+    }
+
+    /// A number no other copy gives something of its own. It's one of those for tracked changes, but no change to sign.
+    pub(super) fn spare_id(&self) -> String {
+        let id = self.change_ids().take().id;
         self.next_change_id.set(id.parse::<u64>().unwrap_or(0) + 1);
-        format!("n{id}")
+        id
     }
 
     /// Gives the controls in blocks that are pasted keys of their own, as what they were copied from can still be there.

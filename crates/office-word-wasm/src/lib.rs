@@ -268,6 +268,10 @@ commands! {
     Control {
         draft: serde_json::Value,
     },
+    /// Restricts what can be done with the document, or stops that, as a `RestrictionDraft` says.
+    Restrict {
+        draft: serde_json::Value,
+    },
     /// Picks the shape at a point of the selected group.
     PickInside {
         page: usize,
@@ -701,6 +705,19 @@ impl WordDoc {
     /// the code isn't here.
     pub fn controls(&self, all: bool) -> Option<String> {
         on_demand::controls(&self.view, all)
+    }
+
+    /// What the password of the document's restriction is checked with (`hash`, `salt`, `spins`, `algorithm`), as JSON, or
+    /// nothing when it has none or the code isn't here.
+    #[wasm_bindgen(js_name = passwordCheck)]
+    pub fn password_check(&self) -> Option<String> {
+        on_demand::password_check(&self.view)
+    }
+
+    /// Whether the document lets people comment on it.
+    #[wasm_bindgen(js_name = mayComment)]
+    pub fn may_comment(&self) -> bool {
+        self.view.may_comment()
     }
 
     /// Puts a picture in a picture control: the one with `key`, or the caret's.
@@ -1225,6 +1242,7 @@ impl WordDoc {
             Cmd::Layout { draft } => out = serde_json::json!(on_demand::change_layout(v, &draft)),
             Cmd::Shape { draft } => out = serde_json::json!(on_demand::change_shape(v, &mut m, &draft)),
             Cmd::Control { draft } => out = serde_json::json!(on_demand::change_control(v, &draft)),
+            Cmd::Restrict { draft } => out = serde_json::json!(on_demand::restrict(v, &draft)),
             Cmd::PickInside { page, x, y } => out = serde_json::json!(v.pick_inside(&mut m, page, x, y)),
             Cmd::References { draft } => out = serde_json::json!(on_demand::change_references(v, &mut m, &draft)),
             Cmd::UpdateFields => out = serde_json::json!(on_demand::update_fields(v, &mut m)),
