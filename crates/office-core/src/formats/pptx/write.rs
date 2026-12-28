@@ -784,7 +784,7 @@ fn write_picture(frame: &Frame, image: &Image, id: u32, ctx: &mut PartCtx, out: 
             .with_child(Element::new(ns::P, "spPr"))
     };
     let mut el = match origin_as(&frame.origin, ns::P, "pic") {
-        Some(o) if o.child(ns::P, "nvPicPr").is_some() && o.child(ns::P, "blipFill").is_some() => o,
+        Some(o) if o.child(ns::P, "nvPicPr").is_some() && o.child(ns::P, "blipFill").is_some_and(|f| f.child(ns::A, "blip").is_some()) => o,
         // A picture put in this session has no XML of its own until it's saved: an edit such as a
         // crop waits in a bare `p:pic`, and goes into the full picture here, with anything else
         // the bare one has.
