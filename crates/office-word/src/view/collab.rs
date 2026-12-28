@@ -664,8 +664,8 @@ impl WordView {
         fn codes(e: &Element, out: &mut String) {
             match e.local.as_str() {
                 "instrText" | "delInstrText" => out.push_str(&e.text()),
-                "fldChar" => out.push(' '),
-                "fldSimple" => out.extend([" ", e.attr_ns(ns::W, "instr").unwrap_or_default(), " "]),
+                "fldChar" => out.push('\0'),
+                "fldSimple" => out.extend(["\0", e.attr_ns(ns::W, "instr").unwrap_or_default(), "\0"]),
                 _ => {}
             }
             e.elements().for_each(|e| codes(e, out));
@@ -680,7 +680,10 @@ impl WordView {
                         codes(xml, &mut all);
                     }
                 }
-                used |= all.split_whitespace().any(|w| w.eq_ignore_ascii_case(tag));
+                used |= all.split('\0').any(|code| {
+                    let mut words = code.split_whitespace().map(|w| w.trim_matches('"'));
+                    words.next().is_some_and(|w| w.eq_ignore_ascii_case("CITATION")) && words.any(|w| w.eq_ignore_ascii_case(tag))
+                });
             });
         }
         used
