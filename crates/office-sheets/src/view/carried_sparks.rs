@@ -225,6 +225,11 @@ fn one_each(mut all: Vec<Spark>) -> Vec<Spark> {
 pub(super) fn sources(from: &[Element], to: &[Element]) -> HashMap<Spark, Spark> {
     let list = |groups: &[Element]| groups.iter().flat_map(all_sparks).collect::<Vec<_>>();
     let (mut was, mut is) = (list(from), list(to));
+    // Moved together, or given other data, they keep their order: a cell of one can be where another was.
+    let same = was.iter().collect::<HashSet<_>>();
+    if from.len() == 1 && to.len() == 1 && was.len() == is.len() && !is.iter().any(|s| same.contains(s)) {
+        return is.into_iter().zip(was).collect();
+    }
     let mut out = HashMap::new();
     let mut pair = |same: &dyn Fn(&Spark, &Spark) -> bool, key: &dyn Fn(&Spark) -> String| {
         let mut left: HashMap<String, Vec<usize>> = HashMap::new();
@@ -243,15 +248,10 @@ pub(super) fn sources(from: &[Element], to: &[Element]) -> HashMap<Spark, Spark>
             i += 1;
             !used.contains(&(i - 1))
         });
-        (was.len(), is.len())
     };
     pair(&|a, b| a == b, &|s| format!("{} {}", s.0, s.1));
+    pair(&|a, b| a.1 == b.1, &|s| s.1.clone());
     pair(&|a, b| a.0 == b.0, &|s| s.0.to_string());
-    let left = pair(&|a, b| a.1 == b.1, &|s| s.1.clone());
-    // Moved to other cells and data at once.
-    if left.0 == left.1 {
-        out.extend(is.into_iter().zip(was));
-    }
     out
 }
 
@@ -306,13 +306,20 @@ pub(super) fn first_in(from: &[Element], to: &[Element], source: &HashMap<Spark,
     had.iter().for_each(|s| _ = taken.remove(&s.0));
     taken.extend(to.iter().flat_map(all_sparks).filter(|s| had.contains(s)).map(|s| s.0));
     let one = |g: &Element| {
-        with_sparks(g, &mut |at, f| {
+        let mut all = true;
+        let now = with_sparks(g, &mut |at, f| {
             let own = (at, f.to_string());
             if had.contains(&own) || taken.insert(at) {
                 return vec![own];
             }
+            all = false;
             source.get(&own).filter(|was| had.contains(was) && taken.insert(was.0)).cloned().into_iter().collect()
-        })
+        });
+        if all {
+            Some(g.clone())
+        } else {
+            now
+        }
     };
     to.iter().filter_map(one).collect()
 }
