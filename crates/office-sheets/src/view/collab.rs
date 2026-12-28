@@ -2111,7 +2111,8 @@ impl SheetsView {
     }
 
     /// Those that still say what they did follow the cells. The others don't stop what was pasted.
-    fn take_follow(&mut self, step: &Value, since: &[(bool, &CStep)]) -> Option<CStep> {
+    /// `back` for one taken back here, or made again.
+    fn take_follow(&mut self, step: &Value, since: &[(bool, &CStep)], back: bool) -> Option<CStep> {
         let names: Vec<NameMove> = serde_json::from_value(step["names"].clone()).ok()?;
         let mut rules = Vec::new();
         for r in Vec::<SentRules>::deserialize(&step["rules"]).ok()? {
@@ -2126,8 +2127,11 @@ impl SheetsView {
         let change = names.is_empty() && matches!(rules.as_slice(), [one] if one.set || one.is_comment_change());
         let unlinks = change && rules[0].to.is_empty();
         let CStep::Follow { names, rules, .. } = past_all(&self.moves(since), following(names, rules)) else { return None };
-        let done = self.followed(&names, &rules);
+        let done = self.followed_as(&names, &rules, back);
         let nothing = matches!(&done, CStep::Follow { rules, .. } if rules.is_empty());
+        if back && nothing && names.is_empty() && rules.iter().all(|r| r.place == Place::Spark) {
+            return None;
+        }
         // Unless someone did the same.
         let as_meant = || rules.first().map_or(unlinks, |r| if r.set { self.links_say(r) } else { self.comment_says(r) });
         (!(change && nothing) || as_meant()).then_some(done)
@@ -3640,7 +3644,7 @@ impl Shared for SheetsView {
             "book" => self.take_book(step, all),
             "charts" => self.take_charts(step, all, after),
             "chartRefs" => self.take_chart_refs(step, all),
-            "follow" => self.take_follow(step, all),
+            "follow" => self.take_follow(step, all, alone),
             "names" => self.take_names(step, all, after),
             "part" => self.take_part(step, all, after),
             _ => None,

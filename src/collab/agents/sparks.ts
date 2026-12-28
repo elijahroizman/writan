@@ -86,10 +86,8 @@ export function editSparks(e: SheetsEngine, args: Args, sheet: number, range: { 
   if (blanks) patch.blanks = blanks as 'gap'
   const data = str(args, 'data')
   const to = str(args, 'range')!
-  if (data !== undefined) run({ spark: 'add', data, to: to.replace(/^.*!/, ''), kind: kind ?? 'line' })
+  if (data !== undefined) run({ spark: 'add', data, to: to.replace(/^.*!/, ''), kind: kind ?? 'line', patch })
   else if (!Object.keys(patch).length) throw new ToolError('Give data to add sparklines, what to change, or delete.')
-  if (Object.keys(patch).length) run({ spark: 'set', range, patch })
-  const now = e.sparksOf(sheet)
-  if (!now.length) throw new ToolError('There are no sparklines on that sheet. Give data to add some.')
+  else run({ spark: 'set', range, patch })
   return { text: `Sparklines on ${e.sheets[sheet].name}: ${describeSparks(e, sheet).join('; ')}.` }
 }

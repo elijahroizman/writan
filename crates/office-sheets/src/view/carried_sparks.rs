@@ -1,11 +1,14 @@
 //! Sparklines on copied and cut cells. Each is in a group of ones that look the same, with the cells it shows and
 //! the cell it's in, so what goes along is the group with only the ones on those cells.
 
+use std::collections::{HashMap, HashSet};
+
 use office_core::model::{CellRef, Range};
 use office_core::xml::{Element, Node};
 
 use super::commands::quoted_sheet;
 use super::follow::{shifted, Place, RuleMove};
+use super::spark_edit::holding;
 use super::SheetsView;
 use crate::formula::{self, MovedRange};
 
@@ -191,52 +194,146 @@ impl SheetsView {
     }
 }
 
-/// A change to which sparklines a group has, as it is for the group there now when someone else has changed that
-/// since: `live` are the ones there.
-pub(super) fn sparks_now(was: &Element, now: &[Element], live: &[&Element]) -> Option<(Vec<Element>, Vec<Element>)> {
-    // The group without its sparklines, to tell it by.
-    let bare = |g: &Element| {
-        let mut g = g.clone();
-        g.children.retain(|n| !matches!(n, Node::Element(e) if e.local == "sparklines"));
-        g.to_xml_string()
-    };
-    let all = |g: &Element| {
-        let mut all: Vec<Spark> = Vec::new();
-        with_sparks(g, &mut |at, f| {
-            all.push((at, f.to_string()));
-            Vec::new()
-        });
-        all
-    };
-    let (before, after) = (all(was), now.iter().flat_map(all).collect::<Vec<_>>());
-    let same = bare(was);
-    let shares = |g: &&&Element| all(g).iter().any(|s| before.contains(s));
-    // One that looks the same, or that someone has changed the look of since.
-    let there = live.iter().filter(shares).find(|g| bare(g) == same).or_else(|| live.iter().find(shares))?;
-    let mut new: Vec<Spark> = after.iter().filter(|s| !before.contains(s)).cloned().collect();
-    let kept: Vec<Spark> = all(there).into_iter().filter(|s| !before.contains(s) || after.contains(s)).collect();
-    new.retain(|n| !kept.iter().any(|k| k.0 == n.0));
-    // In the place of the first of them.
-    let mut list = Some(kept.into_iter().chain(new).collect::<Vec<_>>());
-    let look = match now {
-        [now] if bare(now) != same => restyled(was, now, there),
-        _ => (*there).clone(),
-    };
-    let to = with_sparks(&look, &mut |_, _| list.take().unwrap_or_default());
-    Some((vec![(*there).clone()], to.into_iter().collect()))
+/// All of a group's sparklines.
+pub(super) fn all_sparks(g: &Element) -> Vec<Spark> {
+    let list = g.elements().filter(|e| e.local == "sparklines").flat_map(Element::elements);
+    let text = |e: &Element, name: &str| e.elements().find(|e| e.local == *name).map(Element::text);
+    list.filter_map(|e| Some((Range::parse(text(e, "sqref")?.trim())?.start, text(e, "f").unwrap_or_default()))).collect()
 }
 
-/// The group `there`, with what differs in how `now` looks from `was`.
-fn restyled(was: &Element, now: &Element, there: &Element) -> Element {
+/// A group's settings, without its sparklines.
+pub(super) fn bare(g: &Element) -> Element {
+    let mine = |n: &&Node| !matches!(n, Node::Element(e) if e.local == "sparklines");
+    Element {
+        prefix: g.prefix.clone(),
+        local: g.local.clone(),
+        ns: g.ns.clone(),
+        attrs: g.attrs.clone(),
+        children: g.children.iter().filter(mine).cloned().collect(),
+    }
+}
+
+/// The first sparkline of each cell.
+fn one_each(mut all: Vec<Spark>) -> Vec<Spark> {
+    let mut seen = HashSet::new();
+    all.retain(|s| seen.insert(s.0));
+    all
+}
+
+/// Takes out of `to` the sparklines that are new, not in `from`, where a cell is already `taken`: of two people's in one
+/// cell the first counts. Those left take theirs.
+pub(super) fn first_in(from: &[Element], to: &[Element], taken: &mut HashSet<CellRef>) -> Vec<Element> {
+    let had: HashSet<Spark> = from.iter().flat_map(all_sparks).collect();
+    had.iter().for_each(|s| _ = taken.remove(&s.0));
+    taken.extend(to.iter().flat_map(all_sparks).filter(|s| had.contains(s)).map(|s| s.0));
+    let mut out = Vec::new();
+    for g in to {
+        let all = all_sparks(g);
+        let kept: Vec<Spark> = all.iter().filter(|s| had.contains(*s) || !taken.contains(&s.0)).cloned().collect();
+        taken.extend(kept.iter().map(|s| s.0));
+        if kept.len() == all.len() {
+            out.push(g.clone());
+        } else {
+            let mut kept = Some(kept);
+            out.extend(with_sparks(g, &mut |_, _| kept.take().unwrap_or_default()));
+        }
+    }
+    out
+}
+
+/// A change to some groups, as it is for the ones there now (`live`) when someone else has changed those since: which
+/// sparklines they have, how they look or how they're divided. `back` only takes back what's still as this left it.
+pub(super) fn sparks_now(from: &[Element], to: &[Element], live: &[&Element], back: bool) -> Option<(Vec<Element>, Vec<Element>)> {
+    let sparks = |list: &[Element]| list.iter().map(all_sparks).collect::<Vec<_>>();
+    let (mut was, mut is) = (sparks(from), sparks(to));
+    // One that shows something else since, or is somewhere else, is still the same.
+    let here: Vec<Spark> = live.iter().flat_map(|g| all_sparks(g)).collect();
+    let (whole, by_cell): (HashSet<&Spark>, HashMap<CellRef, &Spark>) = (here.iter().collect(), here.iter().map(|s| (s.0, s)).collect());
+    let before: HashSet<Spark> = was.iter().flatten().cloned().collect();
+    let cells: HashSet<CellRef> = before.iter().map(|s| s.0).collect();
+    let moved: HashMap<&str, &Spark> = here.iter().filter(|s| !cells.contains(&s.0)).map(|s| (s.1.as_str(), s)).collect();
+    for s in was.iter_mut().chain(&mut is).flatten().filter(|s| before.contains(*s) && !whole.contains(&**s)) {
+        if let Some(now) = by_cell.get(&s.0).or_else(|| moved.get(s.1.as_str())) {
+            *s = (*now).clone();
+        }
+    }
+    // One someone took out stays that, also when it was to go somewhere else.
+    let gone: HashSet<String> = was.iter().flatten().filter(|s| !whole.contains(s)).map(|s| s.1.clone()).collect();
+    let origin = |s: &Spark| was.iter().position(|g| g.contains(s));
+    let there: Vec<(&Element, Vec<Spark>)> =
+        live.iter().map(|g| (*g, all_sparks(g))).filter(|(_, all)| all.iter().any(|s| origin(s).is_some())).collect();
+    if there.is_empty() {
+        // What was taken out comes back by itself when the rest of its group is gone since.
+        let new = to
+            .iter()
+            .zip(&is)
+            .filter_map(|(g, all)| holding(bare(g), &all.iter().filter(|s| origin(s).is_none()).cloned().collect::<Vec<_>>()));
+        return Some((Vec::new(), new.collect())).filter(|(_, new): &(_, Vec<Element>)| back && !new.is_empty());
+    }
+    let mut out: Vec<(Element, Vec<Spark>)> = Vec::new();
+    // What others added goes on with the group they added it to.
+    let mut added: Vec<Vec<Spark>> = there.iter().map(|(_, all)| all.iter().filter(|s| origin(s).is_none()).cloned().collect()).collect();
+    for (to, sparks) in to.iter().zip(&is) {
+        let new = || sparks.iter().filter(|s| origin(s).is_none() && !gone.contains(&s.1)).cloned();
+        let own = |k: usize| sparks.iter().filter(|s| there[k].1.contains(s)).cloned().collect::<Vec<_>>();
+        let of: Vec<usize> = (0..there.len()).filter(|&k| !own(k).is_empty()).collect();
+        let mut from_of: Vec<usize> = sparks.iter().filter_map(origin).collect();
+        from_of.sort_unstable();
+        from_of.dedup();
+        let there_of = |k: &usize| there.iter().position(|t| t.1.iter().any(|s| origin(s) == Some(*k)));
+        // One that shows other cells now is still the group it was.
+        let Some(first) = of.first().copied().or_else(|| there_of(&0).filter(|_| from_of.is_empty())) else { continue };
+        let of = if of.is_empty() { vec![first] } else { of };
+        let look = |k: usize| {
+            let k_from = there[k].1.iter().find_map(origin).unwrap_or(0);
+            let mut look = restyled(&bare(&from[k_from]), &bare(to), &bare(there[k].0), back);
+            // One that's not the one it was made from has no id of that one's.
+            if to.attr("uid").is_none() {
+                look.attrs.retain(|a| a.is_ns_decl() || a.local != "uid");
+            }
+            look
+        };
+        if from_of.len() > 1 {
+            // Groups made one, by the look of the one it's made of.
+            let lead = sparks.iter().find_map(|s| of.iter().copied().find(|&k| there[k].1.contains(s))).unwrap_or(first);
+            let mut all: Vec<Spark> = sparks.iter().filter(|s| there.iter().any(|t| t.1.contains(s))).cloned().chain(new()).collect();
+            of.iter().for_each(|&k| all.append(&mut added[k]));
+            out.push((look(lead), one_each(all)));
+            continue;
+        }
+        // Someone else may have divided it: each part changes alike.
+        for &k in &of {
+            let mut all = own(k);
+            all.append(&mut added[k]);
+            if k == first {
+                all.extend(new());
+            }
+            out.push((look(k), one_each(all)));
+        }
+    }
+    // What nobody took along stays as it is.
+    for ((g, _), left) in there.iter().zip(added) {
+        if !left.is_empty() {
+            out.push((bare(g), left));
+        }
+    }
+    let to = out.into_iter().filter_map(|(look, sparks)| holding(look, &sparks)).collect();
+    Some((there.into_iter().map(|(g, _)| g.clone()).collect(), to))
+}
+
+/// The group `there`, with what differs in how `now` looks from `was`. With `back`, only where it's still as in `was`.
+fn restyled(was: &Element, now: &Element, there: &Element, back: bool) -> Element {
     let mut out = there.clone();
     let own = |g: &Element| -> Vec<(String, String)> {
         g.attrs.iter().filter(|a| !a.is_ns_decl() && a.local != "uid").map(|a| (a.local.to_string(), a.value.clone())).collect()
     };
-    let (before, after) = (own(was), own(now));
-    for (name, _) in before.iter().filter(|(name, _)| !after.iter().any(|a| a.0 == *name)) {
+    let (before, after, live) = (own(was), own(now), own(there));
+    let said = |list: &[(String, String)], name: &str| list.iter().find(|a| a.0 == name).map(|a| a.1.clone());
+    let free = |name: &str| !back || said(&live, name) == said(&before, name);
+    for (name, _) in before.iter().filter(|(name, _)| !after.iter().any(|a| a.0 == *name) && free(name)) {
         out.attrs.retain(|a| a.is_ns_decl() || a.local != *name.as_str());
     }
-    for (name, value) in after.iter().filter(|a| !before.contains(a)) {
+    for (name, value) in after.iter().filter(|a| !before.contains(a) && free(&a.0)) {
         out.set_attr("", name, value.clone());
     }
     // Its colors, and the cells with its dates.
@@ -244,7 +341,8 @@ fn restyled(was: &Element, now: &Element, there: &Element) -> Element {
     let part = |g: &Element, name: &str| g.elements().find(|e| e.local == *name).cloned();
     for name in parts(now).iter().chain(parts(was).iter().filter(|n| !parts(now).contains(n))) {
         let (old, new) = (part(was, name), part(now, name));
-        if old.as_ref().map(Element::to_xml_string) == new.as_ref().map(Element::to_xml_string) {
+        let text = |e: &Option<Element>| e.as_ref().map(Element::to_xml_string);
+        if text(&old) == text(&new) || back && text(&part(there, name)) != text(&old) {
             continue;
         }
         let at = out.children.iter().position(|n| matches!(n, Node::Element(e) if e.local == *name.as_str()));
