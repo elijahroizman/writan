@@ -43,6 +43,32 @@ fn add(v: &mut SlidesView, frame: u32, start: Start) -> Place {
     v.animate(0, &op).unwrap()[0]
 }
 
+/// An effect with how its text goes, and what follows it, as a file can have them.
+fn add_marked(v: &mut SlidesView, frame: u32, iterate: &str, follows: &str) -> Place {
+    let markup = fade("entr", 500).replacen("<p:childTnLst>", &format!("{iterate}<p:childTnLst>"), 1);
+    let markup = format!("{}{follows}</p:cTn>", markup.strip_suffix("</p:cTn>").unwrap());
+    let op = Op::Add { frame, paragraphs: false, markup, start: Start::Click, trigger: None, at: None };
+    v.animate(0, &op).unwrap()[0]
+}
+
+fn by(kind: &str, share: u32) -> String {
+    format!(r#"<p:iterate type="{kind}"><p:tmPct val="{share}"/></p:iterate>"#)
+}
+
+const TARGET: &str = "<p:tgtEl><p:spTgt/></p:tgtEl>";
+
+/// Its shape goes once it has played, or with the next click.
+fn hides(next: bool) -> String {
+    let (rel, starts) = if next {
+        ("nextClick", "")
+    } else {
+        ("sameClick", r#"<p:stCondLst><p:cond evt="end" delay="0"><p:tn val="effect"/></p:cond></p:stCondLst>"#)
+    };
+    format!(
+        r#"<p:subTnLst><p:set><p:cBhvr><p:cTn dur="1" fill="hold" display="0" masterRel="{rel}" afterEffect="1">{starts}</p:cTn>{TARGET}<p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="hidden"/></p:to></p:set></p:subTnLst>"#
+    )
+}
+
 fn timing(v: &SlidesView) -> String {
     v.slides()[0].origin.get().unwrap().child(P, "timing").map(Element::to_xml_string).unwrap_or_default()
 }
@@ -83,18 +109,7 @@ fn powerpoints_own_comes_back_as_it_was() {
     assert!(read.write(&frames).unwrap().same_content(&from));
     // A change to one leaves the other's markup alone, and what comes after it later by as much.
     read.change(
-        &Op::Set {
-            on: vec![(0, 0)],
-            start: None,
-            delay_ms: Some(250),
-            duration_ms: Some(3000),
-            repeat: None,
-            pieces: None,
-            gap: None,
-            after: None,
-            sound: None,
-            path: None,
-        },
+        &Op::Set { on: vec![(0, 0)], start: None, delay_ms: Some(250), duration_ms: Some(3000), repeat: None, sound: None, path: None },
         &frames,
         &|_, _| Vec::new(),
     )
@@ -129,9 +144,6 @@ fn effects_start_on_clicks_with_and_after_each_other() {
         delay_ms,
         duration_ms,
         repeat: None,
-        pieces: None,
-        gap: None,
-        after: None,
         sound: None,
         path: None,
     };
@@ -167,18 +179,7 @@ fn an_exit_hides_at_its_end_however_long_it_is() {
     v.animate(0, &op).unwrap();
     v.animate(
         0,
-        &Op::Set {
-            on: vec![(0, 0)],
-            start: None,
-            delay_ms: None,
-            duration_ms: Some(2000),
-            repeat: Some(3.0),
-            pieces: None,
-            gap: None,
-            after: None,
-            sound: None,
-            path: None,
-        },
+        &Op::Set { on: vec![(0, 0)], start: None, delay_ms: None, duration_ms: Some(2000), repeat: Some(3.0), sound: None, path: None },
     )
     .unwrap();
     let markup = timing(&v);
@@ -197,9 +198,6 @@ fn an_exit_hides_at_its_end_however_long_it_is() {
             delay_ms: Some(100),
             duration_ms: None,
             repeat: None,
-            pieces: None,
-            gap: None,
-            after: None,
             sound: None,
             path: None,
         },
@@ -261,18 +259,7 @@ fn paragraphs_play_one_by_one_and_stay_with_their_text() {
     assert_eq!(on(&v), ["2p0", "2p3"]);
     // The first one deleted takes its own along, not the next one's.
     let ms = v.animations(0)[0].effects[1].duration_ms + 200;
-    let set = Op::Set {
-        on: vec![(0, 1)],
-        start: None,
-        delay_ms: None,
-        duration_ms: Some(ms),
-        repeat: None,
-        pieces: None,
-        gap: None,
-        after: None,
-        sound: None,
-        path: None,
-    };
+    let set = Op::Set { on: vec![(0, 1)], start: None, delay_ms: None, duration_ms: Some(ms), repeat: None, sound: None, path: None };
     v.animate(0, &set).unwrap();
     v.set_active(0);
     assert!(v.select_text(2, Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(1), 0) }));
@@ -283,28 +270,16 @@ fn paragraphs_play_one_by_one_and_stay_with_their_text() {
 #[test]
 fn text_plays_a_letter_at_a_time_and_by_paragraph() {
     let mut v = open(&[&["One two\nThree", "Next"]]);
-    add(&mut v, 2, Start::Click);
+    add_marked(&mut v, 2, &by("lt", 10_000), "");
     add(&mut v, 3, Start::After);
-    let set = |pieces, gap| Op::Set {
-        on: vec![(0, 0)],
-        start: None,
-        delay_ms: None,
-        duration_ms: None,
-        repeat: None,
-        pieces,
-        gap,
-        after: None,
-        sound: None,
-        path: None,
-    };
-    v.animate(0, &set(Some(Pieces::Letters), None)).unwrap();
     let markup = timing(&v);
-    assert!(markup.contains(r#"</p:stCondLst><p:iterate type="lt"><p:tmPct val="10000"/></p:iterate><p:childTnLst>"#), "{markup}");
     // Eleven letters, each a tenth of 500 ms after the one before: the next starts when the last has played.
     assert!(markup.contains(r#"<p:cond delay="1000"/>"#), "{markup}");
     let view = v.animations(0)[0].effects[0].clone();
     assert_eq!((view.pieces, view.gap, view.spread_ms), (Some(Pieces::Letters), Some(10.0), 500));
-    v.animate(0, &set(Some(Pieces::Words), Some(50.0))).unwrap();
+    let mut v = open(&[&["One two\nThree", "Next"]]);
+    add_marked(&mut v, 2, &by("wd", 50_000), "");
+    add(&mut v, 3, Start::After);
     assert_eq!(v.animations(0)[0].effects[0].spread_ms, 500);
     // Another look, and one on each paragraph, keep it.
     v.animate(0, &Op::Replace { on: vec![(0, 0)], markup: fade("entr", 700) }).unwrap();
@@ -312,9 +287,7 @@ fn text_plays_a_letter_at_a_time_and_by_paragraph() {
     assert_eq!(told(&reopen(&mut v)), ["2p0 entr Click 0+700", "2p1 entr Click 0+700", "3 entr After 0+500"]);
     assert!(v.animations(0)[0].effects[1].pieces == Some(Pieces::Words) && v.animations(0)[0].effects[1].spread_ms == 0);
     assert_eq!(v.animate(0, &Op::Paragraphs { on: vec![(0, 0), (0, 1)], each: false }).unwrap(), [(0, 0)]);
-    v.animate(0, &set(Some(Pieces::Whole), None)).unwrap();
     assert_eq!(told(&v), ["2 entr Click 0+700", "3 entr After 0+500"]);
-    assert!(!timing(&v).contains("iterate"));
 }
 
 #[test]
@@ -361,9 +334,6 @@ fn what_is_not_an_animation_is_refused() {
         delay_ms: None,
         duration_ms: None,
         repeat: None,
-        pieces: None,
-        gap: None,
-        after: None,
         sound: None,
         path: Some(path.into()),
     };
@@ -394,22 +364,8 @@ fn two_people_animating_one_slide_both_count() {
     add(a, 3, Start::Click);
     a.set_background(&[0], Some(&office_core::drawing::look::FillLook::Color { hex: "FF0000".into() }));
     add(b, 4, Start::With);
-    b.animate(
-        0,
-        &Op::Set {
-            on: vec![(0, 0)],
-            start: None,
-            delay_ms: Some(900),
-            duration_ms: None,
-            repeat: None,
-            pieces: None,
-            gap: None,
-            after: None,
-            sound: None,
-            path: None,
-        },
-    )
-    .unwrap();
+    b.animate(0, &Op::Set { on: vec![(0, 0)], start: None, delay_ms: Some(900), duration_ms: None, repeat: None, sound: None, path: None })
+        .unwrap();
     assert_eq!(agree(&mut room), ["2 entr Click 900+500", "4 entr With 0+500", "3 entr Click 0+500"]);
     assert!(room.views.iter().all(|v| v.collab_lost() == serde_json::json!([])));
     // A shape one deletes takes along what the other had it do.
@@ -417,38 +373,13 @@ fn two_people_animating_one_slide_both_count() {
     a.set_active(0);
     a.select_frames(vec![3]);
     a.delete_frames();
-    b.animate(
-        0,
-        &Op::Set {
-            on: vec![(0, 2)],
-            start: None,
-            delay_ms: Some(50),
-            duration_ms: None,
-            repeat: None,
-            pieces: None,
-            gap: None,
-            after: None,
-            sound: None,
-            path: None,
-        },
-    )
-    .unwrap();
+    b.animate(0, &Op::Set { on: vec![(0, 2)], start: None, delay_ms: Some(50), duration_ms: None, repeat: None, sound: None, path: None })
+        .unwrap();
     assert_eq!(agree(&mut room).len(), 2);
     assert_eq!(room.views[1].collab_lost(), serde_json::json!([]));
     // Two delays for one: the first counts, and the second can be put back.
     for (i, ms) in [(0, 10), (1, 20)] {
-        let op = Op::Set {
-            on: vec![(0, 0)],
-            start: None,
-            delay_ms: Some(ms),
-            duration_ms: None,
-            repeat: None,
-            pieces: None,
-            gap: None,
-            after: None,
-            sound: None,
-            path: None,
-        };
+        let op = Op::Set { on: vec![(0, 0)], start: None, delay_ms: Some(ms), duration_ms: None, repeat: None, sound: None, path: None };
         room.views[i].animate(0, &op).unwrap();
     }
     assert_eq!(agree(&mut room)[0], "2 entr Click 10+500");
@@ -478,61 +409,50 @@ fn animations_are_recovered_and_an_agents_undone() {
     assert_eq!(agree(&mut room), ["3 entr Click 0+500"]);
 }
 
-fn set(on: &[Place], after: Option<After>, sound: Option<Sound>) -> Op {
-    Op::Set {
-        on: on.to_vec(),
-        start: None,
-        delay_ms: None,
-        duration_ms: None,
-        repeat: None,
-        pieces: None,
-        gap: None,
-        after,
-        sound,
-        path: None,
-    }
+fn heard(on: &[Place], sound: Sound) -> Op {
+    Op::Set { on: on.to_vec(), start: None, delay_ms: None, duration_ms: None, repeat: None, sound: Some(sound), path: None }
 }
 
 #[test]
 fn a_shape_dims_or_goes_after_its_animation() {
     let mut v = open(&[&["One", "Two"]]);
-    add(&mut v, 2, Start::Click);
-    let after = |v: &SlidesView| v.animations(0)[0].effects[0].after.clone();
-    v.animate(0, &set(&[(0, 0)], Some(After::Dim { color: "FF0000".into() }), None)).unwrap();
-    let markup = timing(&v);
-    assert!(
-        markup.contains(r#"<p:subTnLst><p:animClr clrSpc="rgb" dir="cw"><p:cBhvr override="childStyle"><p:cTn id="8" dur="1" fill="hold" display="0" masterRel="nextClick" afterEffect="1"/><p:tgtEl><p:spTgt spid="2"/></p:tgtEl><p:attrNameLst><p:attrName>ppt_c</p:attrName></p:attrNameLst></p:cBhvr><p:to><a:srgbClr val="FF0000"/></p:to></p:animClr></p:subTnLst>"#),
-        "{markup}"
+    let after = |v: &SlidesView, i: usize| v.animations(0)[0].effects[i].after.clone();
+    let dims = format!(
+        r#"<p:subTnLst><p:animClr clrSpc="rgb" dir="cw"><p:cBhvr override="childStyle"><p:cTn dur="1" fill="hold" display="0" masterRel="nextClick" afterEffect="1"/>{TARGET}<p:attrNameLst><p:attrName>ppt_c</p:attrName></p:attrNameLst></p:cBhvr><p:to><a:srgbClr val="FF0000"/></p:to></p:animClr></p:subTnLst>"#
     );
-    assert_eq!(after(&reopen(&mut v)), Some(After::Dim { color: "FF0000".into() }));
-    v.animate(0, &set(&[(0, 0)], Some(After::Hide), None)).unwrap();
-    let markup = timing(&v);
+    add_marked(&mut v, 2, "", &dims);
+    add_marked(&mut v, 3, "", &hides(true));
+    let again = reopen(&mut v);
+    assert_eq!((after(&again, 0), after(&again, 1)), (Some(After::Dim { color: "FF0000".into() }), Some(After::HideNext)));
+    // Another look keeps it.
+    v.animate(0, &Op::Replace { on: vec![(0, 0)], markup: fade("entr", 700) }).unwrap();
+    assert_eq!(after(&v, 0), Some(After::Dim { color: "FF0000".into() }));
+
+    let mut v = open(&[&["One", "Two"]]);
+    add_marked(&mut v, 2, "", &hides(false));
+    assert_eq!(after(&v, 0), Some(After::Hide));
     // Once its effect, node 5, has ended.
-    assert!(markup.contains(r#"<p:cond evt="end" delay="0"><p:tn val="5"/></p:cond>"#) && !markup.contains("ppt_c"), "{markup}");
+    let ends = r#"<p:cond evt="end" delay="0"><p:tn val="5"/></p:cond>"#;
+    assert!(timing(&v).contains(ends), "{}", timing(&v));
     // Something before it moves its number along.
     v.animate(0, &Op::Add { frame: 3, paragraphs: false, markup: fade("entr", 500), start: Start::Click, trigger: None, at: Some(0) })
         .unwrap();
-    assert!(!timing(&v).contains(r#"<p:cond evt="end" delay="0"><p:tn val="5"/>"#));
-    v.animate(0, &set(&[(0, 1)], Some(After::HideNext), None)).unwrap();
-    assert_eq!(v.animations(0)[0].effects[1].after, Some(After::HideNext));
-    v.animate(0, &set(&[(0, 1)], Some(After::None), None)).unwrap();
-    assert!(!timing(&v).contains("subTnLst"));
-    assert!(v.animate(0, &set(&[(0, 0)], Some(After::Dim { color: "\"/>".into() }), None)).is_err());
+    assert!(!timing(&v).contains(ends));
 }
 
 #[test]
 fn an_animation_has_a_sound_that_is_saved_and_copied() {
     let mut v = open(&[&["One", "Two"], &["Three"]]);
-    add(&mut v, 2, Start::Click);
+    add_marked(&mut v, 2, "", &hides(false));
     let wave: Vec<u8> = b"RIFF\x24\0\0\0WAVEfmt ".iter().copied().chain([7; 40]).collect();
     let media = v.add_media("audio/wav", wave.clone());
     let sound = |v: &SlidesView, i: usize, e: usize| v.animations(i)[0].effects[e].sound.clone();
-    v.animate(0, &set(&[(0, 0)], Some(After::Hide), Some(Sound::Play { media, name: "chime.wav".into() }))).unwrap();
-    let heard = |v: &SlidesView, i: usize, e: usize| match sound(v, i, e) {
+    v.animate(0, &heard(&[(0, 0)], Sound::Play { media, name: "chime.wav".into() })).unwrap();
+    let plays = |v: &SlidesView, i: usize, e: usize| match sound(v, i, e) {
         Some(Sound::Play { media, name }) => (v.media(&media).map(|b| b.to_vec()), name),
         _ => (None, String::new()),
     };
-    assert_eq!(heard(&v, 0, 0), (Some(wave.clone()), "chime.wav".into()));
+    assert_eq!(plays(&v, 0, 0), (Some(wave.clone()), "chime.wav".into()));
     let bytes = v.save().unwrap();
     let pkg = office_core::opc::Package::read(&bytes).unwrap();
     let (rel, part) = pkg.related("ppt/slides/slide1.xml", "audio").unwrap().remove(0);
@@ -541,7 +461,7 @@ fn an_animation_has_a_sound_that_is_saved_and_copied() {
     assert!(slide.contains(&format!(r#"<p:sndTgt r:embed="{}" name="chime.wav"/>"#, rel.id)) && !slide.contains("media:"), "{slide}");
     // After a dim or hide that was there.
     let mut v = SlidesView::open(&bytes).unwrap();
-    assert_eq!(heard(&v, 0, 0), (Some(wave.clone()), "chime.wav".into()));
+    assert_eq!(plays(&v, 0, 0), (Some(wave.clone()), "chime.wav".into()));
     assert_eq!(v.animations(0)[0].effects[0].after, Some(After::Hide));
     // To another slide, where the relationship is another.
     v.set_active(0);
@@ -549,15 +469,15 @@ fn an_animation_has_a_sound_that_is_saved_and_copied() {
     let copied = v.copy_frames();
     v.set_active(1);
     assert!(v.paste_frames(&copied));
-    assert_eq!(heard(&v, 1, 0).0, Some(wave.clone()));
+    assert_eq!(plays(&v, 1, 0).0, Some(wave.clone()));
     let again = reopen(&mut v);
-    assert_eq!(heard(&again, 1, 0), (Some(wave), "chime.wav".into()));
-    v.animate(0, &set(&[(0, 0)], None, Some(Sound::Stop))).unwrap();
+    assert_eq!(plays(&again, 1, 0), (Some(wave), "chime.wav".into()));
+    v.animate(0, &heard(&[(0, 0)], Sound::Stop)).unwrap();
     assert!(timing(&v).contains(r#"<p:cmd type="evt" cmd="onstopaudio">"#));
     assert_eq!(sound(&v, 0, 0), Some(Sound::Stop));
-    v.animate(0, &set(&[(0, 0)], None, Some(Sound::None))).unwrap();
+    v.animate(0, &heard(&[(0, 0)], Sound::None)).unwrap();
     assert_eq!(sound(&v, 0, 0), None);
-    assert!(v.animate(0, &set(&[(0, 0)], None, Some(Sound::Play { media: "no".into(), name: String::new() }))).is_err());
+    assert!(v.animate(0, &heard(&[(0, 0)], Sound::Play { media: "no".into(), name: String::new() })).is_err());
 }
 
 /// The groups a chart is drawn in, and how many items each has.
@@ -641,18 +561,7 @@ fn a_chart_built_by_its_parts_goes_with_its_data() {
     add(&mut v, id, Start::Click);
     let places = v.animate(0, &Op::Build { on: vec![(0, 0)], by: Build::CategoryPoints }).unwrap();
     let last = places[places.len() - 1];
-    let slow = Op::Set {
-        on: vec![last],
-        start: None,
-        delay_ms: Some(700),
-        duration_ms: None,
-        repeat: None,
-        pieces: None,
-        gap: None,
-        after: None,
-        sound: None,
-        path: None,
-    };
+    let slow = Op::Set { on: vec![last], start: None, delay_ms: Some(700), duration_ms: None, repeat: None, sound: None, path: None };
     v.animate(0, &slow).unwrap();
     let parts = |v: &SlidesView| v.animations(0)[0].effects.iter().map(|e| e.part.clone().unwrap_or_default()).collect::<Vec<_>>();
     let mut t = ChartTable::sample(ChartKind::Column, ChartGrouping::Standard);
@@ -748,8 +657,8 @@ fn what_follows_an_effect_stays_with_its_own_in_copies_and_merges() {
     };
     let mut v = SlidesView::blank();
     let id = v.insert_chart(ChartKind::Column, ChartGrouping::Standard);
-    add(&mut v, id, Start::Click);
-    v.animate(0, &set(&[(0, 0)], Some(After::Hide), Some(Sound::Stop))).unwrap();
+    add_marked(&mut v, id, "", &hides(false));
+    v.animate(0, &heard(&[(0, 0)], Sound::Stop)).unwrap();
     v.animate(0, &Op::Build { on: vec![(0, 0)], by: Build::Series }).unwrap();
     assert_eq!(own(&timing(&v), 4), [2; 4]);
     v.select_frames(vec![id]);
@@ -757,8 +666,8 @@ fn what_follows_an_effect_stays_with_its_own_in_copies_and_merges() {
     assert_eq!(own(&timing(&v), 8), [2; 8]);
     // One moves the other's along, who changed something else.
     let mut room = room(|v| {
-        add(v, 2, Start::Click);
-        v.animate(0, &set(&[(0, 0)], Some(After::Hide), Some(Sound::Stop))).unwrap();
+        add_marked(v, 2, "", &hides(false));
+        v.animate(0, &heard(&[(0, 0)], Sound::Stop)).unwrap();
     });
     let [a, b] = room.views.as_mut_slice() else { panic!() };
     a.animate(0, &Op::Add { frame: 3, paragraphs: false, markup: fade("entr", 500), start: Start::Click, trigger: None, at: Some(0) })

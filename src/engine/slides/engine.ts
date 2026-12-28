@@ -63,7 +63,7 @@ export interface SlideEffect {
 export type AnimationBuild = 'whole' | 'series' | 'category' | 'seriesPoints' | 'categoryPoints' | 'each' | 'level'
 
 /** It turns a color (`RRGGBB`, or a theme's name for one) with the next click, or goes at once or with that. */
-export type AfterAnimation = { do: 'none' } | { do: 'dim'; color: string } | { do: 'hide' } | { do: 'hideNext' }
+export type AfterAnimation = { do: 'dim'; color: string } | { do: 'hide' } | { do: 'hideNext' }
 
 /** What's heard as it starts: one of the presentation's sounds, or nothing more of the last. */
 export type AnimationSound = { do: 'none' } | { do: 'stop' } | { do: 'play'; media: string; name: string }
@@ -81,7 +81,7 @@ export type EffectPlace = [sequence: number, at: number]
 export type AnimationOp =
   | { do: 'add'; frame: number; paragraphs?: boolean; markup: string; start?: SlideEffect['start']; trigger?: number; at?: number }
   | { do: 'replace'; on: EffectPlace[]; markup: string }
-  | { do: 'set'; on: EffectPlace[]; start?: SlideEffect['start']; delayMs?: number; durationMs?: number; repeat?: number; pieces?: 'whole' | 'words' | 'letters'; gap?: number; after?: AfterAnimation; sound?: AnimationSound; path?: string }
+  | { do: 'set'; on: EffectPlace[]; start?: SlideEffect['start']; delayMs?: number; durationMs?: number; repeat?: number; sound?: AnimationSound; path?: string }
   | { do: 'build'; on: EffectPlace[]; by: AnimationBuild }
   | { do: 'paragraphs'; on: EffectPlace[]; each: boolean }
   | { do: 'move'; on: EffectPlace[]; to: number }
