@@ -661,8 +661,8 @@ impl WordView {
     fn save_reference(&mut self, host: &mut dyn Measurer, to: &Target, part: Part, mut want: Reference, change: bool) -> Option<()> {
         let (mark, new) = self.mark_for(to, part)?;
         want.mark = mark;
-        // (With both, a note's reference says only the place.)
-        want.place &= !matches!(want.shows, Shows::Note | Shows::RaisedNote);
+        // (With text or a note's number, the field would say only the place.)
+        want.place &= matches!(want.shows, Shows::Number | Shows::FullNumber | Shows::RelativeNumber | Shows::Page);
         self.layout(host);
         let targets = self.targets();
         let story = self.story;
@@ -670,7 +670,9 @@ impl WordView {
         if change {
             at.offset = self.reference_here()?.0.begin;
         }
-        let Some(says) = self.reference_text(host, &targets, &want, (story, &at.path, at.offset)) else {
+        let number = matches!(want.shows, Shows::Number | Shows::FullNumber | Shows::RelativeNumber);
+        let says = Some(()).filter(|()| !number || targets.numbered(&want.mark));
+        let Some(says) = says.and_then(|()| self.reference_text(host, &targets, &want, (story, &at.path, at.offset))) else {
             // It has nothing like that to show: everything stays as it was.
             if new {
                 self.take_bookmark(&want.mark);
