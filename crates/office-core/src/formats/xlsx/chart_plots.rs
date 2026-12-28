@@ -52,6 +52,8 @@ pub(super) fn variant_of(group: &Element) -> ChartVariant {
         ("surfaceChart", _) => ChartVariant::Contour,
         ("surface3DChart", _) if on(group, "wireframe") => ChartVariant::Wireframe,
         ("bubbleChart", _) if group.children_named(ns::C, "ser").any(|s| on(s, "bubble3D")) => ChartVariant::Shaded,
+        ("ofPieChart", _) if val(group, "ofPieType") == Some("bar") => ChartVariant::BarOfPie,
+        ("ofPieChart", _) => ChartVariant::PieOfPie,
         _ => ChartVariant::Plain,
     }
 }
@@ -416,8 +418,8 @@ pub(super) fn replot(root: &mut Element, source: &ChartSource, look: &ChartLook,
             taken[k] = true;
             olds[k]
         });
-        // Another kind of surface is another element, and a chart in 3-D stays so.
-        let old = old.filter(|g| g.local == new.local || solid_shape(g));
+        // Another kind of surface is another element, and a chart in 3-D stays so, but for a pie that's split.
+        let old = old.filter(|g| g.local == new.local || solid_shape(g) && new.local != "ofPieChart");
         if let Some(old) = old {
             group = old.clone();
             deep |= solid_shape(old);
@@ -429,6 +431,7 @@ pub(super) fn replot(root: &mut Element, source: &ChartSource, look: &ChartLook,
                 ("radarStyle", &[]),
                 ("scatterStyle", &[]),
                 ("wireframe", &[]),
+                ("ofPieType", &[]),
                 ("overlap", &["barDir", "grouping", "varyColors", "ser", "dLbls", "gapWidth"]),
             ] {
                 let (is, will) = (val(&group, name).map(str::to_string), new.child(ns::C, name));
@@ -708,7 +711,11 @@ impl Chart {
     /// Whether drawing it takes more than [`Chart`] says: how the file that it'd be saved as draws it.
     pub(super) fn needs_look(&self) -> bool {
         let plain = self.kind.stacks() || !self.kind.has_axes() || self.kind == ChartKind::Scatter;
-        self.source.is_some() || !plain || self.combined() || self.series.iter().any(|s| !s.trends.is_empty() || !s.errors.is_empty())
+        self.source.is_some()
+            || !plain
+            || !self.variant.is_plain()
+            || self.combined()
+            || self.series.iter().any(|s| !s.trends.is_empty() || !s.errors.is_empty())
     }
 }
 

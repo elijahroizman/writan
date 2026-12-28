@@ -42,6 +42,15 @@ try {
   await view.getByRole('textbox', { name: 'Cells the chart plots' }).fill('A1:D5')
   await page.keyboard.press('Enter')
   await becomes('with other cells', chart, (c) => c.series.length === 3)
+  // A pie's last slices go in a second one, or a bar.
+  await press('Pie')
+  for (const [name, variant] of [['Pie of pie', 'pieOfPie'], ['Bar of pie', 'barOfPie']]) {
+    await view.getByRole('radio', { name, exact: true }).click()
+    await becomes(`${name} splits it`, chart, (c) => c.variant === variant && c.groups[0].split.second.join() === '2,3')
+    await shot(variant)
+  }
+  check('with lines to the bar', (await view.locator('.sg-chart svg rect[stroke-width="2"]').count()) === 2 && (await view.locator('.sg-chart svg line').count()) === 2)
+  await press('Column')
   await press('Combo')
   await becomes('Combo draws the last series as a line', chart, (c) => kinds(c) === 'column,column,line')
   await pick('Series', '0')

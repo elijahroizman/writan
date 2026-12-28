@@ -2,12 +2,13 @@
 //!
 //! A chart read from a file remembers its parts ([`ChartSource`]); saving leaves the chart's part
 //! alone while the chart is as it was read, and changes only what's different otherwise. A chart of
-//! a kind the model doesn't have (a pie with a second one for its small slices) is read as
+//! a kind the model doesn't have (a funnel or a map) is read as
 //! [`ChartKind::Other`] and kept as it is unless it's changed.
 
 use serde::{Deserialize, Serialize};
 
 use super::{CellRef, Range, Sheet, Value};
+use crate::drawing::split_pie::Split;
 use crate::drawing::{AltText, Color, ColorBase, Rgb};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +72,9 @@ pub enum ChartVariant {
     WireContour,
     /// Bubbles shaded like balls.
     Shaded,
+    /// A pie with some of its slices in a second pie, or in a bar.
+    PieOfPie,
+    BarOfPie,
 }
 
 impl ChartVariant {
@@ -81,6 +85,7 @@ impl ChartVariant {
             ChartVariant::Markers | ChartVariant::Filled => kind == ChartKind::Radar,
             ChartVariant::Wireframe | ChartVariant::Contour | ChartVariant::WireContour => kind == ChartKind::Surface,
             ChartVariant::Shaded => kind == ChartKind::Bubble,
+            ChartVariant::PieOfPie | ChartVariant::BarOfPie => kind == ChartKind::Pie,
         };
         if has {
             self
@@ -461,6 +466,9 @@ pub struct GroupExtra {
     pub bands: Vec<(usize, Ink)>,
     /// How far a surface is turned and tilted, in degrees.
     pub view: Option<(f64, f64)>,
+    /// How a pie is split in two, and the lines between those.
+    pub split: Option<Split>,
+    pub joins: Option<Stroke>,
 }
 
 /// A line of a chart that isn't a series.
