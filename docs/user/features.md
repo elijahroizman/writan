@@ -216,7 +216,9 @@ A PDF's text shows even when the PDF doesn't include its font: Writan uses its o
 
 To change a PDF's text, click **Edit as Word document** at the top of its inspector, or choose **File › Edit PDF as Word Document**. As in Word, Writan rebuilds the PDF as a Word document in a new tab: the text in its fonts, sizes, colours and links, joined back into paragraphs; headings, bulleted and numbered lists, tables, pictures and charts; and the PDF's page size and margins. Text set in two columns reads one column after the other. Page numbers and headers repeated on every page are left out. Scanned pages are read with the offline text recognition below.
 
-The PDF stays open and isn't changed. Save the Word copy where you like; **Export as PDF** turns it back into a PDF. It's meant for editing, so it may not look exactly like the PDF: fonts the computer doesn't have are replaced, and drawn boxes, backgrounds and shapes other than tables and charts are left out.
+The PDF stays open and isn't changed. Save the Word copy where you like; **Export as PDF** turns it back into a PDF. It's meant for editing, so it may not look exactly like the PDF: fonts that don't come with Word are replaced with similar ones, and drawn boxes, backgrounds and shapes other than tables and charts are left out.
+
+Tables with few or no lines are hard to tell from other text. For better ones, turn on **AI tables in PDF to Word** in **Settings › Labs**. It's a beta. A small AI model on your computer works out each table's rows and columns, and nothing is sent anywhere.
 
 ## Signing PDFs and filling in forms
 

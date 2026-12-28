@@ -20,7 +20,7 @@ pub use convert::{
 #[doc(hidden)]
 pub use ocr_docx::ocr_document_to_docx;
 #[doc(hidden)]
-pub use pdf_docx::pdf_document_to_docx;
+pub use pdf_docx::{pdf_document_to_docx, pdf_document_to_docx_by_model};
 
 /// Reconstructs an editable Word document from structured OCR results.
 #[wasm_bindgen(js_name = ocrToDocx)]
@@ -30,11 +30,12 @@ pub fn ocr_to_docx(json: &str) -> Result<js_sys::Uint8Array, JsError> {
 }
 
 /// Rebuilds an editable Word document from a PDF's page layout (`layout` in the PDF worker),
-/// with the pictures' encoded bytes in `media` at the offsets the layout gives.
+/// with the pictures' encoded bytes in `media` at the offsets the layout gives. `model` is the
+/// network that finds tables (`src/lib/tableModel.bin`); without it they're found by rule.
 #[wasm_bindgen(js_name = pdfToDocx)]
-pub fn pdf_to_docx(json: &str, media: &js_sys::Uint8Array) -> Result<js_sys::Uint8Array, JsError> {
+pub fn pdf_to_docx(json: &str, media: &js_sys::Uint8Array, model: Option<Vec<u8>>) -> Result<js_sys::Uint8Array, JsError> {
     let media_len = media.length() as usize;
-    let out = pdf_docx::pdf_document_to_docx_with(json, media_len, |offset, length| {
+    let out = pdf_docx::pdf_document_to_docx_with(json, media_len, model.as_deref(), |offset, length| {
         shared_bytes(&media.subarray(offset as u32, (offset + length) as u32))
     })
     .map_err(err)?;

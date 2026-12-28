@@ -255,6 +255,9 @@ export interface LayoutSpan {
   baseline: number
   size: number
   font?: string
+  /** The PDF describes the font as one with serifs, or with letters all as wide. */
+  serif?: boolean
+  mono?: boolean
   bold: boolean
   italic: boolean
   /** `RRGGBB`. */
@@ -304,7 +307,16 @@ export interface LayoutPicture {
   figure: boolean
 }
 
+export interface TableHint {
+  bbox: number[]
+  drawn: boolean
+  rows: string[]
+  last: string
+}
+
 export interface PageLayout {
+  /** Tablextract row boundaries for the Word writer, in display points. */
+  tableHints?: TableHint[]
   width: number
   height: number
   fragments: LayoutFragment[]
@@ -313,6 +325,8 @@ export interface PageLayout {
   rules: LayoutRule[]
   /** Filled and/or stroked rectangular boxes: table shading, callouts, banners. */
   boxes: LayoutBox[]
+  /** Every area filled with a color, white included, in the order they're painted. */
+  paint?: (Box & { fill: string })[]
 }
 
 /** A form field's or text box's text and how it's set (office-pdf's `TextBoxInput` says what each means). */

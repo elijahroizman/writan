@@ -135,6 +135,8 @@ const noBorders = (main) => main.borderAllMs === null
 const noLists = (main) => main.relistMs === null
 // Or put a table in a style.
 const noTableStyles = (main) => main.tableStyleMs === null
+// Or find a PDF's tables with the network.
+const noTableModel = (main) => main.tableModel === false
 // Or fill cells from one formula.
 const noArrays = (main) => main.arrays === false
 // Or show the comments on cells.
@@ -299,6 +301,7 @@ const ALL_SCENARIOS = [
   { name: 'PDF export', type: 'pdf-export', seconds: [13, 13], metrics: [ms('wordNormal.ms', 20), ms('wordRepeat.ms', 12), ms('wordImageHeavy.ms', 30), ms('slidesNormal.ms', 20), ms('slidesLarge.ms', 30), ms('imagesBatch12.ms', 20), ...mt, ...mem] },
   { name: '2,000 OCR blocks to Word', type: 'ocr-docx', seconds: [7, 6], metrics: [ms('convertMs', 20), ...mt, ...mem] },
   { name: 'dense PDF to Word', type: 'pdf-docx', seconds: [17, 14], metrics: [ms('convertMs', 40), ...mt, ...mem] },
+  { name: 'normal PDF to Word, tables found with AI', type: 'pdf-docx-ai', file: 'normal-paper.pdf', seconds: [17, 14], metrics: [{ ...ms('convertMs', 40), mainCannot: noTableModel }, ...mt, ...mem] },
   { name: 'conversion', type: 'convert', seconds: [10, 10], metrics: [ms('docxToMd.ms', 20), ms('xlsxToMd.ms', 20), ms('mdToDocx.ms', 20), ms('pdfToDocx.ms', 30), ...mt, ...mem] },
   ...[['1-bit', 'bilevel.tif'], ['8-bit grayscale', 'gray.tif'], ['RGB', 'rgb.tif']].map(([format, file]) => ({
     name: `Paste ${format} TIFF into Word`, type: 'tiff-png', file, seconds: [10, 12],

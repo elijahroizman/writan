@@ -3,6 +3,7 @@
 // the visible pages always comes before thumbnails or search, and the editor can cancel work
 // for pages that scrolled away before it starts.
 
+import { rectangles } from './paths'
 import { PdfiumNative } from '@embedpdf/engines/pdfium'
 import type { PdfAnnotationObject, PdfDocumentObject, PdfPageObject, PdfBookmarkObject, PdfLinkTarget, PdfWidgetAnnoObject, Rect } from '@embedpdf/models'
 import { AppearanceMode, PDF_FORM_FIELD_FLAG, PDF_FORM_FIELD_TYPE, PdfActionType, PdfAnnotationFlags, PdfAnnotationName, PdfAnnotationReplyType, PdfAnnotationSubtype, PdfPageFlattenFlag, PdfPageFlattenResult, PdfZoomMode } from '@embedpdf/models'
@@ -1918,8 +1919,10 @@ function documentTextStats(checkLayout = false): PageTextStats[] {
 
 const RTL_CHAR = /[֐-ࣿיִ-﷿ﹰ-﻿]/
 const LTR_CHAR = /[A-Za-z0-9À-ɏͰ-ϿЀ-ӿ]/
-const BOLD_NAME = /bold|black|heavy|semibold|demibold|demi\b|extrabold|ultrabold/i
-const ITALIC_NAME = /italic|oblique|kursiv/i
+const BOLD_NAME = /bold|black|heavy|semibold|demibold|demi\b|extrabold|ultrabold|[-,](bd|de|dm|hv|blk)$|\.bi?$/i
+/** Names that settle it: PDFium reads a font's weight off how thick its stems are, and gets it wrong. */
+const PLAIN_NAME = /regular|roman|book|light|medium|normal|[-,](rg|me|lt|bk)$/i
+const ITALIC_NAME = /italic|oblique|kursiv|\.b?i$/i
 /** PDF's 14 standard fonts and common PostScript names, as the fonts Word documents use. */
 const KNOWN_FONTS: Record<string, string> = {
   helvetica: 'Arial',
@@ -2024,12 +2027,16 @@ interface FontStyle {
   bold: boolean
   italic: boolean
   invisible: boolean
+  /** The kind of letters, as the PDF describes them: the Word writer picks a stand-in by it. */
+  serif?: boolean
+  mono?: boolean
 }
 
 /** A family name from a PDF font's name: `ABCDEF+TimesNewRomanPS-BoldMT` is Times New Roman. */
 function cleanFontName(raw: string): string | undefined {
-  let name = raw.replace(/^[A-Z]{6}\+/, '').trim()
-  if (!name || /^(foxit|chrome)/i.test(name)) return undefined
+  let name = raw.replace(/^([A-Z]{6}\+)+/, '').trim()
+  // Some subsets name only their weight.
+  if (!name || /^(foxit|chrome)/i.test(name) || /^(regular|roman|book|medium|semi ?bold|demi|bold|heavy|black|light|italic|oblique|\s)+$/i.test(name)) return undefined
   name = name.split(/[,-]/)[0].trim()
   const compact = name.replace(/\s+/g, '').toLowerCase().replace(/(psmt|ps|mt)$/, '')
   if (KNOWN_FONTS[compact]) return KNOWN_FONTS[compact]
@@ -2079,6 +2086,18 @@ function isMathOperator(obj: number, tp: number): boolean {
   }
 }
 
+/** Whether letters filled and outlined are outlined enough to look bold. Some PDFs outline all text by a hair. */
+function thickOutline(obj: number): boolean {
+  const ptr = scratch(4)
+  try {
+    const width = mod.FPDFPageObj_GetStrokeWidth(obj, ptr) ? mod.pdfium.getValue(ptr, 'float') : 0
+    const size = mod.FPDFTextObj_GetFontSize(obj, ptr) ? mod.pdfium.getValue(ptr, 'float') : 0
+    return !(size > 0) || width >= size * 0.015
+  } finally {
+    free(ptr)
+  }
+}
+
 function textStyle(obj: number, positionedTextPage?: number): FontStyle {
   const mode = obj ? mod.FPDFTextObj_GetTextRenderMode(obj) : 0
   const invisible = mode === 3 || mode === 7
@@ -2098,9 +2117,11 @@ function textStyle(obj: number, positionedTextPage?: number): FontStyle {
     math: mathFont(base) || (tex === 'cmr' && positionedTextPage !== undefined && isMathOperator(obj, positionedTextPage)),
     font: (known && Object.values(KNOWN_FONTS).includes(known) ? known : cleanFontName(family)) ?? known,
     // Fill-and-stroke thickens the letters: how PDFs fake bold.
-    bold: tex === 'cmbx' || weight >= 600 || BOLD_NAME.test(base) || BOLD_NAME.test(family) || (flags & (1 << 18)) !== 0 || mode === 2,
+    bold: tex === 'cmbx' || (weight >= 600 && !PLAIN_NAME.test(base) && !(known && Object.values(KNOWN_FONTS).includes(known))) || BOLD_NAME.test(base) || BOLD_NAME.test(family) || (flags & (1 << 18)) !== 0 || (mode === 2 && thickOutline(obj)),
     italic: tex === 'cmti' || ITALIC_NAME.test(base) || ITALIC_NAME.test(family) || (flags & 64) !== 0 || angle !== 0,
     invisible,
+    serif: (flags & 2) !== 0,
+    mono: (flags & 1) !== 0,
   }
 }
 
@@ -2245,7 +2266,18 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
       if (!(r > l && t > b)) continue
       const box = displayBox(p, l, b, r, t)
       if (box.x > p.size.width || box.y > p.size.height || box.x + box.w < 0 || box.y + box.h < 0) continue
-      const angle = mod.FPDFText_GetCharAngle(tp, i)
+      let angle = mod.FPDFText_GetCharAngle(tp, i)
+      let slant = false
+      // PDFium goes by how the letters stand, so slanted ones on a level line look turned to it.
+      if (angle > 0.001 && mod.FPDFText_GetMatrix(tp, i, matrix)) {
+        const [a, b] = [getF(matrix), getF(matrix + 4)]
+        const line = (Math.atan2(-b, a) + 2 * Math.PI) % (2 * Math.PI)
+        const off = Math.abs(line - angle)
+        if (a || b) {
+          slant = Math.min(off, 2 * Math.PI - off) > 0.05
+          if (slant) angle = line
+        }
+      }
       const turn = angle >= 0 ? (((angle - upright) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) : 0
       const isUpright = Math.min(turn, 2 * Math.PI - turn) <= 0.2
       let angleDeg = 0
@@ -2288,6 +2320,7 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
       const obj = mod.FPDFText_GetTextObject(tp, i)
       let style = styles.get(obj)
       if (!style) styles.set(obj, (style = textStyle(obj, positioned ? tp : undefined)))
+      if (slant && !style.italic) style = { ...style, italic: true }
       if (editable) {
         // A formula can start in the middle of a line. Stop the editable
         // fragment here so the next one gets its own position after the math.
@@ -2340,7 +2373,7 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
             let span = f.spans[f.spans.length - 1]
             const shifted = angleDeg === 0 && Math.abs(baseline - span.baseline) > 0.15 * s
             if (span.text && (spanKey !== f.key || Math.abs(size - span.size) > 0.25 || shifted)) {
-              span = { text: '', x: box.x, w: 0, baseline, size, font: style.font, bold: style.bold, italic: style.italic, color, link }
+              span = { text: '', x: box.x, w: 0, baseline, size, font: style.font, serif: style.serif, mono: style.mono, bold: style.bold, italic: style.italic, color, link }
               f.spans.push(span)
               f.key = spanKey
             }
@@ -2378,7 +2411,7 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
           baseline,
           size,
           rtl: isRtl,
-          spans: [{ text: ch, x: box.x, w: box.w, baseline, size, font: style.font, bold: style.bold, italic: style.italic, color, link }],
+          spans: [{ text: ch, x: box.x, w: box.w, baseline, size, font: style.font, serif: style.serif, mono: style.mono, bold: style.bold, italic: style.italic, color, link }],
           lastLeft: box.x,
           lastRight: box.x + box.w,
           key: spanKey,
@@ -2414,6 +2447,7 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
     // Lines, boxes, pictures and drawings.
     const rules: LayoutRule[] = []
     const boxes: LayoutBox[] = []
+    const paint: { fill: string; x: number; y: number; w: number; h: number }[] = []
     const roundedBoxes: LayoutBox[] = []
     const images: { box: Box; scale: number }[] = []
     const shapes: { box: Box; curved: boolean; parts: number }[] = []
@@ -2436,6 +2470,52 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
     }
     const pushRule = (b: Box, color?: string) => {
       rules.push(color && color !== '000000' ? { ...b, color } : b)
+    }
+    const strokeLines = (obj: number, toPage: Matrix, width: number, color?: string) => {
+      if (!mod.FPDFPageObj_GetMatrix(obj, bounds)) return
+      const [a, b, c, d, e, f] = compose(toPage, [0, 4, 8, 12, 16, 20].map((o) => getF(bounds + o)) as Matrix)
+      const t = Math.min(4, Math.max(0.25, width))
+      let last: Box | null = null
+      let first: Box | null = null
+      const line = (p: Box, q: Box) => {
+        const [w, h] = [Math.abs(p.x - q.x), Math.abs(p.y - q.y)]
+        if (h <= 0.5 && w >= 4) pushRule({ x: Math.min(p.x, q.x), y: (p.y + q.y - t) / 2, w, h: t }, color)
+        else if (w <= 0.5 && h >= 4) pushRule({ x: (p.x + q.x - t) / 2, y: Math.min(p.y, q.y), w: t, h }, color)
+      }
+      for (let i = 0, n = mod.FPDFPath_CountSegments(obj); i < n && rules.length < 20_000; i++) {
+        const s = mod.FPDFPath_GetPathSegment(obj, i)
+        if (!mod.FPDFPathSegment_GetPoint(s, rect, rect + 4)) continue
+        const [x, y] = [getF(rect), getF(rect + 4)]
+        const at = displayBox(p, a * x + c * y + e, b * x + d * y + f, a * x + c * y + e, b * x + d * y + f)
+        if (mod.FPDFPathSegment_GetType(s) === 2) first = at
+        else if (last) line(last, at)
+        last = at
+        if (mod.FPDFPathSegment_GetClose(s) && first && last) line(last, first)
+      }
+    }
+    // Every painted area in order, white ones too: white can cover part of a shaded header.
+    const paintArea = (obj: number, toPage: Matrix, box: Box, fill: string) => {
+      const n = mod.FPDFPath_CountSegments(obj)
+      if (n > 2000 || !mod.FPDFPageObj_GetMatrix(obj, bounds)) return
+      const [a, b, c, d, e, f] = compose(toPage, [0, 4, 8, 12, 16, 20].map((o) => getF(bounds + o)) as Matrix)
+      const outlines: [number, number][][] = []
+      let square = true
+      for (let i = 0; i < n && square; i++) {
+        const s = mod.FPDFPath_GetPathSegment(obj, i)
+        const kind = mod.FPDFPathSegment_GetType(s)
+        if (kind === 1) square = false
+        if (!mod.FPDFPathSegment_GetPoint(s, rect, rect + 4)) continue
+        const [x, y] = [getF(rect), getF(rect + 4)]
+        const at = displayBox(p, a * x + c * y + e, b * x + d * y + f, a * x + c * y + e, b * x + d * y + f)
+        if (kind === 2) outlines.push([])
+        const points = outlines[outlines.length - 1]
+        const last = points?.[points.length - 1]
+        if (last && Math.abs(last[0] - at.x) > 0.5 && Math.abs(last[1] - at.y) > 0.5) square = false
+        points?.push([at.x, at.y])
+      }
+      if (square) for (const r of rectangles(outlines)) paint.push({ ...r, fill })
+      // Rounded corners: near enough the box.
+      else if (outlines.length === 1 && n <= 20) paint.push({ ...box, fill })
     }
     const visit = (obj: number, toPage: Matrix, depth: number) => {
       const type = mod.FPDFPageObj_GetType(obj)
@@ -2472,11 +2552,16 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
       const filled = rawFilled && (!fillCol || fillCol.alpha >= 8)
       const stroked = rawStroked && (!strokeCol || strokeCol.alpha >= 8)
       if (!filled && !stroked) return
+      if (filled && fillCol && box.w > 2.5 && box.h > 2.5 && paint.length < 20_000) paintArea(obj, toPage, box, fillCol.white ? 'FFFFFF' : fillCol.hex)
+      if (Math.min(box.w, box.h) <= 4 && Math.max(box.w, box.h) >= 8 && (stroked ? strokeCol?.white : fillCol?.white) && paint.length < 20_000) paint.push({ ...box, fill: 'FFFFFF' })
       if (filled && !stroked && fillCol?.white) return
       let strokeWidth: number | undefined
       if (stroked && mod.FPDFPageObj_GetStrokeWidth(obj, point)) {
-        const matScale = (Math.hypot(ma, mb) + Math.hypot(mc, md)) / 2
-        const sw = getF(point) * (matScale > 0 ? matScale : 1)
+        const width = getF(point)
+        // The width is in the path's own units.
+        const own = mod.FPDFPageObj_GetMatrix(obj, bounds) ? (Math.hypot(getF(bounds), getF(bounds + 4)) + Math.hypot(getF(bounds + 8), getF(bounds + 12))) / 2 : 1
+        const matScale = ((Math.hypot(ma, mb) + Math.hypot(mc, md)) / 2) * (own > 0 ? own : 1)
+        const sw = width * (matScale > 0 ? matScale : 1)
         if (Number.isFinite(sw) && sw > 0) strokeWidth = Math.max(0.25, Math.min(24, sw))
       }
       const ruleColor = stroked && strokeCol && !strokeCol.white ? strokeCol.hex : filled && fillCol && !fillCol.white ? fillCol.hex : undefined
@@ -2522,6 +2607,8 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
         }
         return
       }
+      // Many lines drawn at once: a whole table's borders can be one path.
+      if (stroked && !filled && !strokeCol?.white && parts > 1 && n <= 4000) strokeLines(obj, toPage, strokeWidth ?? 0.5, strokeCol?.hex)
       // Axis-aligned rectangular path (or compound multi-rect path such as a bar chart's bars).
       if (filled && box.w > 2.5 && box.h > 2.5 && box.w * box.h < pageArea * 0.75) {
         shapes.push({ box, curved: false, parts: Math.max(1, parts) })
@@ -2566,6 +2653,8 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
       if (bars.length < 3) return false
       // Only genuinely empty rectangles count as bars so shaded table cells with short numbers stay editable text.
       const emptyBars = bars.filter((s) => !fragments.some((f) => centerIn(s.box, f)))
+      // Shaded cells with their text in them.
+      if (emptyBars.length * 2 < bars.length) return false
       if (emptyBars.length < 3) return false
       // Vertical bars share a baseline (bottom edge) and vary in height; horizontal bars share a left edge and vary in width.
       const hasAlignedVarying = (anchor: (b: Box) => number, length: (b: Box) => number) => {
@@ -2599,6 +2688,8 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
       // A bar chart whose axis ticks or data labels line up like a table is still a chart when its
       // bars are empty varying-length rectangles; a shaded table has its text inside its shaded cells.
       if (looksLikeBarChart(f.box)) return true
+      const cells = rectShapes.filter((s) => centerIn(f.box, s.box))
+      if (cells.length && cells.filter((s) => fragments.some((t) => centerIn(s.box, t))).length * 2 > cells.length) return false
       return !isGrid(inner.filter((t) => !t.angle))
     })
     // Rounded callout boxes that were not taken as figures stay as editable shaded/bordered boxes.
@@ -2666,7 +2757,18 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
         }
       }
     }
-    return { width: p.size.width, height: p.size.height, fragments, pictures: out, rules, boxes }
+    const result: PageLayout = { width: p.size.width, height: p.size.height, fragments, pictures: out, rules, boxes, paint }
+    // Limit the extra layout pass to ordinary text pages. Unsupported pages still use
+    // the Word writer's own table detection.
+    if (fragments.length >= 6 && fragments.length <= 5000 && rules.length <= 5000) {
+      try {
+        const { tableHints } = await import('./tableHints')
+        result.tableHints = tableHints(result)
+      } catch {
+        // Hints are optional, including on older webviews.
+      }
+    }
+    return result
   } finally {
     free(rect)
     free(point)

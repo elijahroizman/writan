@@ -4653,17 +4653,19 @@ try {
       return { convertMs: phase.ms, outputBytes: bytes.length, mainThread: phase.mainThread }
     })
     console.log(JSON.stringify({ type, appMs, ...stats, mainThread: summarizeMainThread({ convert: stats.mainThread }), errors: logs }))
-  } else if (type === 'pdf-docx') {
-    const stats = await page.evaluate(async (file) => {
+  } else if (type === 'pdf-docx' || type === 'pdf-docx-ai') {
+    const stats = await page.evaluate(async ({ file, tableModel }) => {
       const { pdfToDocx } = await window.__loadPdfOcrTestApi()
       const res = await fetch(`/__fs?path=${encodeURIComponent(file)}`)
       if (!res.ok) throw new Error(`Failed to read ${file}: ${res.status}`)
       const pdfBytes = new Uint8Array(await res.arrayBuffer())
-      const phase = await window.__perfProbe.measure(() => pdfToDocx.pdfToDocx({ pdfBytes, title: 'dense-layout' }))
+      const phase = await window.__perfProbe.measure(() => pdfToDocx.pdfToDocx({ pdfBytes, title: 'dense-layout', tableModel }))
       const bytes = phase.result
       if (bytes.length < 1000 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new Error('Expected a DOCX zip')
-      return { convertMs: phase.ms, outputBytes: bytes.length, mainThread: phase.mainThread }
-    }, target ?? `${root}generated/dense-layout.pdf`)
+      // Whether this build has the network at all: main may not.
+      const has = performance.getEntriesByType('resource').some((r) => /tableModel/.test(r.name))
+      return { convertMs: phase.ms, outputBytes: bytes.length, mainThread: phase.mainThread, tableModel: has }
+    }, { file: target ?? `${root}generated/${type === 'pdf-docx-ai' ? 'normal-paper' : 'dense-layout'}.pdf`, tableModel: type === 'pdf-docx-ai' })
     console.log(JSON.stringify({ type, appMs, ...stats, mainThread: summarizeMainThread({ convert: stats.mainThread }), errors: logs }))
   } else if (type === 'convert') {
     const docxFile = `${root}generated/large-document.docx`
