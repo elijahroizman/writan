@@ -220,95 +220,156 @@ fn one_each(mut all: Vec<Spark>) -> Vec<Spark> {
     all
 }
 
-/// Takes out of `to` the sparklines that are new, not in `from`, where a cell is already `taken`: of two people's in one
-/// cell the first counts. Those left take theirs.
-pub(super) fn first_in(from: &[Element], to: &[Element], taken: &mut HashSet<CellRef>) -> Vec<Element> {
+/// Which sparkline of `from` each one of `to` is: the same one, one that shows something else, or one that's in another
+/// cell. The others are new, and those of `from` that are nowhere here are gone.
+pub(super) fn sources(from: &[Element], to: &[Element]) -> HashMap<Spark, Spark> {
+    let list = |groups: &[Element]| groups.iter().flat_map(all_sparks).collect::<Vec<_>>();
+    let (mut was, mut is) = (list(from), list(to));
+    let mut out = HashMap::new();
+    let mut pair = |same: &dyn Fn(&Spark, &Spark) -> bool, key: &dyn Fn(&Spark) -> String| {
+        let mut left: HashMap<String, Vec<usize>> = HashMap::new();
+        was.iter().enumerate().rev().for_each(|(i, s)| left.entry(key(s)).or_default().push(i));
+        let mut used = HashSet::new();
+        is.retain(|s| match left.get_mut(&key(s)).and_then(Vec::pop) {
+            Some(i) if same(&was[i], s) => {
+                out.insert(s.clone(), was[i].clone());
+                used.insert(i);
+                false
+            }
+            _ => true,
+        });
+        let mut i = 0;
+        was.retain(|_| {
+            i += 1;
+            !used.contains(&(i - 1))
+        });
+        (was.len(), is.len())
+    };
+    pair(&|a, b| a == b, &|s| format!("{} {}", s.0, s.1));
+    pair(&|a, b| a.0 == b.0, &|s| s.0.to_string());
+    let left = pair(&|a, b| a.1 == b.1, &|s| s.1.clone());
+    // Moved to other cells and data at once.
+    if left.0 == left.1 {
+        out.extend(is.into_iter().zip(was));
+    }
+    out
+}
+
+/// Takes changes to sparklines past `others`, someone else's to the same sheet's: each goes on with the sparkline it was
+/// about, where that is now and showing what it does. One they took out stays that.
+pub(super) fn past_theirs(rules: &mut [RuleMove], others: &[RuleMove]) {
+    for their in others.iter().filter(|r| r.place == Place::Spark && !r.from.is_empty()) {
+        let had: HashSet<Spark> = their.from.iter().flat_map(all_sparks).collect();
+        let went: HashMap<Spark, Spark> = sources(&their.from, &their.to).into_iter().map(|(to, from)| (from, to)).collect();
+        if had.iter().all(|s| went.get(s) == Some(s)) {
+            continue;
+        }
+        for r in rules.iter_mut().filter(|r| r.place == Place::Spark && r.sheet == their.sheet) {
+            // What each side of the rule has in place of one that they changed: `None` for one that's gone.
+            let mut now: [HashMap<Spark, Option<Spark>>; 2] = Default::default();
+            let links = sources(&r.from, &r.to);
+            let sides = [&r.from, &r.to].map(|side| side.iter().flat_map(all_sparks).collect::<HashSet<_>>());
+            for (i, side) in sides.iter().enumerate() {
+                now[i].extend(side.iter().filter(|s| had.contains(s)).map(|s| (s.clone(), went.get(s).cloned())));
+            }
+            for (is, was) in &links {
+                // The other side of one that they changed is changed alike, but for what this changes itself.
+                let (at, old, other) = if had.contains(was) { (1, was, is) } else { (0, is, was) };
+                if !had.contains(old) || old == other {
+                    continue;
+                }
+                let to = went.get(old).map(|new| {
+                    let theirs = |same: bool, changed: bool| if at == 1 { same } else { changed };
+                    let cell = if theirs(old.0 == other.0, old.0 != new.0) { new.0 } else { other.0 };
+                    let shows = if theirs(old.1 == other.1, old.1 != new.1) { &new.1 } else { &other.1 };
+                    (cell, shows.clone())
+                });
+                now[at].insert(other.clone(), to);
+            }
+            for (side, now) in [&mut r.from, &mut r.to].into_iter().zip(&now) {
+                let change = |g: &Element| {
+                    with_sparks(g, &mut |at, f| {
+                        let own = (at, f.to_string());
+                        now.get(&own).cloned().unwrap_or(Some(own)).into_iter().collect()
+                    })
+                };
+                *side = side.iter().filter_map(change).collect();
+            }
+        }
+    }
+}
+
+/// Of two people's sparklines in one cell the first counts: takes those out of `to` that come to a cell that's already
+/// `taken`. One that was somewhere before (`source`) stays there. Those left take theirs.
+pub(super) fn first_in(from: &[Element], to: &[Element], source: &HashMap<Spark, Spark>, taken: &mut HashSet<CellRef>) -> Vec<Element> {
     let had: HashSet<Spark> = from.iter().flat_map(all_sparks).collect();
     had.iter().for_each(|s| _ = taken.remove(&s.0));
     taken.extend(to.iter().flat_map(all_sparks).filter(|s| had.contains(s)).map(|s| s.0));
-    let mut out = Vec::new();
-    for g in to {
-        let all = all_sparks(g);
-        let kept: Vec<Spark> = all.iter().filter(|s| had.contains(*s) || !taken.contains(&s.0)).cloned().collect();
-        taken.extend(kept.iter().map(|s| s.0));
-        if kept.len() == all.len() {
-            out.push(g.clone());
-        } else {
-            let mut kept = Some(kept);
-            out.extend(with_sparks(g, &mut |_, _| kept.take().unwrap_or_default()));
-        }
-    }
-    out
+    let one = |g: &Element| {
+        with_sparks(g, &mut |at, f| {
+            let own = (at, f.to_string());
+            if had.contains(&own) || taken.insert(at) {
+                return vec![own];
+            }
+            source.get(&own).filter(|was| had.contains(was) && taken.insert(was.0)).cloned().into_iter().collect()
+        })
+    };
+    to.iter().filter_map(one).collect()
 }
 
 /// A change to some groups, as it is for the ones there now (`live`) when someone else has changed those since: which
 /// sparklines they have, how they look or how they're divided. `back` only takes back what's still as this left it.
 pub(super) fn sparks_now(from: &[Element], to: &[Element], live: &[&Element], back: bool) -> Option<(Vec<Element>, Vec<Element>)> {
-    let sparks = |list: &[Element]| list.iter().map(all_sparks).collect::<Vec<_>>();
-    let (mut was, mut is) = (sparks(from), sparks(to));
-    // One that shows something else since, or is somewhere else, is still the same.
-    let here: Vec<Spark> = live.iter().flat_map(|g| all_sparks(g)).collect();
-    let (whole, by_cell): (HashSet<&Spark>, HashMap<CellRef, &Spark>) = (here.iter().collect(), here.iter().map(|s| (s.0, s)).collect());
-    let before: HashSet<Spark> = was.iter().flatten().cloned().collect();
-    let cells: HashSet<CellRef> = before.iter().map(|s| s.0).collect();
-    let moved: HashMap<&str, &Spark> = here.iter().filter(|s| !cells.contains(&s.0)).map(|s| (s.1.as_str(), s)).collect();
-    for s in was.iter_mut().chain(&mut is).flatten().filter(|s| before.contains(*s) && !whole.contains(&**s)) {
-        if let Some(now) = by_cell.get(&s.0).or_else(|| moved.get(s.1.as_str())) {
-            *s = (*now).clone();
-        }
-    }
-    // One someone took out stays that, also when it was to go somewhere else.
-    let gone: HashSet<String> = was.iter().flatten().filter(|s| !whole.contains(s)).map(|s| s.1.clone()).collect();
-    let origin = |s: &Spark| was.iter().position(|g| g.contains(s));
+    let was: Vec<Vec<Spark>> = from.iter().map(all_sparks).collect();
+    let origin: HashMap<&Spark, usize> = was.iter().enumerate().flat_map(|(i, all)| all.iter().map(move |s| (s, i))).collect();
     let there: Vec<(&Element, Vec<Spark>)> =
-        live.iter().map(|g| (*g, all_sparks(g))).filter(|(_, all)| all.iter().any(|s| origin(s).is_some())).collect();
+        live.iter().map(|g| (*g, all_sparks(g))).filter(|(_, all)| all.iter().any(|s| origin.contains_key(s))).collect();
     if there.is_empty() {
-        // What was taken out comes back by itself when the rest of its group is gone since.
-        let new = to
-            .iter()
-            .zip(&is)
-            .filter_map(|(g, all)| holding(bare(g), &all.iter().filter(|s| origin(s).is_none()).cloned().collect::<Vec<_>>()));
-        return Some((Vec::new(), new.collect())).filter(|(_, new): &(_, Vec<Element>)| back && !new.is_empty());
+        return None;
     }
+    let in_there: HashMap<&Spark, usize> = there.iter().enumerate().flat_map(|(k, (_, all))| all.iter().map(move |s| (s, k))).collect();
+    let source = sources(from, to);
     let mut out: Vec<(Element, Vec<Spark>)> = Vec::new();
     // What others added goes on with the group they added it to.
-    let mut added: Vec<Vec<Spark>> = there.iter().map(|(_, all)| all.iter().filter(|s| origin(s).is_none()).cloned().collect()).collect();
-    for (to, sparks) in to.iter().zip(&is) {
-        let new = || sparks.iter().filter(|s| origin(s).is_none() && !gone.contains(&s.1)).cloned();
-        let own = |k: usize| sparks.iter().filter(|s| there[k].1.contains(s)).cloned().collect::<Vec<_>>();
-        let of: Vec<usize> = (0..there.len()).filter(|&k| !own(k).is_empty()).collect();
-        let mut from_of: Vec<usize> = sparks.iter().filter_map(origin).collect();
-        from_of.sort_unstable();
-        from_of.dedup();
-        let there_of = |k: &usize| there.iter().position(|t| t.1.iter().any(|s| origin(s) == Some(*k)));
-        // One that shows other cells now is still the group it was.
-        let Some(first) = of.first().copied().or_else(|| there_of(&0).filter(|_| from_of.is_empty())) else { continue };
-        let of = if of.is_empty() { vec![first] } else { of };
-        let look = |k: usize| {
-            let k_from = there[k].1.iter().find_map(origin).unwrap_or(0);
+    let mut added: Vec<Vec<Spark>> =
+        there.iter().map(|(_, all)| all.iter().filter(|s| !origin.contains_key(s)).cloned().collect()).collect();
+    for to in to {
+        let sparks = all_sparks(to);
+        // The groups its sparklines are in now, each with those, and how many they came from.
+        let mut parts: Vec<(usize, Vec<Spark>)> = Vec::new();
+        let (mut came, mut new) = (HashSet::new(), Vec::new());
+        for s in sparks {
+            let Some(was) = source.get(&s) else {
+                new.push(s);
+                continue;
+            };
+            came.insert(origin[was]);
+            let Some(&k) = in_there.get(was) else { continue };
+            match parts.iter_mut().find(|p| p.0 == k) {
+                Some(part) => part.1.push(s),
+                None => parts.push((k, vec![s])),
+            }
+        }
+        // Groups made one stay that. Someone else may have divided one: each part changes alike.
+        if came.len() > 1 && parts.len() > 1 {
+            let mut all = Vec::new();
+            for (k, own) in &mut parts {
+                all.append(own);
+                all.append(&mut added[*k]);
+            }
+            parts = vec![(parts[0].0, all)];
+        }
+        let mut new = Some(new);
+        for (k, mut all) in parts {
+            all.append(&mut added[k]);
+            all.append(&mut new.take().unwrap_or_default());
+            let k_from = there[k].1.iter().find_map(|s| origin.get(s)).copied().unwrap_or(0);
             let mut look = restyled(&bare(&from[k_from]), &bare(to), &bare(there[k].0), back);
             // One that's not the one it was made from has no id of that one's.
             if to.attr("uid").is_none() {
                 look.attrs.retain(|a| a.is_ns_decl() || a.local != "uid");
             }
-            look
-        };
-        if from_of.len() > 1 {
-            // Groups made one, by the look of the one it's made of.
-            let lead = sparks.iter().find_map(|s| of.iter().copied().find(|&k| there[k].1.contains(s))).unwrap_or(first);
-            let mut all: Vec<Spark> = sparks.iter().filter(|s| there.iter().any(|t| t.1.contains(s))).cloned().chain(new()).collect();
-            of.iter().for_each(|&k| all.append(&mut added[k]));
-            out.push((look(lead), one_each(all)));
-            continue;
-        }
-        // Someone else may have divided it: each part changes alike.
-        for &k in &of {
-            let mut all = own(k);
-            all.append(&mut added[k]);
-            if k == first {
-                all.extend(new());
-            }
-            out.push((look(k), one_each(all)));
+            out.push((look, one_each(all)));
         }
     }
     // What nobody took along stays as it is.

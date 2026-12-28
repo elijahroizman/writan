@@ -97,8 +97,8 @@ pub enum Ask {
     },
     /// Changes the groups with a sparkline in `range`.
     Set { sheet: usize, range: Cells, patch: Box<Patch> },
-    /// Has the group with a sparkline in `range` show other cells, or be in others.
-    Move { sheet: usize, range: Cells, data: String, to: String },
+    /// Has the group with a sparkline in `range` show other cells, or be in others. What isn't said stays.
+    Move { sheet: usize, range: Cells, data: Option<String>, to: Option<String> },
     /// Takes out the sparklines in `range`, or the whole of their groups.
     Clear {
         sheet: usize,
@@ -222,27 +222,29 @@ fn typed(text: &str, sheet: &str) -> Option<(String, Range)> {
     (r.end.row < crate::MAX_ROWS && r.end.col < crate::MAX_COLS).then_some((name, r))
 }
 
-/// What each sparkline in the cells `to` shows of the block `data`.
-fn laid(data: (&str, Range), to: Range) -> Result<Vec<(CellRef, String)>, &'static str> {
-    let (sheet, cells) = data;
+/// The cells for sparklines, one by one.
+fn places(to: Range) -> Result<Vec<CellRef>, &'static str> {
     if to.rows() > 1 && to.cols() > 1 {
         return Err("Sparklines go in one row or one column of cells.");
     }
-    let count = to.rows().max(to.cols());
-    if count > MAX {
+    if to.rows().max(to.cols()) > MAX {
         return Err("That’s more sparklines than can be made at once.");
     }
-    let down = to.rows() > 1;
+    Ok((to.start.row..=to.end.row).flat_map(|r| (to.start.col..=to.end.col).map(move |c| CellRef::new(r, c))).collect())
+}
+
+/// What the sparkline in each of the cells `to` shows of the block `data`.
+fn laid(data: (&str, Range), to: &[CellRef]) -> Result<Vec<(CellRef, String)>, &'static str> {
+    let (sheet, cells) = data;
+    let count = to.len() as u32;
     // A row for each cell when they're below each other, or whichever way there are as many.
     let by_rows = match (cells.rows() == count, cells.cols() == count) {
-        (true, true) if count > 1 => down,
-        (true, true) => true,
+        (true, true) => count == 1 || to[0].col == to[1].col,
         (true, false) => true,
         (false, true) => false,
         _ => return Err("Pick as many cells for the sparklines as the data has rows or columns."),
     };
-    let one = |i: u32| {
-        let at = if down { CellRef::new(to.start.row + i, to.start.col) } else { CellRef::new(to.start.row, to.start.col + i) };
+    let one = |(i, at): (u32, &CellRef)| {
         let (start, end) = (cells.start, cells.end);
         let shows = if by_rows {
             Range { start: CellRef::new(start.row + i, start.col), end: CellRef::new(start.row + i, end.col) }
@@ -250,9 +252,9 @@ fn laid(data: (&str, Range), to: Range) -> Result<Vec<(CellRef, String)>, &'stat
             Range { start: CellRef::new(start.row, start.col + i), end: CellRef::new(end.row, start.col + i) }
         };
         // As Excel writes them, without the `$`s.
-        (at, make_ref(sheet, shows).rsplit_once('!').map_or(String::new(), |(name, r)| format!("{name}!{}", r.replace('$', ""))))
+        (*at, make_ref(sheet, shows).rsplit_once('!').map_or(String::new(), |(name, r)| format!("{name}!{}", r.replace('$', ""))))
     };
-    Ok((0..count).map(one).collect())
+    Ok((0..count).zip(to).map(one).collect())
 }
 
 /// The one block these ranges make up, side by side.
@@ -354,17 +356,25 @@ impl SheetsView {
         }
     }
 
-    /// The cells typed for sparklines: what they show, and where they go on `sheet`.
-    fn spark_cells(&self, sheet: usize, data: &str, to: &str) -> Result<Vec<(CellRef, String)>, String> {
-        let here = self.sheets().get(sheet).map(|s| s.name.clone()).ok_or("There’s no such sheet.")?;
-        let named = |name: &str| self.sheets().iter().find(|s| s.name.eq_ignore_ascii_case(name)).map(|s| s.name.clone());
-        let (name, shows) = typed(data, &here).ok_or("The data is cells like B2:F6.")?;
-        let name = named(&name).ok_or("There’s no such sheet.")?;
+    fn sheet_named(&self, sheet: usize) -> Result<String, String> {
+        Ok(self.sheets().get(sheet).map(|s| s.name.clone()).ok_or("There’s no such sheet.")?)
+    }
+
+    /// Each of the cells typed for sparklines on `sheet`.
+    fn spark_places(&self, sheet: usize, to: &str) -> Result<Vec<CellRef>, String> {
+        let here = self.sheet_named(sheet)?;
         let (on, to) = typed(to, &here).ok_or("Say which cells they go in, like G2:G6.")?;
         if !on.eq_ignore_ascii_case(&here) {
             return Err("Sparklines go on the sheet that’s open. Their data can be on another.".into());
         }
-        laid((&name, shows), to).map_err(Into::into)
+        Ok(places(to)?)
+    }
+
+    /// What the sparklines in the cells `to` show of the cells typed for their data.
+    fn spark_cells(&self, sheet: usize, data: &str, to: &[CellRef]) -> Result<Vec<(CellRef, String)>, String> {
+        let (name, shows) = typed(data, &self.sheet_named(sheet)?).ok_or("The data is cells like B2:F6.")?;
+        let named = self.sheets().iter().find(|s| s.name.eq_ignore_ascii_case(&name)).map(|s| s.name.clone());
+        Ok(laid((&named.ok_or("There’s no such sheet.")?, shows), to)?)
     }
 }
 
@@ -447,7 +457,7 @@ pub fn answer(v: &mut SheetsView, ask: Ask) -> Result<Value, String> {
             to_value(&|| serde_json::to_value(&views))?
         }
         Ask::Add { sheet, data, to, kind, patch } => {
-            let sparks = v.spark_cells(sheet, &data, &to)?;
+            let sparks = v.spark_cells(sheet, &data, &v.spark_places(sheet, &to)?)?;
             let mut rules = v.without_sparks(sheet, &|at| sparks.iter().any(|s| s.0 == at));
             rules.push((Vec::new(), holding(set_spark(&new_group(kind), &patch)?, &sparks).into_iter().collect()));
             v.change_sparks(sheet, rules);
@@ -470,15 +480,20 @@ pub fn answer(v: &mut SheetsView, ask: Ask) -> Result<Value, String> {
         }
         Ask::Move { sheet, range, data, to } => {
             let range = Range::from(range);
-            let mut sparks = v.spark_cells(sheet, &data, &to)?;
             let groups = v.spark_groups(sheet);
             let there = |g: &&Element| all_sparks(g).iter().any(|(at, _)| range.contains(*at));
             let own = groups.iter().find(there).ok_or(NONE_THERE)?;
-            // Only their place changes: each goes on showing what it does, in the order they're in.
-            let mut was = all_sparks(own);
-            if v.spark_view(sheet, own).data.as_deref() == Some(data.trim()) && was.len() == sparks.len() {
-                was.sort_by_key(|s| (s.0.row, s.0.col));
-                sparks.iter_mut().zip(was).for_each(|(to, was)| to.1 = was.1);
+            // In the order they're in. Each goes on showing what it does, unless their data is another.
+            let mut sparks = all_sparks(own);
+            sparks.sort_by_key(|s| (s.0.row, s.0.col));
+            let to = to.map(|to| v.spark_places(sheet, &to)).transpose()?;
+            if let Some(data) = data {
+                sparks = v.spark_cells(sheet, &data, &to.unwrap_or_else(|| sparks.iter().map(|s| s.0).collect()))?;
+            } else if let Some(to) = to {
+                if to.len() != sparks.len() {
+                    return Err(format!("Pick {} cells, one for each of the sparklines.", sparks.len()));
+                }
+                sparks.iter_mut().zip(to).for_each(|(s, at)| s.0 = at);
             }
             // The cells it comes to lose the ones that were in them.
             let gone = v.without_sparks(sheet, &|at| sparks.iter().any(|s| s.0 == at));
@@ -725,11 +740,53 @@ mod tests {
                 assert_eq!(color(v, "G4"), "FF0000", "{first} first");
             }
             // One moves it as the other takes one out.
-            done(&mut room.views[0], json!({ "spark": "move", "range": "G1:G1", "data": "B1:E4", "to": "H1:H4" }));
+            done(&mut room.views[0], json!({ "spark": "move", "range": "G1:G1", "to": "H1:H4" }));
             done(&mut room.views[1], json!({ "spark": "clear", "range": "G2:G2" }));
             send(&mut room);
             for v in room.views.iter_mut() {
                 assert_eq!(groups(v), ["line: H1=B1:E1 H3=B3:E3 H4=B4:E4"], "{first} first");
+            }
+            // One moves what's left, whose data isn't one block, and the other gives it other data.
+            done(&mut room.views[0], json!({ "spark": "move", "range": "H1:H1", "to": "J1:J3" }));
+            done(&mut room.views[1], json!({ "spark": "move", "range": "H1:H1", "data": "A1:C3" }));
+            send(&mut room);
+            for v in room.views.iter_mut() {
+                assert_eq!(groups(v), ["line: J1=A1:C1 J2=A2:C2 J3=A3:C3"], "{first} first");
+            }
+        }
+    }
+
+    /// Each moves another one to the same empty cell, and both delete one of two that show the same.
+    #[test]
+    fn sparklines_arent_lost_or_taken_for_another() {
+        for first in 0..2 {
+            let mut room = shared();
+            done(&mut room.views[0], json!({ "spark": "add", "data": "A1:E1", "to": "J1", "kind": "column" }));
+            done(&mut room.views[0], json!({ "spark": "add", "data": "A2:E2", "to": "K1", "kind": "column" }));
+            room.sync();
+            done(&mut room.views[0], json!({ "spark": "move", "range": "J1:J1", "to": "M1" }));
+            done(&mut room.views[1], json!({ "spark": "move", "range": "K1:K1", "to": "M1" }));
+            room.send(first);
+            room.send(1 - first);
+            room.sync();
+            let now = [["column: K1=A2:E2", "column: M1=A1:E1"], ["column: J1=A1:E1", "column: M1=A2:E2"]][first];
+            for v in room.views.iter_mut() {
+                let mut there = groups(v).split_off(1);
+                there.sort();
+                assert_eq!(there, now, "{first} first");
+            }
+
+            let mut room = shared();
+            done(&mut room.views[0], json!({ "spark": "add", "data": "A1:E1", "to": "J1", "kind": "column" }));
+            room.sync();
+            for v in &mut room.views {
+                done(v, json!({ "spark": "clear", "range": "G1:G1" }));
+            }
+            room.send(first);
+            room.send(1 - first);
+            room.sync();
+            for v in room.views.iter_mut() {
+                assert_eq!(groups(v), ["line: G2=A2:E2 G3=A3:E3 G4=A4:E4", "column: J1=A1:E1"], "{first} first");
             }
         }
     }
@@ -761,7 +818,7 @@ mod tests {
         v.sheets_mut()[0].origin = Origin::new(office_core::xml::parse_element(&swapped).unwrap());
         let view = ask(&mut v, json!({ "spark": "at", "range": "G1:G1" }));
         assert_eq!((&view["axis"], &view["data"]), (&json!(true), &json!("A1:E2")));
-        done(&mut v, json!({ "spark": "move", "range": "G1:G1", "data": "A1:E2", "to": "H1:H2" }));
+        done(&mut v, json!({ "spark": "move", "range": "G1:G1", "to": "H1:H2" }));
         assert_eq!(groups(&v), ["line: H1=$A$2:$E$2 H2=$A$1:$E$1"]);
         for (data, to) in [("A1:E1", "XFE1"), ("A1:E1", "G1048577"), ("A1048570:A1048577", "G1")] {
             let out = ask(&mut v, json!({ "spark": "add", "data": data, "to": to, "kind": "line" }));

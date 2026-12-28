@@ -12,7 +12,7 @@ use office_core::xml::{ns, Element, Node};
 use serde::{Deserialize, Serialize};
 
 use super::carried::{joined, on_cells};
-use super::carried_sparks::{all_sparks, first_in};
+use super::carried_sparks::{all_sparks, first_in, past_theirs, sources};
 use super::rules::new_worksheet;
 use super::{CStep, SheetsView};
 use crate::formula::MovedRange;
@@ -722,7 +722,7 @@ impl SheetsView {
                         let leaving = leaving(r.sheet);
                         lists[i].1.all().into_iter().flat_map(all_sparks).filter(|s| !leaving.contains(s)).map(|s| s.0).collect()
                     });
-                    merged = (first_in(&from, &to, taken), from);
+                    merged = (first_in(&from, &to, &sources(&from, &to), taken), from);
                     (merged.1.as_slice(), merged.0.as_slice())
                 }
                 _ => match lists[i].1.rule_now(from, to, back) {
@@ -754,8 +754,9 @@ impl SheetsView {
     }
 }
 
-/// Takes changes to comments to the sheets and cells those went to with `others`, someone's cut and paste.
+/// Takes changes to comments and sparklines to the sheets and cells those went to with `others`, someone's changes.
 pub(super) fn to_their_sheets(rules: &mut [RuleMove], others: &[RuleMove]) {
+    past_theirs(rules, others);
     let of = |els: &[Element], name: &str| els.first().and_then(|e| e.attr(name)).map(str::to_string);
     let one = |r: &&RuleMove| r.is_comment();
     for went in others.iter().filter(one).filter(|r| r.to.is_empty()) {
