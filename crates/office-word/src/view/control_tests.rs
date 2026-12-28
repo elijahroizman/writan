@@ -455,12 +455,23 @@ fn a_lock_holds_the_controls_in_it() {
     assert!(!run(&mut v, serde_json::json!({ "do": "text", "text": "Ann" })));
     v.insert_text("Ann");
     assert_eq!(shown(&mut v), was);
+    // What it asks for is in there too, but not what it's called.
+    assert!(!run(&mut v, serde_json::json!({ "do": "change", "set": { "placeholder": "Who?" } })));
+    assert!(!run(&mut v, serde_json::json!({ "do": "remove" })));
+    assert_eq!(shown(&mut v), was);
+    assert!(run(&mut v, serde_json::json!({ "do": "change", "set": { "title": "Name" } })));
     // Nor does filling in one take out another that can't be deleted.
     let mut v = open(&p(&sdt("", &(r("a ") + &sdt(r#"<w:lock w:val="sdtLocked"/>"#, &r("kept"))))));
     let was = shown(&mut v);
     caret(&mut v, &[0], "a ");
     assert!(!run(&mut v, serde_json::json!({ "do": "clear" })));
     assert_eq!(shown(&mut v), was);
+    // Tracked, that one stays, and so it does once it's accepted.
+    v.set_author("Ann");
+    v.set_tracking(true);
+    assert!(run(&mut v, serde_json::json!({ "do": "text", "text": "new" })));
+    v.resolve_revisions(true);
+    assert!(saved(&mut v).to_xml_string().contains(r#"<w:lock w:val="sdtLocked"/>"#));
 }
 
 #[test]
@@ -504,4 +515,15 @@ fn a_date_that_is_rejected_is_not_the_controls_any_more() {
     v.resolve_revisions(false);
     assert_eq!(shown(&mut v), "[2/1/2026]|");
     assert!(!saved(&mut v).to_xml_string().contains("2026-12-28"));
+    // Nor one that looks the same.
+    let month = r#"<w:date w:fullDate="2026-12-02T00:00:00Z"><w:dateFormat w:val="MMMM yyyy"/></w:date>"#;
+    let mut v = open(&(p(&sdt(month, &r("December 2026"))) + &p(&sdt(month, &r("December 2026")))));
+    v.set_author("Ann");
+    v.set_tracking(true);
+    caret(&mut v, &[0], "Dec");
+    assert!(run(&mut v, serde_json::json!({ "do": "date", "date": "2026-12-28", "text": "December 2026" })));
+    v.resolve_revisions(false);
+    let xml = saved(&mut v).to_xml_string();
+    // (The other date, which nobody changed, keeps its own.)
+    assert!(!xml.contains("2026-12-28") && xml.matches("2026-12-02").count() == 1, "{xml}");
 }
