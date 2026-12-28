@@ -1,26 +1,35 @@
 // The inspector for the selected pictures and shapes on a sheet.
 
-import { Crop, FlipHorizontal2, FlipVertical2, Trash2 } from 'lucide-react'
+import { Copy, Crop, FlipHorizontal2, FlipVertical2, Group, Shapes, Trash2, Ungroup } from 'lucide-react'
+import { useState } from 'react'
 import { AltTextSection } from '../AltText'
 import { Act, ActGrid } from '../blocks'
 import { IconButton, NumberField, Section, SelectField } from '../../components/ui'
-import type { ShapeMoves, ShapeOp, ShapesView } from '../../engine/sheets/shapes'
+import type { ShapeMoves, ShapeOp, ShapesView, ShapeTextLook } from '../../engine/sheets/shapes'
 import type { LooksPatch } from '../../engine/looks'
 import { LayerButtons } from '../shapes/LayerButtons'
 import { EffectFields, FillFields, LineFields } from '../shapes/LookFields'
+import { ShapeMenu } from '../shapes/ShapeMenu'
+import { LINES, SHAPE_GROUPS } from '../shapes/shapes'
+import { TextFields } from '../shapes/TextFields'
+import { FONTS } from './fonts'
 
-const NAMES = { picture: 'Picture', shape: 'Shape', line: 'Line', group: 'Group', other: 'Object' }
+const NAMES = { picture: 'Picture', shape: 'Shape', textBox: 'Text box', line: 'Line', group: 'Group', other: 'Object' }
 const MOVES: { value: ShapeMoves; label: string }[] = [
   { value: 'withCells', label: 'Move and size' },
   { value: 'butKeepsSize', label: 'Only move' },
   { value: 'not', label: 'Stay in place' },
 ]
 
-export default function ShapePanel({ view, onChange, onCrop, onDelete, pickPicture }: {
+export default function ShapePanel({ view, onChange, onCrop, onDelete, onDuplicate, onGroup, draw, pickPicture }: {
   view: ShapesView
   onChange: (op: ShapeOp) => void
   onCrop: () => void
   onDelete: () => void
+  onDuplicate: () => void
+  onGroup: (how: 'group' | 'ungroup') => void
+  /** The engine's outlines of the shapes one can be. */
+  draw: (width: number, height: number) => string
   /** Asks for a picture to fill something with, and gives its media id. */
   pickPicture: () => Promise<string | null>
 }) {
@@ -42,6 +51,10 @@ export default function ShapePanel({ view, onChange, onCrop, onDelete, pickPictu
   const moves = shapes.every((s) => s.moves === shapes[0].moves) ? shapes[0].moves : ''
   const lines = shapes.every((s) => s.is === 'line')
   const { fill, line, effects } = looks
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  const changeable = lines || shapes.every((s) => s.is === 'shape' || s.is === 'textBox' || s.is === 'picture')
+  const written = shapes.filter((s) => s.textLook && (s.is !== 'group' || s.text)).map((s) => s.id)
+  const text = shapes.find((s) => s.id === written[0])?.textLook ?? ({} as Partial<ShapeTextLook>)
   return (
     <>
       <Section
@@ -73,12 +86,33 @@ export default function ShapePanel({ view, onChange, onCrop, onDelete, pickPictu
         )}
         <SelectField label="With cells" value={moves} options={moves ? MOVES : [{ value: '', label: 'Mixed' }, ...MOVES]} onChange={(to) => to && onChange({ shape: 'set', ids, patch: { moves: to as ShapeMoves } })} />
         <LayerButtons onArrange={(how) => onChange({ shape: 'restack', ids, how })} canArrange={(how) => view.restack.includes(how)} />
-        {one?.is === 'picture' && (
-          <ActGrid>
+        <ActGrid>
+          <Act icon={<Copy size={15} />} label="Duplicate" onClick={onDuplicate} />
+          {shapes.length > 1 && <Act icon={<Group size={15} />} label="Group" onClick={() => onGroup('group')} />}
+          {shapes.some((s) => s.is === 'group') && <Act icon={<Ungroup size={15} />} label="Ungroup" onClick={() => onGroup('ungroup')} />}
+          {changeable && (
+            <Act
+              icon={<Shapes size={15} />}
+              label="Shape…"
+              aria-label="Change shape"
+              title="Change shape"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect()
+                setMenu({ x: r.left, y: r.bottom + 4 })
+              }}
+            />
+          )}
+          {one?.is === 'picture' && (
             <Act icon={<Crop size={15} />} label="Crop" disabled={!one.media} title={one.media ? 'Crop' : 'A rotated or flipped picture can’t be cropped here'} onClick={onCrop} />
-          </ActGrid>
-        )}
+          )}
+        </ActGrid>
+        {menu && <ShapeMenu anchor={menu} groups={lines ? [LINES] : SHAPE_GROUPS} draw={draw} onPick={({ preset }) => onChange({ shape: 'preset', ids, preset })} onClose={() => setMenu(null)} />}
       </Section>
+      {written.length > 0 && (
+        <Section title="Text">
+          <TextFields look={text} fonts={FONTS} onChange={(patch) => onChange({ shape: 'text', ids: written, patch: patch as Partial<ShapeTextLook> })} />
+        </Section>
+      )}
       {(fill || line) && (
         <Section title={lines ? 'Line' : 'Fill & line'}>
           {!lines && <FillFields label="Fill" look={fill} accent={accent} pickPicture={pickPicture} onChange={(fill) => set({ fill })} />}

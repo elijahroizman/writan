@@ -2158,8 +2158,10 @@ impl SheetsView {
             true => With::Later,
             false => With::Others,
         };
+        // One that can only be made whole is lost, and its author told.
+        let whole = ShapeChange::regroups(&shapes);
         let shapes = self.put_shapes(sheet, &shapes, with);
-        (with != With::Later || !shapes.is_empty()).then_some(CStep::Shapes { sheet, shapes })
+        (with != With::Later && !whole || !shapes.is_empty()).then_some(CStep::Shapes { sheet, shapes })
     }
 
     /// The references still there follow the cells. The others don't stop what was pasted.

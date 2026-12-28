@@ -19,8 +19,14 @@ pub(crate) fn is_pivot(root: &Element) -> bool {
     root.is(ns::X, "pivotTableDefinition")
 }
 
-fn number(el: &Element, name: &str) -> Option<i64> {
+/// The number in an attribute. The only one of its kind here: the engine's start and its on-demand part both need it, and
+/// the compiler would merge copies and could name the shared one after either.
+pub(crate) fn parsed<T: std::str::FromStr>(el: &Element, name: &str) -> Option<T> {
     el.attr(name)?.parse().ok()
+}
+
+fn number(el: &Element, name: &str) -> Option<i64> {
+    parsed(el, name)
 }
 
 fn list<'a>(root: &'a Element, name: &str) -> Vec<&'a Element> {

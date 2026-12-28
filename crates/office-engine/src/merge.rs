@@ -451,6 +451,31 @@ fn markup(base: &Element, ours: &Element, theirs: &Element, twice: bool) -> Opti
     Some(Element { attrs, children, ..ours.clone() })
 }
 
+/// Merges two changes to the paragraphs of a drawing's text (`a:p`) as [`markup`] does those of Word, whose names they
+/// go by meanwhile. What `first` typed where `second` did comes first, and so does how it made a letter look.
+pub fn drawing_text(base: &Element, first: &Element, second: &Element) -> Option<Element> {
+    fn named(e: &mut Element, from: &str, to: &Element) {
+        if e.is(from, "t") {
+            e.attrs.clear();
+        }
+        // (What's in the formatting keeps its name.)
+        if ["p", "r"].iter().any(|holder| e.is(from, holder)) {
+            e.elements_mut().filter(|c| ["r", "t", "pPr", "rPr"].contains(&c.local.as_str())).for_each(|c| named(c, from, to));
+            // It ends a paragraph, whoever typed there.
+            e.children.sort_by_key(|n| matches!(n, Node::Element(c) if c.local == "endParaRPr"));
+        }
+        (e.ns, e.prefix) = (to.ns.clone(), to.prefix.clone());
+    }
+    let all = |e: &Element, from: &str, to: &str| {
+        let (mut e, to) = (e.clone(), Element::new(to, "p"));
+        e.elements_mut().filter(|p| p.is(from, "p")).for_each(|p| named(p, from, &to));
+        e
+    };
+    let [b, o, t] = [base, first, second].map(|e| all(e, ns::A, ns::W));
+    let merged = markup(&b, &o, &t, true).or_else(|| markup(&b, &o, &t, false))?;
+    Some(all(&merged, ns::W, ns::A))
+}
+
 fn children_merged<'a>(b: &'a [Node], o: &'a [Node], t: &'a [Node], twice: bool) -> Option<Vec<Node>> {
     if b.len() != o.len() || b.len() != t.len() {
         let whole = |side: &'a [Node]| side.iter().map(Piece::Whole).collect::<Vec<_>>();

@@ -26,6 +26,7 @@ use super::controls::{bar, body, group, Font, Parts, BUTTON};
 use super::filter;
 use super::table_look::tinted;
 use crate::dates::{self, DateSystem, DateTime};
+use crate::pivots::parsed;
 use crate::styles::{read_dxf, Dxf};
 use crate::{numfmt, tables};
 
@@ -179,10 +180,6 @@ fn on(el: &Element, k: &str, or: bool) -> bool {
     el.attr(k).and_then(parse_bool).unwrap_or(or)
 }
 
-fn number(el: &Element, k: &str) -> Option<u32> {
-    el.attr(k)?.parse().ok()
-}
-
 // ---- items ----
 
 /// One of a slicer's buttons.
@@ -202,7 +199,7 @@ fn items<'a>(doc: &Document, pkg: &Package, labels: &'a mut Labels, cache: &'a E
     } else if let Some(tabular) = within(cache, "tabular") {
         (pivot_items(labels.of(doc, pkg, tabular.attr("pivotCacheId")?, cache.attr("sourceName")?)?, tabular)?, tabular)
     } else {
-        olap_items(within(cache, "olap")?, number(view, "level"))?
+        olap_items(within(cache, "olap")?, parsed::<u32>(view, "level"))?
     };
     if within(cache, "slicerCacheHideItemsWithNoData").is_some() {
         out.retain(|i| i.data);
@@ -238,7 +235,7 @@ fn table_items(doc: &Document, pkg: &Package, of: &Element) -> Option<Vec<Item<'
 fn pivot_items<'a>(labels: &'a [String], tabular: &Element) -> Option<Vec<Item<'a>>> {
     let items = tabular.elements().find(|e| e.local == "items")?.elements();
     let one = |i: &Element| {
-        let label = Cow::Borrowed(labels.get(number(i, "x")? as usize)?.as_str());
+        let label = Cow::Borrowed(labels.get(parsed::<u32>(i, "x")? as usize)?.as_str());
         Some(Item { key: i.attr("x")?.to_string().into(), label, picked: on(i, "s", false), data: !on(i, "nd", false) })
     };
     Some(items.filter_map(one).collect())
@@ -274,7 +271,7 @@ fn read_labels(doc: &Document, pkg: &Package) -> Option<Vec<PivotLabels>> {
             let Some(name) = field.attr("name").filter(|n| sliced.contains(*n)) else { continue };
             let grouped = field.child(ns::X, "fieldGroup").and_then(|g| g.child(ns::X, "groupItems"));
             let Some(shared) = grouped.or_else(|| field.child(ns::X, "sharedItems")) else { continue };
-            let code = number(field, "numFmtId").filter(|n| *n != 0).and_then(|n| Some(styles?.number_format(n)));
+            let code = parsed::<u32>(field, "numFmtId").filter(|n| *n != 0).and_then(|n| Some(styles?.number_format(n)));
             let labels: Vec<String> =
                 shared.elements().take(room).map(|e| shared_text(e, code).chars().take(MAX_LABEL).collect()).collect();
             room -= labels.len();
@@ -410,7 +407,7 @@ fn own_parts<'a>(root: &'a Element, lists: Option<&'a Element>, kind: &str, name
             for e in el.elements() {
                 if e.local != local {
                     visit(e, local, formats, out);
-                } else if let Some(part) = e.attr("type").zip(number(e, "dxfId").and_then(|i| formats.get(i as usize).copied())) {
+                } else if let Some(part) = e.attr("type").zip(parsed::<u32>(e, "dxfId").and_then(|i| formats.get(i as usize).copied())) {
                     out.push(part);
                 }
             }
@@ -570,7 +567,7 @@ impl Drawer<'_, '_> {
     fn timeline(&mut self, view: &Element, cache: &Element, from: Option<u32>, (w, h): (f64, f64)) {
         let top = self.frame(view, on(view, "showHeader", true), false, (w, h));
         let picked = dates_in(cache, "selection");
-        let level = |k: &str| Level::of(number(view, k).unwrap_or(2));
+        let level = |k: &str| Level::of(parsed::<u32>(view, k).unwrap_or(2));
         let shown = level("level");
         let labels = [("selectionLabel", on(view, "showSelectionLabel", true)), ("timeLevel", on(view, "showTimeLevel", true))];
         if labels[0].1 {
@@ -622,11 +619,11 @@ struct Buttons {
 impl Buttons {
     fn of(view: &Element, items: usize, from: Option<u32>, (w, h): (f64, f64)) -> Option<Buttons> {
         let top = if on(view, "showCaption", true) { CAPTION } else { PAD };
-        let row = (number(view, "rowHeight").unwrap_or(241_300) as f64 / EMU_PX).clamp(4.0, 1000.0);
-        let columns = number(view, "columnCount").unwrap_or(1).clamp(1, 1000) as usize;
+        let row = (parsed::<u32>(view, "rowHeight").unwrap_or(241_300) as f64 / EMU_PX).clamp(4.0, 1000.0);
+        let columns = parsed::<u32>(view, "columnCount").unwrap_or(1).clamp(1, 1000) as usize;
         let shown = (((h - top - PAD + GAP) / (row + GAP)) as usize).max(1);
         let past = items.div_ceil(columns).saturating_sub(shown);
-        let first = from.map_or_else(|| number(view, "startItem").unwrap_or(0) as usize / columns, |n| n as usize).min(past);
+        let first = from.map_or_else(|| parsed::<u32>(view, "startItem").unwrap_or(0) as usize / columns, |n| n as usize).min(past);
         let right = w - PAD - if past > 0 { BUTTON } else { 0.0 };
         let wide = (right - PAD - GAP * (columns - 1) as f64) / columns as f64;
         (wide >= 4.0).then_some(Buttons { top, row, wide, columns, shown, first, past })
@@ -659,7 +656,7 @@ struct Periods {
 
 impl Periods {
     fn of(view: &Element, cache: &Element, scrolled: Option<u32>, (w, h): (f64, f64)) -> Option<Periods> {
-        let level = Level::of(number(view, "level").unwrap_or(2));
+        let level = Level::of(parsed::<u32>(view, "level").unwrap_or(2));
         let mut top = if on(view, "showHeader", true) { CAPTION } else { PAD };
         if on(view, "showSelectionLabel", true) || on(view, "showTimeLevel", true) {
             top += 22.0;
@@ -693,7 +690,7 @@ pub(super) fn picked(cache: &Element) -> Picked {
         return Picked::Days(dates_in(cache, "selection").map(|(a, b)| (iso(a), iso(b))));
     }
     let items = within(cache, "items").into_iter().flat_map(Element::elements);
-    Picked::Items(items.filter(|i| on(i, "s", false)).filter_map(|i| number(i, "x")).collect())
+    Picked::Items(items.filter(|i| on(i, "s", false)).filter_map(|i| parsed::<u32>(i, "x")).collect())
 }
 
 /// The names of the styles there are for slicers or timelines: the workbook's own, then Excel's.

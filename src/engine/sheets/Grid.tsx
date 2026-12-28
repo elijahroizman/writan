@@ -13,8 +13,10 @@ import { plainColor } from '../../lib/themeColors'
 import { darkHtml, pageColor, useDarkPage } from '../pageColors'
 import { ChartSvg } from './Chart'
 import type { PivotMark } from './pivot'
+import { SLIDES_CLIPBOARD } from '../shapeClipboard'
 import { lookCss, RichText } from './RichText'
 import type { TextLook, TextRun } from './runs'
+import { ShapeText, type ShapeWriting } from './ShapeText'
 import { ShapeFrames, useShapeDrags, type ShapeDrags } from './Shapes'
 import type { ShapePlace } from './shapes'
 import { SlicerBox, type SlicerActions } from './Slicers'
@@ -82,6 +84,12 @@ interface Props {
   onSelectShapes?: (ids: number[]) => void
   onShapeMenu?: (x: number, y: number, ids: readonly number[]) => void
   onDeleteShapes?: () => void
+  /** Changes how the selected shapes' text looks when a key press is for that, and says whether it was. */
+  onStyleShapes?: (e: KeyboardEvent) => boolean
+  /** The text box or shape being written in, and asking to write in one. */
+  writing?: ShapeWriting | null
+  onWrite?: (writing: ShapeWriting | null) => void
+  onPasteShapes?: (shapes: string) => void
   workbookSource?: { tabId: string; name: string; path: string | null }
 }
 
@@ -343,6 +351,10 @@ export const Grid = memo(function Grid({
   onSelectShapes,
   onShapeMenu,
   onDeleteShapes,
+  onStyleShapes,
+  writing = null,
+  onWrite,
+  onPasteShapes,
   workbookSource,
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
@@ -554,6 +566,7 @@ export const Grid = memo(function Grid({
   }
   const deselect = () => {
     onSelectChart?.(null)
+    if (writing) onWrite?.(null)
     if (selectedShapes.length) onSelectShapes?.([])
   }
   const onCellsDown = (e: React.MouseEvent) => {
@@ -980,6 +993,7 @@ export const Grid = memo(function Grid({
     }
   }
   const onPaste = (e: React.ClipboardEvent) => {
+    if (pasteShapes(e)) return
     const text = e.clipboardData.getData('text/plain')
     // Pasting without formatting gives the page only the text.
     const clipboard = e.clipboardData.getData(SHEETS_CLIPBOARD) || copiedWith(text)
@@ -1042,13 +1056,34 @@ export const Grid = memo(function Grid({
     else if (e.key === 'ArrowUp') move(0, -nudge)
     else if (e.key === 'ArrowDown') move(0, nudge)
     else if (mod && !e.altKey && e.key.toLowerCase() === 'z') engine.run({ cmd: e.shiftKey ? 'redo' : 'undo' })
-    else return
+    else if (selectedShapes.length === 1 && !mod && !e.altKey && (e.key === 'Enter' || e.key === 'F2' || e.key.length === 1) && writable(selectedShapes[0])) {
+      // Typing takes the place of what it says, as on a slide.
+      onWrite?.({ id: selectedShapes[0], at: null, typed: e.key.length === 1 ? e.key : undefined })
+    } else if (!onStyleShapes?.(e.nativeEvent)) return
     e.preventDefault()
     e.stopPropagation()
   }
+  const onCopyShapes = (e: React.ClipboardEvent, cut: boolean) => {
+    const shapes = engine.copyShapes(sheet, selectedShapes)
+    e.preventDefault()
+    e.stopPropagation()
+    if (shapes === '[]') return
+    e.clipboardData.setData(SLIDES_CLIPBOARD, shapes)
+    const text = engine.shapesView(selectedShapes)?.shapes.map((s) => s.text).filter(Boolean).join('\n')
+    if (text) e.clipboardData.setData('text/plain', text)
+    if (cut) onDeleteShapes?.()
+  }
+  const pasteShapes = (e: React.ClipboardEvent) => {
+    const shapes = e.clipboardData.getData(SLIDES_CLIPBOARD)
+    if (!shapes || !onPasteShapes) return false
+    e.preventDefault()
+    e.stopPropagation()
+    onPasteShapes(shapes)
+    return true
+  }
   useEffect(() => {
-    if (selectedShapes.length && active && canAutoFocusEditor()) shapeKeys.current?.focus({ preventScroll: true })
-  }, [selectedShapes, active])
+    if (selectedShapes.length && !writing && active && canAutoFocusEditor()) shapeKeys.current?.focus({ preventScroll: true })
+  }, [selectedShapes, active, writing])
   // Keep focus on the selected chart (after undo, or when picked from elsewhere).
   useEffect(() => {
     if (selectedChart !== null && active && canAutoFocusEditor()) chartRefs.current[selectedChart]?.focus({ preventScroll: true })
@@ -1107,9 +1142,20 @@ export const Grid = memo(function Grid({
     onSelectShapes?.(ids)
     shapeKeys.current?.focus({ preventScroll: true })
   } })
+  const shapesNow = engine.shapesView(selectedShapes)
+  const writable = (id: number) => ['shape', 'textBox'].includes(engine.shapesView([id])?.shapes[0]?.is ?? '')
   const shapeActs = useRef({ down: drags.down, menu: (_e: React.MouseEvent, _id: number) => {} })
   shapeActs.current = {
-    down: drags.down,
+    down: (e, id, handle) => {
+      // The second click of a double-click writes in it.
+      if (e.detail === 2 && !handle && e.button === 0 && writable(id)) {
+        e.preventDefault()
+        e.stopPropagation()
+        return onWrite?.({ id, at: pointAt(e) })
+      }
+      onWrite?.(null)
+      drags.down(e, id, handle)
+    },
     menu: (e, id) => {
       e.preventDefault()
       e.stopPropagation()
@@ -1270,7 +1316,11 @@ export const Grid = memo(function Grid({
         )
       })}
       {picturesIn(part, true)}
-      {selectedShapes.length > 0 && <ShapeFrames drags={drags} z={z} />}
+      {selectedShapes.length > 0 && !writing && <ShapeFrames engine={engine} sheet={sheet} drags={drags} view={shapesNow} z={z} pointAt={pointAt} />}
+      {writing && !part && <ShapeText key={writing.id} engine={engine} sheet={sheet} writing={writing} z={z} pointAt={pointAt} onEnd={() => {
+        onWrite?.(null)
+        shapeKeys.current?.focus({ preventScroll: true })
+      }} />}
       {slicerActions &&
         pictures.map(
           (p) =>
@@ -1404,7 +1454,7 @@ export const Grid = memo(function Grid({
           </div>
         )}
         {/* Has the keyboard while a picture or shape is selected. */}
-        <div ref={shapeKeys} className="sg-shape-keys" tabIndex={-1} role="group" aria-label={selectedShapes.length ? pictures.filter((p) => selectedShapes.includes(p.id)).map((p) => p.name ?? 'Shape').join(', ') : undefined} aria-hidden={!selectedShapes.length} onKeyDown={onShapeKey} />
+        <div ref={shapeKeys} className="sg-shape-keys" tabIndex={-1} role="group" aria-label={selectedShapes.length ? pictures.filter((p) => selectedShapes.includes(p.id)).map((p) => p.name ?? 'Shape').join(', ') : undefined} aria-hidden={!selectedShapes.length} onKeyDown={onShapeKey} onCopy={(e) => onCopyShapes(e, false)} onCut={(e) => onCopyShapes(e, true)} onPaste={(e) => void pasteShapes(e)} />
         <textarea
           ref={inputRef}
           className="sg-input"

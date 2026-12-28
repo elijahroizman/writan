@@ -19,7 +19,7 @@ import { CELL_FILL_ARG, cellFillOf } from './looks'
 import { draw, drawOver, mark } from './picture'
 import { describePivots, editPivot, PIVOT_TOOL } from './pivots'
 import { describeSlicers, editSlicer, SLICER_TOOL } from './slicers'
-import { addSheetPicture, describeShapes, editSheetShape, SHAPE_TOOL } from './sheetShapes'
+import { addSheetPicture, addSheetShape, describeShapes, editSheetShape, NEW_SHAPE_TOOL, SHAPE_TOOL } from './sheetShapes'
 import { describeSparks, editSparks, SPARK_TOOL } from './sparks'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 import { toPngOrJpeg } from '../../lib/images/decode'
@@ -297,6 +297,7 @@ export const SHEETS_TOOLS: Tool[] = [
   PIVOT_TOOL,
   SLICER_TOOL,
   SPARK_TOOL,
+  NEW_SHAPE_TOOL,
   SHAPE_TOOL,
   {
     name: 'add_sheet',
@@ -1280,8 +1281,9 @@ async function pictureFor(e: SheetsEngine, args: Args, local: boolean) {
 
 const cellIn = (text: string) => rangeOf(text)
 
-export const editShape = (e: SheetsEngine, args: Args, local: boolean) =>
-  editSheetShape(e, args, sheetIndex(e, str(args, 'sheet')), cellIn, async (from) => {
+/** add_sheet_shape and edit_sheet_shape. */
+export const editShape = (e: SheetsEngine, name: string, args: Args, local: boolean) =>
+  (name === 'add_sheet_shape' ? addSheetShape : editSheetShape)(e, args, sheetIndex(e, str(args, 'sheet')), cellIn, async (from) => {
     const pic = await pictureFor(e, from, local)
     return e.doc.addSheetPicture(pic.type, pic.bytes)
   })

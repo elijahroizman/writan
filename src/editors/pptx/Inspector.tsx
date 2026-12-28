@@ -1,17 +1,12 @@
 import {
-  AlignCenter,
   AlignCenterHorizontal,
   AlignCenterVertical,
   AlignEndHorizontal,
   AlignEndVertical,
-  AlignJustify,
-  AlignLeft,
-  AlignRight,
   AlignStartHorizontal,
   AlignStartVertical,
   ArrowDownToLine,
   ArrowUpToLine,
-  Bold,
   ChevronDown,
   ChartColumn,
   Copy,
@@ -24,7 +19,6 @@ import {
   Group,
   Highlighter,
   Image as ImageIcon,
-  Italic,
   LayoutTemplate,
   List,
   Palette,
@@ -37,13 +31,11 @@ import {
   Shapes,
   Sigma,
   SquareDashed,
-  Strikethrough,
   Subscript,
   Superscript,
   Table,
   Trash2,
   Type,
-  Underline,
   Ungroup,
   Video,
 } from 'lucide-react'
@@ -52,6 +44,7 @@ import { lazy, memo, Suspense, useEffect, useMemo, useState, type ComponentProps
 import { useCollab } from '../../collab/state'
 import { useEngineSelector } from '../../engine/selector'
 import { LayerButtons } from '../shapes/LayerButtons'
+import { TextFields } from '../shapes/TextFields'
 import { loadImage } from './loadImage'
 import { pickImages, showError } from '../../lib/platform'
 import { Act, ActGrid, BlockRow, ColorDots, Count, FormatPainter, InspectorBlocks, NamedColors, Tools } from '../blocks'
@@ -767,36 +760,25 @@ const TextSection = memo(function TextSection({ engine, count }: { engine: Slide
   return (
     <>
       <Section title="Text" actions={count > 1 ? <Count n={count} /> : undefined}>
-        <div className="ed-font-row">
-          <SelectField value={style.fontFamily} placeholder="Mixed fonts" options={fonts.map((f) => ({ value: f, label: f }))} onChange={(f) => set({ fontFamily: f })} />
-          <NumberField label={<span className="sr-label">Font size</span>} value={style.fontSize} precision={1} min={1} max={400} onCommit={(v) => set({ fontSize: v })} />
-        </div>
-        <Tools>
-          <FormatPainter engine={engine} />
-          {toggle(withKeys('Bold', 'text.bold'), <Bold size={15} />, !!style.bold, { bold: !style.bold })}
-          {toggle(withKeys('Italic', 'text.italic'), <Italic size={15} />, !!style.italic, { italic: !style.italic })}
-          {toggle(withKeys('Underline', 'text.underline'), <Underline size={15} />, !!style.underline, { underline: !style.underline })}
-          {toggle('Strikethrough', <Strikethrough size={15} />, !!style.strikethrough, { strikethrough: !style.strikethrough })}
-          {script('super', 'Superscript', <Superscript size={15} />)}
-          {script('sub', 'Subscript', <Subscript size={15} />)}
-          <IconButton label="Bulleted list" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'bullet' })}>
-            <List size={15} />
-          </IconButton>
-          <IconButton label="Numbered list" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'numbered' })}>
-            <ListOrdered size={15} />
-          </IconButton>
-        </Tools>
-        <Segmented
-          value={style.align}
-          onChange={(a) => set({ align: a })}
-          options={[
-            { value: 'left', icon: <AlignLeft size={15} />, title: 'Align left' },
-            { value: 'center', icon: <AlignCenter size={15} />, title: 'Center' },
-            { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
-            { value: 'justify', icon: <AlignJustify size={15} />, title: 'Justify' },
-          ]}
+        <TextFields
+          look={style}
+          theme={theme}
+          fonts={fonts}
+          onChange={set}
+          before={<FormatPainter engine={engine} />}
+          after={
+            <>
+              {script('super', 'Superscript', <Superscript size={15} />)}
+              {script('sub', 'Subscript', <Subscript size={15} />)}
+              <IconButton label="Bulleted list" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'bullet' })}>
+                <List size={15} />
+              </IconButton>
+              <IconButton label="Numbered list" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'numbered' })}>
+                <ListOrdered size={15} />
+              </IconButton>
+            </>
+          }
         />
-        <ColorField value={style.color} label="Text color" theme={theme} onChange={(hex) => set({ color: `#${hex}` })} />
         <Swatches value={style.color} onPick={(hex) => set({ color: `#${hex}` })}>
           <span className="grow" />
           <IconButton label="Highlight" size="sm" active={highlighting || (!!style.highlight && style.highlight !== 'none')} aria-expanded={highlighting} onMouseDown={(e) => e.preventDefault()} onClick={() => setHighlighting(!highlighting)}>
