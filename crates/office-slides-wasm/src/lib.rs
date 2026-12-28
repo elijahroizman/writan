@@ -53,6 +53,8 @@ enum Cmd {
     Looks { patch: office_slides::view::LooksPatch },
     InsertTextBox,
     InsertShape { preset: String, square: Option<bool>, ends: Option<[bool; 2]> },
+    InsertFreeform { shape: Vec<office_engine::geometry::freeform::Freeform> },
+    Points { id: u32, shape: Vec<office_engine::geometry::freeform::Freeform> },
     ChangeShape { preset: String },
     Adjust { id: u32, values: Vec<(String, f64)> },
     InsertTable { rows: u32, cols: u32 },
@@ -550,6 +552,8 @@ impl SlidesDoc {
             Cmd::InsertShape { preset, square, ends } => {
                 out = serde_json::json!(v.insert_shape(&preset, square.unwrap_or(false), ends.unwrap_or_default()).to_string());
             }
+            Cmd::InsertFreeform { shape } => out = serde_json::json!(v.insert_freeform(&shape).to_string()),
+            Cmd::Points { id, shape } => out = serde_json::json!(v.set_points(&mut m, id, &shape)),
             Cmd::ChangeShape { preset } => v.change_shape(&preset),
             Cmd::Adjust { id, values } => out = serde_json::json!(v.adjust(id, &values)),
             Cmd::InsertTable { rows, cols } => out = serde_json::json!(v.insert_table(rows, cols).to_string()),

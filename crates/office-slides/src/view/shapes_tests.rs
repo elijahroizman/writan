@@ -1,6 +1,8 @@
 use office_engine::measure::FixedMeasurer;
 
 use super::tests::{deck, slide_with, slide_xml};
+use office_engine::geometry::freeform::Freeform;
+
 use super::*;
 
 fn opened() -> SlidesView {
@@ -105,4 +107,60 @@ fn a_new_bracket_has_no_fill() {
     assert_eq!(v.elements(&mut host, 0)[1].shape_style.as_ref().unwrap().fill_mode, "none");
     let (xml, _) = reopened(&mut v);
     assert!(xml.contains(r#"<a:fillRef idx="0">"#), "{xml}");
+}
+
+fn line(points: &[[f64; 2]], closed: bool) -> Vec<Freeform> {
+    serde_json::from_value(serde_json::json!([{ "lines": [{ "closed": closed, "nodes": points.iter().map(|p| serde_json::json!({ "at": p })).collect::<Vec<_>>() }] }])).unwrap()
+}
+
+#[test]
+fn a_freeform_is_drawn_where_its_points_are() {
+    let mut host = FixedMeasurer::default();
+    let mut v = opened();
+    assert_eq!(v.insert_freeform(&line(&[[5.0, 5.0]], false)), 0);
+    let open = v.insert_freeform(&line(&[[100.0, 50.0], [200.0, 150.0], [300.0, 50.0]], false));
+    let closed = v.insert_freeform(&line(&[[100.0, 250.0], [200.0, 350.0], [300.0, 250.0]], true));
+    let (xml, mut back) = reopened(&mut v);
+    assert!(xml.contains(r#"<a:path w="1905000" h="952500"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="952500" y="952500"/></a:lnTo><a:lnTo><a:pt x="1905000" y="0"/></a:lnTo></a:path>"#), "{xml}");
+    let of = |v: &mut SlidesView, id: u32| {
+        let e = v.elements(&mut FixedMeasurer::default(), 0).into_iter().find(|e| e.id == id.to_string()).unwrap();
+        ([e.x, e.y, e.width, e.height], e.kind, e.shape_style.unwrap().fill_mode)
+    };
+    assert_eq!(of(&mut back, open), ([100.0, 50.0, 200.0, 100.0], "shape", "none"));
+    assert_eq!(of(&mut back, closed), ([100.0, 250.0, 200.0, 100.0], "shape", "solid"));
+    assert!(v.undo() && v.undo() && !v.can_undo());
+    // One that's straight across has no height.
+    let flat = back.insert_freeform(&line(&[[10.0, 10.0], [90.0, 10.0]], false));
+    assert_eq!(of(&mut back, flat).0, [10.0, 10.0, 80.0, 0.0]);
+    assert!(back.points(&mut host, flat).is_some());
+    reopened(&mut back);
+}
+
+#[test]
+fn a_changed_point_moves_no_other_on_the_slide() {
+    let mut host = FixedMeasurer::default();
+    let mut v = opened();
+    let id = v.insert_shape("triangle", true, [false; 2]);
+    let b = v.selected_boxes(&mut host)[0].1;
+    v.set_box(&mut host, id, Boxed { rot: 30.0, ..b });
+    v.flip(&mut host, true);
+    let places = |v: &mut SlidesView| -> Vec<(f64, f64)> {
+        let shape = v.points(&mut FixedMeasurer::default(), id).unwrap();
+        let b = v.selected_boxes(&mut FixedMeasurer::default())[0].1;
+        shape[0].lines[0].nodes.iter().map(|n| b.point(n.at[0] / b.w, n.at[1] / b.h)).collect()
+    };
+    let before = places(&mut v);
+    let mut shape = v.points(&mut host, id).unwrap();
+    let last = shape[0].lines[0].nodes.last_mut().unwrap();
+    last.at = [last.at[0] + 60.0, last.at[1] + 25.0];
+    assert!(v.set_points(&mut host, id, &shape));
+    let after = places(&mut v);
+    assert_eq!(before.len(), after.len());
+    let far = |i: usize| (before[i].0 - after[i].0).hypot(before[i].1 - after[i].1);
+    assert!((0..before.len() - 1).all(|i| far(i) < 0.05) && far(before.len() - 1) > 60.0, "{before:?} {after:?}");
+    // It's a shape of its own now, in the colors it had.
+    let e = v.elements(&mut host, 0).remove(1);
+    assert_eq!((e.preset, e.shape_style.unwrap().fill_mode), (None, "solid"));
+    assert!(v.undo());
+    assert_eq!(v.elements(&mut host, 0)[1].preset.as_deref(), Some("triangle"));
 }

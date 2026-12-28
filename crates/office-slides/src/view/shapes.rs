@@ -7,10 +7,11 @@ use office_core::model::{Frame, FrameContent, Origin};
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::geometry;
+use office_engine::geometry::freeform::{self, Freeform};
 use office_engine::measure::Measurer;
 use serde::Serialize;
 
-use super::commands::{centered_text, for_each_shape, px_emu, shape_style};
+use super::commands::{centered_text, for_each_shape, px_emu, shape_style, xfrm_of};
 use super::draw::Boxed;
 use super::painter::shape_markup;
 use super::{find_frame_mut, SlidesView};
@@ -153,6 +154,54 @@ impl SlidesView {
             origin: Origin::new(markup),
         };
         self.insert_frame(f)
+    }
+
+    /// A freeform someone drew, its points in the slide's pixels. A line that isn't closed isn't filled. 0 for points
+    /// that aren't a shape.
+    pub fn insert_freeform(&mut self, shape: &[Freeform]) -> u32 {
+        let made = freeform::bounds(shape).and_then(|b| Some((b, freeform::geometry(shape, b)?)));
+        let Some(([left, top, right, bottom], geometry)) = made else { return 0 };
+        self.begin_group();
+        let closed = shape.iter().flat_map(|p| &p.lines).all(|l| l.closed);
+        let id = self.insert_shape(if closed { "rect" } else { "arc" }, false, [false; 2]);
+        self.change_slide(self.sel.active, None, |s| {
+            let Some(f) = find_frame_mut(&mut s.frames, id) else { return };
+            change_props(f, &mut |props| put_geometry(props, geometry.clone()));
+            let place = [left, top, right - left, bottom - top].map(px_emu);
+            f.shape.xfrm = Some(Xfrm { x: place[0], y: place[1], width: place[2], height: place[3], ..Default::default() });
+        });
+        self.end_group();
+        id
+    }
+
+    /// The points of a shape on the slide shown, in its box's pixels before it's flipped and turned.
+    pub fn points(&mut self, host: &mut dyn Measurer, id: u32) -> Option<Vec<Freeform>> {
+        self.frame(id).filter(|f| matches!(f.content, FrameContent::Shape { connector: false, .. }))?;
+        self.select_frames(vec![id]);
+        let (_, b) = self.selected_boxes(host).pop()?;
+        freeform::points(&geometry_of(self.frame(id)?), b.w, b.h)
+    }
+
+    /// Gives a shape other points, as [`Self::points`] has them. Its box goes around them, and none that stayed moves on
+    /// the slide.
+    pub fn set_points(&mut self, host: &mut dyn Measurer, id: u32, shape: &[Freeform]) -> bool {
+        if self.points(host, id).is_none() {
+            return false;
+        }
+        let Some((_, was)) = self.selected_boxes(host).pop() else { return false };
+        let made = freeform::bounds(shape).and_then(|b| Some((b, freeform::geometry(shape, b)?)));
+        let Some(([left, top, right, bottom], geometry)) = made else { return false };
+        // Where the middle of the new box is on the slide.
+        let part = |v: f64, size: f64| if size > 0.0 { v / size } else { 0.5 };
+        let (cx, cy) = was.point(part((left + right) / 2.0, was.w), part((top + bottom) / 2.0, was.h));
+        let (w, h) = (right - left, bottom - top);
+        let to = Boxed { x: cx - w / 2.0, y: cy - h / 2.0, w, h, ..was };
+        self.change_slide(self.sel.active, None, |s| {
+            let Some(f) = find_frame_mut(&mut s.frames, id) else { return };
+            change_props(f, &mut |props| put_geometry(props, geometry.clone()));
+            f.shape.xfrm = Some(xfrm_of(&to));
+        });
+        true
     }
 
     /// Makes the selected shapes and pictures another shape, or the selected lines another line.
