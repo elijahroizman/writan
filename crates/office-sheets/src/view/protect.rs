@@ -108,6 +108,10 @@ impl SheetsView {
         if range.start == range.end {
             return locked(range.start);
         }
+        // Those that only have a format can be anywhere.
+        if super::commands::existing_cells(Some(s), range).into_iter().any(&locked) {
+            return true;
+        }
         // Past the cells in use, what's locked changes only where a formatted column or an open range starts or ends.
         let used = super::lines::end_of_use(s).unwrap_or(CellRef::new(0, 0));
         let last_row = s.rows.last().map_or(0, |r| r.index).max(used.row);
@@ -210,12 +214,11 @@ impl SheetsView {
             let first = (0..=end.row).flat_map(|r| (0..=end.col).map(move |c| (r, c))).find(|&at| open(at)).unwrap_or((0, 0));
             Some((first, first))
         } else {
-            let end = end();
             let step = (i64::from(focus.0) - i64::from(now.focus.0), i64::from(focus.1) - i64::from(now.focus.1));
             let on =
                 |n: i64| Some((u32::try_from(i64::from(focus.0) + step.0 * n).ok()?, u32::try_from(i64::from(focus.1) + step.1 * n).ok()?));
-            let next =
-                (step.0.abs() + step.1.abs() == 1).then(|| (1..).map_while(on).take_while(|at| at.0 <= end.row + 1 && at.1 <= end.col + 1));
+            let next = Some(any && step.0.abs() + step.1.abs() == 1).filter(|on| *on).map(|_| end());
+            let next = next.map(|end| (1..).map_while(on).take_while(move |at| at.0 <= end.row + 1 && at.1 <= end.col + 1));
             next.into_iter().flatten().find(|&at| open(at)).map(|at| (at, at))
         };
         drop(locked);

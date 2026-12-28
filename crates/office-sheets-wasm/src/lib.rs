@@ -898,6 +898,7 @@ impl SheetsDoc {
         let cmd: Cmd = serde_json::from_str(cmd).map_err(err)?;
         let v = &mut self.view;
         let mut out = serde_json::Value::Null;
+        let to = if let Cmd::Autofill { target, .. } = &cmd { Some(target.range()) } else { None };
         match cmd {
             Cmd::Select { sheet, anchor, focus } => v.pick(sheet, anchor, focus),
             Cmd::Input { sheet, row, col, text, in_place: Some(true) } => v.edit_input(sheet, CellRef::new(row, col), &text),
@@ -945,6 +946,11 @@ impl SheetsDoc {
             }
             Cmd::Paste { sheet, range, text } if !text.is_empty() => v.paste(sheet, range.range(), &text, None),
             Cmd::Paste { .. } => {}
+            Cmd::Autofill { sheet, source, .. } | Cmd::AutofillDoubleClick { sheet, source }
+                if v.fill_locked(sheet, source.range(), to) =>
+            {
+                out = "locked".into()
+            }
             Cmd::Autofill { sheet, source, target } => out = serde_json::json!(v.autofill(sheet, source.range(), target.range())),
             Cmd::AutofillDoubleClick { sheet, source } => out = serde_json::json!(v.autofill_double_click(sheet, source.range())),
             Cmd::Undo => out = serde_json::json!(v.undo()),
