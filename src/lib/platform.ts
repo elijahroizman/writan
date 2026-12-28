@@ -396,9 +396,6 @@ export async function pickImages({ multiple = false } = {}): Promise<File[]> {
   )
 }
 
-/** Ask for a sound, a WAV file. Resolves to null when cancelled. */
-export const pickSound = () => pickFile('Sounds', ['wav'], () => 'audio/wav')
-
 /** Ask for one file with one of these extensions. Resolves to null when cancelled. */
 export async function pickFile(what: string, extensions: string[], type: (name: string) => string = () => ''): Promise<File | null> {
   if (!isTauri) {

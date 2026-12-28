@@ -278,12 +278,11 @@ try {
   check('and deletes them', !lessAnimated.error && !/Circle/.test(lessAnimated.text) && /animation 1: entrance Fly in/.test((await codex.call('read_document', { document: deck, slide: n })).text), lessAnimated.text)
   const sales = await codex.call('set_slide_chart', { document: deck, slide: n, kind: 'line', title: 'Dishes', legend: 'right', data: [['', 'Lunch', 'Dinner'], ['Mon', 12, 30], ['Tue', 15, null]], x: 700, y: 60, width: 400, height: 300 })
   const salesId = /Added chart "(\d+)"/.exec(sales.text)?.[1]
-  const wav = Buffer.concat([Buffer.from('RIFF\x2c\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x08\0\0\0', 'latin1'), Buffer.alloc(8, 128)])
-  const built = await codex.call('animate_slide', { document: deck, slide: n, shape: salesId, effect: 'Wipe', build: 'series', afterwards: 'dim', dim_color: '#C0C0C0', sound: 'Ding.wav', sound_data: wav.toString('base64') })
-  const quieter = await codex.call('animate_slide', { document: deck, slide: n, action: 'change', animation: 2, afterwards: 'hide on next click', sound: 'stop' })
-  const [notWave, unknown] = [await codex.call('animate_slide', { document: deck, slide: n, action: 'change', animation: 2, sound_data: 'AAAA' }), await codex.call('animate_slide', { document: deck, slide: n, action: 'change', animation: 1, build: 'series' })]
-  check('animate_slide builds a chart by series, dims or hides it and plays a sound', !built.error && /Wipe .*by series, on click 2, takes .*dims to #C0C0C0 on the next click, sound "Ding.wav"/.test(built.text) && /by series.*hides on the next click, stops the sound before/.test(quieter.text), `${built.text}\n${quieter.text}`)
-  check('and says what can’t be', /WAV/.test(notWave.text) && notWave.error && unknown.error, `${notWave.text}\n${unknown.text}`)
+  const built = await codex.call('animate_slide', { document: deck, slide: n, shape: salesId, effect: 'Wipe', build: 'series', afterwards: 'dim', dim_color: '#C0C0C0' })
+  const hiddenAfter = await codex.call('animate_slide', { document: deck, slide: n, action: 'change', animation: 2, afterwards: 'hide on next click' })
+  const [readOnlySound, unknown] = [await codex.call('animate_slide', { document: deck, slide: n, action: 'change', animation: 2, sound_data: 'AAAA' }), await codex.call('animate_slide', { document: deck, slide: n, action: 'change', animation: 1, build: 'series' })]
+  check('animate_slide builds a chart by series, dims or hides it', !built.error && /Wipe .*by series, on click 2, takes .*dims to #C0C0C0 on the next click/.test(built.text) && /by series.*hides on the next click/.test(hiddenAfter.text), `${built.text}\n${hiddenAfter.text}`)
+  check('and says what can’t be', /read-only/.test(readOnlySound.text) && readOnlySound.error && unknown.error, `${readOnlySound.text}\n${unknown.text}`)
   const unbuilt = await codex.call('animate_slide', { document: deck, slide: n, action: 'delete', animation: 2 })
   check('and it’s one animation to delete', !unbuilt.error && !/animation 2/.test(unbuilt.text), unbuilt.text)
   const grown = await codex.call('set_slide_chart', { document: deck, slide: n, shape: salesId, kind: 'column', grouping: 'stacked', data: [['', 'Lunch'], ['Mon', 12], ['Tue', 15], ['Wed', 9]], colors: ['#1F4E79'] })
