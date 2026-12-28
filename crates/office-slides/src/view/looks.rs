@@ -1,7 +1,7 @@
 //! What shapes, lines, pictures and groups are filled with, their lines and their effects, for controls to show
 //! and change ([`office_core::drawing::look`]).
 
-use office_core::drawing::look::{fill_in, spelled_out, EffectsLook, FillLook, LineLook, Reader};
+use office_core::drawing::look::{fill_in, said, spelled_out, EffectsLook, FillLook, LineLook, Reader};
 use office_core::drawing::shape::SP_PR;
 use office_core::drawing::{Color, Rgb, ShapeProps, Theme};
 use office_core::formats::common::{media_ref, name_pictures};
@@ -203,20 +203,20 @@ impl SlidesView {
     /// picture.
     fn ink_over(&self, fill: &FillLook) -> Option<&'static str> {
         let active = self.sel.active;
-        let rgb = |hex: &str| Rgb::parse(hex.trim_start_matches('#').get(..6)?);
         let color = match fill {
             FillLook::None => return Some(self.ink_on(active, &self.background_color(active)?)),
-            FillLook::Color { hex } => rgb(hex)?,
+            FillLook::Color { hex } => said(hex)?,
             FillLook::Gradient(g) => {
-                let colors: Vec<Rgb> = g.stops.iter().filter_map(|s| rgb(&s.1)).collect();
+                let colors: Vec<Rgb> =
+                    g.stops.iter().filter_map(|s| Some(crate::color(&self.doc, self.shown()?, &said(&s.1)?).rgb)).collect();
                 let n = colors.len().max(1) as u32;
                 let mean = |of: fn(&Rgb) -> u8| (colors.iter().map(|c| of(c) as u32).sum::<u32>() / n) as u8;
-                Rgb(mean(|c| c.0), mean(|c| c.1), mean(|c| c.2))
+                Color::rgb(Rgb(mean(|c| c.0), mean(|c| c.1), mean(|c| c.2)))
             }
-            FillLook::Pattern { back, .. } => rgb(back)?,
+            FillLook::Pattern { back, .. } => said(back)?,
             FillLook::Picture(_) => return None,
         };
-        Some(self.ink_on(active, &Color::rgb(color)))
+        Some(self.ink_on(active, &color))
     }
 
     /// Adds a picture to fill something with, and gives its media id.

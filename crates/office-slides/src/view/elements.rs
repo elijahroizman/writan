@@ -2,7 +2,7 @@
 //! pixels, the formatting text and shapes show, tables' shape, slides' layouts, notes and
 //! transitions.
 
-use office_core::drawing::Fill;
+use office_core::drawing::{look, Fill};
 use office_core::model::{Frame, FrameContent, Strike};
 use office_core::xml::ns;
 use serde::Serialize;
@@ -23,7 +23,7 @@ pub struct TextLook {
     pub italic: bool,
     pub underline: bool,
     pub strikethrough: bool,
-    /// `#rrggbb`.
+    /// As [`look::say`] says it.
     pub color: Option<String>,
     pub align: &'static str,
 }
@@ -232,8 +232,8 @@ fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Optio
             let first = resolved.paragraphs.first();
             let run =
                 first.and_then(|(_, runs)| runs.first()).or_else(|| body.paragraphs.first()?.mark.as_deref()).cloned().unwrap_or_default();
-            let look = shape_look.as_ref().unwrap();
-            let color = run.color.as_ref().or(look.text_color.as_ref()).map(|c| sctx.paint.color(c).css());
+            let shape = shape_look.as_ref().unwrap();
+            let color = run.color.as_ref().or(shape.text_color.as_ref()).map(|c| look::say(c, sctx.paint.color(c)));
             Some(TextLook {
                 font_family: run.font.clone().or_else(|| Some(sctx.paint.body_font())),
                 font_size: Some(run.size.map(|s| s.points()).unwrap_or(18.0)),
@@ -241,7 +241,7 @@ fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Optio
                 italic: run.italic == Some(true),
                 underline: run.underline.as_deref().is_some_and(|u| u != "none"),
                 strikethrough: run.strike.is_some_and(|s| s != Strike::None),
-                color: color.map(|c| if c.starts_with('#') { c } else { "#000000".into() }),
+                color,
                 align: match first.and_then(|(p, _)| p.align) {
                     Some(office_core::model::Align::Center) => "center",
                     Some(office_core::model::Align::Right) => "right",
@@ -289,7 +289,7 @@ fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Optio
                             italic: props.and_then(|r| r.italic).unwrap_or(false),
                             underline: props.and_then(|r| r.underline.as_deref()).is_some_and(|u| u != "none"),
                             strikethrough: props.and_then(|r| r.strike).is_some_and(|s| s != Strike::None),
-                            color: props.and_then(|r| r.color.as_ref()).map(|c| sctx.paint.color(c).css()),
+                            color: props.and_then(|r| r.color.as_ref()).map(|c| look::say(c, sctx.paint.color(c))),
                             align: match p.props.align {
                                 Some(office_core::model::Align::Center) => "center",
                                 Some(office_core::model::Align::Right) => "right",

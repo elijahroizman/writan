@@ -180,6 +180,12 @@ impl SlidesDoc {
         )
     }
 
+    /// The theme's colors to pick from on the slide, layout or master at `index`, `[[name, "#rrggbb"], …]`.
+    #[wasm_bindgen(js_name = themeColors)]
+    pub fn theme_colors(&self, index: usize) -> String {
+        json(&self.view.theme_colors(index))
+    }
+
     pub fn themes(&self) -> String {
         json(&SlidesView::theme_names())
     }

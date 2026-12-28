@@ -8,11 +8,13 @@ import type { LineLook } from '../../engine/looks'
 import { useEngineSelector } from '../../engine/selector'
 import type { CellsLook, SlidesEngine } from '../../engine/slides/engine'
 import { Tools } from '../blocks'
-import { DASHES } from '../shapes/looks'
+import { useThemeColors } from './themeColors'
+import { DASHES, withOpacity } from '../shapes/looks'
 import { SIDES } from '../tableBorders'
 
 export function TableCells({ engine }: { engine: SlidesEngine }) {
   const json = useEngineSelector(engine, (e) => e.doc.tableCells(), 'null')
+  const theme = useThemeColors(engine)
   const look = useMemo(() => JSON.parse(json) as CellsLook | null, [json])
   const [splitting, setSplitting] = useState(false)
   // What the next border gets when the cells have none.
@@ -22,7 +24,7 @@ export function TableCells({ engine }: { engine: SlidesEngine }) {
   const lines = Object.entries(look.borders).filter((b): b is [string, LineLook] => !!b[1] && b[1].fill.kind !== 'none')
   const has = (side: string) => lines.some((b) => b[0] === side)
   const first = lines[0]?.[1]
-  const line = first ? { color: first.fill.kind === 'color' ? first.fill.hex.slice(0, 7) : last.color, width: first.width, dash: first.dash } : last
+  const line = first ? { color: first.fill.kind === 'color' ? withOpacity(first.fill.hex, 100) : last.color, width: first.width, dash: first.dash } : last
   const put = (sides: string[], on: boolean) => engine.run({ cmd: 'cellBorders', sides, line: on ? { ...line, drawn: true } : null })
   // The borders there are keep the rest of how they look.
   const draw = (by: Partial<typeof line>) => {
@@ -63,7 +65,7 @@ export function TableCells({ engine }: { engine: SlidesEngine }) {
         <SelectField label="Line" value={line.dash} options={DASHES} onChange={(dash) => draw({ dash })} />
         <NumberField label={<span className="sr-label">Border width in points</span>} value={line.width} precision={2} step={0.25} min={0.25} max={12} onCommit={(width) => draw({ width })} />
       </div>
-      <ColorField value={line.color} label="Border color" onChange={(hex) => draw({ color: `#${hex}` })} />
+      <ColorField value={line.color} label="Border color" theme={theme} onChange={(hex) => draw({ color: `#${hex}` })} />
     </>
   )
 }

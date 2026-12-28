@@ -1,6 +1,7 @@
 // What Office offers for fills, lines and effects, by its own names for it.
 
 import type { FillLook, GradientLook, ReflectionLook, ShadowLook } from '../../engine/looks'
+import { plainColor, themeName } from '../../lib/themeColors'
 
 const list = (of: Record<string, string>) => Object.entries(of).map(([value, label]) => ({ value, label }))
 
@@ -65,13 +66,20 @@ export const presetOf = <T extends object>(presets: { label: string; look: T }[]
   presets.find((p) => (Object.keys(p.look) as (keyof T)[]).every((k) => String(p.look[k]).toLowerCase() === String(look[k]).toLowerCase()))?.label ?? null
 
 /** How solid a color is, in percent. */
-export const opacityOf = (hex: string) => (hex.length > 7 ? Math.round((parseInt(hex.slice(7), 16) / 255) * 100) : 100)
-export const withOpacity = (hex: string, percent: number) => hex.slice(0, 7) + (percent >= 100 ? '' : Math.round((Math.max(0, percent) / 100) * 255).toString(16).toUpperCase().padStart(2, '0'))
+export function opacityOf(color: string) {
+  const clear = plainColor(color).slice(7)
+  return clear ? Math.round((parseInt(clear, 16) / 255) * 100) : 100
+}
+export function withOpacity(color: string, percent: number) {
+  const name = themeName(color)
+  const clear = percent >= 100 ? '' : Math.round((Math.max(0, percent) / 100) * 255).toString(16).toUpperCase().padStart(2, '0')
+  return color.slice(0, 7) + clear + (name && `@${name}`)
+}
 /** `now` as solid as `was`: a color picked for one that's partly clear. */
 export const asSolidAs = (was: string, now: string) => withOpacity(`#${now.replace('#', '')}`, opacityOf(was))
 
 /** A gradient as CSS, straight across whatever way it goes. */
-export const across = (g: GradientLook) => `linear-gradient(90deg, ${g.stops.map(([at, hex]) => `${hex} ${at}%`).join(', ')})`
+export const across = (g: GradientLook) => `linear-gradient(90deg, ${g.stops.map(([at, hex]) => `${plainColor(hex)} ${at}%`).join(', ')})`
 
 /** The one color to go on with as another kind of fill. */
 export const mainColor = (fill: FillLook | null, none: string) =>

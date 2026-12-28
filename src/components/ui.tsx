@@ -12,6 +12,7 @@ import { KINDS } from '../lib/kinds'
 import { LOGO_PATHS, LOGO_SHADES } from '../lib/logo'
 import { keyLabel } from '../lib/keys'
 import { useModalFocus } from '../lib/modalFocus'
+import { isChoice, plainColor, themeChoices, type ThemeColors } from '../lib/themeColors'
 
 /* ───────────────────────── Brand ───────────────────────── */
 
@@ -378,16 +379,19 @@ export function SelectField({
   )
 }
 
+/** A color. With a document's `theme` it offers those colors too, and one picked there comes with its name: `8FAADC@accent1+40`. */
 export function ColorField({
   value,
   onChange,
   label,
   disabled,
+  theme,
 }: {
   value: string | null
   onChange: (hex: string) => void
   label?: string
   disabled?: boolean
+  theme?: ThemeColors
 }) {
   const hex = normalizeHex(value)
   // Shown with its #, as hex colors are written everywhere else.
@@ -419,15 +423,56 @@ export function ColorField({
           if (e.key === 'Enter') e.currentTarget.blur()
         }}
       />
+      {theme && <ThemeColorsButton theme={theme} value={value} disabled={disabled} onPick={onChange} />}
     </label>
   )
 }
 
+/** The colors of a document's theme and their shades, from a small button beside a color. It gives `onPick` the same as a `ColorField` with a `theme`. */
+export function ThemeColorsButton({ theme, value, onPick, disabled }: { theme: ThemeColors; value: string | null | undefined; onPick: (color: string) => void; disabled?: boolean }) {
+  const [menu, setMenu] = useState<{ x: number; y: number; align: 'end'; opener: HTMLElement | null } | null>(null)
+  return (
+    <>
+      <button
+        type="button"
+        className="theme-colors"
+        title="Theme colors"
+        aria-label="Theme colors"
+        aria-haspopup="menu"
+        aria-expanded={!!menu}
+        disabled={disabled}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect()
+          // From the keyboard, it takes the focus.
+          setMenu({ x: r.right, y: r.bottom + 4, align: 'end', opener: e.detail ? null : e.currentTarget })
+        }}
+      >
+        <ChevronDown size={14} />
+      </button>
+      {menu && (
+        <PopoverMenu
+          anchor={menu}
+          opener={menu.opener}
+          columns={theme.length}
+          onClose={() => setMenu(null)}
+          items={themeChoices(theme).map((choice) => ({
+            label: choice.label,
+            icon: <span className={`swatch ${isChoice(value, choice) ? 'on' : ''}`} style={{ background: plainColor(choice.color) }} />,
+            onSelect: () => onPick(choice.color.slice(1)),
+          }))}
+        />
+      )}
+    </>
+  )
+}
+
+/** `RRGGBB` for a color, or null for what isn't one. How clear it is and a theme's name for it are left out. */
 export function normalizeHex(value: string | null | undefined): string | null {
   if (!value) return null
-  let v = value.trim().replace(/^#/, '')
+  let v = plainColor(value).trim().replace(/^#/, '')
   if (/^[0-9a-f]{3}$/i.test(v)) v = v.replace(/./g, (c) => c + c)
-  return /^[0-9a-f]{6}$/i.test(v) ? v.toUpperCase() : null
+  return /^[0-9a-f]{6}([0-9a-f]{2})?$/i.test(v) ? v.slice(0, 6).toUpperCase() : null
 }
 
 export interface MenuEntry {

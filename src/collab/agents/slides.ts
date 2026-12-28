@@ -8,10 +8,11 @@ import type { FillLook, LooksPatch } from '../../engine/looks'
 import { DESIGNS } from '../../engine/slides/designs'
 import type { ChartGrouping, ChartInfo, ChartKind, ChartTable, Element, Footers, SlideComment, SlideCommentOp, SlidesEngine } from '../../engine/slides/engine'
 import { ANIMATE_SLIDE, animateSlide, animationLines } from './animations'
-import { ALT, altArg, altNow, type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
+import { ALT, altArg, altNow, type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, pickedColor, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { boxesLike } from '../../check/titles'
 import { tableOf } from '../../editors/pptx/chartKinds'
 import { draw, type Mark, naturalSize } from './picture'
+import type { ThemeColors } from '../../lib/themeColors'
 import { BACKGROUND_ARG, fillArg, KIND, LOOK_ARGS, looksArg, presetOf } from './looks'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 
@@ -770,7 +771,7 @@ interface TextPatch {
   align?: string
 }
 
-function textPatch(args: Args): TextPatch {
+function textPatch(args: Args, theme: ThemeColors): TextPatch {
   const p: TextPatch = {}
   const font = str(args, 'font')
   if (font) p.fontFamily = font
@@ -784,7 +785,7 @@ function textPatch(args: Args): TextPatch {
     if (v !== undefined) p[k] = v
   }
   const color = str(args, 'color')
-  if (color) p.color = `#${hexColor(color, 'The color')}`
+  if (color) p.color = pickedColor(color, 'The color', theme)
   const align = str(args, 'align')
   if (align) {
     if (!['left', 'center', 'right', 'justify'].includes(align)) throw new ToolError('align is left, center, right or justify.')
@@ -840,7 +841,7 @@ function formatText(e: SlidesEngine, args: Args): Answer {
   const id = need(str(args, 'shape'), 'the shape')
   e.run({ cmd: 'setActive', index: i })
   const el = topShape(e, i, id, 'format')
-  const patch = textPatch(args)
+  const patch = textPatch(args, themeOf(e, args.slide))
   if (!Object.keys(patch).length) throw new ToolError('Give what to change: font, size, bold, italic, underline, strikethrough, color or align.')
   const from = int(args, 'from')
   const to = int(args, 'to')
@@ -996,9 +997,12 @@ const pictureFor = (e: SlidesEngine, local: boolean) => async (from: Args) => {
   return e.doc.addPicture(pic.bytes, pic.type)
 }
 
-/** The background an agent asked for: a fill, null for what it would have, or nothing. */
-async function backgroundArg(e: SlidesEngine, args: Args, local: boolean): Promise<FillLook | null | undefined> {
-  const fill = await fillArg(args, 'background', pictureFor(e, local))
+/** The colors of the theme a slide, layout or master is on. */
+const themeOf = (e: SlidesEngine, place: unknown) => JSON.parse(e.doc.themeColors(placeIndex(e, place))) as ThemeColors
+
+/** The background an agent asked for `place`: a fill, null for what it would have, or nothing. */
+async function backgroundArg(e: SlidesEngine, args: Args, place: unknown, local: boolean): Promise<FillLook | null | undefined> {
+  const fill = args.background === undefined ? undefined : await fillArg(args, 'background', themeOf(e, place), pictureFor(e, local))
   return fill?.kind === 'none' ? null : fill
 }
 
@@ -1022,7 +1026,7 @@ function setClick(e: SlidesEngine, id: string, link: string) {
 /** edit_shape: everything given, checked before anything changes, as one change. */
 async function editShape(e: SlidesEngine, args: Args, local: boolean): Promise<Answer> {
   // A picture may take a while to load, and the slide could change meanwhile.
-  const looks = await looksArg(args, pictureFor(e, local))
+  const looks = await looksArg(args, pictureFor(e, local), themeOf(e, args.slide))
   const i = placeIndex(e, args.slide)
   const id = need(str(args, 'shape'), 'the shape')
   e.run({ cmd: 'setActive', index: i })
@@ -1058,9 +1062,10 @@ async function addShape(e: SlidesEngine, args: Args, local: boolean): Promise<An
   const kind = need(str(args, 'kind'), 'the kind').trim().toLowerCase()
   const made = ['text box', 'textbox', 'text', 'table'].includes(kind) ? null : presetOf(e, kind)
   const text = str(args, 'text')
-  const patch = textPatch(args)
+  const theme = themeOf(e, args.slide)
+  const patch = textPatch(args, theme)
   checkSize(args)
-  const looks = await looksArg(args, pictureFor(e, local))
+  const looks = await looksArg(args, pictureFor(e, local), theme)
   if (looks && kind === 'table') throw new ToolError('A table has no fill, outline or effects of its own.')
   // The slide is found once a picture has loaded.
   const i = placeIndex(e, args.slide)
@@ -1222,7 +1227,7 @@ function setSlideSize(e: SlidesEngine, args: Args): Answer {
 }
 
 async function editLayout(e: SlidesEngine, args: Args, local: boolean): Promise<Answer> {
-  const background = await backgroundArg(e, args, local)
+  const background = await backgroundArg(e, args, args.layout, local)
   let i = placeIndex(e, need(str(args, 'layout'), 'the layout'))
   if (i < DESIGNS) throw new ToolError('Give a layout’s or master’s name, not a slide’s number.')
   const add = str(args, 'add')
@@ -1440,7 +1445,7 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
       return { text: `Deleted slide ${i + 1}. The slides after it moved up one.`, after: () => `\n${plural(e.slides.length, 'slide')} now.` }
     }
     case 'edit_slide': {
-      const background = await backgroundArg(e, args, local)
+      const background = await backgroundArg(e, args, args.slide, local)
       let i = slideIndex(e, int(args, 'slide'))
       const layoutName = str(args, 'layout')
       const hidden = bool(args, 'hidden')
