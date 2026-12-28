@@ -226,8 +226,8 @@ pub(super) fn sources(from: &[Element], to: &[Element]) -> HashMap<Spark, Spark>
     let list = |groups: &[Element]| groups.iter().flat_map(all_sparks).collect::<Vec<_>>();
     let (mut was, mut is) = (list(from), list(to));
     // Moved together, or given other data, they keep their order: a cell of one can be where another was.
-    let same = was.iter().collect::<HashSet<_>>();
-    if from.len() == 1 && to.len() == 1 && was.len() == is.len() && !is.iter().any(|s| same.contains(s)) {
+    let in_order = |(a, b): (&Spark, &Spark)| a.0 == b.0 || a.1 == b.1;
+    if from.len() == 1 && to.len() == 1 && was.len() == is.len() && was.iter().zip(&is).all(in_order) {
         return is.into_iter().zip(was).collect();
     }
     let mut out = HashMap::new();
@@ -304,24 +304,34 @@ pub(super) fn past_theirs(rules: &mut [RuleMove], others: &[RuleMove]) {
 pub(super) fn first_in(from: &[Element], to: &[Element], source: &HashMap<Spark, Spark>, taken: &mut HashSet<CellRef>) -> Vec<Element> {
     let had: HashSet<Spark> = from.iter().flat_map(all_sparks).collect();
     had.iter().for_each(|s| _ = taken.remove(&s.0));
-    taken.extend(to.iter().flat_map(all_sparks).filter(|s| had.contains(s)).map(|s| s.0));
-    let one = |g: &Element| {
-        let mut all = true;
-        let now = with_sparks(g, &mut |at, f| {
-            let own = (at, f.to_string());
-            if had.contains(&own) || taken.insert(at) {
-                return vec![own];
-            }
-            all = false;
-            source.get(&own).filter(|was| had.contains(was) && taken.insert(was.0)).cloned().into_iter().collect()
-        });
-        if all {
-            Some(g.clone())
-        } else {
-            now
+    let new: Vec<Spark> = to.iter().flat_map(all_sparks).filter(|s| !had.contains(s)).collect();
+    let was = |s: &Spark| source.get(s).filter(|was| had.contains(was));
+    let mut stay: HashSet<&Spark> = new.iter().filter(|s| taken.contains(&s.0)).collect();
+    // One that stays has its cell, so another can't go there either.
+    loop {
+        let held: HashSet<CellRef> = stay.iter().filter_map(|s| was(s)).map(|s| s.0).collect();
+        let more: Vec<&Spark> = new.iter().filter(|s| held.contains(&s.0) && !stay.contains(s)).collect();
+        if more.is_empty() {
+            break;
         }
+        stay.extend(more);
+    }
+    let one = |g: &Element| {
+        if !all_sparks(g).iter().any(|s| stay.contains(s)) {
+            return Some(g.clone());
+        }
+        with_sparks(g, &mut |at, f| {
+            let own = (at, f.to_string());
+            if stay.contains(&own) {
+                was(&own).cloned().into_iter().collect()
+            } else {
+                vec![own]
+            }
+        })
     };
-    to.iter().filter_map(one).collect()
+    let out: Vec<Element> = to.iter().filter_map(one).collect();
+    taken.extend(out.iter().flat_map(all_sparks).map(|s| s.0));
+    out
 }
 
 /// A change to some groups, as it is for the ones there now (`live`) when someone else has changed those since: which
