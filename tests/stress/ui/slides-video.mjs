@@ -15,7 +15,7 @@ try {
   await canvas.waitFor()
   const elements = () => page.evaluate(() => window.__slides.elements)
 
-  await page.getByRole('button', { name: 'Video', exact: true }).click()
+  await page.getByRole('button', { name: 'Media', exact: true }).click()
   await page.getByPlaceholder('Paste a YouTube or Vimeo link').fill('https://youtu.be/dQw4w9WgXcQ')
   await page.getByRole('button', { name: 'Add', exact: true }).click()
   await page.waitForFunction(() => window.__slides.elements.some((e) => e.link?.url?.includes('youtube')))

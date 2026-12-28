@@ -315,6 +315,25 @@ export type SelectedText = { [K in keyof TextLook]: TextLook[K] | null } & {
   columnGap?: number | null
 }
 
+/** How a video or sound plays: with a click, or `auto` by itself (`timing::Playing` in Rust). */
+export interface ClipPlaying {
+  auto: boolean
+  loops: boolean
+  muted: boolean
+  /** Milliseconds. */
+  length: number
+}
+
+/** A video or sound on a slide (`clips::Clip` in Rust). */
+export interface SlideClip extends ClipPlaying {
+  video: boolean
+  /** Its bytes' media id, or where it is when it isn't in the file. */
+  media?: string
+  link?: string
+  /** What's left out at its start and its end, in milliseconds. */
+  trim?: [start: number, end: number]
+}
+
 /** A frame on a slide, as the inspector reads it. Positions in slide pixels. */
 export interface Element {
   id: string
@@ -335,6 +354,7 @@ export interface Element {
   /** Where a click goes in a slideshow: `nextslide`, `previousslide`, `firstslide`, `lastslide`, `lastslideviewed`, `endshow`, or `slide:` and a slide's id. */
   jump?: string
   textStyle?: TextLook
+  clip?: SlideClip
   shapeStyle?: ShapeLook
   /** Which of Office's preset shapes it is (`rightArrow`), unless its outline is its own, and the adjustments it sets. */
   preset?: string

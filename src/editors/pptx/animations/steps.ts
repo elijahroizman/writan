@@ -19,10 +19,18 @@ export interface PlayedEffect {
   pieces?: { by: 'words' | 'letters'; spread: number; backwards: boolean }
 }
 
+/** What a step does to a video or sound on the slide, `at` milliseconds after it starts. */
+export interface ClipCommand {
+  frame: string
+  does: 'play' | 'toggle' | 'stop'
+  at: number
+}
+
 /** What one click plays; `auto` steps play by themselves after the one before. */
 export interface AnimationStep {
   auto: boolean
   effects: PlayedEffect[]
+  clips?: ClipCommand[]
   /** The frame whose click starts it, for an interactive sequence. */
   trigger?: string
 }
@@ -72,6 +80,11 @@ function follows(e: SlideEffect, all: PlayedEffect[]): { now: PlayedEffect[]; ne
   return { now: [], next: all.map((p) => ({ target: p.target, class: 'emph', at: 0, duration: 1, repeat: 1, motion })) }
 }
 
+function commandOf(e: SlideEffect): ClipCommand['does'] | null {
+  const cmd = e.class === 'mediacall' && /<p:cmd\b[^>]*\bcmd="(\w+)/.exec(e.markup)?.[1]
+  return cmd ? (cmd.startsWith('play') ? 'play' : cmd === 'togglePause' ? 'toggle' : 'stop') : null
+}
+
 /** The steps of one sequence. */
 function stepsOf({ trigger, effects }: AnimationSequence): AnimationStep[] {
   const out: AnimationStep[] = []
@@ -89,6 +102,8 @@ function stepsOf({ trigger, effects }: AnimationSequence): AnimationStep[] {
     const all = played(e, start)
     const after = follows(e, all)
     out[out.length - 1].effects.push(...all, ...after.now)
+    const does = commandOf(e)
+    if (does && e.frame) (out[out.length - 1].clips ??= []).push({ frame: e.frame, does, at: start + e.delayMs })
     next.push(...after.next)
     end = Math.max(end, start + e.delayMs + lasts(e))
   })
@@ -97,6 +112,8 @@ function stepsOf({ trigger, effects }: AnimationSequence): AnimationStep[] {
 
 export function slideSteps(sequences: readonly AnimationSequence[]): SlideSteps {
   if (!sequences.length) return NOTHING
+  // A click on a video or sound always plays or pauses it, whether or not the file says so.
+  sequences = sequences.filter((s) => !s.trigger || !s.effects.every((e) => e.frame === s.trigger && commandOf(e)))
   return { main: sequences.filter((s) => !s.trigger).flatMap(stepsOf), triggered: sequences.filter((s) => s.trigger).flatMap(stepsOf) }
 }
 

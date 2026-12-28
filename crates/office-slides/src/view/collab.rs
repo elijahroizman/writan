@@ -268,6 +268,15 @@ impl SlidesView {
         self.journal = Some(collab::Journal::new(&self.doc));
         let added = |m: &office_core::model::Media| matches!(m.data, office_core::model::MediaData::Bytes(_)).then(|| m.id.clone());
         self.snapshot_media = self.doc.media.iter().filter_map(added).collect();
+        let big =
+            |m: &&office_core::model::Media| matches!(&m.data, office_core::model::MediaData::Bytes(b) if b.len() > collab::MOST_LOGGED);
+        let mut lacks: Vec<String> = self.doc.media.iter().filter(big).map(|m| m.id.clone()).collect();
+        if !lacks.is_empty() {
+            let mut named = Vec::new();
+            self.all_slides().flat_map(|(_, s)| &s.frames).for_each(|f| named.extend(super::clips::media_in(f)));
+            lacks.retain(|id| !named.contains(id));
+        }
+        self.snapshot_lacks = lacks;
     }
 
     /// Whether a layout has a chart that was edited, or that's in a part named by its bytes.
@@ -311,6 +320,7 @@ impl SlidesView {
             named.extend(super::background::picture(after));
             named.extend(crate::timing::sounds_named(after));
         }
+        lacks |= named.iter().any(|id| self.snapshot_lacks.contains(id));
         named.retain(|id| self.doc.media(id).is_some_and(|m| matches!(m.data, office_core::model::MediaData::Bytes(_))));
         if let Some(j) = &mut self.journal {
             named.iter().for_each(|id| j.resend(id));

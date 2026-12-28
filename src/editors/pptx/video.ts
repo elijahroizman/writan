@@ -69,7 +69,7 @@ export async function videoPoster(link: VideoLink): Promise<string> {
 }
 
 /** A quiet play button: a dark glass disc with a thin light ring and a rounded white triangle. */
-function drawPlayButton(ctx: CanvasRenderingContext2D, cx: number, cy: number) {
+export function drawPlayButton(ctx: CanvasRenderingContext2D, cx: number, cy: number) {
   const r = 60
   ctx.save()
   ctx.shadowColor = 'rgba(0,0,0,0.35)'

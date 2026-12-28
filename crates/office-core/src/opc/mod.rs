@@ -465,7 +465,9 @@ impl Package {
 
 fn is_precompressed(name: &str) -> bool {
     let Some((_, ext)) = name.rsplit_once('.') else { return false };
-    ["png", "jpg", "jpeg", "gif", "webp", "wdp", "mp4", "m4a", "mp3", "woff2"].iter().any(|e| ext.eq_ignore_ascii_case(e))
+    ["png", "jpg", "jpeg", "gif", "webp", "wdp", "mp4", "m4v", "mov", "wmv", "webm", "m4a", "mp3", "wma", "woff2"]
+        .iter()
+        .any(|e| ext.eq_ignore_ascii_case(e))
 }
 
 fn write_all(zip: &mut ZipWriter<Cursor<Vec<u8>>>, data: &[u8]) -> Result<()> {

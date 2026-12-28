@@ -11,6 +11,7 @@ mod blip;
 mod borrowed;
 mod chart;
 mod clicks;
+mod clips;
 mod collab;
 mod commands;
 mod comments;
@@ -62,6 +63,7 @@ use crate::Decks;
 pub use blip::size as picture_size;
 pub use borrowed::same_frame;
 pub use chart::data::ChartInfo;
+pub use clips::{Clip, NewClip};
 pub use commands::{LinkedCell, RangeBoxes, TextOverlay, TextPatch, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
 pub use comments::{CommentOp, CommentView};
 pub use connect::LinePreview;
@@ -402,6 +404,8 @@ pub struct SlidesView {
     pub(super) taking_recovery: bool,
     /// Pictures added since the file was opened that the last recovery snapshot has.
     pub(super) snapshot_media: std::collections::HashSet<String>,
+    /// The big ones among those that no slide showed then, so the snapshot hasn't got them.
+    pub(super) snapshot_lacks: Vec<String>,
     /// Frames whose text or size changed since [`Self::fit_text`] last ran: the slide, and the ids of
     /// the groups each is in and its own.
     pub(crate) to_fit: Vec<(usize, Vec<u32>)>,
@@ -479,6 +483,7 @@ impl SlidesView {
             journal: None,
             taking_recovery: false,
             snapshot_media: Default::default(),
+            snapshot_lacks: Vec::new(),
             collab_extra: Vec::new(),
             design_revisions: Vec::new(),
             placed: Vec::new(),
