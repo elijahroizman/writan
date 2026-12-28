@@ -121,6 +121,27 @@ try {
   await playing.waitFor({ state: 'detached', timeout: 5000 })
   check('it can be a shape', (await pathOf()).endsWith('Z') && (await view.locator('.motion-path.picked .motion-handle').count()) === 8, await pathOf())
 
+  // Changed the moment it stops playing, before React has run the effects of that render.
+  await page.evaluate(() => {
+    const view = document.querySelector('.view[data-active="true"]')
+    let played = false
+    new MutationObserver((_, seen) => {
+      const playing = !!view.querySelector('[data-animating]')
+      if (playing || !played) return void (played ||= playing)
+      seen.disconnect()
+      const effect = [...view.querySelectorAll('label.field')].find((l) => l.textContent.startsWith('Effect')).querySelector('select')
+      effect.value = [...effect.options].find((o) => o.label === 'Wave').value
+      effect.dispatchEvent(new Event('change', { bubbles: true }))
+      window.__changedAt = effect.selectedOptions[0].label
+    }).observe(view, { childList: true, subtree: true })
+  })
+  await section.getByRole('button', { name: 'Play this animation' }).click()
+  await page.waitForFunction(() => window.__changedAt, null, { timeout: 5000 })
+  await playing.waitFor()
+  await playing.waitFor({ state: 'detached', timeout: 5000 })
+  const shownEffect = await field('Effect').locator('select').evaluate((el) => el.selectedOptions[0].label)
+  check('one changed as it stops playing stays picked', shownEffect === 'Wave' && (await list()).at(-1).startsWith(`${star} path 40/`), `${shownEffect}: ${(await list()).join()}`)
+
   // Drawn on the slide: two clicks, then a double-click.
   await choose('Effect', 'Custom path')
   await view.locator('.motion-paths.drawing').waitFor()
