@@ -364,6 +364,8 @@ fn every_kind_of_chart_is_the_same_after_saving() {
         ("A1:E5", Surface, vec![look(ChartVariant::WireContour)], "<c:rotX val=\"90\"/>"),
         ("B1:D5", Bubble, vec![], "<c:bubbleSize>"),
         ("B1:D5", Bubble, vec![look(ChartVariant::Shaded)], "<c:bubble3D val=\"1\"/>"),
+        ("A1:B5", Pie, vec![look(ChartVariant::PieOfPie)], "<c:ofPieType val=\"pie\"/>"),
+        ("A1:B5", Pie, vec![look(ChartVariant::BarOfPie)], "<c:serLines>"),
         ("A1:F5", Stock, vec![], "</c:barChart><c:stockChart>"),
         ("A1:E5", Stock, vec![], "<c:upDownBars>"),
         ("A1:E5", Stock, vec![ChartPatch { volume: Some(true), ..Default::default() }], "</c:barChart><c:stockChart>"),
@@ -680,4 +682,94 @@ fn a_series_takes_another_color_and_the_rest_of_its_chart_stays() {
         v.undo();
         assert_eq!(part(&v.save().unwrap(), name).as_ref(), Some(had));
     }
+}
+
+/// A pie of the file's that's split its own way stays so while its title, data and colors change, until it's made another.
+#[test]
+fn a_split_pie_keeps_how_its_file_splits_it() {
+    let rows = ["Kind Sold", "a 40", "b 5", "c 30", "d 15", "e 10"];
+    let mut v = filled(&rows);
+    v.add_chart(0, range("A1:B6"), ChartKind::Pie).unwrap();
+    assert!(v.charts(0)[0].groups.is_none());
+    v.set_chart(0, 0, &ChartPatch { variant: Some(ChartVariant::PieOfPie), ..Default::default() });
+    let name = "xl/charts/chart1.xml";
+    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+    let xml = String::from_utf8(pkg.part(name).unwrap().to_vec()).unwrap();
+    let own = r#"<c:gapWidth val="40"/><c:splitType val="cust"/><c:custSplit><c:secondPiePt val="1"/><c:secondPiePt val="3"/></c:custSplit><c:secondPieSize val="50"/>"#;
+    let labels = r#"<c:dLbls><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="1"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>"#;
+    let to = format!("{labels}{own}");
+    let from = r#"<c:gapWidth val="100"/><c:secondPieSize val="75"/>"#;
+    assert!(xml.contains(from), "{xml}");
+    pkg.replace(name, xml.replace(from, &to).into_bytes()).unwrap();
+    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
+    let split = |v: &mut SheetsView| {
+        let c = &v.charts(0)[0];
+        let pie = c.groups.as_ref()?[0].split.clone()?;
+        Some((c.variant, pie.second, pie.half.0, c.series[0].look.as_ref()?.other.clone()?.0))
+    };
+    assert_eq!(split(&mut v), Some((ChartVariant::PieOfPie, vec![1, 3], 0.5, "Other, 20".into())));
+    v.set_input(0, CellRef::new(2, 1), "25");
+    assert_eq!(split(&mut v).unwrap().3, "Other, 40");
+    v.set_chart(0, 0, &ChartPatch { title: Some("Sold".into()), range: Some("A1:B5".into()), ..Default::default() });
+    let xml = part(&v.save().unwrap(), name).unwrap();
+    assert!(xml.contains(own) && xml.contains(">Sold<") && xml.contains("Sheet1!$B$2:$B$5"), "{xml}");
+    v.set_chart(0, 0, &ChartPatch { variant: Some(ChartVariant::Plain), ..Default::default() });
+    let xml = part(&v.save().unwrap(), name).unwrap();
+    assert!(xml.contains("<c:pieChart>") && !xml.contains("splitType"), "{xml}");
+    assert!(v.undo());
+    assert!(part(&v.save().unwrap(), name).unwrap().contains(own));
+}
+
+/// One of a file's becomes the other kind, and a pie in 3-D one of them. What its label says goes by the rows that show.
+#[test]
+fn a_files_pie_changes_to_and_between_split_ones() {
+    let name = "xl/charts/chart1.xml";
+    let look = |variant| ChartPatch { variant: Some(variant), ..Default::default() };
+    let mut v = filled(&["Kind Sold More", "a 40 7", "b 5 7", "c 30 7", "d 15 7", "e 10 7"]);
+    v.add_chart(0, range("A1:B6"), ChartKind::Pie).unwrap();
+    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+    let xml = String::from_utf8(pkg.part(name).unwrap().to_vec()).unwrap();
+    let solid = xml.replace("c:pieChart>", "c:pie3DChart>").replace(r#"<c:firstSliceAng val="0"/>"#, "");
+    pkg.replace(name, solid.into_bytes()).unwrap();
+    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
+    for (variant, kind) in [(ChartVariant::PieOfPie, "pie"), (ChartVariant::BarOfPie, "bar"), (ChartVariant::PieOfPie, "pie")] {
+        assert!(v.set_chart(0, 0, &look(variant)));
+        let bytes = v.save().unwrap();
+        let xml = part(&bytes, name).unwrap();
+        let own = format!(r#"<c:ofPieChart><c:ofPieType val="{kind}"/><c:varyColors"#);
+        assert!(xml.contains(&own) && !xml.contains("pie3DChart") && xml.matches("ofPieType").count() == 1, "{xml}");
+        v = SheetsView::open(&bytes, "book.xlsx").unwrap();
+        assert_eq!(v.charts(0)[0].variant, variant);
+    }
+    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+    let xml = String::from_utf8(pkg.part(name).unwrap().to_vec()).unwrap();
+    let labels = r#"<c:dLbls><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="1"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>"#;
+    pkg.replace(name, xml.replacen("<c:gapWidth", &format!("{labels}<c:gapWidth"), 1).into_bytes()).unwrap();
+    let shows = |v: &mut SheetsView, series: usize| {
+        let c = &v.charts(0)[0];
+        let other = c.series[series].look.as_ref().unwrap().other.as_ref().unwrap().0.clone();
+        (c.groups.as_ref().unwrap()[0].split.as_ref().unwrap().second.clone(), other)
+    };
+    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
+    v.hide_lines(0, true, 4..=4, true).unwrap();
+    assert_eq!(shows(&mut v, 0), (vec![2, 3], "Other, 40".into()));
+    // The points a file picks stay the ones it picked, and with the first series hidden it's the next one's pie.
+    let xml = String::from_utf8(pkg.part(name).unwrap().to_vec()).unwrap();
+    let (from, to) = (xml.find("<c:ser>").unwrap(), xml.find("</c:ser>").unwrap() + "</c:ser>".len());
+    let next =
+        xml[from..to].replace("$B$", "$C$").replace(r#"<c:idx val="0"/><c:order val="0"/>"#, r#"<c:idx val="1"/><c:order val="1"/>"#);
+    let own = r#"<c:splitType val="cust"/><c:custSplit><c:secondPiePt val="2"/></c:custSplit>"#;
+    let xml = format!("{}{next}{}", &xml[..to], &xml[to..]);
+    let split = xml.find("<c:splitType").map(|at| at..at + xml[at..].find("/>").unwrap() + 2);
+    let gap = xml.find("<c:gapWidth").map(|at| at + xml[at..].find("/>").unwrap() + 2).unwrap();
+    let xml = match split {
+        Some(at) => format!("{}{own}{}", &xml[..at.start], &xml[at.end..]),
+        None => format!("{}{own}{}", &xml[..gap], &xml[gap..]),
+    };
+    pkg.replace(name, xml.into_bytes()).unwrap();
+    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
+    v.hide_lines(0, true, 2..=2, true).unwrap();
+    assert_eq!(shows(&mut v, 0), (vec![1], "Other, 30".into()));
+    v.hide_lines(0, false, 1..=1, true).unwrap();
+    assert_eq!(shows(&mut v, 1), (vec![1], "Other, 7".into()));
 }

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use office_core::drawing::{AltText, Theme};
+use office_core::drawing::{split_pie::SplitPie, AltText, Theme};
 use office_core::model::{
     make_ref, parse_ref, ref_cells, ref_numbers, AnchorPoint, AxisLook, Chart, ChartAnchor, ChartGrouping, ChartKind, ChartSeries,
     ChartVariant, ErrorAmount, ErrorBars, GroupLook, Ink, LegendPosition, Range, SeriesLook, SeriesPlot, Sheet, Stroke, TrendKind,
@@ -106,6 +106,11 @@ pub struct GroupView {
     pub bands: Vec<(usize, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<(f64, f64)>,
+    /// A pie's second one, and the lines to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split: Option<SplitPie>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joins: Option<StrokeInk>,
 }
 
 impl std::ops::Deref for GroupView {
@@ -152,7 +157,7 @@ impl StrokeInk {
 }
 
 impl GroupView {
-    fn new(g: &GroupLook, theme: Option<&Theme>) -> GroupView {
+    fn new(g: &GroupLook, theme: Option<&Theme>, split: Option<SplitPie>) -> GroupView {
         let mut look = g.clone();
         let extra = look.extra.take().map(|e| *e).unwrap_or_default();
         let stroke = |s: &Stroke| StrokeInk::new(s, theme);
@@ -174,6 +179,8 @@ impl GroupView {
             negative: extra.negative,
             bands: extra.bands.iter().map(|(i, ink)| (*i, css_of(ink, theme))).collect(),
             view: extra.view,
+            split,
+            joins: extra.joins.as_ref().map(stroke),
         }
     }
 }
@@ -275,6 +282,12 @@ pub struct SeriesInk {
     /// The points with a label: what it says, and where the file puts it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<(usize, String, Option<String>)>,
+    /// What the label of the slice that stands for a pie's second one says, and where it goes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub other: Option<(String, Option<String>)>,
+    /// How its pie is split in two, for its group.
+    #[serde(skip)]
+    split: Option<SplitPie>,
 }
 
 impl SeriesInk {
@@ -294,6 +307,8 @@ impl SeriesInk {
             marker_fill: s.marker_fill.as_ref().map(css),
             points: s.points.iter().map(|(i, ink)| (*i, css(ink))).collect(),
             labels: Vec::new(),
+            other: None,
+            split: None,
         }
     }
 
@@ -311,6 +326,8 @@ fn labels(
     name: &str,
     categories: &[String],
     values: &[Option<f64>],
+    // What a slice that stands for others comes to.
+    other: Option<f64>,
     number: impl Fn(usize, f64, Option<&str>) -> String,
 ) -> Vec<(usize, String, Option<String>)> {
     if look.label.is_none() && look.own_labels.is_empty() {
@@ -318,14 +335,15 @@ fn labels(
     }
     let sum: f64 = values.iter().flatten().map(|v| v.abs()).sum();
     let mut out = Vec::new();
-    for (i, v) in values.iter().enumerate() {
+    let other = other.map(Some);
+    for (i, v) in values.iter().chain(&other).enumerate() {
         let own = look.own_labels.iter().find(|(p, _)| *p == i).map(|(_, l)| l.as_ref());
         let (Some(label), Some(v)) = (own.unwrap_or(look.label.as_ref()), *v) else { continue };
         let text = label.text.clone().unwrap_or_else(|| {
             let format = label.format.as_deref();
             let parts = [
                 label.series.then(|| name.to_string()),
-                label.category.then(|| categories.get(i).cloned().unwrap_or_default()),
+                label.category.then(|| if i == values.len() { "Other".into() } else { categories.get(i).cloned().unwrap_or_default() }),
                 label.value.then(|| number(i, v, format.filter(|_| !label.percent))),
                 (label.percent && sum > 0.0).then(|| number(i, v.abs() / sum, format.or(Some("0%")))),
             ];
@@ -966,18 +984,33 @@ impl SheetsView {
                             *v = None;
                         }
                         let name = data.name.unwrap_or_else(|| format!("Series {}", i + 1));
+                        let shown = both(shown_values, set.inside.as_deref().filter(|_| !scatter));
                         let mut look = ink.map(|s| {
                             let mut ink = SeriesInk::new(s, theme.as_ref());
                             let cells = ref_cells(sheets, &ser.values);
-                            ink.labels = labels(s, &name, &set.names, &values, |i, v, format| match (format, &cells) {
+                            // A split pie goes by what shows, as it's drawn.
+                            let split = look.and_then(|l| l.groups.get(s.group)?.extra.as_ref()?.split.as_ref());
+                            let other = split.and_then(|split| {
+                                let mut left = values.clone();
+                                shown.iter().for_each(|shown| keep(&mut left, shown));
+                                let pie = split.among(shown.as_deref()).of(&left)?;
+                                let all = pie.second.iter().filter_map(|&i| left[i]).filter(|v| v.is_finite());
+                                let other = all.map(f64::abs).sum();
+                                ink.split = Some(pie);
+                                Some(other)
+                            });
+                            ink.labels = labels(s, &name, &set.names, &values, other, |i, v, format| match (format, &cells) {
                                 (Some(f), _) => numfmt::format(&Value::Number(v), f, dates).text,
                                 (None, Some((sheet, cells))) if i < cells.len() => crate::display(doc, *sheet, cells[i]),
                                 _ => numfmt::general(v),
                             });
+                            if ink.labels.last().is_some_and(|l| l.0 == values.len()) {
+                                ink.other = ink.labels.pop().map(|(_, text, place)| (text, place));
+                            }
                             ink
                         });
                         let mut bars: Vec<[Vec<Option<f64>>; 2]> = ser.errors.iter().map(|e| error_cells(sheets, e)).collect();
-                        if let Some(shown) = both(shown_values, set.inside.as_deref().filter(|_| !scatter)) {
+                        if let Some(shown) = shown {
                             keep(&mut values, &shown);
                             keep(&mut sizes, &shown);
                             // One amount for every point stays one.
@@ -1066,6 +1099,13 @@ impl SheetsView {
                     });
                     view.trends = drawn.collect();
                 }
+                // A pie is its first series that shows.
+                let split_of = |group: usize| {
+                    let mut inks = series.iter().filter(|s| !s.hidden).filter_map(|s| s.look.as_ref());
+                    inks.find(|ink| ink.group == group)?.split.clone()
+                };
+                let groups =
+                    look.map(|l| l.groups.iter().enumerate().map(|(i, g)| GroupView::new(g, theme.as_ref(), split_of(i))).collect());
                 ChartView {
                     kind: c.kind,
                     grouping: c.grouping,
@@ -1085,7 +1125,7 @@ impl SheetsView {
                     series,
                     palette: palette.clone(),
                     range: data_range(c, &s.name),
-                    groups: look.map(|l| l.groups.iter().map(|g| GroupView::new(g, theme.as_ref())).collect()),
+                    groups,
                     blanks: look.and_then(|l| l.blanks.clone()),
                     above: std::mem::take(&mut sets[0].above),
                     dates: places[0].take(),

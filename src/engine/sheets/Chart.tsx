@@ -179,59 +179,102 @@ export const ChartSvg = memo(function ChartSvg({ chart: real, width, height, dar
   )
 })
 
+/** A slice's outline, from one angle to another. */
+function slicePath(cx: number, cy: number, r: number, hole: number, a: number, a2: number) {
+  const p = (ang: number, rad: number) => `${cx + rad * Math.cos(ang)} ${cy + rad * Math.sin(ang)}`
+  const large = a2 - a > Math.PI ? 1 : 0
+  if (a2 - a >= Math.PI * 2 - 1e-6)
+    return `M ${p(0, r)} A ${r} ${r} 0 1 1 ${p(Math.PI, r)} A ${r} ${r} 0 1 1 ${p(0, r)} Z` + (hole ? ` M ${p(0, hole)} A ${hole} ${hole} 0 1 0 ${p(Math.PI, hole)} A ${hole} ${hole} 0 1 0 ${p(0, hole)} Z` : '')
+  return hole
+    ? `M ${p(a, r)} A ${r} ${r} 0 ${large} 1 ${p(a2, r)} L ${p(a2, hole)} A ${hole} ${hole} 0 ${large} 0 ${p(a, hole)} Z`
+    : `M ${cx} ${cy} L ${p(a, r)} A ${r} ${r} 0 ${large} 1 ${p(a2, r)} Z`
+}
+
 function PiePlot({ inks, chart, box, show, hide }: PlotProps) {
   const s = pieSeries(chart)
   if (!s) return null
-  const values = s.values.map((v) => (v && v > 0 ? v : 0))
+  const split = chart.kind === 'pie' ? chart.groups?.[0]?.split : undefined
+  const values = s.values.map((v) => (split ? Math.abs(v ?? 0) : v && v > 0 ? v : 0))
   const total = values.reduce((a, b) => a + b, 0)
-  const cx = (box.left + box.right) / 2
-  const cy = (box.top + box.bottom) / 2
   const outside = s.look?.labels?.some(([, , place]) => place === 'outEnd')
-  const r = Math.max(4, Math.min(box.right - box.left, box.bottom - box.top) / 2 - (outside ? 20 : 2))
+  const [right, up] = split ? [split.x + split.half[0], Math.max(1, split.half[1])] : [1, 1]
+  const [w, h] = [box.right - box.left, box.bottom - box.top]
+  const r = Math.max(4, Math.min(w / (1 + right), h / 2 / up) - (outside ? 20 : 2))
+  const cx = (box.left + box.right) / 2 - (r * (right - 1)) / 2
+  const cy = (box.top + box.bottom) / 2
   const hole = chart.kind === 'doughnut' ? r * 0.55 : 0
   if (!total) return <circle cx={cx} cy={cy} r={r} fill="none" stroke={inks.grid} />
-  let a = -Math.PI / 2
-  const labels = (s.look?.labels ?? []).flatMap(([i, text, place]) => {
-    if (!values[i]) return []
-    const mid = -Math.PI / 2 + ((values.slice(0, i).reduce((x, y) => x + y, 0) + values[i] / 2) / total) * Math.PI * 2
-    const far = place === 'outEnd' ? r + 10 : hole ? (r + hole) / 2 : r * 0.65
+  const others = split ? split.second.reduce((sum, i) => sum + values[i], 0) : 0
+  // The one after the last stands for the second pie or bar in the first.
+  const valueOf = (i: number) => (i === values.length ? others : values[i])
+  const labelOf = (i: number): [string, string | null] | undefined => {
+    if (i === values.length) return s.look?.other
+    const own = s.look?.labels?.find(([p]) => p === i)
+    return own && [own[1], own[2]]
+  }
+  const labels: React.ReactNode[] = []
+  const say = (i: number, x: number, y: number, inside: boolean, anchor: 'start' | 'middle' = 'middle') => {
     const fill = parseColor(sliceColor(chart, i))
-    const light = place !== 'outEnd' && fill && contrast([fill[0], fill[1], fill[2]], [255, 255, 255]) > 3
-    return [
-      <text key={`t${i}`} x={cx + far * Math.cos(mid)} y={cy + far * Math.sin(mid) + 4} textAnchor="middle" fill={place === 'outEnd' ? inks.ink : light ? '#ffffff' : '#262626'} pointerEvents="none">
-        {text}
+    const light = inside && fill && contrast([fill[0], fill[1], fill[2]], [255, 255, 255]) > 3
+    labels.push(
+      <text key={`t${i}`} x={x} y={y + 4} textAnchor={anchor} fill={!inside ? inks.ink : light ? '#ffffff' : '#262626'} pointerEvents="none">
+        {labelOf(i)![0]}
       </text>,
-    ]
-  })
+    )
+  }
+  const part = (i: number) => {
+    const color = sliceColor(chart, i)
+    const v = valueOf(i)
+    return {
+      fill: color,
+      stroke: inks.paper,
+      strokeWidth: 2,
+      onMouseMove: (e: React.MouseEvent) => show(e, { title: i === values.length ? 'Other' : (chart.categories[i] ?? ''), lines: [{ color, label: '', value: `${full(v)} (${Math.round((v / total) * 1000) / 10}%)` }] }),
+      onMouseLeave: hide,
+    }
+  }
+  const slices = (all: number[], start: number, x: number, r: number) => {
+    const sum = all.reduce((a, i) => a + valueOf(i), 0)
+    let a = start
+    return all.map((i) => {
+      if (!valueOf(i)) return null
+      const from = a
+      a += (valueOf(i) / sum) * Math.PI * 2
+      const [mid, place] = [(from + a) / 2, labelOf(i)?.[1]]
+      const far = place === 'outEnd' ? r + 10 : hole ? (r + hole) / 2 : r * 0.65
+      if (labelOf(i)) say(i, x + far * Math.cos(mid), cy + far * Math.sin(mid), place !== 'outEnd')
+      return <path key={i} d={slicePath(x, cy, r, hole, from, a)} fillRule="evenodd" {...part(i)} />
+    })
+  }
+  if (!split) {
+    return (
+      <g>
+        {slices(values.map((_, i) => i), -Math.PI / 2, cx, r)}
+        {labels}
+      </g>
+    )
+  }
+  const [x, halfW, halfH] = [cx + r * split.x, r * split.half[0], r * split.half[1]]
+  let y = cy + halfH
+  const first = [...values.keys()].filter((i) => !split.second.includes(i))
   return (
     <g>
-      {values.map((v, i) => {
-        if (!v) return null
-        const sweep = (v / total) * Math.PI * 2
-        const a2 = a + sweep
-        const p = (ang: number, rad: number) => `${cx + rad * Math.cos(ang)} ${cy + rad * Math.sin(ang)}`
-        const large = sweep > Math.PI ? 1 : 0
-        const d =
-          sweep >= Math.PI * 2 - 1e-6
-            ? `M ${p(0, r)} A ${r} ${r} 0 1 1 ${p(Math.PI, r)} A ${r} ${r} 0 1 1 ${p(0, r)} Z` + (hole ? ` M ${p(0, hole)} A ${hole} ${hole} 0 1 0 ${p(Math.PI, hole)} A ${hole} ${hole} 0 1 0 ${p(0, hole)} Z` : '')
-            : hole
-              ? `M ${p(a, r)} A ${r} ${r} 0 ${large} 1 ${p(a2, r)} L ${p(a2, hole)} A ${hole} ${hole} 0 ${large} 0 ${p(a, hole)} Z`
-              : `M ${cx} ${cy} L ${p(a, r)} A ${r} ${r} 0 ${large} 1 ${p(a2, r)} Z`
-        a = a2
-        const color = sliceColor(chart, i)
-        return (
-          <path
-            key={i}
-            d={d}
-            fill={color}
-            stroke={inks.paper}
-            strokeWidth={2}
-            fillRule="evenodd"
-            onMouseMove={(e) => show(e, { title: chart.categories[i] ?? '', lines: [{ color, label: '', value: `${full(v)} (${Math.round((v / total) * 1000) / 10}%)` }] })}
-            onMouseLeave={hide}
-          />
-        )
-      })}
+      {split.line &&
+        [1, -1].map((side) => {
+          const [[x1, y1], [x2, y2]] = split.line!
+          return <line key={side} x1={cx + r * x1} y1={cy + r * y1 * side} x2={cx + r * x2} y2={cy + r * y2 * side} {...strokeOf(chart.groups![0].joins, inks.grid)} />
+        })}
+      {slices([...first, values.length], (others / total) * Math.PI, cx, r)}
+      {split.bar
+        ? split.second.map((i) => {
+            if (!values[i]) return null
+            const tall = (2 * halfH * values[i]) / others
+            y -= tall
+            const out = labelOf(i)?.[1] === 'outEnd'
+            if (labelOf(i)) say(i, out ? x + halfW + 6 : x, y + tall / 2, !out, out ? 'start' : 'middle')
+            return <rect key={i} x={x - halfW} y={y} width={2 * halfW} height={tall} {...part(i)} />
+          })
+        : slices(split.second, -Math.PI / 2, x, halfH)}
       {labels}
     </g>
   )

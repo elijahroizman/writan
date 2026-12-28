@@ -556,7 +556,7 @@ export interface PictureView {
 export type ChartKind = 'column' | 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter' | 'radar' | 'stock' | 'bubble' | 'surface' | 'other'
 export type ChartGrouping = 'standard' | 'stacked' | 'percentStacked'
 /** The look of a kind that has several: a radar chart's, a surface's or bubbles'. */
-export type ChartVariant = 'plain' | 'markers' | 'filled' | 'wireframe' | 'contour' | 'wireContour' | 'shaded'
+export type ChartVariant = 'plain' | 'markers' | 'filled' | 'wireframe' | 'contour' | 'wireContour' | 'shaded' | 'pieOfPie' | 'barOfPie'
 export type LegendPosition = 'right' | 'bottom' | 'top' | 'left'
 
 export interface Trendline {
@@ -696,6 +696,20 @@ export interface ChartGroup {
   /** A surface's own colors, band by band, and how far it's turned and tilted, in degrees. */
   bands?: [number, string][]
   view?: [number, number]
+  split?: SplitPie
+  joins?: StrokeInk
+}
+
+/** A pie with some of its slices in a second pie or bar, in radii of the first one, whose middle is at 0, 0. */
+export interface SplitPie {
+  bar: boolean
+  /** The slices in the second one. In the first they're one slice, which faces it. */
+  second: number[]
+  /** The second one's middle, and half its width and height. */
+  x: number
+  half: [number, number]
+  /** The upper line between them. The lower one mirrors it. */
+  line?: [[number, number], [number, number]]
 }
 
 export interface ChartAxis {
@@ -734,6 +748,8 @@ export interface SeriesInk {
   points?: [number, string][]
   /** The points with a label: what it says, and where the file puts it (`ctr`, `outEnd`…). */
   labels?: [number, string, string | null][]
+  /** The label of the slice that stands for a pie's second one. */
+  other?: [string, string | null]
 }
 
 export interface SheetState {

@@ -4,7 +4,7 @@
 
 use super::chart::{legend_position, plot_kind, series_in, val};
 use super::chart_plots::variant_of;
-use crate::drawing::{Color, Fill, Line};
+use crate::drawing::{split_pie::Split, Color, Fill, Line};
 use crate::model::{
     AxisLook, ChartGrouping, ChartKind, ChartLook, DateSteps, GroupExtra, GroupLook, Ink, LabelLook, LegendPosition, SeriesLook, Stroke,
     TimeUnit, TrendLook, UpDown,
@@ -87,6 +87,8 @@ fn read_extra(chart: &Element, g: &Element) -> GroupExtra {
             .filter_map(|b| Some((val(b, "idx")?.parse().ok()?, ink(b.child(ns::C, "spPr").and_then(Fill::in_children))?)))
             .collect(),
         view: view.map(|v| (number(v, "rotY").unwrap_or(20.0), number(v, "rotX").unwrap_or(15.0))),
+        split: Split::read(g),
+        joins: lines("serLines").filter(|_| g.local == "ofPieChart"),
     }
 }
 

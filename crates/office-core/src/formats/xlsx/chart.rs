@@ -338,6 +338,7 @@ pub(super) fn plot_kind(group: &Element) -> (ChartKind, ChartGrouping) {
         "stockChart" => ChartKind::Stock,
         "bubbleChart" => ChartKind::Bubble,
         "surfaceChart" | "surface3DChart" => ChartKind::Surface,
+        "ofPieChart" => ChartKind::Pie,
         _ => return group_kind(group),
     };
     (kind, ChartGrouping::Standard)
@@ -1339,10 +1340,12 @@ fn new_plot(chart: &Chart, how: SeriesPlot, members: &[usize], sheets: Option<&[
     let kind = if how.kind == ChartKind::Other { ChartKind::Column } else { how.kind };
     let variant = chart.variant.of(kind);
     let flat = matches!(variant, ChartVariant::Contour | ChartVariant::WireContour);
+    let split = matches!(variant, ChartVariant::PieOfPie | ChartVariant::BarOfPie);
     let mut group = c(match kind {
         ChartKind::Column | ChartKind::Bar | ChartKind::Other => "barChart",
         ChartKind::Line => "lineChart",
         ChartKind::Area => "areaChart",
+        ChartKind::Pie if split => "ofPieChart",
         ChartKind::Pie => "pieChart",
         ChartKind::Doughnut => "doughnutChart",
         ChartKind::Scatter => "scatterChart",
@@ -1369,6 +1372,9 @@ fn new_plot(chart: &Chart, how: SeriesPlot, members: &[usize], sheets: Option<&[
         ChartKind::Surface => {
             let lines = matches!(variant, ChartVariant::Wireframe | ChartVariant::WireContour);
             group.push(cv("wireframe", if lines { "1" } else { "0" }));
+        }
+        ChartKind::Pie if split => {
+            group.push(cv("ofPieType", if variant == ChartVariant::BarOfPie { "bar" } else { "pie" }));
         }
         _ => {}
     }
@@ -1401,6 +1407,11 @@ fn new_plot(chart: &Chart, how: SeriesPlot, members: &[usize], sheets: Option<&[
         ChartKind::Bubble => {
             group.push(cv("bubbleScale", "100"));
             group.push(cv("showNegBubbles", "0"));
+        }
+        ChartKind::Pie if split => {
+            group.push(cv("gapWidth", "100"));
+            group.push(cv("secondPieSize", "75"));
+            group.push(c("serLines").with_child(c("spPr").with_child(outline("9525", Some("A6A6A6")))));
         }
         ChartKind::Pie => {
             group.push(cv("firstSliceAng", "0"));
