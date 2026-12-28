@@ -396,6 +396,24 @@ export async function pickImages({ multiple = false } = {}): Promise<File[]> {
   )
 }
 
+/** Ask for a sound, a WAV file. Resolves to null when cancelled. */
+export async function pickSound(): Promise<File | null> {
+  if (!isTauri) {
+    return new Promise((resolve) => {
+      const input = document.createElement('input')
+      input.type = 'file'
+      input.accept = '.wav,audio/wav'
+      input.onchange = () => resolve(input.files?.[0] ?? null)
+      input.oncancel = () => resolve(null)
+      input.click()
+    })
+  }
+  const { open } = await dialog()
+  const path = await open({ multiple: false, directory: false, filters: [{ name: 'Sounds', extensions: ['wav'] }] })
+  if (typeof path !== 'string') return null
+  return new File([(await readFile(path)) as Uint8Array<ArrayBuffer>], basename(path), { type: 'audio/wav' })
+}
+
 export async function fileToOpened(file: File): Promise<OpenedFile> {
   const bytes = new Uint8Array(await file.arrayBuffer())
   const path = `browser:/${crypto.randomUUID()}/${file.name}`

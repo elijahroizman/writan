@@ -14,6 +14,7 @@ import type { Audience } from './audience'
 import { openAudience } from './audience'
 import { Presenter, type PresenterSlide, type TimerRun } from './Presenter'
 import { pressedShortcut } from '../../state/shortcuts'
+import { quiet } from './animations/sounds'
 import { NOTHING, hiddenAfter, slideSteps, stepBack, stepDuration, type AnimationStep, type SlideSteps } from './animations/steps'
 
 const resolveDuration = (slide: SlideInfo | undefined) => resolveTransitionDurationMs(slide?.transition)
@@ -79,6 +80,7 @@ export function PresentMode({
   const triggerCacheRef = useRef(new Map<string, { at: number; afterDone: number }[]>())
 
   useEffect(() => track('feature_used', { feature: 'present_slides', kind: 'pptx' }), [])
+  useEffect(() => quiet, [])
 
   // The show's photos are another size than the editor's.
   useEffect(() => () => engine.photos.trim(0), [engine])

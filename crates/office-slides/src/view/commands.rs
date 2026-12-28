@@ -745,42 +745,56 @@ impl SlidesView {
 
     /// The parts a chart or diagram can come in by.
     fn parts_of(&self, slide: &Slide, id: u32, by: crate::timing::Build) -> Vec<crate::timing::Part> {
-        use crate::timing::{chart_part, Build, Part};
-        let read = || {
-            let FrameContent::Raw { xml, chart_part: own, edits } = &slide.frames.iter().find(|f| f.id == id)?.content else { return None };
-            let pkg = self.doc.package.as_ref()?;
-            let part = |el: Element, with: bool| Part { el, with };
-            if matches!(by, Build::Each | Build::Level) {
-                let data = xml.path(ns::A, &["graphic", "graphicData"]).filter(|d| office_core::formats::diagram::is_diagram(d))?;
-                let mut all = office_core::formats::diagram::parts(pkg, slide.relationship_part()?, data);
-                let level = by == Build::Level;
-                if level {
-                    all.sort_by_key(|(_, depth)| *depth);
-                }
-                let with = |i: usize| level && i > 0 && all[i].1 == all[i - 1].1;
-                let shape = |id: &str| Element::new(ns::A, "dgm").with_attr("", "id", id);
-                return Some(all.iter().enumerate().map(|(i, (id, _))| part(shape(id), with(i))).collect());
-            }
-            let source = pptx::chart_source(pkg, slide.relationship_part(), xml, own.as_deref())?;
-            let chart = office_core::formats::xlsx::chart::read_chart(&pptx::chart::edited(pkg, &source, edits)?.root)?;
-            let count = chart.series.len() as i64;
-            let points = chart.series.iter().map(|s| s.cache.values.len()).max()? as i64;
-            let one = |step: &str, s: i64, c: i64| part(chart_part(step, s, c), false);
-            let mut out = vec![one("gridLegend", -3, -3)];
-            match by {
-                Build::Series => out.extend((0..count).map(|s| one("series", s, -4))),
-                Build::Category => out.extend((0..points).map(|c| one("category", -4, c))),
-                Build::SeriesPoints => {
-                    out.extend((0..count).flat_map(|s| (0..points).map(move |c| (s, c))).map(|(s, c)| one("ptInSeries", s, c)))
-                }
-                Build::CategoryPoints => {
-                    out.extend((0..points).flat_map(|c| (0..count).map(move |s| (s, c))).map(|(s, c)| one("ptInCategory", s, c)));
-                }
-                _ => return None,
-            }
-            (out.len() <= 300).then_some(out)
+        use crate::timing::{Build, Part};
+        let Some(FrameContent::Raw { xml, chart_part, edits }) = slide.frames.iter().find(|f| f.id == id).map(|f| &f.content) else {
+            return Vec::new();
         };
-        read().unwrap_or_default()
+        if !matches!(by, Build::Each | Build::Level) {
+            return self.chart_parts(slide, xml, chart_part.as_deref(), edits, by).unwrap_or_default();
+        }
+        let read = || {
+            let data = xml.path(ns::A, &["graphic", "graphicData"]).filter(|d| office_core::formats::diagram::is_diagram(d))?;
+            Some(office_core::formats::diagram::parts(self.doc.package.as_ref()?, slide.relationship_part()?, data))
+        };
+        let mut all = read().unwrap_or_default();
+        let level = by == Build::Level;
+        if level {
+            all.sort_by_key(|(_, depth)| *depth);
+        }
+        let with = |i: usize| level && i > 0 && all[i].1 == all[i - 1].1;
+        let shape = |id: &str| Element::new(ns::A, "dgm").with_attr("", "id", id);
+        all.iter().enumerate().map(|(i, (id, _))| Part { el: shape(id), with: with(i) }).collect()
+    }
+
+    /// The parts of a chart as `edits` leave it.
+    pub(super) fn chart_parts(
+        &self,
+        slide: &Slide,
+        xml: &Element,
+        own: Option<&str>,
+        edits: &[office_core::model::ChartEdit],
+        by: crate::timing::Build,
+    ) -> Option<Vec<crate::timing::Part>> {
+        use crate::timing::{chart_part, Build, Part};
+        let pkg = self.doc.package.as_ref()?;
+        let source = pptx::chart_source(pkg, slide.relationship_part(), xml, own)?;
+        let chart = office_core::formats::xlsx::chart::read_chart(&pptx::chart::edited(pkg, &source, edits)?.root)?;
+        let count = chart.series.len() as i64;
+        let points = chart.series.iter().map(|s| s.cache.values.len()).max()? as i64;
+        let one = |step: &str, s: i64, c: i64| Part { el: chart_part(step, s, c), with: false };
+        let mut out = vec![one("gridLegend", -3, -3)];
+        match by {
+            Build::Series => out.extend((0..count).map(|s| one("series", s, -4))),
+            Build::Category => out.extend((0..points).map(|c| one("category", -4, c))),
+            Build::SeriesPoints => {
+                out.extend((0..count).flat_map(|s| (0..points).map(move |c| (s, c))).map(|(s, c)| one("ptInSeries", s, c)))
+            }
+            Build::CategoryPoints => {
+                out.extend((0..points).flat_map(|c| (0..count).map(move |s| (s, c))).map(|(s, c)| one("ptInCategory", s, c)));
+            }
+            _ => return None,
+        }
+        (out.len() <= 300).then_some(out)
     }
 
     /// Changes a slide's animations, and answers where those it was about are now.

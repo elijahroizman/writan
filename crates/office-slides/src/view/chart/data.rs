@@ -83,7 +83,13 @@ impl SlidesView {
         if pptx::chart::edited(pkg, &part, &updated).is_none() {
             return false;
         }
+        let builds = updated.last().is_some_and(|e| e.field == Table).then(|| crate::timing::built(slide).get(&id).copied()).flatten();
+        let parts = |edits: &[ChartEdit], by| self.chart_parts(slide, xml, chart_part.as_deref(), edits, by).unwrap_or_default();
+        let build = builds.map(|by| (parts(edits, by), parts(&updated, by)));
         self.change_slide(self.sel.active, None, |slide| {
+            if let Some((was, now)) = &build {
+                crate::timing::rebuild(slide, id, was, now);
+            }
             if let Some(FrameContent::Raw { edits, .. }) = find_frame_mut(&mut slide.frames, id).map(|f| &mut f.content) {
                 *edits = updated;
             }

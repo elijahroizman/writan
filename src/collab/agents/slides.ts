@@ -1411,7 +1411,7 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
     case 'comment_slide':
       return commentSlide(e, slideIndex(e, int(args, 'slide')), args, author)
     case 'animate_slide':
-      return animateSlide(e, slideIndex(e, int(args, 'slide')), args)
+      return animateSlide(e, slideIndex(e, int(args, 'slide')), args, local)
     case 'delete_slide': {
       const i = slideIndex(e, int(args, 'slide'))
       if (e.slides.length === 1) throw new ToolError('That’s the only slide; a presentation needs one.')

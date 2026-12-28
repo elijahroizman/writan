@@ -739,10 +739,18 @@ impl Timing {
                 Ok(on.clone())
             }
             Op::Set { on, start, delay_ms, duration_ms, repeat, pieces, gap, after, sound, path } => {
+                // A diagram's shapes that come in with the first of their level still do.
+                let first = on.iter().min().copied();
+                let mut starts = Vec::with_capacity(on.len());
                 for &place in on {
                     let fx = self.at(place)?;
-                    if let Some(start) = start {
-                        fx.start = *start;
+                    starts.push((fx.start, fx.build() == Some(Build::Each)));
+                }
+                let level = starts.iter().all(|(_, each)| *each) && starts.iter().any(|(s, _)| *s != starts[0].0);
+                for &place in on {
+                    let fx = self.at(place)?;
+                    if let Some(start) = start.filter(|_| !level || Some(place) == first || fx.start != Start::With) {
+                        fx.start = start;
                     }
                     if let Some(ms) = delay_ms {
                         set_delay(fx.node_mut(), (*ms).min(600_000));
@@ -1297,6 +1305,33 @@ pub(crate) fn built(slide: &Slide) -> HashMap<u32, Build> {
 
 fn has(slide: &Slide) -> bool {
     slide.origin.get().is_some_and(|o| o.child(P, "timing").is_some())
+}
+
+/// Has the animations of a chart built by its parts go on doing that when those become `now`: a new one comes in
+/// as the one before it does, and those of parts that are gone go.
+pub(crate) fn rebuild(slide: &mut Slide, frame: u32, was: &[Part], now: &[Part]) {
+    let names = |parts: &[Part]| parts.iter().filter_map(|p| part_name(&p.el)).collect::<Vec<_>>();
+    let (old, new) = (names(was), names(now));
+    // More parts than there may be: it stays as it was.
+    if old == new || new.is_empty() {
+        return;
+    }
+    let mut timing = Timing::of(slide);
+    for s in &mut timing.sequences {
+        s.effects.retain(|e| e.frame() != Some(frame) || e.part().is_none_or(|p| new.contains(&p) || !old.contains(&p)));
+        for (i, _) in new.iter().enumerate().skip(1).filter(|(_, n)| !old.contains(n)) {
+            let on = |e: &Fx, part: &String| e.frame() == Some(frame) && e.part().as_ref() == Some(part);
+            // From the last, so those before keep their places.
+            for at in (0..s.effects.len()).rev().filter(|&at| on(&s.effects[at], &new[i - 1])).collect::<Vec<_>>() {
+                let mut fx = s.effects[at].clone();
+                fx.each_target(&mut |t| t.children = vec![Node::Element(p("graphicEl").with_child(now[i].el.clone()))]);
+                s.effects.insert(at + 1, fx);
+            }
+        }
+    }
+    timing.sequences.retain(|s| !s.effects.is_empty());
+    let timing = timing.write(&slide.frames);
+    put(slide, timing);
 }
 
 /// Has a slide's animations go with its shapes and paragraphs after a change to it.
