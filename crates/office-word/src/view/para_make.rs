@@ -219,9 +219,11 @@ fn change(ppr: &mut Element, want: &ParaFormat, now: &ParaFormat, styled: &ParaF
                 match to {
                     None => w(&s.side, "nil"),
                     Some(to) => {
-                        let mut el = w(&s.side, &to.line)
-                            .with_attr(ns::W, "sz", to.size.to_string())
-                            .with_attr(ns::W, "space", to.space.unwrap_or(0).to_string());
+                        let mut el = w(&s.side, &to.line).with_attr(ns::W, "sz", to.size.to_string()).with_attr(
+                            ns::W,
+                            "space",
+                            to.space.unwrap_or(0).to_string(),
+                        );
                         color_side(&mut el, &to.color);
                         el
                     }
