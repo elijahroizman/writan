@@ -13,6 +13,7 @@ use office_engine::collab::{self, Stays};
 use serde::{Deserialize, Serialize};
 
 use super::charts::RefMove;
+use super::collab::Moved;
 use super::fills::picked;
 use super::follow::{within, Place, PLACES};
 use super::{CStep, SheetSel, SheetsView};
@@ -640,8 +641,8 @@ impl SheetsView {
     /// Moves defined names' references to `target` for a row or column insert or delete, in the
     /// names the formulas use and in the workbook XML they're saved in.
     pub(super) fn shift_names(&mut self, target: &str, axis: Axis, at: u32, n: i64) -> Option<CStep> {
-        self.rewrite_names(|name, f| {
-            if name.eq_ignore_ascii_case(crate::SIZE_NAME) {
+        self.rewrite_names(|of, f| {
+            if of.name.eq_ignore_ascii_case(crate::SIZE_NAME) {
                 f.to_string()
             } else {
                 adjust_formula_on(f, target, false, axis, at, n)
@@ -649,9 +650,9 @@ impl SheetsView {
         })
     }
 
-    pub(super) fn rewrite_names(&mut self, adjust: impl Fn(&str, &str) -> String) -> Option<CStep> {
+    pub(super) fn rewrite_names(&mut self, adjust: impl Fn(&DefinedName, &str) -> String) -> Option<CStep> {
         let before = crate::names(&self.doc).to_vec();
-        let after: Vec<DefinedName> = before.iter().map(|d| DefinedName { formula: adjust(&d.name, &d.formula), ..d.clone() }).collect();
+        let after: Vec<DefinedName> = before.iter().map(|d| DefinedName { formula: adjust(d, &d.formula), ..d.clone() }).collect();
         if after == before {
             return None;
         }
@@ -661,7 +662,13 @@ impl SheetsView {
             if let Some(list) = workbook.child_mut(ns::X, "definedNames") {
                 for e in list.elements_mut().filter(|e| e.is(ns::X, "definedName")) {
                     let text = e.text();
-                    let next = adjust(e.attr("name").unwrap_or(""), &text);
+                    let of = DefinedName {
+                        name: e.attr("name").unwrap_or("").to_string(),
+                        sheet: e.attr("localSheetId").and_then(|i| i.parse().ok()),
+                        formula: String::new(),
+                        hidden: false,
+                    };
+                    let next = adjust(&of, &text);
                     if next != text {
                         e.children = vec![Node::Text(next)];
                     }
@@ -833,6 +840,7 @@ impl SheetsView {
                 } else {
                     sheets.insert((*index).min(sheets.len()), (**sheet).clone());
                 }
+                self.names_follow(&Moved::sheet_put(*index, !undo));
             }
             CStep::RemoveSheet { index, sheet } => {
                 let sheets = self.sheets_mut();
@@ -841,6 +849,7 @@ impl SheetsView {
                 } else if *index < sheets.len() {
                     sheets.remove(*index);
                 }
+                self.names_follow(&Moved::sheet_put(*index, undo));
             }
             CStep::MoveSheet { from, to } => {
                 let (f, t) = if undo { (*to, *from) } else { (*from, *to) };
@@ -848,6 +857,7 @@ impl SheetsView {
                 if f < sheets.len() && t < sheets.len() && f != t {
                     let s = sheets.remove(f);
                     sheets.insert(t, s);
+                    self.names_follow(&Moved::Sheet(f, t));
                 }
             }
             CStep::HideSheet { sheet, before, after } => {
@@ -1587,7 +1597,7 @@ impl SheetsView {
         let same = old.to_lowercase() == lower;
         steps.extend(self.rewrite_names(|n, f| {
             // What a deleted sheet of that name printed isn't what this one does.
-            if !same && super::page_setup::is_left(n, f, &name) {
+            if !same && super::page_setup::is_left(&n.name, f, &name) {
                 return "#REF!".into();
             }
             rename.formula(f).unwrap_or_else(|| f.to_string())
@@ -1617,12 +1627,14 @@ impl SheetsView {
         }
         self.cancel_cut_on_sheet(sheet);
         let before = self.sel;
+        let own = self.drop_names_of(sheet);
         let removed = self.sheets_mut().remove(sheet);
+        self.names_follow(&Moved::Removed(sheet));
         let open = if sheet > 0 && !self.sheets()[sheet - 1].hidden { sheet - 1 } else { self.next_shown(sheet) };
         self.sel = SheetSel { sheet: open, ..Default::default() };
         self.changed(None);
-        let names = self.names_after(sheet, None);
-        self.record([CStep::RemoveSheet { index: sheet, sheet: Arc::new(removed) }].into_iter().chain(names).collect(), before);
+        let gone = CStep::RemoveSheet { index: sheet, sheet: Arc::new(removed) };
+        self.record(own.into_iter().chain([gone]).collect(), before);
     }
 
     /// Hides a sheet, or shows a hidden one and opens it. One sheet always shows.
@@ -1654,8 +1666,8 @@ impl SheetsView {
         self.sheets_mut().insert(to, s);
         self.sel.sheet = to;
         self.changed(None);
-        let names = self.names_after(from, Some(to));
-        self.record([CStep::MoveSheet { from, to }].into_iter().chain(names).collect(), before);
+        self.names_follow(&Moved::Sheet(from, to));
+        self.record(vec![CStep::MoveSheet { from, to }], before);
     }
 
     // ---- clipboard ----

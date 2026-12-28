@@ -10,6 +10,7 @@ use super::cache::{Cache, Column, Item};
 use super::def::Def;
 use super::open::relate;
 use super::source::Source;
+use crate::view::collab::Moved;
 use crate::view::rules::put_part;
 use crate::view::{CStep, SheetSel, SheetsView};
 
@@ -282,6 +283,7 @@ impl SheetsView {
         let at = at.min(self.sheets().len());
         let sheet = Sheet { rows, ..Sheet::new(name) };
         self.sheets_mut().insert(at, sheet.clone());
+        self.names_follow(&Moved::Inserted(at));
         self.sel = SheetSel { sheet: at, ..Default::default() };
         self.changed(None);
         self.record(vec![CStep::InsertSheet { index: at, sheet: Arc::new(sheet) }], before);

@@ -1739,6 +1739,7 @@ impl SheetsView {
         };
         let sheet = self.removed.iter().rfind(same).cloned().unwrap_or_else(|| Arc::new(sheet.clone()));
         self.sheets_mut().insert(index, (*sheet).clone());
+        self.names_follow(&Moved::Inserted(index));
         Some(CStep::InsertSheet { index, sheet })
     }
 
@@ -1752,6 +1753,7 @@ impl SheetsView {
             return None;
         }
         let removed = self.sheets_mut().remove(index);
+        self.names_follow(&Moved::Removed(index));
         Some(CStep::RemoveSheet { index, sheet: Arc::new(removed) })
     }
 
@@ -1764,6 +1766,7 @@ impl SheetsView {
         }
         let s = self.sheets_mut().remove(from);
         self.sheets_mut().insert(to, s);
+        self.names_follow(&Moved::Sheet(from, to));
         Some(CStep::MoveSheet { from, to })
     }
 
@@ -3061,8 +3064,17 @@ impl Moved {
         }
     }
 
+    /// A sheet put in at `i`, or taken out.
+    pub(super) fn sheet_put(i: usize, there: bool) -> Moved {
+        if there {
+            Moved::Inserted(i)
+        } else {
+            Moved::Removed(i)
+        }
+    }
+
     /// Where the sheet at `i` is after it; past every sheet when it's gone.
-    fn sheet(&self, i: usize) -> usize {
+    pub(super) fn sheet(&self, i: usize) -> usize {
         match *self {
             Moved::Inserted(at) if i >= at => i.saturating_add(1),
             Moved::Removed(at) if i == at => usize::MAX,
@@ -3328,10 +3340,12 @@ impl Moved {
             }
             CStep::Names { before, after } => {
                 if let Moved::Cells(s, name) = &self {
-                    for names in [before, after] {
+                    for names in [&mut *before, &mut *after] {
                         **names = moved_names(std::mem::take(&mut **names), *s, name);
                     }
                 }
+                super::names::follow(&mut before.0, &self);
+                super::names::follow(&mut after.0, &self);
             }
             CStep::HideSheet { sheet, .. } => *sheet = self.sheet(*sheet),
             CStep::RenameSheet { sheet, before, after, .. } => {
@@ -5132,6 +5146,35 @@ mod tests {
         });
     }
 
+    /// A name made for one sheet stays that sheet's while someone else moves it, and goes when they delete it.
+    #[test]
+    fn a_sheets_own_name_follows_it() {
+        let own = |sheet| crate::view::names::Name { name: "Own".into(), sheet: Some(sheet), refers: "7".into() };
+        for delete in [false, true] {
+            let mut room = Room::new(&book(), 2);
+            room.views[0].add_sheet();
+            room.sync();
+            let last = room.views[0].sheets().len() - 1;
+            room.views[0].set_name(None, Some(own(last)), last).unwrap();
+            if delete {
+                room.views[1].delete_sheet(last);
+            } else {
+                room.views[1].move_sheet(last, 0);
+            }
+            room.sync();
+            let shown = |v: &SheetsView| v.names_shown().into_iter().filter(|n| n.name == "Own").collect::<Vec<_>>();
+            for v in &room.views {
+                assert_eq!(shown(v), if delete { vec![] } else { vec![own(0)] });
+            }
+            room.views[1].undo();
+            room.sync();
+            assert_eq!(shown(&room.views[0]), shown(&room.views[1]));
+            if !delete {
+                assert_eq!(shown(&room.views[0]), [own(last)]);
+            }
+        }
+    }
+
     /// A crash log follows rows and columns past an undo, with empty rows in the file, and when some of what
     /// went with them is gone.
     #[test]
@@ -5680,7 +5723,7 @@ mod tests {
         let bytes = with_rules_and_links();
         type Theirs = fn(&mut SheetsView);
         fn name(v: &mut SheetsView, name: &str, to: &str) {
-            let step = v.rewrite_names(|n, f| if n == name { to.to_string() } else { f.to_string() }).unwrap();
+            let step = v.rewrite_names(|n, f| if n.name == name { to.to_string() } else { f.to_string() }).unwrap();
             let sel = v.sel;
             v.record(vec![step], sel);
         }
@@ -6809,7 +6852,7 @@ mod tests {
             }
         }
         fn name(v: &mut SheetsView, item: &str, cell: &str) {
-            let step = v.rewrite_names(|n, f| if n == item { format!("Sheet1!{cell}") } else { f.to_string() });
+            let step = v.rewrite_names(|n, f| if n.name == item { format!("Sheet1!{cell}") } else { f.to_string() });
             let sel = v.sel;
             v.record(vec![step.unwrap()], sel);
         }

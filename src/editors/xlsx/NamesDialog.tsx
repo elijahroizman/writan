@@ -1,25 +1,31 @@
 // The workbook's names for ranges and formulas: what each stands for, and whether it's for all of the workbook or one sheet.
 
 import { Plus, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Button, Hint, IconButton, Modal, SelectField, TextField } from '../../components/ui'
 import type { DefinedName, SheetsEngine } from '../../engine/sheets/engine'
+import { useEngineSelector } from '../../engine/selector'
 import { a1 } from '../../engine/sheets/formula'
 
 export default function NamesDialog({ engine, onClose }: { engine: SheetsEngine; onClose: () => void }) {
-  const [names, setNames] = useState(() => engine.definedNames())
+  // Read again as others change them, or move the sheets they're for.
+  const list = useEngineSelector(engine, (e) => e.doc.definedNames(), '[]')
+  const names = useMemo(() => JSON.parse(list) as DefinedName[], [list])
   /** One that isn't made yet. */
   const [fresh, setFresh] = useState<DefinedName | null>(null)
   const [wrong, setWrong] = useState('')
   const { r0, c0, r1, c1 } = engine.range
+  /** What was typed last wasn't taken, so it stays to be put right. */
+  const refused = useRef(false)
   const change = (was: DefinedName | null, to: DefinedName | null) => {
     const why = engine.changeName(was, to)
     setWrong(why ?? '')
-    if (!why) setNames(engine.definedNames())
+    refused.current = !!why
     return !why
   }
   const make = () => fresh && change(null, fresh) && setFresh(null)
-  const done = () => (fresh?.name ? make() && onClose() : onClose())
+  // A field takes what's in it as it's left, which pressing Done does first.
+  const done = () => (fresh?.name ? change(null, fresh) && onClose() : !refused.current && onClose())
   const scopes = [{ value: '', label: 'Workbook' }, ...engine.sheets.map((s, i) => ({ value: String(i), label: s.name }))]
   const row = (n: DefinedName, key: string, set: (to: DefinedName) => void, remove: () => void, isNew = false) => {
     // One there is changes once its field is left, and a new one when it's added.
@@ -30,7 +36,7 @@ export default function NamesDialog({ engine, onClose }: { engine: SheetsEngine;
         placeholder={label}
         autoFocus={autoFocus}
         defaultValue={n[k]}
-        onChange={isNew ? (e) => set({ ...n, [k]: e.currentTarget.value }) : undefined}
+        onChange={(e) => (isNew ? set({ ...n, [k]: e.currentTarget.value }) : (refused.current = false))}
         onBlur={isNew ? undefined : (e) => e.currentTarget.value !== n[k] && set({ ...n, [k]: e.currentTarget.value })}
         onKeyDown={(e) => {
           if (e.key !== 'Enter') return
