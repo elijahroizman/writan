@@ -1524,8 +1524,8 @@ pub(crate) fn follow(was: &Slide, now: &mut Slide) {
     if !has(now) {
         return;
     }
-    let shapes = |s: &Slide| s.frames.iter().map(|f| f.id).collect::<HashSet<u32>>();
-    let gone = shapes(was).iter().any(|id| !shapes(now).contains(id));
+    let remaining: HashSet<_> = now.frames.iter().map(|f| f.id).collect();
+    let gone = was.frames.iter().any(|f| !remaining.contains(&f.id));
     let retyped: Vec<(&Frame, &Frame)> = now
         .frames
         .iter()
