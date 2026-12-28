@@ -299,7 +299,7 @@ Slides, layouts and masters each have a **Background** in the inspector: a color
 
 Drag a shape's yellow handles to change how it looks, such as how round its corners are, how long an arrow's head is or where a speech bubble points. **Change shape** in the inspector makes it another shape and keeps its text, colors and place, and **Crop to shape** gives a picture a shape's outline.
 
-An action button goes somewhere when you click it in a slideshow: to the next or previous slide, the first or last one, or the one shown before.
+**Link** in the inspector says what a click on a shape or picture does in a slideshow: open a web address, go to the next or previous slide, the first or last one, the one shown before or any other, or end the show. Action buttons start with one of these. A link to a slide follows it when it moves.
 
 ## Fills, lines and effects
 
