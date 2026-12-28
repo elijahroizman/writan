@@ -202,6 +202,9 @@ struct PictureIn {
     /// A drawing (a chart or diagram) taken as a picture, labels and all.
     #[serde(default)]
     figure: bool,
+    /// Drawn without its labels, which go over it as text.
+    #[serde(default)]
+    bare: bool,
     /// An annotation, drawn on its own: `over` the page, or `under` its text.
     #[serde(default)]
     mark: Option<String>,
@@ -503,7 +506,8 @@ fn write_document(
     let mut pictures_in = Vec::new();
     let mut pages = Vec::new();
     for (index, page) in input.pages.into_iter().enumerate() {
-        let figures: Vec<BBox> = page.pictures.iter().filter(|p| p.figure).map(|p| BBox { x: p.x, y: p.y, w: p.w, h: p.h }).collect();
+        let drawings = page.pictures.iter().filter(|p| p.figure).map(|p| (BBox { x: p.x, y: p.y, w: p.w, h: p.h }, p.bare));
+        let (figures, bare): (Vec<BBox>, Vec<bool>) = drawings.unzip();
         // Lines typed as underscores across a page or a table.
         let mut page = page;
         let mut typed = Vec::new();
@@ -564,6 +568,7 @@ fn write_document(
             .collect();
         let mut pieces = Vec::new();
         let mut rotated = Vec::new();
+        let mut marks: Vec<floats::Float> = Vec::new();
         for (f, fragment) in page.fragments.into_iter().enumerate() {
             if hidden.contains(&(index, f)) {
                 continue;
@@ -571,7 +576,17 @@ fn write_document(
             let (cx, cy) = (fragment.x + fragment.w / 2.0, fragment.y + fragment.h / 2.0);
             // (A field in a drawing can still be filled in.)
             let field = fragment.spans.iter().any(|s| s.text.contains(|c| fields::stands_for(c).is_some()));
-            if !field && figures.iter().any(|b| inside(*b, cx, cy)) {
+            if let Some(figure) = figures.iter().position(|b| inside(*b, cx, cy)).filter(|_| !field) {
+                // A label, in its place over the drawing.
+                let label = if bare[figure] && !fragment.ocr { piece_from(fragment, index, &rules_by_y) } else { None };
+                if let Some(mut label) = label {
+                    for span in &mut label.spans {
+                        let said = |c: char| math::stands_for(c).and_then(|i| equations.get(i)).map(|e: &math::Equation| e.node.text());
+                        span.text = span.text.chars().map(|c| said(c).unwrap_or_else(|| c.to_string())).collect();
+                    }
+                    let angle = label.angle;
+                    marks.push(floats::Float { b: label.b, what: floats::What::Turned(vec![label], angle) });
+                }
                 continue;
             }
             if let Some(piece) = piece_from(fragment, index, &rules_by_y) {
@@ -585,13 +600,20 @@ fn write_document(
         let text_chars: usize = pieces.iter().map(Piece::chars).sum();
         // Text of its own says it's no scan: what was read in its pictures is part of those.
         let seen: usize = pieces.iter().filter(|p| !p.ocr).map(Piece::chars).sum();
-        let mut marks: Vec<floats::Float> = page.notes.into_iter().filter_map(floats::NoteIn::float).collect();
+        marks.extend(page.notes.into_iter().filter_map(floats::NoteIn::float));
         let scans: Vec<BBox> = page.pictures.iter().filter(|p| p.mark.is_none()).map(|p| BBox { x: p.x, y: p.y, w: p.w, h: p.h }).collect();
         if seen >= 200 && seen * 2 > text_chars {
-            // (Not of one as big as the page, which goes when there's text on it.)
-            let small = |b: &&BBox| b.w * b.h < area * 0.5;
-            let held = |p: &Piece| scans.iter().filter(small).any(|b| inside(*b, p.b.x + p.b.w / 2.0, p.b.y + p.b.h / 2.0));
-            pieces.retain(|p| !p.ocr || !held(p));
+            // (Not of one as big as the page, which goes when there's text on it, nor of one with lines of
+            // text to read, such as a receipt.)
+            let over = |b: &BBox, p: &Piece| p.ocr && inside(*b, p.b.x + p.b.w / 2.0, p.b.y + p.b.h / 2.0);
+            let is_text = |b: &BBox| {
+                let mut lines: HashMap<i64, usize> = HashMap::new();
+                let own = pieces.iter().filter(|p| over(b, p));
+                own.for_each(|p| *lines.entry((p.baseline / 4.0).round() as i64).or_default() += p.text().split_whitespace().count());
+                lines.values().filter(|words| **words >= 3).count() >= 2
+            };
+            let photos: Vec<BBox> = scans.iter().filter(|b| b.w * b.h < area * 0.5 && !is_text(b)).copied().collect();
+            pieces.retain(|p| !photos.iter().any(|b| over(b, p)));
         }
         let mut pictures = Vec::new();
         for picture in page.pictures {
@@ -844,6 +866,14 @@ fn write_document(
         match &item.kind {
             ItemKind::Para(lines) => {
                 let (mut paragraph, marker) = build_paragraph(lines, item, page_break, body_size, &headings, &words, geometry);
+                // Running on into a narrower column, it still has room for some words on a line.
+                let columns = &frames[item.frame].columns;
+                let narrowest = columns.iter().map(|c| c.1 - c.0).fold(f64::MAX, f64::min) - 40.0;
+                let points = |e: Option<Emu>| e.map_or(0.0, |e| e.points());
+                let (start, end) = (points(paragraph.props.indent_start), points(paragraph.props.indent_end));
+                if columns.len() > 1 && end > 0.0 && start + end > narrowest {
+                    paragraph.props.indent_end = Some(Emu::from_points((narrowest - start).clamp(0.0, end)));
+                }
                 if lowered.is_some() {
                     paragraph.props.space_before = Some(Emu(0));
                 }
@@ -5284,5 +5314,19 @@ mod tests {
         let main = package.main_part().unwrap();
         let xml = package.xml(&main).unwrap().root.to_xml_string();
         assert_eq!((xml.matches(r#"behindDoc="0""#).count(), xml.matches(r#"behindDoc="1""#).count()), (1, 1));
+    }
+
+    #[test]
+    fn a_drawings_labels_are_text_over_it() {
+        let png = b"\x89PNG\r\n\x1a\nfake";
+        let mut input = page(vec![
+            text(72.0, 100.0, 300.0, "What the page says."),
+            text(150.0, 300.0, 40.0, "Label"),
+            unseen(text(150.0, 330.0, 40.0, "Hidden")),
+        ]);
+        input["pictures"] = json!([{ "x": 100, "y": 200, "w": 300, "h": 200, "offset": 0, "length": png.len(), "contentType": "image/png", "figure": true, "bare": true }]);
+        let doc = convert_with(json!({ "pages": [input] }), png);
+        assert_eq!(texts(&doc), ["What the page says."]);
+        assert_eq!(boxed(&doc), ["Label"]);
     }
 }
