@@ -84,7 +84,7 @@ pub(super) fn lines(p: &Paragraph) -> Vec<(&Element, u32, u32)> {
 }
 
 /// Each control in some blocks with what it says there, tracked deletions left out.
-fn said<'a>(blocks: &'a [Block], open: &mut Vec<usize>, out: &mut Vec<(&'a Element, String)>) {
+pub(super) fn said<'a>(blocks: &'a [Block], open: &mut Vec<usize>, out: &mut Vec<(&'a Element, String)>) {
     fn enter<'a>(control: &'a Element, out: &mut Vec<(&'a Element, String)>) -> usize {
         let there = out.iter().position(|(c, _)| marks::key(c) == marks::key(control));
         there.unwrap_or_else(|| {
@@ -367,7 +367,7 @@ impl WordView {
     /// which begins a group of changes for the caller to end.
     pub(super) fn drop_prompt(&mut self) -> bool {
         let Some(f) = self.control_here().filter(|f| prompts(&f.control)) else { return false };
-        if no_edit(&f.control) || ControlKind::of(&f.control).picked() {
+        if self.shut(&f) || ControlKind::of(&f.control).picked() {
             return false;
         }
         let props = self.control_props(&f);
@@ -415,9 +415,32 @@ impl WordView {
         p
     }
 
-    /// A key for a control that's made here, which no other copy gives one of its own.
+    /// A key for a control that's made here, which no other copy gives one of its own. One that recovery put back can
+    /// have the next: it was made before the count began again.
     pub(super) fn new_control_key(&self) -> String {
-        format!("n{}", self.spare_id())
+        let mut there = Vec::new();
+        self.stories().for_each(|story| said(self.blocks(story), &mut Vec::new(), &mut there));
+        loop {
+            let key = format!("n{}", self.spare_id());
+            let taken = |c: &Element| marks::key(c).and_then(|k| k.split('.').next()) == Some(&key);
+            if !there.iter().any(|(c, _)| taken(c)) {
+                return key;
+            }
+        }
+    }
+
+    /// Whether a lock keeps a control from being filled in: its own, that of one it's in, or that of one in it, which
+    /// would go.
+    pub(super) fn shut(&self, f: &Found) -> bool {
+        let all = self.control_range(f);
+        let around: Vec<Found> = self.controls_at(&all.anchor).into_iter().skip_while(|o| o.key != f.key).collect();
+        let goes = |o: &Found| {
+            let own = self.control_range(o);
+            own.anchor >= all.anchor && own.focus <= all.focus && !around.iter().any(|a| a.key == o.key)
+        };
+        no_edit(&f.control)
+            || around.iter().any(|o| no_edit(&o.control))
+            || self.all_controls().iter().any(|o| no_delete(&o.control) && goes(o))
     }
 
     /// A number no other copy gives something of its own. It's one of those for tracked changes, but no change to sign.
@@ -694,6 +717,38 @@ pub(super) fn rekey(p: &mut Paragraph, new: &mut dyn FnMut(&Element) -> String) 
         let to = was.and_then(|was| keys.iter().rev().find(|k| k.0 == was)).map(|k| k.1.clone());
         if let (Some(to), Inline::Raw { xml }) = (to, i) {
             marks::set_key(xml, &to);
+        }
+    }
+}
+
+/// Changes the controls in some blocks. `f` says whether it did.
+pub(super) fn change_all(blocks: &mut [Block], f: &dyn Fn(&mut Element) -> bool) {
+    let change = |all: Vec<Element>| {
+        let mut all = all;
+        let changed = all.iter_mut().map(f).filter(|changed| *changed).count();
+        (changed > 0).then_some(all)
+    };
+    for b in blocks {
+        if let Some(held) = change(marks::held(b).cloned().collect()) {
+            marks::hold(b, held);
+        }
+        match b {
+            Block::Paragraph(p) => {
+                for i in p.content.iter_mut().filter(|i| marks::starts(i).is_some()) {
+                    if let Inline::Raw { xml } = i {
+                        f(xml);
+                    }
+                }
+            }
+            Block::Table(t) => {
+                for c in t.rows.iter_mut().flat_map(|r| &mut r.cells) {
+                    if let Some(around) = change(marks::around(c).cloned().collect()) {
+                        marks::put_around(c, around);
+                    }
+                    change_all(&mut c.blocks, f);
+                }
+            }
+            Block::Raw { .. } => {}
         }
     }
 }

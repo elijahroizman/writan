@@ -232,8 +232,8 @@ impl WordView {
             "change" => return self.set_control(&f, &draft.set),
             _ => {}
         }
-        // Filling it in, which its lock doesn't allow.
-        if no_edit(&f.control) {
+        // Filling it in, which a lock can keep it from.
+        if self.shut(&f) {
             self.refused += 1;
             return false;
         }
@@ -243,7 +243,7 @@ impl WordView {
             "clear" if kind == ControlKind::CheckBox => {
                 return self.change_control(&ControlDraft { r#do: "check".into(), on: false, ..draft.clone() })
             }
-            "clear" if kind != ControlKind::Picture => {
+            "clear" if !matches!(kind, ControlKind::Picture | ControlKind::Other) => {
                 empty_out(&mut to);
                 self.know_prompts();
                 self.prompt_run(&to)
@@ -258,7 +258,7 @@ impl WordView {
                 let fits = match &*draft.r#do {
                     "choose" => choices(&f.control).contains(&draft.text),
                     "date" => kind == ControlKind::Date && draft.date.len() == 10,
-                    _ => matches!(kind, ControlKind::Text | ControlKind::ComboBox | ControlKind::Other),
+                    _ => matches!(kind, ControlKind::Text | ControlKind::ComboBox),
                 };
                 if !fits || draft.text.is_empty() {
                     return false;
@@ -308,6 +308,20 @@ impl WordView {
                 }
                 empty(&c.blocks, out);
             }
+        }
+        if !accept {
+            // The day in a date that was rejected isn't the one it says now. (Which that is, it doesn't say.)
+            let says = |blocks: &[Block]| {
+                let mut out = Vec::new();
+                super::control_edit::said(blocks, &mut Vec::new(), &mut out);
+                out.into_iter().filter_map(|(c, says)| Some((marks::key(c)?.to_string(), says))).collect::<Vec<_>>()
+            };
+            let (was, now) = (says(before), says(after));
+            super::control_edit::change_all(after, &|c| {
+                let of = |all: &[(String, String)]| all.iter().find(|(k, _)| marks::key(c) == Some(k)).map(|(_, says)| says.clone());
+                let changed = ControlKind::of(c) == ControlKind::Date && of(&was) != of(&now);
+                changed && own_mut(c, &["date"]).and_then(|d| d.remove_attr(ns::W, "fullDate")).is_some()
+            });
         }
         let mut was = Vec::new();
         empty(before, &mut was);
@@ -389,7 +403,7 @@ impl WordView {
         let Some(f) = self.control_with(key).filter(|f| ControlKind::of(&f.control) == ControlKind::Picture && w > 0.0) else {
             return false;
         };
-        if no_edit(&f.control) {
+        if self.shut(&f) {
             self.refused += 1;
             return false;
         }
@@ -558,6 +572,11 @@ impl WordView {
         let around = kind == ControlKind::Text && from != to;
         if around && from.path != to.path {
             return self.hold_blocks(control, &from.path, &to.path);
+        }
+        // Not around part of another.
+        let keys = |at: &Pos| self.controls_at(at).into_iter().map(|f| f.key).collect::<Vec<_>>();
+        if around && keys(&from) != keys(&to) {
+            return false;
         }
         let content = match kind {
             _ if around => Vec::new(),

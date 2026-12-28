@@ -442,3 +442,66 @@ fn sdt_mark() -> Element {
     marks::set_key(&mut el, "1");
     el
 }
+
+#[test]
+fn a_lock_holds_the_controls_in_it() {
+    let boxed = r#"<w14:checkbox><w14:checked w14:val="0"/></w14:checkbox>"#;
+    let inner = p(&(r("a ") + &sdt(boxed, &r("☐")) + &sdt("<w:showingPlcHdr/>", &r("Name"))));
+    let mut v = open(&(sdt(r#"<w:lock w:val="contentLocked"/>"#, &inner) + &para("end")));
+    let was = shown(&mut v);
+    caret(&mut v, &[0], "☐");
+    assert!(!run(&mut v, serde_json::json!({ "do": "check", "on": true })));
+    caret(&mut v, &[0], "Name");
+    assert!(!run(&mut v, serde_json::json!({ "do": "text", "text": "Ann" })));
+    v.insert_text("Ann");
+    assert_eq!(shown(&mut v), was);
+    // Nor does filling in one take out another that can't be deleted.
+    let mut v = open(&p(&sdt("", &(r("a ") + &sdt(r#"<w:lock w:val="sdtLocked"/>"#, &r("kept"))))));
+    let was = shown(&mut v);
+    caret(&mut v, &[0], "a ");
+    assert!(!run(&mut v, serde_json::json!({ "do": "clear" })));
+    assert_eq!(shown(&mut v), was);
+}
+
+#[test]
+fn a_control_made_after_a_crash_is_not_taken_for_one_made_before() {
+    let body = p(&r("one two"));
+    let (mut v, mut copy) = (open(&body), open(&body));
+    v.recovery_start();
+    copy.recovery_start();
+    caret(&mut v, &[0], "one");
+    assert!(run(&mut v, serde_json::json!({ "do": "insert", "kind": "checkBox" })));
+    let office_engine::collab::JournalTake::Delta(op) = v.recovery_take() else { panic!("there's nothing to recover") };
+    assert!(copy.recovery_apply(&op));
+    caret(&mut copy, &[0], "two");
+    assert!(run(&mut copy, serde_json::json!({ "do": "insert", "kind": "checkBox" })));
+    let keys: Vec<_> = copy.all_controls().iter().map(|f| marks::key(&f.control).unwrap().to_string()).collect();
+    assert!(keys.len() == 2 && keys[0] != keys[1], "{keys:?}");
+}
+
+#[test]
+fn a_control_does_not_go_around_part_of_another() {
+    let mut v = open(&p(&(r("a b ") + &sdt("", &r("c d")) + &r(" e"))));
+    let was = shown(&mut v);
+    for (from, to) in [((0, "a"), (0, "c")), ((0, "c"), (0, " e"))] {
+        select(&mut v, from, to);
+        assert!(!run(&mut v, serde_json::json!({ "do": "insert", "kind": "text" })));
+        assert_eq!(shown(&mut v), was);
+    }
+    select(&mut v, (0, "a"), (0, " e"));
+    assert!(run(&mut v, serde_json::json!({ "do": "insert", "kind": "text" })));
+    assert_eq!(shown(&mut v), "a[ b [c d] e]|");
+}
+
+#[test]
+fn a_date_that_is_rejected_is_not_the_controls_any_more() {
+    let day = r#"<w:date w:fullDate="2026-01-02T00:00:00Z"><w:dateFormat w:val="d/M/yyyy"/></w:date>"#;
+    let mut v = open(&p(&sdt(day, &r("2/1/2026"))));
+    v.set_author("Ann");
+    v.set_tracking(true);
+    caret(&mut v, &[0], "2/1");
+    assert!(run(&mut v, serde_json::json!({ "do": "date", "date": "2026-12-28", "text": "28/12/2026" })));
+    v.resolve_revisions(false);
+    assert_eq!(shown(&mut v), "[2/1/2026]|");
+    assert!(!saved(&mut v).to_xml_string().contains("2026-12-28"));
+}
