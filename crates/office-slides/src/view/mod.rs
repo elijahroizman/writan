@@ -606,12 +606,19 @@ impl SlidesView {
     /// aren't: not the one being edited here.
     pub(crate) fn is_bent(&self, slide: usize, id: u32) -> bool {
         self.sel.editing.as_ref().is_none_or(|e| e.frame != id || slide != self.sel.active)
-            && (self.is_word_art(slide, id) || self.solid_look(slide, id).is_some_and(|s| s.turned()))
+            && (self.is_word_art(slide, id) || self.solid(slide, id).is_some_and(|s| s.moves_text()))
     }
 
     fn is_word_art(&self, slide: usize, id: u32) -> bool {
         let found = self.slide(slide).and_then(|s| Some((s, find_frame(&s.frames, id)?)));
         found.is_some_and(|(s, f)| wordart::of(&text::cascade(&self.doc, &self.art, s, f).bodies).is_some())
+    }
+
+    /// How a shape looks in three dimensions, if it isn't flat.
+    fn solid(&self, slide: usize, id: u32) -> Option<solid::Solid> {
+        let s = self.slide(slide)?;
+        let f = find_frame(&s.frames, id)?;
+        draw::solid_of(&text::Paint::new(&self.doc, s), f, &text::cascade(&self.doc, &self.art, s, f))
     }
 
     /// The texts whose outlines the slides drawn so far still need, for the host to give.
@@ -649,7 +656,7 @@ impl SlidesView {
     pub fn sync_caret(&mut self) {
         let active = self.sel.active;
         let flat = self.sel.editing.as_ref().map(|e| (active, e.frame));
-        let flat = flat.filter(|&(slide, id)| self.is_word_art(slide, id) || self.solid_look(slide, id).is_some_and(|s| !s.flat()));
+        let flat = flat.filter(|&(slide, id)| self.is_word_art(slide, id) || self.solid(slide, id).is_some());
         if flat != self.flat_shown {
             for (slide, _) in [self.flat_shown, flat].into_iter().flatten() {
                 self.touch(slide);

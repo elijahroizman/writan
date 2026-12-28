@@ -3,9 +3,9 @@
 import { Image as ImageIcon, Trash2 } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
 import { Button, ColorField, IconButton, NumberField, SelectField, Switch } from '../../components/ui'
-import type { EffectsLook, FillLook, GradientLook, HeadLook, LineLook, PictureLook, SolidLook, TileLook } from '../../engine/looks'
+import type { EffectsLook, FillLook, GradientLook, HeadLook, LineLook, PictureLook, TileLook } from '../../engine/looks'
 import { Act, ActGrid, BlockRow } from '../blocks'
-import { across, asSolidAs, BEVELS, DASHES, FROM, GRADIENTS, HEADS, HEAD_SIZES, isSolid, LIGHTS, mainColor, MATERIALS, newGradient, opacityOf, PATTERNS, presetOf, REFLECTIONS, ROTATIONS, SHADOWS, TILE_ALIGN, TILE_FLIP, UNTURNED, withOpacity } from './looks'
+import { across, asSolidAs, DASHES, FROM, GRADIENTS, HEADS, HEAD_SIZES, mainColor, newGradient, opacityOf, PATTERNS, presetOf, REFLECTIONS, SHADOWS, withOpacity } from './looks'
 import './looks.css'
 
 /** A color and how solid it is. */
@@ -110,7 +110,6 @@ const WHOLE_TILE: TileLook = { x: 0, y: 0, width: 100, height: 100, align: 'tl',
 function PictureFields({ look, onChange, onPick }: { look: PictureLook; onChange: (look: PictureLook) => void; onPick: () => void }) {
   const { tile, offsets } = look
   const side = (i: number, label: string) => <NumberField label={label} suffix="%" precision={1} value={offsets[i]} onCommit={(v) => onChange({ ...look, offsets: offsets.map((o, n) => (n === i ? v : o)) as PictureLook['offsets'] })} />
-  const tiled = (patch: Partial<TileLook>) => onChange({ ...look, tile: { ...tile!, ...patch } })
   return (
     <>
       <div className="ed-pair">
@@ -118,18 +117,7 @@ function PictureFields({ look, onChange, onPick }: { look: PictureLook; onChange
         <NumberField label="Opacity" suffix="%" value={look.alpha} min={0} max={100} onCommit={(alpha) => onChange({ ...look, alpha })} />
       </div>
       <BlockRow end={<Switch label="Tile" checked={!!tile} onChange={(on) => onChange({ ...look, tile: on ? WHOLE_TILE : undefined })} />}>Tile</BlockRow>
-      {tile ? (
-        <>
-          <div className="ed-pair">
-            <NumberField label="X" suffix="pt" precision={1} value={tile.x} onCommit={(x) => tiled({ x })} />
-            <NumberField label="Y" suffix="pt" precision={1} value={tile.y} onCommit={(y) => tiled({ y })} />
-            <NumberField label="W" suffix="%" precision={1} min={1} value={tile.width} onCommit={(width) => tiled({ width })} />
-            <NumberField label="H" suffix="%" precision={1} min={1} value={tile.height} onCommit={(height) => tiled({ height })} />
-          </div>
-          <SelectField label="Start" value={tile.align} options={TILE_ALIGN} onChange={(align) => tiled({ align })} />
-          <SelectField value={tile.flip} options={TILE_FLIP} onChange={(flip) => tiled({ flip: flip as TileLook['flip'] })} />
-        </>
-      ) : (
+      {!tile && (
         <div className="ed-pair">
           {side(0, 'Left')}
           {side(2, 'Right')}
@@ -150,7 +138,7 @@ const KINDS = [
 ]
 
 /**
- * A fill of any kind. `kinds` leaves out those that can't be, `accent` and `plain` are colors to start with, and `pickPicture`
+ * A fill of any kind. `kinds` leaves out those there's no control for, whose name shows for one that has it, `accent` and `plain` are colors to start with, and `pickPicture`
  * asks for a picture and gives its media id. `swatches` goes under a plain color.
  */
 export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed', accent, plain = '#FFFFFF', shown, pickPicture, onReset, swatches }: {
@@ -171,6 +159,8 @@ export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed'
   // A web page may open its file chooser only on a click, so there's a button until a picture is chosen.
   const [choosing, setChoosing] = useState(false)
   const kind = choosing ? 'picture' : (look?.kind ?? null)
+  const offered = kinds ? KINDS.filter((k) => kinds.includes(k.value as FillLook['kind'])) : KINDS
+  const shows = (of: FillLook['kind']) => !choosing && kind === of && offered.some((k) => k.value === of)
   const set = (to: FillLook) => {
     setChoosing(false)
     onChange(to)
@@ -196,7 +186,7 @@ export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed'
   return (
     <>
       <div className={onReset !== undefined ? 'docx-color-row' : undefined}>
-        <SelectField label={label} value={kind} placeholder={placeholder} options={kinds ? KINDS.filter((k) => kinds.includes(k.value as FillLook['kind'])) : KINDS} onChange={change} />
+        <SelectField label={label} value={offered.some((k) => k.value === kind) ? kind : null} placeholder={KINDS.find((k) => k.value === kind)?.label ?? placeholder} options={offered} onChange={change} />
         {onReset !== undefined && (
           <Button
             disabled={!onReset}
@@ -213,7 +203,7 @@ export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed'
       {!choosing && look?.kind === 'color' && <Tint hex={look.hex} label={`${label} color`} onChange={(hex) => set({ kind: 'color', hex })} />}
       {!choosing && !look && <ColorField value={color} label={`${label} color`} onChange={pickColor} />}
       {(kind === 'color' || kind === 'none' || !kind) && swatches?.(color?.slice(0, 7) ?? null, pickColor)}
-      {!choosing && look?.kind === 'gradient' && <GradientFields look={look} onChange={set} />}
+      {shows('gradient') && look?.kind === 'gradient' && <GradientFields look={look} onChange={set} />}
       {!choosing && look?.kind === 'pattern' && (
         <>
           <SelectField value={look.preset} options={PATTERNS} onChange={(preset) => set({ ...look, preset })} />
@@ -261,7 +251,7 @@ export function LineFields({ look, ends, accent, onChange }: { look: LineLook | 
   }
   return (
     <>
-      <FillFields label="Line" look={look?.fill ?? null} kinds={['none', 'color', 'gradient']} accent={accent} onChange={(fill) => onChange({ fill })} />
+      <FillFields label="Line" look={look?.fill ?? null} kinds={['none', 'color']} accent={accent} onChange={(fill) => onChange({ fill })} />
       {look?.fill.kind !== 'none' && (
         <>
           <div className="ed-pair">
@@ -299,17 +289,6 @@ export function EffectFields({ look, accent, onChange }: { look: EffectsLook | n
             {points('Blur', shadow.blur, (blur) => onChange({ shadow: { ...shadow, blur } }))}
             {points('Distance', shadow.distance, (distance) => onChange({ shadow: { ...shadow, distance } }))}
             <NumberField label="∠" suffix="°" value={shadow.angle} onCommit={(angle) => onChange({ shadow: { ...shadow, angle: ((angle % 360) + 360) % 360 } })} />
-            {!shadow.inner && (
-              <NumberField
-                label="Size"
-                suffix="%"
-                min={1}
-                max={200}
-                value={shadow.scale[0]}
-                // It keeps its proportions.
-                onCommit={(size) => onChange({ shadow: { ...shadow, scale: [size, (shadow.scale[1] * size) / (shadow.scale[0] || 100)] } })}
-              />
-            )}
           </div>
         </>
       )}
@@ -333,69 +312,6 @@ export function EffectFields({ look, accent, onChange }: { look: EffectsLook | n
         {points('Soft edges', look && (soft ?? 0), (size) => onChange({ soft: size || null }))}
       </div>
       {glow && <Tint hex={glow.color} label="Glow color" onChange={(color) => onChange({ glow: { ...glow, color } })} />}
-    </>
-  )
-}
-
-/** A shape's bevel, how it's turned, its depth and contour, and what it's made of. */
-export function SolidFields({ look, accent, onChange }: { look: SolidLook | null; accent: string; onChange: (patch: Partial<SolidLook>) => void }) {
-  const NONE = { value: 'none', label: 'None' }
-  const { bevel = null, camera, rotation = [0, 0, 0] } = look ?? {}
-  const turned = !!look && (camera !== UNTURNED.camera || rotation.some(Boolean))
-  const same = (r: (typeof ROTATIONS)[number]) => r.camera === camera && r.rotation.every((a, i) => Math.abs(a - rotation[i]) < 0.05)
-  const preset = !look ? null : turned ? (ROTATIONS.find(same)?.camera ?? null) : 'none'
-  const points = (label: string, value: number | null, set: (v: number) => void, most = 1584) => <NumberField label={label} suffix="pt" min={0} max={most} precision={1} value={value} onCommit={set} />
-  const angle = (i: number, label: string) => <NumberField label={label} suffix="°" precision={1} value={rotation[i]} onCommit={(v) => onChange({ rotation: rotation.map((a, n) => (n === i ? ((v % 360) + 360) % 360 : a)) as SolidLook['rotation'] })} />
-  return (
-    <>
-      <SelectField
-        label="Bevel"
-        value={!look ? null : (bevel?.kind ?? 'none')}
-        placeholder="Mixed"
-        options={[NONE, ...BEVELS]}
-        onChange={(kind) => onChange({ bevel: kind === 'none' ? null : { width: 6, height: 6, ...bevel, kind } })}
-      />
-      {bevel && (
-        <div className="ed-pair">
-          {points('W', bevel.width, (width) => onChange({ bevel: width ? { ...bevel, width } : null }))}
-          {points('H', bevel.height, (height) => onChange({ bevel: height ? { ...bevel, height } : null }))}
-        </div>
-      )}
-      <SelectField
-        label="Rotation"
-        value={preset}
-        placeholder={look ? 'Custom' : 'Mixed'}
-        options={[NONE, ...ROTATIONS.map((r) => ({ value: r.camera, label: r.label }))]}
-        onChange={(to) => {
-          const r = ROTATIONS.find((r) => r.camera === to)
-          onChange(r ? { camera: r.camera, rotation: r.rotation, lens: 45 } : UNTURNED)
-        }}
-      />
-      {look && (
-        <>
-          <div className="ed-pair">
-            {angle(0, 'X')}
-            {angle(1, 'Y')}
-            {angle(2, 'Z')}
-            {camera?.startsWith('perspective') && <NumberField label="Lens" suffix="°" min={0.1} max={120} precision={1} value={look.lens} onCommit={(lens) => onChange({ lens })} />}
-          </div>
-        </>
-      )}
-      <div className="ed-pair">
-        {points('Depth', look && look.depth, (depth) => onChange({ depth }))}
-        {look && look.depth > 0 ? <ColorField value={look.depthColor?.slice(0, 7) ?? null} label="As filled" onChange={(hex) => onChange({ depthColor: `#${hex}` })} /> : <span />}
-        {points('Contour', look && look.contour, (contour) => onChange(contour && !look?.contourColor ? { contour, contourColor: accent } : { contour }))}
-        {look && look.contour > 0 ? <ColorField value={look.contourColor?.slice(0, 7) ?? null} label="Black" onChange={(hex) => onChange({ contourColor: `#${hex}` })} /> : <span />}
-      </div>
-      {look && isSolid(look) && (
-        <>
-          <SelectField label="Material" value={look.material} options={MATERIALS} onChange={(material) => onChange({ material })} />
-          <div className="ed-pair end-wide">
-            <NumberField label="∠" suffix="°" value={look.lightAngle} onCommit={(v) => onChange({ lightAngle: ((v % 360) + 360) % 360 })} />
-            <SelectField label="Light" value={look.light} options={LIGHTS} onChange={(light) => onChange({ light })} />
-          </div>
-        </>
-      )}
     </>
   )
 }

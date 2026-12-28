@@ -78,37 +78,11 @@ export interface EffectsLook {
   reflection: ReflectionLook | null
 }
 
-export interface BevelLook {
-  kind: string
-  width: number
-  height: number
-}
-
-/** How a shape looks in three dimensions. */
-export interface SolidLook {
-  bevel: BevelLook | null
-  /** The bevel of its back. */
-  bottom: BevelLook | null
-  /** Where it's seen from, and how far that's turned about the x, y and z axes. */
-  camera: string
-  rotation: [x: number, y: number, z: number]
-  /** How wide a camera with perspective sees: the more, the stronger the perspective. */
-  lens: number
-  depth: number
-  depthColor: string | null
-  contour: number
-  contourColor: string | null
-  material: string
-  light: string
-  lightAngle: number
-}
-
 /** What's selected looks like: null for what it can't have, or doesn't have alike. */
 export interface Looks {
   fill: FillLook | null
   line: LineLook | null
   effects: EffectsLook | null
-  solid: SolidLook | null
 }
 
 /** All of a fill, and what's different about a line and effects. */
@@ -116,5 +90,4 @@ export interface LooksPatch {
   fill?: FillLook
   line?: Partial<LineLook>
   effects?: Partial<EffectsLook>
-  solid?: Partial<SolidLook>
 }
