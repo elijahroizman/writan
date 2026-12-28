@@ -22,6 +22,7 @@ export default function NamesDialog({ engine, onClose }: { engine: SheetsEngine;
   const change = (was: DefinedName | null, to: DefinedName | null) => {
     const why = engine.changeName(was, to)
     setWrong(why ?? '')
+    if (!why && was && !to) for (const k of ['name', 'refers']) refused.current.delete(`${keyOf(was)} ${k}`)
     return !why
   }
   const make = () => fresh && change(null, fresh) && setFresh(null)
