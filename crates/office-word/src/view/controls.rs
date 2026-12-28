@@ -93,9 +93,22 @@ pub(crate) fn same_controls(a: &Block, b: &Block) -> bool {
     keys(a) == keys(b)
 }
 
-/// Whether some blocks have a control that's there to be filled in, not one Word puts around a page number, say.
+/// Leaves only what the controls in some blocks' paragraphs say.
+pub(super) fn without_controls(blocks: &mut [Block]) {
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) => p.content.retain(|i| marks::starts(i).is_none() && marks::ends(i).is_none()),
+            Block::Table(t) => t.rows.iter_mut().flat_map(|r| &mut r.cells).for_each(|c| without_controls(&mut c.blocks)),
+            Block::Raw { .. } => {}
+        }
+    }
+}
+
+/// Whether some blocks have a control that's there to be filled in or is locked, not one Word puts around a page number, say.
 pub(super) fn fillable(blocks: &[Block]) -> bool {
-    let fills = |c: &Element| c.local == "sdt" && c.path(ns::W, &["sdtPr", "docPartObj"]).is_none();
+    let fills = |c: &Element| {
+        c.local == "sdt" && (c.path(ns::W, &["sdtPr", "docPartObj"]).is_none() || c.path(ns::W, &["sdtPr", "lock"]).is_some())
+    };
     blocks.iter().any(|b| {
         marks::held(b).any(fills)
             || match b {
@@ -163,9 +176,13 @@ impl WordView {
     pub(super) fn locked_out(&mut self, story: StoryId, splices: &mut Vec<Splice>) -> bool {
         let blocks = self.blocks(story);
         let touched = splices.iter().any(|s| {
-            let end = s.index + s.inserted.len() as u32;
-            let beside = [s.index.saturating_sub(1), s.index, end].map(|i| Path([&s.container[..], &[i]].concat()));
-            s.removed.iter().chain(&s.inserted).any(marked) || beside.iter().any(|p| near(blocks, p))
+            // What's put in between two blocks of a control goes in it too.
+            let list = pos::blocks_at(blocks, &s.container).unwrap_or(&[]);
+            let beside = [s.index.checked_sub(1), Some(s.index + s.inserted.len() as u32)];
+            let held = |i: Option<u32>| i.and_then(|i| list.get(i as usize)).is_some_and(|b| marks::held(b).next().is_some());
+            s.removed.iter().chain(&s.inserted).any(marked)
+                || near(blocks, &Path([&s.container[..], &[s.index]].concat()))
+                || s.removed.is_empty() && beside.into_iter().all(held)
         });
         touched && on_demand::guard_controls(self, story, splices)
     }
