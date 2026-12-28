@@ -224,6 +224,17 @@ pub(super) fn push_block_units(
     }
 }
 
+/// The space above the first line in a content control, which a page or column that starts there leaves out as it
+/// does a paragraph's.
+fn lead(block: &BlockBox) -> f64 {
+    let BlockBox::Preview { flow, .. } = block else { return 0.0 };
+    match flow.blocks.first() {
+        Some(BlockBox::Para(p)) => p.y,
+        Some(inner @ BlockBox::Preview { y, .. }) => y + lead(inner),
+        _ => 0.0,
+    }
+}
+
 /// The blocks of a story that `t` shows: the table itself, or those in a frame.
 fn own_blocks<'a>(t: &TableBox, story: &'a [Block]) -> &'a [Block] {
     let first = t.path.block() as usize;
@@ -946,7 +957,8 @@ impl UnitStream {
             if let Some(s) = &mut self.sheet {
                 s.start = Some(k);
             }
-            return floats::start_of(&view.sections[si].flow.blocks, k, !view.extras.adds_spacing).0;
+            let blocks = &view.sections[si].flow.blocks;
+            return floats::start_of(blocks, k, !view.extras.adds_spacing).0 + lead(&blocks[k]);
         }
         if let Some(s) = &mut self.sheet {
             s.start = None;
@@ -1230,7 +1242,7 @@ impl UnitStream {
         // (Under a table that turned out to sit in the text, it doesn't start the column.)
         let floats = |b: &BlockBox| !matches!(b, BlockBox::Table(t) if t.anchor.is_none());
         let first = |s: usize| k <= s && flow.blocks[self.resume.0.min(k)..k].iter().all(floats);
-        let start = self.sheet.as_ref().and_then(|s| s.start).filter(|&s| first(s)).map(|_| column.top);
+        let start = self.sheet.as_ref().and_then(|s| s.start).filter(|&s| first(s)).map(|_| column.top - lead(&flow.blocks[k]));
         let above = floats::end_of(&flow.blocks, k);
         // What starts the next page can't have a table beside it.
         let breaks = |b: &BlockBox| matches!(b, BlockBox::Para(p) if p.keep.page_break_before);

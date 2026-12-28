@@ -203,6 +203,17 @@ impl WordView {
         at_ref(xml, text_places(xml, place.id.nth, place.text).first()?)
     }
 
+    /// Where in a group the shape a box's text is in is, from the drawing's content.
+    pub(super) fn box_inside(&self, place: &BoxPlace) -> Option<Vec<usize>> {
+        let Inline::Raw { xml } = pos::para(self.blocks(place.story), &place.id.path)?.content.get(place.id.inline)? else { return None };
+        let text = text_places(xml, place.id.nth, place.text).into_iter().next()?;
+        let drawing = places_in(xml).into_iter().nth(place.id.nth)?.at;
+        // (Its graphic, that's data, and what's in it.)
+        let from = drawing.len() + 3;
+        let shape = (from..=text.len()).rev().find(|n| at_ref(xml, &text[..*n]).is_some_and(|e| e.local == "wsp"))?;
+        Some(text[from..shape].to_vec())
+    }
+
     /// What the file calls the drawing a box is in.
     fn drawing_id_of(&self, place: &BoxPlace) -> Option<String> {
         let Inline::Raw { xml } = pos::para(self.blocks(place.story), &place.id.path)?.content.get(place.id.inline)? else { return None };
@@ -252,11 +263,22 @@ impl WordView {
         self.open_box(BoxPlace { story: self.story, id, text: 0 })
     }
 
+    /// The same for the shape that's picked in a group.
+    pub(super) fn open_picked(&mut self) -> bool {
+        let Some(id) = self.selected_drawing() else { return false };
+        let story = self.story;
+        let place = |text| BoxPlace { story, id: id.clone(), text };
+        let found = (0..).map_while(|n| self.box_inside(&place(n)).map(|at| (n, at))).find(|(_, at)| *at == self.picked_in);
+        found.is_some_and(|(n, _)| self.open_box(place(n)))
+    }
+
     /// Goes back to the story a box is in, with its drawing selected or the caret at its anchor.
     pub fn leave_box(&mut self, pick: bool) {
         let Some(open) = self.open.take() else { return };
         self.story = open.place.story;
+        let inside = self.box_inside(&open.place).unwrap_or_default();
         self.pick(open.place.id);
+        self.picked_in = inside;
         if !pick {
             let at = self.sel.ordered().0;
             self.set_selection(Selection::caret(at));

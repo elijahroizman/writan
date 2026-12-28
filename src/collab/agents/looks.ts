@@ -1,8 +1,11 @@
 // Fills, lines and effects as agents give them, for the shapes of any document: a color, or an object for more.
 
 import { PATTERNS, REFLECTIONS, SHADOWS, withOpacity } from '../../editors/shapes/looks'
+import { SHAPE_GROUPS } from '../../editors/shapes/shapes'
 import type { EffectsLook, FillLook, GradientLook, HeadLook, LooksPatch } from '../../engine/looks'
 import { type Args, hexColor, num, str, ToolError } from './common'
+
+export const KIND = 'rectangle, rounded rectangle, oval, triangle, diamond, star, arrow, line, or any other of Office’s preset shapes by its name in the file, like "hexagon", "chevron", "wedgeRoundRectCallout", "flowChartDecision" or "bentConnector3".'
 
 const FILL =
   'A color like "#1F4E79", or "#1F4E7980" to see through it, or "none". Or {"gradient": ["#1F4E79", "#FFFFFF"], "angle": 90}, with "type": "radial" for one from the center and "at": [0, 100] for where the colors are. Or {"pattern": "wdUpDiag", "color": "#1F4E79", "behind": "#FFFFFF"}'
@@ -20,6 +23,9 @@ export const LOOK_ARGS = {
     properties: { shadow: { type: ['string', 'object'] }, glow: { type: ['string', 'object'] }, soft_edges: { type: 'number' }, reflection: { type: 'string' } },
   },
 }
+
+/** The same for a Word document, where a shape can't be filled with a picture. */
+export const WORD_LOOK_ARGS = { ...LOOK_ARGS, fill: { ...LOOK_ARGS.fill, description: `${FILL}. Not for a picture or line.` } }
 
 const BACKGROUND = { ...LOOK_ARGS.fill, description: `${LOOK_ARGS.fill.description} "none" gives back what it would have.` }
 export { BACKGROUND as BACKGROUND_ARG }
@@ -120,4 +126,25 @@ export async function looksArg(args: Args, picture: (from: Args) => Promise<stri
   const fill = await fillArg(args, 'fill', picture)
   if (fill) patch.fill = fill
   return Object.keys(patch).length ? patch : null
+}
+
+const SHAPES: Record<string, string> = {
+  rectangle: 'rect',
+  square: 'rect',
+  'rounded rectangle': 'roundRect',
+  oval: 'ellipse',
+  circle: 'ellipse',
+  star: 'star5',
+  arrow: 'rightArrow',
+}
+
+/** The preset an agent means, by DrawingML's name for it, Office's, or a plain word. */
+export function presetOf(e: { doc: { shapeOutlines(w: number, h: number): string | undefined } }, kind: string): string {
+  const same = (name: string) => name.toLowerCase() === kind.trim().toLowerCase()
+  const found =
+    Object.entries(SHAPES).find(([word]) => same(word))?.[1] ??
+    Object.keys(JSON.parse(e.doc.shapeOutlines(9, 9) ?? '{}')).find(same) ??
+    SHAPE_GROUPS.flatMap((g) => g.shapes).find((s) => same(s.label))?.preset
+  if (!found) throw new ToolError(`Writan has no shape “${kind}”. Give ${KIND}`)
+  return found
 }
