@@ -265,12 +265,14 @@ impl Field {
     }
 }
 
+/// What some markup shows, with a mark for what isn't text.
 fn shown_text(e: &Element, out: &mut String) {
-    for c in e.elements().filter(|c| !c.is(ns::W, "del")) {
-        if c.is(ns::W, "t") {
-            out.push_str(&c.text());
-        } else {
-            shown_text(c, out);
+    for c in e.elements() {
+        match c.local.as_str() {
+            "t" if c.in_ns(ns::W) => out.push_str(&c.text()),
+            "rPr" | "sdtPr" | "fldChar" | "instrText" | "lastRenderedPageBreak" => {}
+            _ if e.is(ns::W, "r") => out.push(text::OBJECT),
+            _ => shown_text(c, out),
         }
     }
 }

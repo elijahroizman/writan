@@ -229,12 +229,19 @@ impl WordView {
         out.into_iter().map(|(_, site)| site).collect()
     }
 
-    /// The tags of all the sources that are cited.
+    /// The tags of all the sources that are cited, or would be if a tracked deletion is rejected.
     fn cited_tags(&self) -> Vec<String> {
         let mut out = Vec::new();
         let mut add = |p: &Paragraph| {
             let all = fields(p).into_iter().filter_map(|f| Citation::parse(&f.instr));
-            out.extend(all.flat_map(|c| c.cited).map(|c| c.tag));
+            let mut deleted = Vec::new();
+            for i in &p.content {
+                if let Inline::Raw { xml } = i {
+                    deleted_code(xml, &mut deleted);
+                }
+            }
+            let deleted = deleted.iter().filter_map(|code| Citation::parse(code));
+            out.extend(all.chain(deleted).flat_map(|c| c.cited).map(|c| c.tag));
         };
         for story in self.stories() {
             fields::each_para(self.blocks(story), &mut Vec::new(), &mut |path, p| {
@@ -412,7 +419,7 @@ impl WordView {
         if !source.fields.keys().chain(source.names.keys()).all(known) {
             return None;
         }
-        source.tag = change.map_or_else(|| new_tag(&source, &all), str::to_string);
+        source.tag = change.map_or_else(|| new_tag(&source, &all, self.replica.is_some()), str::to_string);
         Some(source)
     }
 
@@ -422,11 +429,11 @@ impl WordView {
         self.change_style(&id, Some(sources::write_source(source, old.as_ref())));
     }
 
-    /// Has the list of sources say what style they're cited in.
+    /// Has the list of sources say what style they're cited in, unless it does. (Word's older files for a style stay.)
     fn cite_in(&mut self, style: &Style) {
-        let styled = sources::styled(&self.doc, style);
-        if sources::source_markup(&self.doc, SOURCE).is_none_or(|(_, now)| !crate::styles::same(Some(&now), Some(&styled))) {
-            self.change_style(SOURCE, Some(styled));
+        let same = sources::style(&self.doc).is_some_and(|now| now.name == style.name);
+        if !same || sources::source_markup(&self.doc, SOURCE).is_none() {
+            self.change_style(SOURCE, Some(sources::styled(&self.doc, style)));
         }
     }
 
@@ -623,8 +630,20 @@ pub(super) fn named(style: &str) -> Option<&'static Style> {
     all.iter().find(|s| s.name == style)
 }
 
-/// A tag for a new source, as Word makes them: the start of a name and the end of a year, like `Bak10`.
-fn new_tag(s: &Source, all: &[Source]) -> String {
+/// The field codes of what's deleted in some markup.
+fn deleted_code(e: &Element, out: &mut Vec<String>) {
+    for c in e.elements() {
+        if c.is(ns::W, "delInstrText") {
+            out.push(c.text());
+        } else {
+            deleted_code(c, out);
+        }
+    }
+}
+
+/// A tag for a new source, as Word makes them: the start of a name and the end of a year, like `Bak10`. While
+/// `shared`, it also says which source it is, since someone else can be adding another like it.
+fn new_tag(s: &Source, all: &[Source], shared: bool) -> String {
     let name = s.names.values().find_map(|n| match n {
         Names::People(p) => p.first().map(|p| if p.last.is_empty() { p.first.as_str() } else { p.last.as_str() }),
         Names::Group(name) => Some(name.as_str()),
@@ -633,6 +652,8 @@ fn new_tag(s: &Source, all: &[Source]) -> String {
     let start: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).take(3).collect();
     let year: String = s.fields.get("Year").map(|y| y.chars().filter(char::is_ascii_digit).collect()).unwrap_or_default();
     let tag = format!("{}{}", if start.is_empty() { "Src" } else { &start }, &year[year.len().saturating_sub(2)..]);
+    let all_of_it = format!("{}{:?}{:?}", s.kind, s.fields, s.names);
+    let tag = if shared { format!("{tag}x{:04x}", super::drawing_edit::sum(all_of_it.as_bytes()) as u16) } else { tag };
     let taken = |t: &str| all.iter().any(|s| s.tag.eq_ignore_ascii_case(t));
     if !taken(&tag) {
         return tag;

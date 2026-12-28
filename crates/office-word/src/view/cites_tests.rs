@@ -164,6 +164,7 @@ fn sources_from_word_keep_what_isnt_shown() {
     assert!(act(&mut v, json!({ "do": "source", "source": new, "change": "Ver70" })));
     let xml = part(&mut v, "customXml/item3.xml");
     assert!(xml.contains("838DB7C0") && xml.contains("RefOrder>1<") && xml.contains("City>Paris<"), "{xml}");
+    assert!(xml.contains(r#"SelectedStyle="\APA.XSL" StyleName="APA""#) && !xml.contains("Version="), "{xml}");
     assert!(part(&mut v, "customXml/item1.xml").is_empty());
 
     // A style that isn't followed: nothing changes.
@@ -203,6 +204,17 @@ fn people_cite_sources_at_once() {
     }
     let (a, b) = (part(&mut room.views[0], "customXml/item1.xml"), part(&mut room.views[1], "customXml/item1.xml"));
     assert_eq!(a, b);
+    // Different works that Word would call the same.
+    for (i, title) in ["Dough", "Crust"].iter().enumerate() {
+        let mut source = baker();
+        (source["fields"]["Title"], source["fields"]["Year"]) = ((*title).into(), "1999".into());
+        assert!(act(&mut room.views[i], json!({ "do": "source", "source": source })));
+    }
+    room.sync();
+    for v in &mut room.views {
+        let titles: Vec<String> = cites(v)["sources"].as_array().unwrap().iter().map(|s| s["fields"]["Title"].to_string()).collect();
+        assert!(titles.len() == 4 && titles.contains(&"\"Dough\"".into()) && titles.contains(&"\"Crust\"".into()), "{titles:?}");
+    }
     // Two fields of one source, changed at once.
     let change = |v: &mut WordView, field: &str, to: &str| {
         let mut new = cites(v)["sources"][0].clone();
@@ -243,6 +255,16 @@ fn citations_in_boxes_and_beside_text_are_told_apart() {
     assert!(!act(&mut v, json!({ "do": "removeCitation" })));
     assert_eq!(update(&mut v).citations, 1);
     assert_eq!(shown(&v), ["Before (Verne, 1870)"]);
+    let mut v = with_sources(r#"SelectedStyle="\APA.XSL" StyleName="APA""#, &inside.replace(&run("Before "), "<w:r><w:tab/></w:r>"));
+    v.set_selection(caret(0, office_engine::text::len(pos::para(v.body(), &Path::top(0)).unwrap())));
+    assert!(!act(&mut v, json!({ "do": "removeCitation" })));
+
+    // One whose deletion is still to be accepted counts as cited.
+    let mut v = with_sources(r#"SelectedStyle="\APA.XSL" StyleName="APA""#, &of("Ver70"));
+    v.set_selection(caret(0, office_engine::text::len(pos::para(v.body(), &Path::top(0)).unwrap())));
+    v.set_tracking(true);
+    assert!(act(&mut v, json!({ "do": "removeCitation" })));
+    assert!(!act(&mut v, json!({ "do": "removeSource", "tag": "Ver70" })));
 }
 
 #[test]
