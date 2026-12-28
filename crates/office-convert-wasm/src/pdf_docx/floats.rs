@@ -15,6 +15,8 @@ pub(super) enum What {
     },
     /// A drawing of many lines of one color and thickness: where each goes from and to.
     Lines(Vec<[f64; 4]>, Rgb, f64),
+    /// Text typed on the page, in a box of its own.
+    Note(NoteIn),
     /// Text turned so many degrees clockwise.
     Turned(Vec<Piece>, f64),
 }
@@ -22,6 +24,48 @@ pub(super) enum What {
 pub(super) struct Float {
     pub b: BBox,
     pub what: What,
+}
+
+/// Text typed on the page: a free text annotation.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct NoteIn {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    text: String,
+    size: f64,
+    font: String,
+    #[serde(default)]
+    bold: bool,
+    #[serde(default)]
+    italic: bool,
+    #[serde(default)]
+    align: String,
+    #[serde(default)]
+    color: Option<String>,
+    #[serde(default)]
+    fill: Option<String>,
+}
+
+impl NoteIn {
+    pub(super) fn float(mut self) -> Option<Float> {
+        let sound = [self.x, self.y, self.w, self.h, self.size].iter().all(|v| v.is_finite()) && self.w > 0.0 && self.h > 0.0;
+        self.text = xml_text(&self.text);
+        self.font = xml_text(&self.font);
+        let b = BBox { x: self.x, y: self.y, w: self.w, h: self.h };
+        (sound && !self.text.trim().is_empty()).then_some(Float { b, what: What::Note(self) })
+    }
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// A color as `#RRGGBB`, as Word has it.
+fn hex(color: &Option<String>) -> Option<String> {
+    Rgb::parse(color.as_deref()?.trim_start_matches('#')).map(|c| c.hex())
 }
 
 /// Takes what floats out of a page's items, and finds the lines and boxes that nothing used.
@@ -182,6 +226,42 @@ pub(super) fn shape(float: &Float, id: usize) -> Option<Element> {
             );
             (float.b, shape, "1")
         }
+        What::Note(note) => {
+            let align = if matches!(note.align.as_str(), "center" | "right") { &note.align } else { "left" };
+            let color = hex(&note.color).map_or(String::new(), |c| format!(r#"<w:color w:val="{c}"/>"#));
+            let (bold, italic) = (if note.bold { "<w:b/>" } else { "" }, if note.italic { "<w:i/>" } else { "" });
+            let (font, half) = (escape(&note.font), (note.size.clamp(1.0, 400.0) * 2.0).round() as i64);
+            let mut text = String::new();
+            for line in note.text.split('\n') {
+                text.push_str(&format!(
+                    concat!(
+                        r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="{}"/></w:pPr>"#,
+                        r#"<w:r><w:rPr><w:rFonts w:ascii="{}" w:hAnsi="{}"/>{}{}{}<w:sz w:val="{}"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#
+                    ),
+                    align,
+                    font,
+                    font,
+                    bold,
+                    italic,
+                    color,
+                    half,
+                    escape(line)
+                ));
+            }
+            let fill = hex(&note.fill).map_or("<a:noFill/>".into(), |c| format!(r#"<a:solidFill><a:srgbClr val="{c}"/></a:solidFill>"#));
+            let shape = format!(
+                concat!(
+                    r#"<wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{}" cy="{}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#,
+                    r#"{}<a:ln><a:noFill/></a:ln></wps:spPr><wps:txbx><w:txbxContent>{}</w:txbxContent></wps:txbx>"#,
+                    r#"<wps:bodyPr rot="0" vert="horz" wrap="square" lIns="12700" tIns="0" rIns="12700" bIns="0" anchor="t" anchorCtr="0"/>"#
+                ),
+                emu(float.b.w),
+                emu(float.b.h),
+                fill,
+                text
+            );
+            (float.b, shape, "0")
+        }
         What::Turned(lines, angle) => {
             // Text turned a quarter runs up (270) or down (90) its box. Turned otherwise, the box is.
             let angle = angle.rem_euclid(360.0);
@@ -273,12 +353,13 @@ fn anchor(b: BBox, order: usize, behind: &str) -> String {
 /// What the name of a picture starts with until [`Placed`] puts it in its place.
 const PLACE: &str = "writan-at:";
 
-pub(super) fn picture(b: BBox, media: String, n: usize) -> Inline {
+/// `over` the text, or behind it.
+pub(super) fn picture(b: BBox, media: String, n: usize, over: bool) -> Inline {
     Inline::Image(Image {
         media,
         width: Emu::from_points(b.w),
         height: Emu::from_points(b.h),
-        name: format!("{PLACE}{},{}:Picture {n}", emu(b.x), emu(b.y)),
+        name: format!("{PLACE}{},{},{}:Picture {n}", emu(b.x), emu(b.y), over as u8),
         description: None,
         decorative: false,
         origin: Origin::default(),
@@ -294,7 +375,8 @@ impl Placed {
             let Some(inline) = el.child_mut(ns::WP, "inline") else { return };
             let Some(name) = inline.child(ns::WP, "docPr").and_then(|p| p.attr("name")).map(str::to_string) else { return };
             let Some((at, name)) = name.strip_prefix(PLACE).and_then(|n| n.split_once(':')) else { return };
-            let Some((x, y)) = at.split_once(',') else { return };
+            let mut at = at.split(',');
+            let (Some(x), Some(y), Some(over)) = (at.next(), at.next(), at.next()) else { return };
             let offset = |axis: &str, at: &str| {
                 Element::new(ns::WP, axis).with_attr("", "relativeFrom", "page").with_child(Element::new(ns::WP, "posOffset").with_text(at))
             };
@@ -306,7 +388,7 @@ impl Placed {
                 ("distR", "0"),
                 ("simplePos", "0"),
                 ("relativeHeight", "1"),
-                ("behindDoc", "1"),
+                ("behindDoc", if over == "1" { "0" } else { "1" }),
                 ("locked", "0"),
                 ("layoutInCell", "1"),
                 ("allowOverlap", "1"),

@@ -323,6 +323,20 @@ export interface LayoutPicture {
   /** RGBA pixels. */
   data: ArrayBuffer
   figure: boolean
+  /** An annotation, or a field Word has nothing for, drawn on its own: over the page, or a highlight under its text. */
+  mark?: 'over' | 'under'
+}
+
+/** Text typed on the page (a free text annotation), in its box. */
+export interface LayoutNote extends Box {
+  text: string
+  size: number
+  font: string
+  bold: boolean
+  italic: boolean
+  align: 'left' | 'center' | 'right'
+  color?: string
+  fill?: string
 }
 
 /** Tablextract's row boundaries for the Word writer, in display points (`tableHints.ts`). */
@@ -347,6 +361,7 @@ export interface PageLayout {
   glyphs?: MathGlyphs
   /** The form's fields, but for buttons and signatures. */
   fields?: LayoutField[]
+  notes?: LayoutNote[]
 }
 
 /** A form field's or text box's text and how it's set (office-pdf's `TextBoxInput` says what each means). */

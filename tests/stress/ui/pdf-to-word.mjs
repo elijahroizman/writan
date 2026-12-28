@@ -111,6 +111,7 @@ try {
   assert.deepEqual(Object.keys(mathZip.files).filter((name) => name.startsWith('word/media/')), [], 'It has no pictures')
   console.log('PASS formulas become equations')
 
+  let media = 0
   // A page of `drawing`, with what else `annots` and `more` say, as Word has it.
   const convertPage = async (drawing, annots = '', more = []) => {
     const pdf = [
@@ -129,7 +130,9 @@ try {
       const { pdfToDocx } = await window.__loadPdfOcrTestApi()
       return Array.from(await pdfToDocx.pdfToDocx({ pdfBytes: new TextEncoder().encode(pdf), title: 'Page' }))
     }, pdf)
-    return text(await (await JSZip.loadAsync(Buffer.from(bytes))).file('word/document.xml').async('string'))
+    const zip = await JSZip.loadAsync(Buffer.from(bytes))
+    media = Object.keys(zip.files).filter((name) => /^word\/media\/./.test(name)).length
+    return text(await zip.file('word/document.xml').async('string'))
   }
   const words = (at, said) => ` 0 g BT /F 12 Tf 72 ${at} Td (${said}) Tj ET`
   // A picture behind the whole page, an icon drawn on it and a few words.
@@ -140,9 +143,14 @@ try {
   assert.match(await convertPage(`${shapes}${words(396, 'Approved')}`), /Approved/)
   const squares = [40, 60, 80].map((x) => ` ${x} 40 8 8 re f ${x} 740 8 8 re f`).join('')
   assert.match(await convertPage(`${shapes}${squares}${words(396, 'Approved')}`), /Approved/, 'With more to the shapes, too')
-  // Words that can't be seen, over a shape.
+  const borders = ' 0 G 1 w 20 420 572 340 re S 20 30 572 340 re S'
+  assert.match(await convertPage(`${shapes}${squares}${borders}${words(396, 'Approved')}`), /Approved/, 'And with lines round them')
+  // Words that can't be seen, over a shape and over a logo.
   const secret = `${words(700, 'Seen')} BT 3 Tr /F 12 Tf 72 300 Td (Secret) Tj ET`
   assert.doesNotMatch(await convertPage(`0.8 0.9 1 rg 0 0 m 612 0 l 0 700 l h f${secret}`), /Secret/)
+  const logo = `q 90 0 0 20 72 600 cm /Im Do Q BT 3 Tr /F 12 Tf 74 604 Td (Secret) Tj ET 0 Tr${words(700, 'Seen')}`
+  assert.doesNotMatch(await convertPage(logo), /Secret/)
+  assert.equal(media, 1, 'The logo stays')
   console.log('PASS a page never becomes a picture of its words')
 
   const field = (rest) => `7 0 obj<</Type/Annot/Subtype/Widget/T(Field)/Rect[80 660 400 690]/DA(/F 12 Tf 0 g)${rest}>>endobj`
@@ -154,7 +162,18 @@ try {
   assert.doesNotMatch(await convertPage(words(720, 'A form'), '/Annots[7 0 R]', [outside]), /Secret/, 'So does one off the page')
   assert.match(await form('/FT/Ch/Ff 131072/F 4/Opt[[(US)(United States)][(CA)(Canada)]]/V(CA)'), /Canada/, 'What a list shows, not its code')
   assert.match(await form('/FT/Ch/Ff 2097152/F 4/Opt[(First)(Second)(Third)]/V[(First)(Third)]/I[0 2]'), /First, Third/, 'Everything picked')
+  // One the page's edge cuts is what can be seen of it.
+  const cut = field('/FT/Tx/F 4/V(Secret)').replace('80 660 400 690', '500 660 1000 690')
+  assert.doesNotMatch(await convertPage(words(720, 'A form'), '/Annots[7 0 R]', [cut]), /Secret/)
   console.log('PASS form fields say what the page shows')
+
+  const mark = (rest) => convertPage(words(720, 'A page'), '/Annots[7 0 R]', [`7 0 obj<</Type/Annot/Rect[80 600 300 660]/F 4${rest}>>endobj`, '8 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 220 60]/Length 27>>stream\n1 0 0 rg 10 10 200 40 re f  \nendstream endobj'])
+  assert.match(await mark('/Subtype/FreeText/DA(/Helv 12 Tf 0 g)/Contents(Typed on it)'), /Typed on it/, 'Text typed on a page is text')
+  await mark('/Subtype/Stamp/AP<</N 8 0 R>>')
+  assert.equal(media, 1, 'A stamp is there')
+  await convertPage(words(720, 'A page'), '/Annots[7 0 R]', ['7 0 obj<</Type/Annot/Subtype/Stamp/Rect[80 600 300 660]/F 2/AP<</N 8 0 R>>>>endobj', '8 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 220 60]/Length 27>>stream\n1 0 0 rg 10 10 200 40 re f  \nendstream endobj'])
+  assert.equal(media, 0, 'But not a hidden one')
+  console.log('PASS typed text and stamps come along')
 
   assert.ok(!logs.some((line) => line.startsWith('[pageerror]')), logs.join('\n'))
   console.log('PASS PDF opens as an editable Word document, and a note exports to PDF and Word')

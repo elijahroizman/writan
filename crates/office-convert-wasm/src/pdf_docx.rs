@@ -68,6 +68,9 @@ struct PageIn {
     /// The form's fields.
     #[serde(default)]
     fields: Vec<fields::FieldIn>,
+    /// Text typed on the page, in boxes.
+    #[serde(default)]
+    notes: Vec<floats::NoteIn>,
 }
 
 #[derive(Deserialize)]
@@ -199,6 +202,9 @@ struct PictureIn {
     /// A drawing (a chart or diagram) taken as a picture, labels and all.
     #[serde(default)]
     figure: bool,
+    /// An annotation, drawn on its own: `over` the page, or `under` its text.
+    #[serde(default)]
+    mark: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -450,6 +456,8 @@ struct Page {
     pieces: Vec<Piece>,
     rotated: Vec<Piece>,
     pictures: Vec<usize>,
+    /// What's on top of the page: annotations, and text typed there.
+    marks: Vec<floats::Float>,
     rules: Vec<Rule>,
     boxes: Vec<PageBox>,
     paint: Vec<PageBox>,
@@ -577,7 +585,8 @@ fn write_document(
         let text_chars: usize = pieces.iter().map(Piece::chars).sum();
         // Text of its own says it's no scan: what was read in its pictures is part of those.
         let seen: usize = pieces.iter().filter(|p| !p.ocr).map(Piece::chars).sum();
-        let scans: Vec<BBox> = page.pictures.iter().map(|p| BBox { x: p.x, y: p.y, w: p.w, h: p.h }).collect();
+        let mut marks: Vec<floats::Float> = page.notes.into_iter().filter_map(floats::NoteIn::float).collect();
+        let scans: Vec<BBox> = page.pictures.iter().filter(|p| p.mark.is_none()).map(|p| BBox { x: p.x, y: p.y, w: p.w, h: p.h }).collect();
         if seen >= 200 && seen * 2 > text_chars {
             // (Not of one as big as the page, which goes when there's text on it.)
             let small = |b: &&BBox| b.w * b.h < area * 0.5;
@@ -588,6 +597,11 @@ fn write_document(
         for picture in page.pictures {
             let b = BBox { x: picture.x, y: picture.y, w: picture.w, h: picture.h };
             if b.w < 2.0 || b.h < 2.0 || picture.offset.saturating_add(picture.length) > media_len || picture.length == 0 {
+                continue;
+            }
+            if picture.mark.is_some() {
+                marks.push(floats::Float { b, what: floats::What::Picture(pictures_in.len()) });
+                pictures_in.push(picture);
                 continue;
             }
             let within = |p: &Piece| inside(b, p.b.x + p.b.w / 2.0, p.b.y + p.b.h / 2.0);
@@ -627,6 +641,7 @@ fn write_document(
             pieces,
             rotated,
             pictures,
+            marks,
             rules: parsed_rules,
             boxes: parsed_boxes,
             paint,
@@ -660,11 +675,14 @@ fn write_document(
     if exact {
         pages.iter_mut().for_each(|p| columns::drop_caps(&mut p.pieces, body_size));
     }
-    for (floating_page, page) in pages.iter().enumerate() {
+    for (floating_page, page) in pages.iter_mut().enumerate() {
+        let marks = std::mem::take(&mut page.marks);
+        let page = &*page;
         let section = sizes.iter().position(|s| *s == size_of(page)).unwrap_or(0);
         let mut floating = Vec::new();
         let place = exact.then_some(&mut floating);
         let mut page_items = page_items(page, &pictures_in, body_size, &geometries[section], net.as_ref(), place);
+        floating.extend(marks);
         if !floating.is_empty() {
             // They go with a paragraph that starts on this page.
             let text = |i: &Item| matches!(i.kind, ItemKind::Para(_));
@@ -727,6 +745,7 @@ fn write_document(
         items.extend(page_items);
         if first > 0 {
             let continued = !exact
+                && items[first].floats.is_empty()
                 && items[first - 1].frame == items[first].frame
                 && continues_across_pages(&items[first - 1], &items[first], body_size);
             if continued {
@@ -852,7 +871,12 @@ fn write_document(
                         let picture = &pictures_in[*index];
                         let bytes = read_media(picture.offset, picture.length);
                         picture_count += 1;
-                        Some(floats::picture(float.b, document.add_media(&picture.content_type, bytes), picture_count))
+                        Some(floats::picture(
+                            float.b,
+                            document.add_media(&picture.content_type, bytes),
+                            picture_count,
+                            picture.mark.as_deref() == Some("over"),
+                        ))
                     } else {
                         shape_count += 1;
                         floats::shape(float, shape_count).map(|xml| Inline::Raw { xml })
@@ -5233,5 +5257,27 @@ mod tests {
             "{xml}"
         );
         assert_eq!(xml.matches("w:value=\"Two\"").count(), 2);
+    }
+
+    #[test]
+    fn typed_notes_and_stamps_float_over_the_page() {
+        let png = b"\x89PNG\r\n\x1a\nfake";
+        let note = json!({ "x": 100, "y": 200, "w": 150, "h": 30, "text": "Paid <now>\n& filed", "size": 11, "font": "Arial", "align": "center", "color": "#FF0000" });
+        let mark = |kind: &str, y: f64| json!({ "x": 100, "y": y, "w": 80, "h": 30, "offset": 0, "length": png.len(), "contentType": "image/png", "mark": kind });
+        let mut input = page(vec![text(72.0, 100.0, 300.0, "What the page says.")]);
+        input["notes"] = json!([note]);
+        input["pictures"] = json!([mark("over", 300.0), mark("under", 90.0)]);
+        let doc = convert_with(json!({ "pages": [input] }), png);
+        assert_eq!(boxed(&doc), ["Paid <now>& filed"]);
+        assert_eq!(texts(&doc), ["What the page says."]);
+        let bytes = pdf_document_to_docx(
+            &json!({ "pages": [{ "width": 612, "height": 792, "pictures": [mark("over", 300.0), mark("under", 90.0)] }] }).to_string(),
+            png,
+        )
+        .unwrap();
+        let package = office_core::opc::Package::read(&bytes).unwrap();
+        let main = package.main_part().unwrap();
+        let xml = package.xml(&main).unwrap().root.to_xml_string();
+        assert_eq!((xml.matches(r#"behindDoc="0""#).count(), xml.matches(r#"behindDoc="1""#).count()), (1, 1));
     }
 }
