@@ -680,11 +680,8 @@ impl SheetsView {
         let anew = |s: &CStep| match s {
             CStep::Part { name, .. } => name.ends_with(".rels") || name.starts_with("xl/worksheets/"),
             CStep::InsertSheet { sheet, .. } => sheet.part.is_some(),
-            CStep::Charts { before, after, .. } => brings_back(before, after),
-            CStep::Sheet { before, after, .. } => brings_back(&before.charts, &after.charts),
-            CStep::Book { before, after, .. } => {
-                after.len() > before.len() || before.iter().zip(after).any(|(was, is)| brings_back(&was.charts, &is.charts))
-            }
+            // It says what the file has of its charts, which is otherwise in the copy.
+            CStep::Charts { after, .. } => after.iter().any(|c| c.source.is_some()),
             _ => false,
         };
         if let Some(j) = self.journal.as_mut().filter(|j| self.written && j.steps().iter().any(anew)) {
@@ -693,6 +690,12 @@ impl SheetsView {
         self.whole = self.written;
         let mut taken = collab::journal_take(self);
         if let (true, collab::JournalTake::Delta(op)) = (std::mem::take(&mut self.whole), &mut taken) {
+            // And so does a whole sheet, unless it only moves.
+            let sheet = |s: &Value| matches!(s["k"].as_str(), Some("sheet" | "book")) && !s["after"].is_null();
+            if op["steps"].as_array().is_some_and(|steps| steps.iter().any(sheet)) {
+                self.journal.iter_mut().for_each(collab::Journal::invalidate);
+                return collab::JournalTake::Invalidated;
+            }
             op["whole"] = json!(true);
         }
         taken
@@ -2287,12 +2290,6 @@ impl SheetsView {
     }
 }
 
-/// Whether `after` has a chart of the file's that `before` doesn't.
-fn brings_back(before: &[Chart], after: &[Chart]) -> bool {
-    let part = |c: &Chart| c.source.as_ref().map(|s| s.part.clone());
-    after.iter().filter_map(part).any(|p| !before.iter().any(|c| part(c).as_ref() == Some(&p)))
-}
-
 fn is_table(part: &[u8]) -> bool {
     office_core::xml::parse(part).is_ok_and(|xml| xml.root.is(ns::X, "table") || crate::pivots::is_pivot(&xml.root))
 }
@@ -2558,8 +2555,9 @@ fn by_saving(e: &Element) -> bool {
 
 /// A sheet's new markup with what its last save decided, which is in `live`.
 fn keep_saved(live: &Origin, new: Origin) -> Origin {
-    let (Some(old), Some(root)) = (live.get(), new.get()) else { return new };
-    let mut out = root.clone();
+    let Some(old) = live.get().filter(|old| old.elements().any(by_saving)) else { return new };
+    let mut out = new.get().cloned().unwrap_or_else(super::rules::new_worksheet);
+    let root = out.clone();
     for e in old.elements().filter(|e| by_saving(e)) {
         let there = root.elements().find(|c| c.local == e.local);
         if there.is_none_or(by_saving) {
