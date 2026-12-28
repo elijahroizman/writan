@@ -84,7 +84,8 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
       signal?.throwIfAborted()
       onProgress?.(pages.length > 1 ? `Reading page ${i + 1} of ${pages.length}…` : 'Reading the page…')
       const layout = await engine.call('layout', [pages[i].key, true, positioned], { signal, priority: Priority.action })
-      hints.push(hinter.find(layout))
+      // (Text that keeps its positions isn't put in tables.)
+      if (!positioned) hints.push(hinter.find(layout))
       if (i === pages.length - 1) warmConvertWorker()
       const pictures: PictureOut[] = []
       for (const picture of layout.pictures) {
