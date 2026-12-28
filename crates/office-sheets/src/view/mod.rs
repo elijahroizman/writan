@@ -40,6 +40,7 @@ pub(crate) mod sort;
 mod sparks;
 pub mod subtotal;
 mod table_look;
+mod trends;
 mod turned;
 
 use std::collections::HashMap;
@@ -61,7 +62,7 @@ use serde::Serialize;
 pub use crate::check::CheckedCells;
 use crate::widths::{digit_ratio, CharWidth, DEFAULT_FONT, DEFAULT_PT};
 use crate::{format_of, CellFormat, Sheets};
-pub use charts::{ChartPatch, ChartView, PictureView, SeriesView};
+pub use charts::{ChartPatch, ChartView, PictureView, SeriesPatch, SeriesView};
 pub(crate) use commands::parse_typed_date;
 pub use commands::{ClipboardRange, FormatPatch, PasteKind};
 pub use comments::{CommentOp, CommentView, PostView};
