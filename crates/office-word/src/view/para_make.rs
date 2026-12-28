@@ -150,8 +150,16 @@ fn one_way(c: &str) -> String {
     }
 }
 
-/// Puts a border's color on it.
-pub(super) fn color_side(border: &mut Element, color: &str) {
+/// Puts a border's color on it, just as `was` has it when that's the same.
+pub(super) fn color_side(border: &mut Element, color: &str, was: Option<&Element>) {
+    if let Some(was) = was.filter(|w| side_color(w) == one_way(color)) {
+        for k in INK.iter().chain(&["color"]) {
+            if let Some(v) = was.attr_ns(ns::W, k) {
+                border.set_attr(ns::W, k, v);
+            }
+        }
+        return;
+    }
     put_color(border, "color", INK, &one_way(color));
 }
 
@@ -224,7 +232,7 @@ fn change(ppr: &mut Element, want: &ParaFormat, now: &ParaFormat, styled: &ParaF
                             "space",
                             to.space.unwrap_or(0).to_string(),
                         );
-                        color_side(&mut el, &to.color);
+                        color_side(&mut el, &to.color, border(ppr, &s.side));
                         el
                     }
                 },

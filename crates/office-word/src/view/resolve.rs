@@ -30,8 +30,10 @@ pub fn emu_px(e: Emu) -> f64 {
 
 /// Word's colors on screen: theme colors through the document's theme.
 pub fn paint_color(theme: Option<&Theme>, c: &Color) -> Rgba {
+    // A document without one has Office's.
+    static OFFICE: std::sync::OnceLock<Theme> = std::sync::OnceLock::new();
     let scheme = |name: &str| -> Option<Rgb> {
-        let theme = theme?;
+        let theme = theme.unwrap_or_else(|| OFFICE.get_or_init(Theme::office));
         // Word's text and background names are the theme's dark and light slots.
         let slot = match name {
             "tx1" | "text1" => "dk1",
@@ -49,7 +51,16 @@ pub fn paint_color(theme: Option<&Theme>, c: &Color) -> Rgba {
 
 /// A color as the page says it: `RRGGBB`, with the theme's name for one of its (`8FAADC@accent1+40`).
 pub(super) fn say_color(theme: Option<&Theme>, c: &Color) -> String {
-    say(c, Rgba { alpha: 1.0, ..paint_color(theme, c) }).split_off(1)
+    let shown = Rgba { alpha: 1.0, ..paint_color(theme, c) };
+    // Word has how much lighter or darker in 255ths, rounded or cut off.
+    let mut c = c.clone();
+    for t in &mut c.transforms {
+        let whole = (t.value + 500) / 1000 * 1000;
+        if (t.value - whole).abs() <= 400 {
+            t.value = whole;
+        }
+    }
+    say(&c, shown).split_off(1)
 }
 
 /// The attributes a color's name in the theme is in, for `w:color` or a border, and for `w:shd`.

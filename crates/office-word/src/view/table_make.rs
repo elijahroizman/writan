@@ -176,6 +176,7 @@ fn change(el: &mut Element, set: &PartDraft, whole: bool) {
             if whole { (&mut tbl, "tblBorders", TABLE_SIDES, TABLE) } else { (&mut tc, "tcBorders", CELL_SIDES, CELL) };
         let mut all = holder.child(ns::W, name).cloned().unwrap_or_else(|| Element::new(ns::W, name));
         for s in sides.iter().filter(|s| SIDES.contains(&s.side.as_str())) {
+            let was = all.child(ns::W, &s.side).cloned();
             all.clear(ns::W, &[s.side.as_str()]);
             match s.side.as_str() {
                 "left" => all.clear(ns::W, &["start"]),
@@ -190,7 +191,7 @@ fn change(el: &mut Element, set: &PartDraft, whole: bool) {
             let mut line = w(&s.side, if off { "nil" } else { &s.line });
             if !off {
                 line = line.with_attr(ns::W, "sz", s.size.clamp(2, 96).to_string()).with_attr(ns::W, "space", "0");
-                color_side(&mut line, &s.color);
+                color_side(&mut line, &s.color, was.as_ref());
             }
             all.place(line, order);
         }
