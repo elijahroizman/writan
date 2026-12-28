@@ -2498,9 +2498,10 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       lastAdvEnd: number
     }
     let frag: Building | null = null
-    // Where each of a span's characters is and what draws it (`null` for a space), to tell which can be seen.
-    type Place = { box: Box; obj: number } | null
-    const places = new WeakMap<LayoutSpan, Place[]>()
+    // Which of the page's characters each of a span's is (-1 for a space). Where they are is only asked of those
+    // that something may hide.
+    const which = new Map<LayoutSpan, number[]>()
+    let numbers: number[] = []
     let pendingSpace = false
     let realSpace = false
     const flush = () => {
@@ -2638,7 +2639,11 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       if (!style.invisible && mod.FPDFText_GetFillColor(tp, i, rgba, rgba + 4, rgba + 8, rgba + 12)) {
         // (See-through text is as light as it looks on paper.)
         const alpha = mod.pdfium.getValue(rgba + 12, 'i32') & 0xff
-        const [cr, cg, cb] = [0, 4, 8].map((o) => Math.round(255 - ((255 - (mod.pdfium.getValue(rgba + o, 'i32') & 0xff)) * alpha) / 255))
+        const shade = (o: number) => {
+          const v = mod.pdfium.getValue(rgba + o, 'i32') & 0xff
+          return alpha === 255 ? v : Math.round(255 - ((255 - v) * alpha) / 255)
+        }
+        const [cr, cg, cb] = [shade(0), shade(4), shade(8)]
         color = ((1 << 24) | (cr << 16) | (cg << 8) | cb).toString(16).slice(1).toUpperCase()
       }
       let glyph = -1
@@ -2691,7 +2696,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
             if (span.text && (spanKey !== f.key || Math.abs(size - span.size) > 0.25 || shifted)) {
               span = { text: '', x: box.x, w: 0, baseline, size, font: style.font, serif: style.serif, mono: style.mono, bold: style.bold, italic: style.italic, color, link, ...(glyphs ? { g: [] } : {}) }
               f.spans.push(span)
-              places.set(span, [])
+              which.set(span, (numbers = []))
               f.key = spanKey
             }
             const prev = f.spans.length > 1 && !span.text ? f.spans[f.spans.length - 2] : span
@@ -2701,13 +2706,13 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
             if (!ligature && wantSpace && !/\s$/.test(prev.text)) {
               span.text = span.text ? `${span.text} ` : ' '
               span.g?.push(-1)
-              places.get(span)?.push(null)
+              numbers.push(-1)
             }
             // (Text drawn twice to look bold is said once. Two letters of one shape, as in `ff`, are both there.)
             if (!ligature || obj === f.lastObj || !span.text.endsWith(ch)) {
               span.text += ch
               span.g?.push(glyph)
-              places.get(span)?.push({ box, obj })
+              numbers.push(i)
             }
             const right = Math.max(span.x + span.w, box.x + box.w)
             span.x = Math.min(span.x, box.x)
@@ -2748,7 +2753,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
           rotBase,
           lastAdvEnd: advEnd,
         }
-        places.set(frag.spans[0], [{ box, obj }])
+        which.set(frag.spans[0], (numbers = [i]))
       }
       pendingSpace = false
       realSpace = false
@@ -2768,12 +2773,15 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     // Words that something may hide: they're under what's drawn later, or something cuts them. (Whether it does is
     // for `seenIn` to say.) The grid has what was last drawn over each part of the page.
     const doubtful = new Set<number>()
-    const CELL = 8
+    const CELL = 4
     const [across, down] = [Math.ceil(p.size.width / CELL) + 1, Math.ceil(p.size.height / CELL) + 1]
     const latest = new Int32Array(Math.min(4_000_000, across * down))
     const cells = (b: Box, each: (from: number, to: number) => boolean | void) => {
-      const [x0, x1] = [Math.max(0, Math.floor(b.x / CELL)), Math.min(across - 1, Math.floor((b.x + b.w) / CELL))]
-      for (let y = Math.max(0, Math.floor(b.y / CELL)), end = Math.min(down - 1, Math.floor((b.y + b.h) / CELL)); y <= end; y++) {
+      // Those whose middle is in the box, and the one the box's own middle is in.
+      const [mx, my] = [Math.floor((b.x + b.w / 2) / CELL), Math.floor((b.y + b.h / 2) / CELL)]
+      const [x0, x1] = [Math.max(0, Math.min(mx, Math.ceil(b.x / CELL - 0.5))), Math.min(across - 1, Math.max(mx, Math.floor((b.x + b.w) / CELL - 0.5)))]
+      if (x1 < x0) return
+      for (let y = Math.max(0, Math.min(my, Math.ceil(b.y / CELL - 0.5))), end = Math.min(down - 1, Math.max(my, Math.floor((b.y + b.h) / CELL - 0.5))); y <= end; y++) {
         if (each(y * across + x0, y * across + x1 + 1)) return
       }
     }
@@ -3035,13 +3043,23 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     // Words that are painted over or cut off aren't part of the page as it's seen. (Under a picture they're
     // what was read off it, as unseen ones are.)
     const cutOff = new Set(doubtful)
+    const under = new Set<LayoutFragment>()
     for (const { obj, box, at } of drawnTexts) {
       cells(box, (from, to) => {
         for (let c = from; c < to; c++) if (latest[c] > at) return !!doubtful.add(obj)
       })
     }
+    const objOf = (i: number) => (i < 0 ? 0 : mod.FPDFText_GetTextObject(tp, i))
+    const asked = doubtful.size ? fragments.filter((t) => !t.invisible && t.spans.some((sp) => which.get(sp)?.some((i) => doubtful.has(objOf(i))))) : []
+    type Place = { box: Box; obj: number } | null
+    const places = new Map<LayoutSpan, Place[]>()
+    const placeOf = (i: number): Place => {
+      if (i < 0 || !mod.FPDFText_GetLooseCharBox(tp, i, rect)) return null
+      const [l, t, r, b] = [getF(rect), getF(rect + 4), getF(rect + 8), getF(rect + 12)]
+      return { box: displayBox(p, l, b, r, t), obj: objOf(i) }
+    }
+    for (const t of asked) for (const sp of t.spans) places.set(sp, (which.get(sp) ?? []).map(placeOf))
     const placesOf = (t: LayoutFragment) => t.spans.flatMap((sp) => places.get(sp) ?? [])
-    const asked = doubtful.size ? fragments.filter((t) => !t.invisible && placesOf(t).some((c) => c && doubtful.has(c.obj))) : []
     if (asked.length && !tooDeep) {
       const area = areaOf(asked.reduce((all: Box, t) => unionBox(all, t), asked[0]))
       const scale = Math.min(2, Math.sqrt(1_000_000 / (area.w * area.h)))
@@ -3050,13 +3068,14 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         return { width, height, pixels: new Uint8Array(data) }
       }
       const { width, height, pixels: all } = look()
-      const plainOnes = fragments.flatMap((t) => (t.invisible ? [] : placesOf(t).filter((c) => c && !doubtful.has(c.obj)) as { box: Box }[]))
       let bare: Uint8Array | undefined
+      let plainOnes: { box: Box }[] | undefined
       // The same words can be drawn twice, over what hides the first ones, and PDFium only tells of those: they
       // show when what all the page's words draw there is just what these would.
       const isTwin = (word: Place[], alone: Uint8Array) => {
         // (Unless PDFium does tell of them.)
-        if (word.some((c) => c && plainOnes.some(({ box: b }) => Math.abs(b.x + b.w / 2 - c.box.x - c.box.w / 2) < c.box.h * 0.2 && Math.abs(b.y + b.h / 2 - c.box.y - c.box.h / 2) < c.box.h * 0.2))) return false
+        plainOnes ??= fragments.flatMap((t) => (t.invisible ? [] : t.spans.flatMap((sp) => (which.get(sp) ?? []).filter((i) => i >= 0 && !doubtful.has(objOf(i))).map(placeOf)))).filter((c) => !!c)
+        if (word.some((c) => c && plainOnes!.some(({ box: b }) => Math.abs(b.x + b.w / 2 - c.box.x - c.box.w / 2) < c.box.h * 0.2 && Math.abs(b.y + b.h / 2 - c.box.y - c.box.h / 2) < c.box.h * 0.2))) return false
         bare ??= without(texts, look).pixels
         let [both, either] = [0, 0]
         for (const c of word) {
@@ -3113,6 +3132,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         const kept = placesOf(t).filter((c, i) => c && !marks[i]) as { box: Box }[]
         if (!kept.length && images.some((image) => centerIn(image.box, t))) {
           t.invisible = true
+          under.add(t)
           continue
         }
         for (const sp of t.spans) {
@@ -3147,7 +3167,8 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     let shown: { pixels: Uint8Array; width: number; height: number; scale: number } | undefined
     const isRead = (box: Box) => {
       const over = fragments.filter((t) => t.invisible && centerIn(box, t))
-      if (!over.length) return false
+      // (One line that a picture was put on is just that: a logo has words too.)
+      if (!over.length || (over.every((t) => under.has(t)) && new Set(over.map((t) => Math.round(t.baseline / 4))).size < 2)) return false
       if (!shown) {
         const scale = Math.min(2, Math.sqrt(1_500_000 / pageArea))
         const { width, height, data } = without(others, () => renderRegion(pc.pagePtr, pageBox, scale))
