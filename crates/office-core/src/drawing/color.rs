@@ -186,14 +186,11 @@ impl Color {
         let mut changes = self.transforms.iter().filter(|t| !t.kind.starts_with("alpha"));
         let by = match (changes.next(), changes.next()) {
             (None, _) => 0,
-            (Some(t), None) => (t.value + 500) / 1000 - 100,
-            (Some(_), Some(t)) => (t.value + 500) / 1000,
+            (Some(t), None) => t.value / 1000 - 100,
+            (Some(_), Some(t)) => t.value / 1000,
         };
-        // (Word says how much in 255ths, rounded or cut off.)
-        let near = |a: &Transform, b: &Transform| a.kind == b.kind && (a.value - b.value).abs() <= 400;
-        let like = Color::shaded(name, by)?.transforms;
-        let mut own = self.transforms.iter().filter(|t| !t.kind.starts_with("alpha"));
-        (like.iter().all(|t| own.next().is_some_and(|o| near(t, o))) && own.next().is_none()).then_some((name, by))
+        let same = Color::shaded(name, by)?.transforms.iter().eq(self.transforms.iter().filter(|t| !t.kind.starts_with("alpha")));
+        same.then_some((name, by))
     }
 
     /// Reads a DrawingML color element (`a:srgbClr`, `a:schemeClr`…), or `None` if `el` isn't one.

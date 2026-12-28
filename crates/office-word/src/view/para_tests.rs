@@ -181,6 +181,20 @@ fn a_style_takes_them_over() {
 }
 
 #[test]
+fn a_borders_color_stays_as_word_wrote_it() {
+    // (Word cuts 35% off to A5 at times, and rounds it to A6 at others.)
+    let borders = r#"<w:p><w:pPr><w:pBdr><w:top w:val="single" w:sz="4" w:space="1" w:color="5A5A5A" w:themeColor="text1" w:themeTint="A5"/></w:pBdr></w:pPr><w:r><w:t>One</w:t></w:r></w:p>"#;
+    let mut v = WordView::open(&bytes(borders)).unwrap();
+    select(&mut v, 0, 0);
+    let mut side = format(&v)["borders"][0].clone();
+    assert_eq!(side["color"], "5A5A5A@tx1+35");
+    side["size"] = json!(8);
+    set(&mut v, json!({ "borders": [side] }));
+    let xml = ppr(&mut v, 0);
+    assert!(xml.contains(r#"w:sz="8""#) && xml.contains(r#"w:themeTint="A5""#) && xml.contains(r#"w:color="5A5A5A""#), "{xml}");
+}
+
+#[test]
 fn colors_can_be_the_themes() {
     // As Word writes them: a lighter one is a tint, a darker one a shade, and what it comes to is there too.
     let table = r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"#;
@@ -216,6 +230,11 @@ fn colors_can_be_the_themes() {
     v.set_selection(Selection::caret(Pos::new(Path([2, 0, 0, 0].into()), 0)));
     v.table_op(TableOp::Fill(Some("000000@tx1".into())));
     there(&mut v, r#"w:fill="000000" w:themeFill="text1"/>"#);
+    // Read back it's still the theme's, until it's given the same color as one of its own.
+    let mut back = WordView::open(&v.save().unwrap()).unwrap();
+    back.set_selection(Selection::caret(Pos::new(Path([2, 0, 0, 0].into()), 0)));
+    back.table_op(TableOp::Fill(Some("000000".into())));
+    assert!(!xml(&mut back).contains("themeFill="));
     // Black that's the theme's and black that isn't are one color where they're together.
     v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 1) });
     v.set_color("000000");
