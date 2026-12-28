@@ -1,3 +1,4 @@
+use super::controls;
 use super::props::{read_para_props, read_run_props, read_shading, val};
 use super::slots;
 use crate::formats::common::{expect_root, read_theme, rel_attr, shell, PartRels};
@@ -88,7 +89,17 @@ fn read_block(e: &Element, rels: &PartRels, doc: &mut Document, preview: bool, o
         out.push(Block::Table(read_table(e, rels, doc, preview)));
     } else {
         let content = e.is(ns::W, "sdt").then(|| e.child(ns::W, "sdtContent")).flatten();
-        if !preview {
+        if let Some(inside) = controls::opened(e, false).filter(|c| !preview && controls::has_text(c)) {
+            let shell = controls::shell(e, inside, &controls::new_key(doc));
+            let from = out.len();
+            for child in inside.elements().filter(|c| !c.is(ns::W, "customXmlPr")) {
+                read_block(child, rels, doc, false, out);
+            }
+            for b in &mut out[from..] {
+                let around = std::iter::once(shell.clone()).chain(controls::held(b).cloned()).collect();
+                controls::hold(b, around);
+            }
+        } else if !preview {
             let preview = content.map(|c| read_blocks(c, rels, doc, true, |_| false).into()).unwrap_or_default();
             out.push(Block::Raw { xml: e.clone(), preview });
         } else if let Some(content) = content.or_else(|| e.is(ns::W, "customXml").then_some(e)) {
@@ -103,12 +114,23 @@ fn read_block(e: &Element, rels: &PartRels, doc: &mut Document, preview: bool, o
 fn read_paragraph(p: &Element, rels: &PartRels, doc: &mut Document, preview: bool) -> Paragraph {
     let ppr = p.child(ns::W, "pPr");
     let mut content = Vec::new();
-    for child in p.elements() {
+    read_inlines(p, rels, doc, preview, &mut content);
+    Paragraph {
+        props: ppr.map(read_para_props).unwrap_or_default(),
+        content,
+        mark: ppr.and_then(|p| p.child(ns::W, "rPr")).map(|e| Box::new(read_run_props(e))),
+        origin: shell(p, |c| !c.is(ns::W, "pPr")),
+    }
+}
+
+/// What's in a paragraph, or in a control in one.
+fn read_inlines(parent: &Element, rels: &PartRels, doc: &mut Document, preview: bool, content: &mut Vec<Inline>) {
+    for child in parent.elements() {
         if child.is(ns::W, "pPr") {
             continue;
         }
         if child.is(ns::W, "r") {
-            read_run(child, None, rels, doc, &mut content);
+            read_run(child, None, rels, doc, content);
         } else if child.is(ns::W, "hyperlink")
             && child
                 .elements()
@@ -126,12 +148,12 @@ fn read_paragraph(p: &Element, rels: &PartRels, doc: &mut Document, preview: boo
             for r in child.elements() {
                 let start = content.len();
                 if r.is(ns::W, "r") {
-                    read_run(r, Some(&link), rels, doc, &mut content);
+                    read_run(r, Some(&link), rels, doc, content);
                 } else {
                     // Text inserted or deleted inside the link.
                     for (tr, tracked) in tracked_runs(r).unwrap_or_default() {
                         let at = content.len();
-                        read_text_run(&tr, Some(&link), &mut content);
+                        read_text_run(&tr, Some(&link), content);
                         for inline in &mut content[at..] {
                             if let Inline::Text(run) = inline {
                                 run.tracked = tracked.clone();
@@ -152,7 +174,7 @@ fn read_paragraph(p: &Element, rels: &PartRels, doc: &mut Document, preview: boo
             let link = Link { anchor: child.attr_ns(ns::W, "anchor").map(str::to_string), ..Default::default() };
             for r in child.elements() {
                 if r.is(ns::W, "r") {
-                    read_run(r, Some(&link), rels, doc, &mut content);
+                    read_run(r, Some(&link), rels, doc, content);
                 } else {
                     content.push(Inline::Raw { xml: r.clone() });
                 }
@@ -162,23 +184,22 @@ fn read_paragraph(p: &Element, rels: &PartRels, doc: &mut Document, preview: boo
         } else if let Some(runs) = (child.is(ns::W, "ins") || child.is(ns::W, "del")).then(|| tracked_runs(child)).flatten() {
             for (r, tracked) in runs {
                 let start = content.len();
-                read_text_run(&r, None, &mut content);
+                read_text_run(&r, None, content);
                 for inline in &mut content[start..] {
                     if let Inline::Text(run) = inline {
                         run.tracked = tracked.clone();
                     }
                 }
             }
+        } else if let Some(inside) = controls::opened(child, true).filter(|_| !preview) {
+            let [start, end] = controls::marks(controls::shell(child, inside, &controls::new_key(doc)));
+            content.push(start);
+            read_inlines(inside, rels, doc, preview, content);
+            content.push(end);
         } else {
-            // Bookmarks, fields, tracked changes, comment marks, equations, content controls…
+            // Bookmarks, fields, tracked changes, comment marks, equations…
             content.push(Inline::Raw { xml: child.clone() });
         }
-    }
-    Paragraph {
-        props: ppr.map(read_para_props).unwrap_or_default(),
-        content,
-        mark: ppr.and_then(|p| p.child(ns::W, "rPr")).map(|e| Box::new(read_run_props(e))),
-        origin: shell(p, |c| !c.is(ns::W, "pPr")),
     }
 }
 
@@ -441,6 +462,8 @@ fn read_table(tbl: &Element, rels: &PartRels, doc: &mut Document, preview: bool)
     let mut continues: Vec<Vec<bool>> = Vec::new();
     let (origin, row_slots) = slots::shell(tbl, "tr", "");
     for (r, tr) in slots::find(tbl, "tr").into_iter().enumerate() {
+        let (tr, mut around) = if preview { (std::borrow::Cow::Borrowed(tr), Vec::new()) } else { controls::lift(tr, doc) };
+        let tr = tr.as_ref();
         let (tr_origin, cell_slots) = slots::shell(tr, "tc", &format!("{r}."));
         let trpr = tr.child(ns::W, "trPr");
         let omitted = |local: &str| {
@@ -478,7 +501,7 @@ fn read_table(tbl: &Element, rels: &PartRels, doc: &mut Document, preview: bool)
             let continued = continued && joined.is_none();
             let covered = continued || joined.is_some();
             let fill = tcpr.and_then(|p| p.child(ns::W, "shd")).and_then(read_shading);
-            cells.push(Cell {
+            let mut cell = Cell {
                 blocks: read_blocks(tc, rels, doc, preview, |e| e.is(ns::W, "tcPr")),
                 // A covered cell's span is its owner's business.
                 col_span: if covered { 1 } else { span },
@@ -486,7 +509,11 @@ fn read_table(tbl: &Element, rels: &PartRels, doc: &mut Document, preview: bool)
                 covered,
                 fill,
                 origin: slots::name(shell(tc, |c| !c.is(ns::W, "tcPr")), cell_slots.get(i)),
-            });
+            };
+            if let Some(around) = around.get_mut(i).filter(|a| !a.is_empty()) {
+                controls::put_around(&mut cell, std::mem::take(around));
+            }
+            cells.push(cell);
             cont.push(continued);
             // The grid slots under the span, which Word doesn't store.
             for _ in 1..span {

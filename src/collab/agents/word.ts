@@ -13,7 +13,8 @@ import type { PageSetup } from '../../engine/word/react'
 import { changeDrawing, DRAWING_ARGS, drawingArgs, type Drawing, deleteDrawing, drawingAsked, drawingNow, INSERT_SHAPE, insertShape, writeInShape } from './drawings'
 import { draw } from './picture'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
-import { REFERENCE_TOOLS, referenceTool } from './references'
+import { CONTROL_TOOL, controlTool } from './controls'
+import { type Paragraphs, REFERENCE_TOOLS, referenceTool } from './references'
 
 const TABLE_ACTIONS: Record<string, string> = {
   add_row_above: 'insertRowAbove',
@@ -405,6 +406,7 @@ export const WORD_TOOLS: Tool[] = [
     },
   },
   INSERT_SHAPE,
+  CONTROL_TOOL,
   ...REFERENCE_TOOLS,
 ]
 
@@ -1592,7 +1594,7 @@ function pageLayout(e: WordEngine, paras: Para[], at: At, args: Args): Answer {
 }
 
 export async function wordTool(e: WordEngine, name: string, args: Args, local: boolean, history?: History): Promise<Answer> {
-  if (name === 'edit_style' || name === 'format_paragraphs' || name === 'edit_list' || name === 'edit_table' || name === 'edit_table_style' || name === 'edit_page_layout' || name === 'set_watermark' || name === 'edit_picture' || name === 'insert_shape' || REFERENCE_NAMES.has(name)) await whileOpen(e, e.loadCommands())
+  if (name === 'edit_style' || name === 'format_paragraphs' || name === 'edit_list' || name === 'edit_table' || name === 'edit_table_style' || name === 'edit_page_layout' || name === 'set_watermark' || name === 'edit_picture' || name === 'insert_shape' || name === 'edit_form_control' || REFERENCE_NAMES.has(name)) await whileOpen(e, e.loadCommands())
   // Undoing a change to a header or a box leaves it open, and the tools work in the text.
   if (e.state.textBox) e.run({ cmd: 'leaveTextBox' })
   if (e.state.headerFooter) e.run({ cmd: 'exitHeaderFooter' })
@@ -1603,13 +1605,16 @@ export async function wordTool(e: WordEngine, name: string, args: Args, local: b
   const notes: string[] = []
   const at: At = (k, strict = false, now = paras) => paraNumber(now, args, k, history, notes, strict)
   const drawing = name === 'edit_picture' || name === 'insert_shape' ? await drawingArgs(e, args) : { looks: null }
+  const refused = e.state.refused
   const answer = await wordEdit(e, paras, at, name, args, local, pictures, drawing, history)
+  if (e.state.refused > refused) throw new ToolError('Not all of that was changed: some of it is in a form control that’s locked, or that edit_form_control fills in. Read the document again.')
   return notes.length ? { ...answer, text: `${[...new Set(notes)].join('\n')}\n${answer.text}` } : answer
 }
 
 async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args: Args, local: boolean, pictures: BulletPictures, drawing: Drawing, history?: History): Promise<Answer> {
-  if (REFERENCE_NAMES.has(name)) {
-    return referenceTool(e, name, args, { now: () => paragraphsOf(e), at: (k) => at(k), pick: (n) => void selectObject(e, n, 1), after: (from, to) => afterParas(e, from, to, history) })
+  if (REFERENCE_NAMES.has(name) || name === 'edit_form_control') {
+    const paragraphs: Paragraphs = { now: () => paragraphsOf(e), at: (k) => at(k), pick: (n) => void selectObject(e, n, 1), after: (from, to) => afterParas(e, from, to, history) }
+    return name === 'edit_form_control' ? controlTool(e, args, paragraphs) : referenceTool(e, name, args, paragraphs)
   }
   switch (name) {
     case 'insert_paragraphs': {

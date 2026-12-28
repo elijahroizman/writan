@@ -696,6 +696,13 @@ pub fn builtin(id: &str) -> Option<Element> {
                 r#"<w:rPr><w:rFonts w:asciiTheme="majorHAnsi" w:eastAsiaTheme="majorEastAsia" w:hAnsiTheme="majorHAnsi" w:cstheme="majorBidi"/><w:b/><w:bCs/></w:rPr>"#,
             ),
         ),
+        // As Word 2013 writes it.
+        "PlaceholderText" => (
+            "character",
+            "Placeholder Text",
+            "DefaultParagraphFont",
+            r#"<w:uiPriority w:val="99"/><w:semiHidden/><w:rPr><w:color w:val="808080"/></w:rPr>"#,
+        ),
         "Bibliography" => {
             ("paragraph", "Bibliography", "Normal", r#"<w:next w:val="Normal"/><w:uiPriority w:val="37"/><w:unhideWhenUsed/>"#)
         }

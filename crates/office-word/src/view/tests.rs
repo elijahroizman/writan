@@ -18,7 +18,7 @@ fn block_control_doc(bytes: &[u8], content: &str) -> office_core::opc::Package {
     let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
     let at = xml.find("</w:p>").unwrap() + "</w:p>".len();
     let control = format!(
-        r#"<w:sdt><w:sdtPr><w:alias w:val="Contents"/><w:lock w:val="sdtContentLocked"/></w:sdtPr>
+        r#"<w:sdt><w:sdtPr><w:alias w:val="Contents"/><w:lock w:val="sdtContentLocked"/><w:docPartObj><w:docPartGallery w:val="Table of Contents"/></w:docPartObj></w:sdtPr>
             <w:sdtContent>{content}</w:sdtContent></w:sdt>"#
     );
     let text = format!("{}{control}{}", &xml[..at], &xml[at..]);
@@ -100,8 +100,8 @@ fn text_in_a_control_or_a_tracked_change_wraps_with_its_own_formatting() {
     assert_eq!(text, format!("Before {long}plain afterinserted"));
     let right = v.pages[0].body_x + v.sections[0].section.text_width().0 as f64 / 9525.0;
     assert!(shown.iter().all(|t| t.1 + t.0.trim_end().len() as f64 / t.0.len() as f64 * t.3 <= right + 0.1), "{shown:?}");
-    let of = |w: &str| *shown.iter().find(|t| t.0 == w).unwrap();
-    assert!(of("wrap ").4 != of("plain").4 && of("plain").2 > of("Before ").2);
+    let of = |w: &str| *shown.iter().find(|t| t.0.starts_with(w)).unwrap();
+    assert!(of("words ").4 != of("plain").4 && of("plain").2 > of("Before ").2, "{shown:?}");
     // A word with a link starting inside it stays whole.
     assert_eq!(of("in").1 + of("in").3, of("serted").1);
 
@@ -112,9 +112,9 @@ fn text_in_a_control_or_a_tracked_change_wraps_with_its_own_formatting() {
     assert!((before.0 - of("words ").1).abs() < 0.1, "{before:?}");
     v.move_caret(&mut host, Move::Down, false);
     assert!(v.selection().focus.path == Path::top(1) || v.selection().focus.offset > 7, "{:?}", v.selection());
-    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 7), focus: Pos::new(Path::top(0), 10) });
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 7), focus: Pos::new(Path::top(0), 7 + 3 + long.len() as u32 + 5) });
     let covered: f64 = v.overlay(&mut host).rects.iter().map(|r| r.3).sum();
-    let drawn: f64 = shown.iter().filter(|t| long.contains(t.0) || t.0 == "plain").map(|t| t.3).sum();
+    let drawn: f64 = shown.iter().filter(|t| long.contains(t.0.trim_end()) || t.0 == "plain").map(|t| t.3).sum();
     assert!(covered > drawn * 0.95, "{covered} of {drawn}");
 }
 
@@ -596,7 +596,7 @@ fn a_workbook_named_docx_is_an_error_not_a_crash() {
 }
 
 /// A Word file whose body is `body` (Word markup), as Word would have saved it.
-fn markup_bytes(body: &str) -> Vec<u8> {
+pub(super) fn markup_bytes(body: &str) -> Vec<u8> {
     let bytes = doc_bytes(&[]);
     let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
     let text = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();

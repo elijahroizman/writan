@@ -854,7 +854,8 @@ fn resolve_blocks(
             let goes = mark_goes(p, accept);
             let (ins, del) = mark_changes(p);
             *count += ins as usize + del as usize;
-            if goes && matches!(blocks.get(i + 1), Some(Block::Paragraph(_))) {
+            let beside = blocks.get(i + 1).filter(|b| matches!(b, Block::Paragraph(_)));
+            if goes && beside.is_some_and(|b| crate::view::same_controls(&blocks[i], b)) {
                 let Block::Paragraph(mut p) = blocks.remove(i) else { unreachable!() };
                 breaks.extend(crate::view::section_end(&p).cloned());
                 if let Block::Paragraph(n) = &mut blocks[i] {

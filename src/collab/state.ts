@@ -224,18 +224,22 @@ export function forgetKept(tabId: string, id?: number) {
 }
 
 /** A note for each tab where undo or redo just left a change of this person's as it is, since someone
- * else changed the same thing after. It goes away by itself. */
+ * else changed the same thing after, or where the document didn't let them make one. It goes away by itself. */
 export const useUndoLeft = create<Record<string, { id: number; title: string; detail: string }>>(() => ({}))
 let undoNotes = 0
 
-export function noteUndoLeft(tabId: string, cmd: 'undo' | 'redo', all: boolean, done: boolean) {
+export function noteLeft(tabId: string, title: string, detail: string) {
   const id = ++undoNotes
-  const title = all ? `Your change can’t be ${cmd === 'undo' ? 'undone' : 'redone'}` : 'Some of that change stays as it is'
-  const next = done && all ? (cmd === 'undo' ? ' The one before it was undone.' : ' The next one was redone.') : ''
-  useUndoLeft.setState({ [tabId]: { id, title, detail: `Someone changed the same thing after you did.${next}` } })
+  useUndoLeft.setState({ [tabId]: { id, title, detail } })
   window.setTimeout(() => {
     if (useUndoLeft.getState()[tabId]?.id === id) forgetUndoLeft(tabId)
   }, 6500)
+}
+
+export function noteUndoLeft(tabId: string, cmd: 'undo' | 'redo', all: boolean, done: boolean) {
+  const title = all ? `Your change can’t be ${cmd === 'undo' ? 'undone' : 'redone'}` : 'Some of that change stays as it is'
+  const next = done && all ? (cmd === 'undo' ? ' The one before it was undone.' : ' The next one was redone.') : ''
+  noteLeft(tabId, title, `Someone changed the same thing after you did.${next}`)
 }
 
 export function forgetUndoLeft(tabId: string) {

@@ -37,6 +37,15 @@ pub(super) fn find<'a>(parent: &'a Element, local: &str) -> Vec<&'a Element> {
     out
 }
 
+/// [`find`] for `e` itself and what's in it.
+pub(super) fn find_in<'a>(e: &'a Element, local: &str) -> Vec<&'a Element> {
+    if e.is(ns::W, local) {
+        vec![e]
+    } else {
+        content(e).map(|inner| find(inner, local)).unwrap_or_default()
+    }
+}
+
 /// `el` with a slot for each row or cell, and the names the slots go by: none when nothing is in a
 /// control, since then their order says enough. A slot in a control keeps what was in it, and the
 /// rest are empty. `scope` keeps the names of a table's rows
@@ -81,8 +90,18 @@ pub(super) fn name(origin: Origin, slot: Option<&String>) -> Origin {
     }
 }
 
+/// Puts something around a row or cell that goes in a slot, which that then goes in.
+pub(super) fn wrap(mut el: Element, around: impl FnOnce(Element) -> Element) -> Element {
+    let slot = el.remove_attr("", SLOT);
+    let mut out = around(el);
+    if let Some(slot) = slot {
+        out.set_attr("", SLOT, slot);
+    }
+    out
+}
+
 /// What `el` says: its text, with a mark for each paragraph, tab and line break.
-fn text(el: &Element) -> String {
+pub(super) fn text(el: &Element) -> String {
     fn walk(el: &Element, out: &mut String) {
         match el.local.as_str() {
             name if name.ends_with("Pr") => return,
@@ -341,7 +360,7 @@ struct Came {
 
 /// Lets go of what a control's content is copied from. Word would put that back over the edit when
 /// it opens the file, or take the edit for the control's prompt.
-fn unbind(control: &mut Element) {
+pub(super) fn unbind(control: &mut Element) {
     if let Some(pr) = control.child_mut(ns::W, "sdtPr") {
         pr.remove_children(ns::W, "dataBinding");
         pr.remove_children(W15, "dataBinding");

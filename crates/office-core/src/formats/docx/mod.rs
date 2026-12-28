@@ -3,6 +3,7 @@
 //! Word layer.
 
 mod cells;
+pub mod controls;
 mod props;
 mod read;
 mod slots;
