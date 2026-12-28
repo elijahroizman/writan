@@ -139,6 +139,8 @@ const noLists = (main) => main.relistMs === null
 const noTableStyles = (main) => main.tableStyleMs === null
 // Or find a PDF's tables with the network.
 const noTableModel = (main) => main.tableModel === false
+// Or read its formulas.
+const noMathModel = (main) => main.mathModel === false
 // Or fill cells from one formula.
 const noArrays = (main) => main.arrays === false
 // Or show the comments on cells.
@@ -303,6 +305,7 @@ const ALL_SCENARIOS = [
   { name: 'dense PDF to Word', type: 'pdf-docx', seconds: [17, 14], metrics: [ms('convertMs', 40), ...mt, ...mem] },
   { name: 'normal PDF to Word', type: 'pdf-docx', file: 'normal-paper.pdf', seconds: [17, 14], metrics: [ms('convertMs', 40), ...mt, ...mem] },
   { name: 'normal PDF to Word, tables found with AI', type: 'pdf-docx-ai', file: 'normal-paper.pdf', seconds: [17, 14], metrics: [ms('modelMs', 40), ...(mem.length ? [{ ...mem[1], key: 'modelPeakMb' }] : []), ...mt].map((m) => ({ ...m, mainCannot: noTableModel })) },
+  { name: 'PDF with formulas to Word', type: 'pdf-docx-math', file: 'formulas.pdf', seconds: [17, 14], metrics: [ms('modelMs', 40), ...(mem.length ? [{ ...mem[1], key: 'modelPeakMb' }] : []), ...mt].map((m) => ({ ...m, mainCannot: noMathModel })) },
   { name: 'conversion', type: 'convert', seconds: [10, 10], metrics: [ms('docxToMd.ms', 20), ms('xlsxToMd.ms', 20), ms('mdToDocx.ms', 20), ms('pdfToDocx.ms', 30), ...mt, ...mem] },
   ...[['1-bit', 'bilevel.tif'], ['8-bit grayscale', 'gray.tif'], ['RGB', 'rgb.tif']].map(([format, file]) => ({
     name: `Paste ${format} TIFF into Word`, type: 'tiff-png', file, seconds: [10, 12],

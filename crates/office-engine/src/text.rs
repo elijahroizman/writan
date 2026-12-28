@@ -9,6 +9,8 @@ use office_core::model::{BreakKind, Inline, Paragraph, Run, RunProps};
 pub const OBJECT: char = '\u{FFFC}';
 pub const PAGE_BREAK: char = '\u{C}';
 pub const COLUMN_BREAK: char = '\u{B}';
+/// Where a word can be broken, with a hyphen that shows only then.
+pub const SOFT_HYPHEN: char = '\u{AD}';
 
 /// The paragraph's flat text, and where each inline sits in it.
 #[derive(Clone, Debug, Default, PartialEq)]

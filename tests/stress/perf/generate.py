@@ -2560,6 +2560,10 @@ def build_normal_paper(tagged=False, layered=False):
     return write_pdf(objs)
 
 
+# Formulas in TeX's own fonts, which only TeX makes.
+with open(os.path.join(os.path.dirname(__file__), "../samples/formulas.pdf"), "rb") as src, open(os.path.join(out, "formulas.pdf"), "wb") as f:
+    f.write(src.read())
+
 with open(os.path.join(out, "normal-paper.pdf"), "wb") as f:
     f.write(build_normal_paper())
 

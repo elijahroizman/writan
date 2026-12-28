@@ -14,8 +14,8 @@ export type ConvertWorkerRequest =
   | { id: number; kind: 'notesToDocx'; bytes: Uint8Array; name: string; json: string; media: Uint8Array }
   /** `json`: the OCR results (`OcrDocumentInput` in ocr/toDocx.ts). */
   | { id: number; kind: 'ocrToDocx'; json: string }
-  /** `json`: the PDF's page layout; `media`: its pictures' bytes, at the offsets the layout gives; `model`: the network that finds tables. */
-  | { id: number; kind: 'pdfToDocx'; json: string; media: Uint8Array; model?: Uint8Array }
+  /** `json`: the PDF's page layout; `media`: its pictures' bytes, at the offsets the layout gives; `model`: the network that finds tables; `math`: the one that reads formulas. */
+  | { id: number; kind: 'pdfToDocx'; json: string; media: Uint8Array; model?: Uint8Array; math?: Uint8Array }
 
 export type ConvertWorkerResponse =
   | { id: number; kind: 'text'; text: string }
@@ -45,7 +45,7 @@ self.onmessage = async (event: MessageEvent<ConvertWorkerRequest>) => {
   try {
     await ensureReady()
     if (msg.kind === 'ocrToDocx') return replyBytes(msg.id, ocrToDocx(msg.json))
-    if (msg.kind === 'pdfToDocx') return replyBytes(msg.id, pdfToDocx(msg.json, msg.media, msg.model))
+    if (msg.kind === 'pdfToDocx') return replyBytes(msg.id, pdfToDocx(msg.json, msg.media, msg.model, msg.math))
     if (msg.kind === 'notesToDocx') return replyBytes(msg.id, notesToDocx(msg.bytes, msg.name, msg.json, msg.media))
     let bytes = msg.bytes
     let name = msg.name
