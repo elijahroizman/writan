@@ -119,6 +119,7 @@ pub struct PagePatch {
 
 impl PagePatch {
     pub(crate) fn apply(&self, s: &mut Section) {
+        let room = s.text_width().0;
         s.set_paper(self.width_twips.map(Emu::from_twips), self.height_twips.map(Emu::from_twips), self.landscape);
         let sides = [
             (&mut s.margin_top, self.top),
@@ -128,6 +129,12 @@ impl PagePatch {
         ];
         for (margin, to) in sides {
             *margin = to.map_or(*margin, Emu::from_twips);
+        }
+        // Columns with widths of their own fill the page as they did.
+        let now = s.text_width().0;
+        if now != room && now > 0 && room > 0 {
+            let scaled = |v: Emu| Emu::from_twips((v.twips() as f64 * now as f64 / room as f64).round() as i64);
+            s.column_widths.iter_mut().for_each(|(w, space)| (*w, *space) = (scaled(*w), scaled(*space)));
         }
     }
 }

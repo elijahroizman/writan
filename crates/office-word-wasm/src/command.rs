@@ -146,7 +146,7 @@ mod tests {
             json!({ "cmd": "cropImage", "left": 0, "top": 1.5, "right": 0, "bottom": 10, "widthEmu": 914400, "heightEmu": 457200 }),
             json!({ "cmd": "altText", "alt": { "text": "A dog", "decorative": false } }),
             json!({ "cmd": "resetImageSize" }),
-            json!({ "cmd": "pageSetup", "widthTwips": 12240, "heightTwips": 15840, "landscape": false, "top": 1440, "bottom": 1440, "left": 1440, "right": 1440 }),
+            json!({ "cmd": "pageSetup", "page": { "widthTwips": 12240, "heightTwips": 15840, "landscape": false, "top": 1440 } }),
             json!({ "cmd": "layout", "draft": { "change": "columns", "to": "section", "count": 2, "space": 720, "line": true } }),
             json!({ "cmd": "insertNote", "kind": "footnote" }),
             json!({ "cmd": "updateFields" }),

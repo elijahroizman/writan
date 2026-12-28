@@ -130,7 +130,7 @@ export function PageSection({ onWatermark }: { onWatermark: () => void }) {
   ]
   const to = scopes.some((s) => s.value === picked) ? picked! : several ? 'section' : 'all'
   // Setting the whole document's paper needs nothing loaded.
-  const apply = (page: Record<string, number | boolean>) => (to === 'all' ? editor?.run({ cmd: 'pageSetup', ...page }) : changeLayout(editor, { change: 'page', to, page }))
+  const apply = (page: Record<string, number | boolean>) => (to === 'all' ? editor?.run({ cmd: 'pageSetup', page }) : changeLayout(editor, { change: 'page', to, page }))
   const [short, long] = [Math.min(pageSetup.pageWidthTwips, pageSetup.pageHeightTwips), Math.max(pageSetup.pageWidthTwips, pageSetup.pageHeightTwips)]
   const paper = Object.entries(PAPER).find(([, [w, h]]) => Math.abs(w - short) < 40 && Math.abs(h - long) < 40)?.[0] ?? null
   const m = pageSetup.marginsTwips

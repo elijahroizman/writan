@@ -150,6 +150,7 @@ const all = [
   ['tests/stress/ui/word-lists.mjs', 2],
   ['tests/stress/ui/word-table-styles.mjs', 2],
   ['tests/stress/ui/word-table-cells.mjs', 3],
+  ['tests/stress/ui/word-page-layout.mjs', 3],
   ['tests/stress/ui/word-page-size.mjs', 1],
   ['tests/stress/ui/sheets-shapes.mjs', 1],
   ['tests/stress/ui/updater-linux.mjs', 1],
