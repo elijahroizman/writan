@@ -463,13 +463,15 @@ impl SlidesView {
         self.stay_in_table();
     }
 
-    /// Takes the caret to the nearest cell there is, when the table being edited hasn't got what's selected any more.
+    /// Takes the caret to the nearest cell there is, when the table being edited hasn't got what's selected any more, or
+    /// it's under a merged cell.
     fn stay_in_table(&mut self) {
         let Some(e) = &self.sel.editing else { return };
         let Some(FrameContent::Table { table }) = self.frame(e.frame).map(|f| &f.content) else { return };
         let there = |p: &Pos| {
             let at = p.path.cell().map(|(_, r, c)| (r as usize, c as usize));
-            at.is_some_and(|(r, c)| table.rows.get(r).is_some_and(|row| c < row.cells.len()))
+            let cell = at.and_then(|(r, c)| table.rows.get(r)?.cells.get(c)).filter(|c| !c.covered);
+            cell.is_some_and(|c| (p.path.block() as usize) < c.blocks.len())
         };
         if there(&e.sel.anchor) && there(&e.sel.focus) {
             return;

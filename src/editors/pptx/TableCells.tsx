@@ -23,7 +23,7 @@ export function TableCells({ engine }: { engine: SlidesEngine }) {
   const has = (side: string) => lines.some((b) => b[0] === side)
   const first = lines[0]?.[1]
   const line = first ? { color: first.fill.kind === 'color' ? first.fill.hex.slice(0, 7) : last.color, width: first.width, dash: first.dash } : last
-  const put = (sides: string[], on: boolean) => engine.run({ cmd: 'cellBorders', sides, line: on ? line : null })
+  const put = (sides: string[], on: boolean) => engine.run({ cmd: 'cellBorders', sides, line: on ? { ...line, drawn: true } : null })
   // The borders there are keep the rest of how they look.
   const draw = (by: Partial<typeof line>) => {
     setLast({ ...line, ...by })
