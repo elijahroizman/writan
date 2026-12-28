@@ -180,6 +180,66 @@ pub(super) fn arrange(items: Vec<Item>, page: &Geometry, min_gap: f64, rtl: bool
     out
 }
 
+/// Puts a line after another, with a tab to where it starts, or to where it ends.
+fn tab(into: &mut Piece, piece: Piece, to_right: bool) {
+    into.tabs.push(if to_right { (piece.b.right(), true) } else { (piece.b.x, false) });
+    if let Some(last) = into.spans.last_mut() {
+        last.text = last.text.trim_end().to_string() + "\t";
+    }
+    into.b = union(into.b, piece.b);
+    into.spans.extend(piece.spans);
+}
+
+/// Makes one line of each entry in a list of contents: its section's number, its title, the dots after that, and its
+/// page. The numbers stand in line down the page, but aren't columns of text.
+pub(super) fn contents(lines: &mut [Vec<Piece>]) {
+    let plain = |p: &Piece| p.angle == 0.0 && !p.ocr && !p.rtl && p.cap.is_none() && p.tabs.is_empty() && !p.is_equation();
+    let is_number = |p: &Piece| {
+        let text = p.text();
+        let text = text.trim();
+        plain(p)
+            && (1..=5).contains(&text.len())
+            && (text.bytes().all(|b| b.is_ascii_digit()) || text.bytes().all(|b| matches!(b, b'i' | b'v' | b'x' | b'l')))
+    };
+    let is_title = |p: &Piece| plain(p) && p.text().chars().filter(|c| c.is_alphabetic()).count() >= 3;
+    let is_dots = |p: &Piece| plain(p) && p.text().chars().all(|c| c.is_whitespace() || matches!(c, '.' | '…' | '·'));
+    // `4`, `4.2` or `A.1`.
+    let is_section = |p: &Piece| {
+        let text = p.text();
+        let text = text.trim();
+        plain(p)
+            && (1..=8).contains(&text.len())
+            && text.bytes().all(|b| b == b'.' || b.is_ascii_alphanumeric())
+            && text.split('.').all(|part| part.len() <= 1 || part.bytes().all(|b| b.is_ascii_digit()))
+    };
+    // Each entry: its line, its first and last pieces there, and its right edge.
+    let mut found: Vec<(usize, usize, usize, f64)> = Vec::new();
+    for (row, line) in lines.iter_mut().enumerate() {
+        line.sort_by(|a, b| a.b.x.total_cmp(&b.b.x));
+        for last in 1..line.len() {
+            let number = &line[last];
+            if !is_number(number) || line.get(last + 1).is_some_and(is_number) {
+                continue;
+            }
+            let level = |p: &Piece| (p.baseline - number.baseline).abs() < number.size.min(p.size) * 0.3 && p.b.right() < number.b.x;
+            let title = if last >= 2 && is_dots(&line[last - 1]) { last - 2 } else { last - 1 };
+            if !is_title(&line[title]) || !line[title..last].iter().all(level) {
+                continue;
+            }
+            let first = if title >= 1 && is_section(&line[title - 1]) && level(&line[title - 1]) { title - 1 } else { title };
+            found.push((row, first, last, number.b.right()));
+        }
+    }
+    let edges: Vec<f64> = found.iter().map(|f| f.3).collect();
+    found.retain(|f| edges.iter().filter(|e| (*e - f.3).abs() < 2.0).count() >= 3);
+    for (row, first, last, _) in found.into_iter().rev() {
+        for i in first + 1..=last {
+            let next = lines[row].remove(first + 1);
+            tab(&mut lines[row][first], next, i == last);
+        }
+    }
+}
+
 /// Joins lines that are side by side with nothing else beside them, such as the parts of a page's
 /// foot, into one line with tabs between them.
 fn level(items: Vec<Item>, right: f64) -> Vec<Item> {
@@ -227,14 +287,9 @@ fn level(items: Vec<Item>, right: f64) -> Vec<Item> {
             first.b = union(first.b, next.b);
             first.column = (first.column.0.min(next.column.0), first.column.1.max(next.column.1));
             if let (ItemKind::Para(a), ItemKind::Para(mut b)) = (&mut first.kind, next.kind) {
-                let (into, piece) = (&mut a[0], b.remove(0));
+                let piece = b.remove(0);
                 let to_right = piece.b.right() >= right - piece.size;
-                into.tabs.push(if to_right { (piece.b.right(), true) } else { (piece.b.x, false) });
-                if let Some(last) = into.spans.last_mut() {
-                    last.text = last.text.trim_end().to_string() + "\t";
-                }
-                into.b = union(into.b, piece.b);
-                into.spans.extend(piece.spans);
+                tab(&mut a[0], piece, to_right);
             }
         }
         items[row[0]] = Some(first);

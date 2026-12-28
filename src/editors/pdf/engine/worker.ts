@@ -2497,6 +2497,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     // Words that something may hide: they're under what's drawn later, or something cuts them. (Whether it does is
     // for `seenIn` to say.) The grid has what was last drawn over each part of the page.
     const doubtful = new Set<number>()
+    const clipped = new Set<number>()
     const CELL = 4
     const [across, down] = [Math.ceil(p.size.width / CELL) + 1, Math.ceil(p.size.height / CELL) + 1]
     const latest = new Int32Array(Math.min(4_000_000, across * down))
@@ -2636,6 +2637,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         const own = cutTo(obj, toPage, cut)
         const inside = own && box.x > own.x - 2 && box.y > own.y - 2 && box.x + box.w < own.x + own.w + 2 && box.y + box.h < own.y + own.h + 2
         if (!inside || faint) doubtful.add(obj)
+        if (!inside) clipped.add(obj)
         drawnTexts.push({ obj, box, at: drawnSoFar })
         const under = latest[Math.min(down - 1, Math.max(0, Math.floor((box.y + box.h / 2) / CELL))) * across + Math.min(across - 1, Math.max(0, Math.floor((box.x + box.w / 2) / CELL)))]
         const behind = under ? colorOf.get(under) : 'FFFFFF'
@@ -2789,8 +2791,12 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         for (let c = from; c < to; c++) if (latest[c] > at) return !!doubtful.add(obj)
       })
     }
-    const isUnderPhoto = (b: Box) =>
-      photoOrders.has(latest[Math.min(down - 1, Math.max(0, Math.floor((b.y + b.h / 2) / CELL))) * across + Math.min(across - 1, Math.max(0, Math.floor((b.x + b.w / 2) / CELL)))])
+    /** Whether a picture was drawn last, and after the `at`th thing, over the middle of a box. */
+    const isUnderPhoto = (b: Box, at: number) => {
+      const last = latest[Math.min(down - 1, Math.max(0, Math.floor((b.y + b.h / 2) / CELL))) * across + Math.min(across - 1, Math.max(0, Math.floor((b.x + b.w / 2) / CELL)))]
+      return last > at && photoOrders.has(last)
+    }
+    const partOf = (b: Box, part: number): Box => ({ ...b, x: b.x + b.w * (part - 0.5) })
     const off = new Set<number>()
     // Text that's hidden in part, whose letters are asked about as they're read.
     const partly = new Map<number, (b: Box) => boolean>()
@@ -2808,21 +2814,23 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       const { width, height, pixels: none } = without(texts, look)
       const groups = apart(asked)
       if (groups.length > MOST_GROUPS) groups.push(groups.splice(MOST_GROUPS).flat())
-      const boxOf = new Map(asked.map(({ obj, box }) => [obj, box]))
+      const placeOf = new Map(asked.map((t) => [t.obj, t]))
       for (const group of groups) {
         const own = new Set(group)
         const all = without(texts.filter((obj) => !own.has(obj)), look).pixels
         const alone = without([...others.filter((obj) => !own.has(obj)), ...photos], look).pixels
         const seen = ({ x, y, w, h }: Box) => seenIn({ width, height, all, none, alone }, (x - area.x) * scale, (y - area.y) * scale, (x + w - area.x) * scale, (y + h - area.y) * scale)
         for (const obj of group) {
-          const box = boxOf.get(obj)!
+          const { box, at } = placeOf.get(obj)!
           const { ink, share, most } = seen({ x: box.x, y: box.y + box.h * 0.15, w: box.w, h: box.h * 0.7 })
-          if (!cutOff.has(obj) && (!ink || share > 0.995)) continue
-          if (isUnderPhoto(box)) muddled.push(box)
-          else if (!ink || share < 0.02 || (most < 13 && cutOff.has(obj))) off.add(obj)
+          // (What's cut can be cut between its letters: those are asked about whatever shows of the rest.)
+          if (!clipped.has(obj) && (ink ? share > 0.995 && (most >= 13 || !cutOff.has(obj)) : !cutOff.has(obj))) continue
+          const photo = Array.from({ length: 21 }, (_, i) => i / 20).some((part) => isUnderPhoto(partOf(box, part), at))
+          if (photo) muddled.push(box)
+          if (!photo && (!ink || share < 0.02 || (most < 13 && cutOff.has(obj)))) off.add(obj)
           else {
             partly.set(obj, (b) => {
-              if ([0.1, 0.5, 0.9].some((part) => isUnderPhoto({ ...b, x: b.x + b.w * (part - 0.5) }))) return false
+              if ([0.1, 0.5, 0.9].some((part) => isUnderPhoto(partOf(b, part), at))) return false
               const { ink, share } = seen({ x: b.x + b.w * 0.1, y: b.y, w: b.w * 0.8, h: b.h })
               return ink ? share < 0.3 : cutOff.has(obj)
             })
@@ -2876,7 +2884,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     const TILE = 16
     const lettersRead = new Map<string, { box: Box; ch: string; page: number }[]>()
     const wasRead = (ch: string, b: Box, page: number): boolean => {
-      const [x, y, far] = [b.x + b.w / 2, b.y + b.h / 2, Math.min(TILE, b.h * 0.15)]
+      const [x, y, far] = [b.x + b.w / 2, b.y + b.h / 2, Math.min(TILE, b.h * 0.22, b.w * 0.7)]
       for (let ty = Math.floor((y - far) / TILE); ty <= Math.floor((y + far) / TILE); ty++) {
         for (let tx = Math.floor((x - far) / TILE); tx <= Math.floor((x + far) / TILE); tx++) {
           if (lettersRead.get(`${tx},${ty}`)?.some((o) => o.page !== page && o.ch === ch && Math.abs(o.box.x + o.box.w / 2 - x) < far && Math.abs(o.box.y + o.box.h / 2 - y) < far)) return true
