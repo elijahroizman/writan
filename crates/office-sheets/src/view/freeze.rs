@@ -85,6 +85,25 @@ fn set_frozen(root: &mut Element, rows: u32, cols: u32) {
 }
 
 impl SheetsView {
+    /// Turns a sheet so that column A is at its right, or back.
+    pub fn set_rtl(&mut self, sheet: usize, on: bool) -> Result<(), String> {
+        self.change_rules(sheet, |root| {
+            let mut views = root.child(ns::X, "sheetViews").cloned().unwrap_or_else(|| Element::new(ns::X, "sheetViews"));
+            if views.child(ns::X, "sheetView").is_none() {
+                views.push(Element::new(ns::X, "sheetView").with_attr("", "workbookViewId", "0"));
+            }
+            for view in views.elements_mut().filter(|e| e.is(ns::X, "sheetView")) {
+                if on {
+                    view.set_attr("", "rightToLeft", "1");
+                } else {
+                    view.remove_attr("", "rightToLeft");
+                }
+            }
+            root.place(views, crate::rules::WORKSHEET);
+            Ok(())
+        })
+    }
+
     /// Keeps a sheet's first `rows` rows and `cols` columns in view as the rest scrolls, or lets
     /// them all scroll with none.
     pub fn freeze(&mut self, sheet: usize, rows: u32, cols: u32) -> Result<(), String> {
@@ -111,6 +130,17 @@ mod tests {
 
     fn saved(v: &mut SheetsView) -> String {
         String::from_utf8(Package::read(&v.save().unwrap()).unwrap().part(SHEET).unwrap().to_vec()).unwrap()
+    }
+
+    #[test]
+    fn a_sheet_turns_right_to_left_and_back() {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        v.set_rtl(0, true).unwrap();
+        assert!(v.grid(0).rtl && saved(&mut v).contains(r#"<sheetView workbookViewId="0" rightToLeft="1"/>"#));
+        v.set_rtl(0, false).unwrap();
+        assert!(!v.grid(0).rtl && !saved(&mut v).contains("rightToLeft"));
+        v.undo();
+        assert!(v.grid(0).rtl);
     }
 
     #[test]

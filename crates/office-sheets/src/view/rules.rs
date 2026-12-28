@@ -272,7 +272,14 @@ impl SheetsView {
 
     /// Every table's name in the workbook and the defined names, which a new table name can't be.
     fn names_in_use(&self) -> Vec<String> {
-        let mut out: Vec<String> = crate::names(&self.doc).iter().map(|n| n.name.to_lowercase()).collect();
+        let mut out = self.tables_called();
+        out.extend(crate::names(&self.doc).iter().map(|n| n.name.to_lowercase()));
+        out
+    }
+
+    /// What the workbook's tables are called, in small letters.
+    pub(super) fn tables_called(&self) -> Vec<String> {
+        let mut out = Vec::new();
         if let Some(pkg) = &self.doc.package {
             for s in self.sheets() {
                 for (_, part) in tables::parts(pkg, s) {
@@ -443,9 +450,22 @@ impl SheetsView {
             return Err("That table is gone".into());
         }
         let (old, new) = (old.to_string(), new.to_string());
+        self.rename_in_formulas(&old, &new, None, |v| rename_table_parts(&mut v.doc, &old, &new));
+        Ok(())
+    }
+
+    /// Changes a table or name that's called something else in every formula, or in those on one sheet. `also` does the
+    /// rest, and gives the steps for it.
+    pub(super) fn rename_in_formulas(
+        &mut self,
+        old: &str,
+        new: &str,
+        only: Option<usize>,
+        also: impl FnOnce(&mut SheetsView) -> Vec<CStep>,
+    ) {
         self.change_book_with_steps(|v| {
-            let rewrite = |f: &str| crate::formula::rename_table(f, &old, &new);
-            for s in v.sheets_mut() {
+            let rewrite = |f: &str| crate::formula::rename_table(f, old, new);
+            for (_, s) in v.sheets_mut().iter_mut().enumerate().filter(|(i, _)| only.is_none_or(|on| on == *i)) {
                 for row in &mut s.rows {
                     for cell in &mut row.cells {
                         if let Some(next) = cell.formula.as_deref().and_then(|f| rewrite(f)) {
@@ -477,11 +497,10 @@ impl SheetsView {
                     }
                 }
             }
-            let mut steps = rename_table_parts(&mut v.doc, &old, &new);
+            let mut steps = also(v);
             steps.extend(v.rewrite_names(|_, f| rewrite(f).unwrap_or_else(|| f.to_string())));
             steps
         });
-        Ok(())
     }
 }
 
