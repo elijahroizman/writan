@@ -583,7 +583,8 @@ fn line(paint: &Paint, ln: &Element) -> Option<BorderLine> {
         None => return None,
     };
     let w = ln.attr("w").and_then(|w| w.parse::<f64>().ok()).map(|w| w / 9525.0).unwrap_or(1.0);
-    Some(BorderLine { width: w.max(0.5), color, style: "solid" })
+    let dash = ln.child(ns::A, "prstDash").and_then(|d| d.attr("val"));
+    Some(BorderLine { width: w.max(0.5), color, style: super::draw::dash_name(dash) })
 }
 
 /// How a table looks: columns, each cell's fill, borders, margins and anchoring. The fills that aren't
@@ -595,7 +596,7 @@ pub fn look(paint: &Paint, t: &Table, style: &TableStyle, width: f64, part: &str
         columns = vec![width / ncols as f64; ncols];
     }
     let behind = background(paint, style);
-    let cells = t
+    let mut cells: Vec<Vec<CellLook>> = t
         .rows
         .iter()
         .enumerate()
@@ -660,6 +661,32 @@ pub fn look(paint: &Paint, t: &Table, style: &TableStyle, width: f64, part: &str
                 .collect()
         })
         .collect();
+    // Along a merged cell's side, each of the cells it's made of can say what the line is beside it.
+    for (r, row) in t.rows.iter().enumerate() {
+        for (c, cell) in row.cells.iter().enumerate().filter(|(_, x)| !x.covered && (x.row_span > 1 || x.col_span > 1)) {
+            let last = (r + cell.row_span.max(1) as usize - 1, c + cell.col_span.max(1) as usize - 1);
+            let last = (last.0.min(t.rows.len() - 1), last.1.min(row.cells.len() - 1));
+            for (side, name) in ["lnT", "lnR", "lnB", "lnL"].into_iter().enumerate() {
+                let own = |r: usize, c: usize| {
+                    let ln = t.rows[r].cells.get(c)?.origin.get()?.child(ns::A, "tcPr")?.child(ns::A, name)?;
+                    Some(line(paint, ln))
+                };
+                let along: Vec<_> = match side {
+                    0 => (c..=last.1).map(|c| own(r, c)).collect(),
+                    1 => (r..=last.0).map(|r| own(r, last.1)).collect(),
+                    2 => (c..=last.1).map(|c| own(last.0, c)).collect(),
+                    _ => (r..=last.0).map(|r| own(r, c)).collect(),
+                };
+                let look = &mut cells[r][c];
+                let lines: Vec<_> = along.into_iter().map(|l| l.unwrap_or_else(|| look.borders[side].clone())).collect();
+                if lines.windows(2).all(|w| w[0] == w[1]) {
+                    look.borders[side] = lines.into_iter().next().flatten();
+                } else {
+                    look.splits.push((side, lines));
+                }
+            }
+        }
+    }
     let heights = t.rows.iter().map(|row| row.height.map(|h| (emu_px(h), false))).collect();
     TableLook { columns, indent: 0.0, cells, heights, whole: Vec::new(), rtl: false, float: None }
 }
