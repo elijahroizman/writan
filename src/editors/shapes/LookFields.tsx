@@ -302,14 +302,6 @@ export function EffectFields({ look, accent, theme, onChange }: { look: EffectsL
         options={named(REFLECTIONS)}
         onChange={(to) => onChange({ reflection: REFLECTIONS.find((r) => r.label === to)?.look ?? null })}
       />
-      {reflection && (
-        <div className="ed-pair">
-          <NumberField label="Opacity" suffix="%" min={0} max={100} value={reflection.alpha} onCommit={(alpha) => onChange({ reflection: { ...reflection, alpha } })} />
-          <NumberField label="Size" suffix="%" min={0} max={100} precision={1} value={reflection.size} onCommit={(size) => onChange({ reflection: { ...reflection, size } })} />
-          {points('Blur', reflection.blur, (blur) => onChange({ reflection: { ...reflection, blur } }))}
-          {points('Distance', reflection.distance, (distance) => onChange({ reflection: { ...reflection, distance } }))}
-        </div>
-      )}
       <div className="ed-pair">
         {points('Glow', look && (glow?.size ?? 0), (size) => onChange({ glow: size ? { color: glow?.color ?? withOpacity(accent, 40), size } : null }))}
         {points('Soft edges', look && (soft ?? 0), (size) => onChange({ soft: size || null }))}
