@@ -34,7 +34,7 @@ export type SparkPatch = Partial<Pick<SparkView, 'kind' | 'weight' | 'blanks' | 
 type On = { r0: number; c0: number; r1: number; c1: number }
 /** A change to a sheet's sparklines, about the ones in `range`. */
 export type SparkOp =
-  | { spark: 'add'; data: string; to: string; kind: SparkKind }
+  | { spark: 'add'; data: string; to: string; kind: SparkKind; patch?: SparkPatch }
   | { spark: 'set'; range: On; patch: SparkPatch }
   | { spark: 'move'; range: On; data: string; to: string }
   | { spark: 'clear'; range: On; groups?: boolean }
