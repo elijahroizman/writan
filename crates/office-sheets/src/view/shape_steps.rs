@@ -206,7 +206,8 @@ pub(super) fn put(pkg: Option<&Package>, pictures: &mut Vec<SheetPicture>, chang
             (None, Some(to), None) => lifted.push((to.at, to.over, to.picture.clone())),
             (Some(from), None, Some(i)) => {
                 let (was, live) = (&from.picture, &pictures[i]);
-                if !back || was.anchor == live.anchor && looks_same(was, live) {
+                let same = || (was.anchor, was.moves, was.front) == (live.anchor, live.moves, live.front) && looks_same(was, live);
+                if !back || same() {
                     pictures.remove(i);
                 }
             }
@@ -352,22 +353,32 @@ impl SheetsView {
     }
 
     /// Does what changes the sizes of a sheet's rows or columns, and has the pictures that don't go with those keep
-    /// their own, in one undo step.
+    /// their own, in one undo step. The function that runs every command has many of these, so little of it is in here.
     pub fn around_shapes<T>(&mut self, sheet: usize, f: impl FnOnce(&mut SheetsView) -> T) -> T {
-        let free = |p: &&SheetPicture| p.id != 0 && p.moves != Moves::WithCells && p.anchor.to.is_some();
-        if !self.sheets().get(sheet).is_some_and(|s| s.pictures.iter().any(|p| free(&p))) {
-            return f(self);
-        }
+        let held = self.hold_shapes(sheet);
+        let out = f(self);
+        self.let_go_of_shapes(sheet, held);
+        out
+    }
+
+    /// Where the pictures are that don't go with a sheet's cells. A group is open then.
+    #[inline(never)]
+    fn hold_shapes(&mut self, sheet: usize) -> Option<HashMap<u32, Held>> {
+        self.sheets().get(sheet).filter(|s| s.pictures.iter().any(is_free))?;
         self.grid(sheet);
         let grid = &self.grids[&sheet];
-        let held: HashMap<u32, (f64, f64, f64, f64)> =
-            self.sheets()[sheet].pictures.iter().filter(free).map(|p| (p.id, grid.picture_rect(&p.anchor))).collect();
+        let held = self.sheets()[sheet].pictures.iter().filter(|p| is_free(p)).map(|p| (p.id, grid.picture_rect(&p.anchor))).collect();
         self.begin_group();
-        let out = f(self);
+        Some(held)
+    }
+
+    #[inline(never)]
+    fn let_go_of_shapes(&mut self, sheet: usize, held: Option<HashMap<u32, Held>>) {
+        let Some(held) = held else { return };
         self.grid(sheet);
         if let (Some(grid), Some(s)) = (self.grids.get(&sheet), self.sheets().get(sheet)) {
             let mut now: Vec<(u32, ChartAnchor)> = Vec::new();
-            for p in s.pictures.iter().filter(free) {
+            for p in s.pictures.iter().filter(|p| is_free(p)) {
                 let Some(&(x0, y0, w0, h0)) = held.get(&p.id) else { continue };
                 let (x, y, w, h) = grid.picture_rect(&p.anchor);
                 let (x0, y0) = if p.moves == Moves::Not { (x0, y0) } else { (x, y) };
@@ -385,6 +396,13 @@ impl SheetsView {
             }
         }
         self.end_group();
-        out
     }
+}
+
+/// A picture's box in pixels.
+type Held = (f64, f64, f64, f64);
+
+/// Whether a picture doesn't go with the cells, or keeps its size when it does.
+fn is_free(p: &SheetPicture) -> bool {
+    p.id != 0 && p.moves != Moves::WithCells && p.anchor.to.is_some()
 }
