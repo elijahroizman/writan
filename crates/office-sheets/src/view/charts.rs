@@ -1169,7 +1169,7 @@ impl SheetsView {
         let (series, title) = self.series_for(sheet, range, kind)?;
         let legend = (series.len() > 1 || !kind.has_axes()).then_some(LegendPosition::Bottom);
         let chart = Chart { title, legend, series, ..Default::default() };
-        let chart = plotted(chart, &ChartPatch { kind: Some(kind).filter(|_| !combine), combine, ..Default::default() })?;
+        let chart = plotted(chart, &ChartPatch { kind: (!combine).then_some(kind), combine, ..Default::default() })?;
         Some(self.put_chart_at(sheet, chart, CellRef::new(range.start.row, range.end.col.saturating_add(1))))
     }
 
@@ -1478,17 +1478,20 @@ fn settled_errors(errors: &[ErrorBars], was: &[ErrorBars], sheet: &str) -> Vec<E
             continue;
         }
         let old = was.iter().find(|w| w.x == e.x && w.amount == ErrorAmount::Custom);
-        let cells = |f: &Option<String>, had: fn(&ErrorBars) -> (&Option<String>, &Vec<Option<f64>>)| {
-            let text = f.as_deref().unwrap_or("").trim().trim_start_matches('=').to_string();
+        // Cells someone typed, and what the file noted for them if they're the ones it had.
+        let cells = |f: &Option<String>, had: Option<(&Option<String>, &Vec<Option<f64>>)>| {
+            if e.amount != ErrorAmount::Custom {
+                return Default::default();
+            }
+            let text = f.as_deref().unwrap_or("").trim().trim_start_matches('=');
             let named =
-                if text.contains('!') { parse_ref(&text) } else { Range::parse(&text.replace('$', "")).map(|r| (sheet.to_string(), r)) };
+                if text.contains('!') { parse_ref(text) } else { Range::parse(&text.replace('$', "")).map(|r| (sheet.to_string(), r)) };
             let f = named.map(|(name, r)| make_ref(&name, r));
-            let noted = old.map(had).filter(|(o, _)| **o == f).map(|(_, c)| c.clone()).unwrap_or_default();
+            let noted = had.filter(|(o, _)| **o == f).map(|(_, noted)| noted.clone()).unwrap_or_default();
             (f, noted)
         };
-        let custom = e.amount == ErrorAmount::Custom;
-        let (plus, plus_cache) = if custom { cells(&e.plus, |e| (&e.plus, &e.plus_cache)) } else { Default::default() };
-        let (minus, minus_cache) = if custom { cells(&e.minus, |e| (&e.minus, &e.minus_cache)) } else { Default::default() };
+        let (plus, plus_cache) = cells(&e.plus, old.map(|o| (&o.plus, &o.plus_cache)));
+        let (minus, minus_cache) = cells(&e.minus, old.map(|o| (&o.minus, &o.minus_cache)));
         let set = matches!(e.amount, ErrorAmount::Fixed | ErrorAmount::Percent | ErrorAmount::Deviation) && e.value.is_finite();
         let value = if set { e.value.abs() } else { 0.0 };
         out.push(ErrorBars { value, plus, plus_cache, minus, minus_cache, color: own_color(e.color.as_deref()), ..e.clone() });

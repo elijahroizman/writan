@@ -388,7 +388,7 @@ impl SheetsView {
             pivot: Some(make_ref(&own, start)),
             ..Default::default()
         };
-        let how = ChartPatch { kind: Some(kind).filter(|_| !combine), combine, ..Default::default() };
+        let how = ChartPatch { kind: (!combine).then_some(kind), combine, ..Default::default() };
         let chart = plotted(chart, &how).ok_or("That kind of chart needs two or more columns of values")?;
         Ok(self.put_chart_at(sheet, chart, right))
     }
