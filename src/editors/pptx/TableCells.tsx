@@ -1,0 +1,69 @@
+// Merging and splitting a table's cells, and their borders, in the inspector's Table section. They're for the cells
+// selected in it, the one with the caret, or all of a table that's selected as a whole.
+
+import { Square, TableCellsMerge, TableCellsSplit } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { ColorField, IconButton, NumberField, SelectField, TableSizePicker } from '../../components/ui'
+import type { LineLook } from '../../engine/looks'
+import { useEngineSelector } from '../../engine/selector'
+import type { CellsLook, SlidesEngine } from '../../engine/slides/engine'
+import { Tools } from '../blocks'
+import { DASHES } from '../shapes/looks'
+import { SIDES } from '../tableBorders'
+
+export function TableCells({ engine }: { engine: SlidesEngine }) {
+  const json = useEngineSelector(engine, (e) => e.doc.tableCells(), 'null')
+  const look = useMemo(() => JSON.parse(json) as CellsLook | null, [json])
+  const [splitting, setSplitting] = useState(false)
+  // What the next border gets when the cells have none.
+  const [last, setLast] = useState({ color: '#000000', width: 1, dash: 'solid' })
+  if (!look) return null
+  const there = (side: string) => look.borders[side] !== undefined
+  const lines = Object.entries(look.borders).filter((b): b is [string, LineLook] => !!b[1] && b[1].fill.kind !== 'none')
+  const has = (side: string) => lines.some((b) => b[0] === side)
+  const first = lines[0]?.[1]
+  const line = first ? { color: first.fill.kind === 'color' ? first.fill.hex.slice(0, 7) : last.color, width: first.width, dash: first.dash } : last
+  const put = (sides: string[], on: boolean) => engine.run({ cmd: 'cellBorders', sides, line: on ? { ...line, drawn: true } : null })
+  // The borders there are keep the rest of how they look.
+  const draw = (by: Partial<typeof line>) => {
+    setLast({ ...line, ...by })
+    engine.run({ cmd: 'cellBorders', sides: Object.keys(look.borders), line: by })
+  }
+  const all = SIDES.map((s) => s[0]).filter(there)
+  const keep = (e: React.MouseEvent) => e.preventDefault()
+  return (
+    <>
+      <Tools label="Cells">
+        <IconButton label="Merge cells" disabled={!look.canMerge} onMouseDown={keep} onClick={() => engine.run({ cmd: 'mergeCells' })}>
+          <TableCellsMerge size={15} />
+        </IconButton>
+        <IconButton label="Split cell" disabled={!look.one} active={splitting && look.one} aria-expanded={splitting && look.one} onMouseDown={keep} onClick={() => setSplitting(!splitting)}>
+          <TableCellsSplit size={15} />
+        </IconButton>
+      </Tools>
+      {splitting && look.one && (
+        <TableSizePicker
+          onPick={(rows, cols) => {
+            setSplitting(false)
+            engine.run({ cmd: 'splitCell', rows, cols })
+          }}
+        />
+      )}
+      <Tools label="Borders">
+        <IconButton label="All borders" active={all.every(has)} onMouseDown={keep} onClick={() => put(all, !all.every(has))}>
+          <Square size={15} />
+        </IconButton>
+        {SIDES.map(([side, label, Icon]) => (
+          <IconButton key={side} label={label} active={has(side)} disabled={!there(side)} onMouseDown={keep} onClick={() => put([side], !has(side))}>
+            <Icon size={15} />
+          </IconButton>
+        ))}
+      </Tools>
+      <div className="ed-font-row">
+        <SelectField label="Line" value={line.dash} options={DASHES} onChange={(dash) => draw({ dash })} />
+        <NumberField label={<span className="sr-label">Border width in points</span>} value={line.width} precision={2} step={0.25} min={0.25} max={12} onCommit={(width) => draw({ width })} />
+      </div>
+      <ColorField value={line.color} label="Border color" onChange={(hex) => draw({ color: `#${hex}` })} />
+    </>
+  )
+}

@@ -3,7 +3,7 @@
 
 import { DESIGNS } from './designs'
 import type { AltText } from '../alt'
-import type { FillLook, Looks } from '../looks'
+import type { FillLook, LineLook, Looks } from '../looks'
 import { host, preloadFonts } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
 import { expectKind, loadEngine } from '../load'
@@ -289,6 +289,14 @@ export interface LinePreview extends Box {
   flipH: boolean
   flipV: boolean
   path: string
+}
+
+/** The cells selected in a table: the line on each side of them and between them, or null for ones that aren't alike. */
+export interface CellsLook {
+  canMerge: boolean
+  /** They're one cell, which can be split. */
+  one: boolean
+  borders: Record<string, LineLook | null>
 }
 
 /** A frame on a slide, as the inspector reads it. Positions in slide pixels. */

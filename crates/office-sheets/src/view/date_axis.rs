@@ -12,6 +12,9 @@ pub struct DatePlaces {
     pub at: Vec<Option<f64>>,
     pub places: f64,
     pub labels: Vec<(f64, String)>,
+    /// What place 0 is to a trendline: the first date, on an axis in days, or 1.
+    #[serde(skip)]
+    pub start: f64,
 }
 
 /// More labels than any chart has room for.
@@ -51,7 +54,7 @@ impl DatePlaces {
                 (p < places).then(|| (p, show(on)))
             })
             .collect();
-        Some(DatePlaces { at, places, labels })
+        Some(DatePlaces { at, places, labels, start: if base == TimeUnit::Days { start } else { 1.0 } })
     }
 }
 

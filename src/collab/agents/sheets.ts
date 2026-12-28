@@ -4,7 +4,8 @@
 // also see a sheet the way people do — cells, pictures and charts — to check how things look.
 
 import { createElement } from 'react'
-import type { CellComment, CellCommentOp, CellLink, ChartView, Group, SheetsEngine, TableView } from '../../engine/sheets/engine'
+import { typeOf } from '../../engine/sheets/chartParts'
+import type { CellComment, CellCommentOp, CellLink, ChartSeries, ChartView, ErrorView, Group, SheetsEngine, TableView, TrendView } from '../../engine/sheets/engine'
 import { codesOf, type HeaderRun, joinSections, sectionsOf, sectionText, withText } from '../../engine/sheets/headerCodes'
 import { type CommentsAs, type ErrorsAs, lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
 import { changePage, printedSetup } from '../../engine/sheets/setPage'
@@ -21,7 +22,14 @@ import { toPngOrJpeg } from '../../lib/images/decode'
 const sheet = { type: 'string', description: 'Default: the first sheet.' }
 const range = { type: 'string', description: 'Cells like B3, or a range like A1:F40.' }
 const chart = { type: 'integer', description: 'As read_document numbers them.' }
-const CHART_KINDS = ['column', 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter']
+const CHART_KINDS = ['column', 'bar', 'line', 'area', 'combo', 'pie', 'doughnut', 'scatter', 'bubble', 'stock', 'radar', 'surface']
+const CHART_LOOKS = ['plain', 'markers', 'filled', 'wireframe', 'contour', 'wireContour', 'shaded']
+const SERIES_KINDS = ['column', 'line', 'area', 'scatter']
+const GROUPINGS = ['standard', 'stacked', 'percent']
+const TRENDS = ['linear', 'exponential', 'logarithmic', 'polynomial', 'power', 'movingAverage']
+const AMOUNTS = ['fixed', 'percent', 'deviation', 'standardError', 'custom']
+const SIDES = ['both', 'plus', 'minus']
+const chartKind = { type: 'string', enum: CHART_KINDS, description: 'combo: columns with the last series as a line, to change by series. bubble takes columns of x, y and size; stock takes high, low, close, with open or volume and open before them.' }
 const COMMENT_ACTIONS = ['add', 'add_note', 'reply', 'edit', 'resolve', 'reopen', 'delete', 'show', 'hide']
 const SUBTOTALS = { sum: 9, count: 3, average: 1, max: 4, min: 5, product: 6, count_numbers: 2, stdev: 7, stdevp: 8, var: 10, varp: 11 }
 const ERRORS: Record<string, ErrorsAs> = { shown: 'shown', blank: 'blank', dashes: 'dashes', na: 'notAvailable' }
@@ -204,11 +212,11 @@ export const SHEETS_TOOLS: Tool[] = [
   {
     name: 'add_chart',
     description: 'Excel: adds a chart of `range`, with labels in its first row and column, and returns its number.',
-    inputSchema: { type: 'object', properties: { document: doc, sheet, range, kind: { type: 'string', enum: CHART_KINDS, description: 'Default column.' } }, required: ['document', 'range'] },
+    inputSchema: { type: 'object', properties: { document: doc, sheet, range, kind: { ...chartKind, description: `Default column. ${chartKind.description}` } }, required: ['document', 'range'] },
   },
   {
     name: 'edit_chart',
-    description: 'Excel: changes a chart’s titles, kind, stacking, legend, data, colors, position or alt text. Give only what changes.',
+    description: 'Excel: changes a chart’s titles, kind, stacking, legend, data, colors, position or alt text, and how each series is drawn: its kind, axis, trendlines and error bars. Give only what changes.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -218,11 +226,62 @@ export const SHEETS_TOOLS: Tool[] = [
         title: { type: 'string', description: '"" removes it.' },
         x_title: { type: 'string', description: '"" removes it.' },
         y_title: { type: 'string', description: '"" removes it.' },
-        kind: { type: 'string', enum: CHART_KINDS },
-        grouping: { type: 'string', enum: ['standard', 'stacked', 'percent'], description: 'percent stacks to 100%.' },
+        second_title: { type: 'string', description: 'The second value axis’s. "" removes it.' },
+        kind: chartKind,
+        look: { type: 'string', enum: CHART_LOOKS, description: 'Radar: plain, markers or filled. Surface: plain, wireframe, contour or wireContour. Bubble: plain or shaded.' },
+        volume: { type: 'boolean', description: 'Whether the first of a stock chart’s four series is volume, not the opening price.' },
+        grouping: { type: 'string', enum: GROUPINGS, description: 'percent stacks to 100%.' },
         legend: { type: 'string', enum: ['none', 'right', 'bottom', 'top', 'left'], description: 'Where it goes.' },
         range: { type: 'string', description: 'Cells to plot, like Sheet2!A1:C7.' },
         colors: { type: 'array', items: { type: ['string', 'null'] }, description: 'Per series, like "#4472C4"; "" for automatic, null to leave it.' },
+        series: {
+          type: 'object',
+          description: 'Changes one series. Lists replace the ones it has; [] removes them.',
+          properties: {
+            number: { type: 'integer', description: '1 is the first.' },
+            kind: { type: 'string', enum: SERIES_KINDS, description: 'Makes a combination chart.' },
+            grouping: { type: 'string', enum: GROUPINGS, description: 'Also of the others of its kind on its axis.' },
+            second_axis: { type: 'boolean' },
+            trendlines: {
+              type: 'array',
+              description: 'For series that aren’t stacked.',
+              items: {
+                type: 'object',
+                properties: {
+                  kind: { type: 'string', enum: TRENDS },
+                  order: { type: 'integer', description: 'A polynomial’s highest power, 2 to 6, or how many points a moving average is of.' },
+                  name: { type: 'string' },
+                  forward: { type: 'number', description: 'How far it goes on, in categories or x values.' },
+                  backward: { type: 'number' },
+                  intercept: { type: 'number' },
+                  equation: { type: 'boolean' },
+                  r_squared: { type: 'boolean' },
+                  color: { type: 'string' },
+                },
+                required: ['kind'],
+              },
+            },
+            error_bars: {
+              type: 'array',
+              description: 'One, or one along each axis of a scatter or bubble chart.',
+              items: {
+                type: 'object',
+                properties: {
+                  amount: { type: 'string', enum: AMOUNTS, description: 'custom takes them from cells.' },
+                  value: { type: 'number', description: 'The fixed amount, the percentage, or how many deviations.' },
+                  plus: { type: 'string', description: 'Cells, like C2:C9.' },
+                  minus: { type: 'string', description: 'Cells, like D2:D9.' },
+                  sides: { type: 'string', enum: SIDES },
+                  caps: { type: 'boolean' },
+                  axis: { type: 'string', enum: ['x', 'y'] },
+                  color: { type: 'string' },
+                },
+                required: ['amount'],
+              },
+            },
+          },
+          required: ['number'],
+        },
         x: { type: 'number', description: 'In pixels.' },
         y: { type: 'number', description: 'In pixels.' },
         width: { type: 'number', description: 'In pixels.' },
@@ -329,11 +388,16 @@ function cellText(e: SheetsEngine, s: number, r: number, c: number): string | nu
   return cell.input.startsWith('=') ? `${refName(r, c)}: ${cell.input} → ${cell.display}${link}` : `${refName(r, c)}: ${cell.display}${link}`
 }
 
-const KIND_NAMES: Record<string, string> = { column: 'column', bar: 'bar', line: 'line', area: 'area', pie: 'pie', doughnut: 'doughnut', scatter: 'scatter', other: 'chart' }
+const STACKED: Record<string, string> = { standard: '', stacked: 'stacked ', percentStacked: '100% stacked ' }
+
+/** A trendline or error bars, in a few words. */
+const describeTrend = (t: TrendView) => [`${t.kind === 'movingAverage' ? `moving average of ${t.order}` : `${t.kind} trendline`}${t.name ? ` “${t.name}”` : ''}`, ...(t.label ?? []), !t.points.length && 'not drawn, as its values can’t have one'].filter(Boolean).join(', ')
+const describeErrors = (e: ErrorView) => `${e.x ? 'x ' : ''}error bars ${e.amount === 'custom' ? `from ${[e.plus, e.minus].filter(Boolean).join(' and ') || 'the file'}` : e.amount === 'standardError' ? 'of the standard error' : `of ${e.value}${{ fixed: '', percent: '%', deviation: ' standard deviations' }[e.amount]}`}${e.sides === 'both' ? '' : `, ${e.sides} only`}`
 
 /** A chart as one line, numbered as view_document and edit_chart see it. */
 function describeChart(c: ChartView, n: number): string {
-  const parts = [`chart ${n}: ${c.grouping === 'stacked' ? 'stacked ' : c.grouping === 'percentStacked' ? '100% stacked ' : ''}${KIND_NAMES[c.kind] ?? 'chart'}`]
+  const type = typeOf(c)
+  const parts = [`chart ${n}: ${type === 'combo' ? '' : STACKED[c.grouping]}${type === 'other' ? 'chart' : type}${c.variant === 'plain' ? '' : ` (${c.variant})`}`]
   if (c.range) parts.push(`of ${c.range}`)
   if (c.title) parts.push(`“${c.title}”`)
   // A bar chart's value axis runs along the bottom, so its X axis is the value one.
@@ -341,11 +405,97 @@ function describeChart(c: ChartView, n: number): string {
   const [x, y] = bar ? [c.valTitle, c.catTitle] : [c.catTitle, c.valTitle]
   if (x) parts.push(`x axis “${x}”`)
   if (y) parts.push(`y axis “${y}”`)
+  if (c.secondTitle) parts.push(`second axis “${c.secondTitle}”`)
   parts.push(c.legend ? `legend ${c.legend}` : 'no legend')
   if (altNow(c.alt)) parts.push(altNow(c.alt))
-  if (c.series.length) parts.push(`series ${c.series.map((s, i) => `${s.name || `${i + 1}`}${s.color ? ` #${s.color.replace('#', '')}` : ''}`).join(', ')}`)
+  const own = (s: ChartSeries) => [
+    type === 'combo' && `${STACKED[s.grouping]}${s.kind}`,
+    s.second && 'second axis',
+    ...(s.trends ?? []).map(describeTrend),
+    ...(s.errors ?? []).map(describeErrors),
+  ].filter(Boolean).join('; ')
+  if (c.series.length) parts.push(`series ${c.series.map((s, i) => `${s.name || `${i + 1}`}${s.color ? ` #${s.color.replace('#', '')}` : ''}${own(s) ? ` (${own(s)})` : ''}`).join(', ')}`)
   return parts.join(', ')
 }
+
+/** a, b or c. */
+const listed = (of: readonly string[]) => `${of.slice(0, -1).join(', ')} or ${of[of.length - 1]}`
+
+/** What edit_chart's `series` asks for, as the engine takes it. */
+function seriesPatch(asked: unknown, c: ChartView) {
+  if (typeof asked !== 'object' || asked === null) throw new ToolError('series is an object like {"number": 2, "kind": "line"}.')
+  const given = asked as Args
+  const number = int(given, 'number')
+  if (number === undefined || number < 1 || number > c.series.length) throw new ToolError(`series.number is 1 to ${c.series.length}.`)
+  const one = (from: Args, key: string, of: readonly string[]) => {
+    const v = str(from, key)
+    if (v !== undefined && !of.includes(v)) throw new ToolError(`${key} is ${listed(of)}.`)
+    return v
+  }
+  const list = (key: string) => {
+    const v = given[key]
+    if (v === undefined) return undefined
+    if (!Array.isArray(v) || v.some((o) => typeof o !== 'object' || o === null)) throw new ToolError(`series.${key} is a list of objects; [] removes them.`)
+    return v as Args[]
+  }
+  const cells = (key: string, from: Args) => {
+    const ref = str(from, key)?.trim()
+    if (ref && !/^(.+!)?\$?[a-z]{1,3}\$?\d+(:\$?[a-z]{1,3}\$?\d+)?$/i.test(ref)) throw new ToolError(`${key} is cells like C2:C9.`)
+    return ref || undefined
+  }
+  const s = c.series[number - 1]
+  const patch: Record<string, unknown> = { index: number - 1 }
+  const kind = one(given, 'kind', SERIES_KINDS)
+  if (kind !== undefined) patch.kind = kind
+  const grouping = one(given, 'grouping', GROUPINGS)
+  if (grouping !== undefined) patch.grouping = grouping === 'percent' ? 'percentStacked' : grouping
+  const second = bool(given, 'second_axis')
+  if (second !== undefined) patch.second = second
+  const now = kind ?? s.kind
+  const trends = list('trendlines')
+  if (trends?.length && (!['column', 'bar', 'line', 'area', 'scatter', 'bubble'].includes(now) || (patch.grouping ?? s.grouping) !== 'standard')) throw new ToolError('Only series that aren’t stacked, of a column, bar, line, area, scatter or bubble chart, can have trendlines.')
+  if (trends)
+    patch.trends = trends.map((t) => ({
+      kind: need(one(t, 'kind', TRENDS), 'the trendline’s kind'),
+      order: int(t, 'order'),
+      name: str(t, 'name'),
+      forward: num(t, 'forward'),
+      backward: num(t, 'backward'),
+      intercept: num(t, 'intercept'),
+      equation: bool(t, 'equation') ?? false,
+      rSquared: bool(t, 'r_squared') ?? false,
+      color: str(t, 'color') === undefined ? undefined : hexColor(str(t, 'color')!, 'The trendline’s color').toUpperCase(),
+    }))
+  const errors = list('error_bars')
+  if (errors?.length && ['pie', 'doughnut', 'radar', 'surface'].includes(now)) throw new ToolError(`A ${now} chart can’t have error bars.`)
+  if (errors)
+    patch.errors = errors.map((e) => {
+      const amount = need(one(e, 'amount', AMOUNTS), 'the error bars’ amount')
+      const x = one(e, 'axis', ['x', 'y']) === 'x'
+      if (x && !['scatter', 'bubble'].includes(now)) throw new ToolError('Only a scatter or bubble chart has error bars along x.')
+      const [plus, minus] = [cells('plus', e), cells('minus', e)]
+      if (amount === 'custom' && !plus && !minus) throw new ToolError('custom error bars take their amounts from the cells in plus and minus.')
+      const color = str(e, 'color')
+      return {
+        x, amount, plus, minus,
+        value: num(e, 'value') ?? { fixed: 1, percent: 5, deviation: 1 }[amount] ?? 0,
+        sides: one(e, 'sides', SIDES) ?? 'both',
+        caps: bool(e, 'caps') ?? true,
+        color: color === undefined ? undefined : hexColor(color, 'The error bars’ color').toUpperCase(),
+      }
+    })
+  if (Object.keys(patch).length === 1) throw new ToolError('Give what to change in the series: kind, grouping, second_axis, trendlines or error_bars.')
+  return patch
+}
+
+/** Why a chart of these cells can't be of a kind. */
+const cannotBe = (kind: string | undefined) =>
+  ({
+    bubble: 'A bubble chart takes columns of x, y and size.',
+    stock: 'A stock chart takes three to five series: high, low and close, with open or volume and open before them.',
+    surface: 'A surface chart takes two or more series.',
+    combo: 'A combo chart takes two or more series.',
+  })[kind ?? '']
 
 /** A table as one line. */
 const describeTable = (t: TableView) => [t.name, t.range, altNow(t.alt)].filter(Boolean).join(', ')
@@ -842,16 +992,17 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
     case 'add_chart': {
       const r = rangeOf(need(str(args, 'range'), 'the range'))
       const kind = str(args, 'kind') ?? 'column'
-      if (!['column', 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter'].includes(kind)) throw new ToolError('kind is column, bar, line, area, pie, doughnut or scatter.')
-      if (e.run<number | null>({ cmd: 'addChart', sheet: s, range: r, kind }) == null) throw new ToolError('Those cells can’t make that chart. Give a range with numbers in it, labels in its first row or column.')
+      if (!CHART_KINDS.includes(kind)) throw new ToolError(`kind is ${listed(CHART_KINDS)}.`)
+      const combine = kind === 'combo'
+      if (e.run<number | null>({ cmd: 'addChart', sheet: s, range: r, kind: combine ? 'column' : kind, combine }) == null) throw new ToolError(`Those cells can’t make that chart. ${cannotBe(kind) ?? 'Give a range with numbers in it, labels in its first row or column.'}`)
       return { text: `Added chart ${e.chartsOf(s).length}, a ${kind} chart of ${refName(r.r0, r.c0)}:${refName(r.r1, r.c1)} on ${e.sheets[s].name}.` }
     }
     case 'edit_chart': {
       const i = need(int(args, 'chart'), 'the chart’s number')
       const c = chartAt(e, s, i)
       const kind = str(args, 'kind')
-      if (kind === 'scatter' && c.pivot) throw new ToolError('This chart plots a PivotTable, which a scatter chart can’t.')
-      if (kind !== undefined && !['column', 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter'].includes(kind)) throw new ToolError('kind is column, bar, line, area, pie, doughnut or scatter.')
+      if (kind !== undefined && !CHART_KINDS.includes(kind)) throw new ToolError(`kind is ${listed(CHART_KINDS)}.`)
+      if (c.pivot && ['scatter', 'bubble', 'stock'].includes(kind ?? '')) throw new ToolError(`This chart plots a PivotTable, which a ${kind} chart can’t.`)
       const grouping = str(args, 'grouping')
       if (grouping !== undefined && !['standard', 'stacked', 'percent'].includes(grouping)) throw new ToolError('grouping is standard, stacked or percent.')
       const legend = str(args, 'legend')
@@ -865,7 +1016,16 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
       if (xTitle !== undefined) patch[xk] = xTitle
       const yTitle = str(args, 'y_title')
       if (yTitle !== undefined) patch[yk] = yTitle
-      if (kind !== undefined) patch.kind = kind
+      if (kind === 'combo') patch.combine = true
+      else if (kind !== undefined) patch.kind = kind
+      const second = str(args, 'second_title')
+      if (second !== undefined) patch.secondTitle = second
+      const look = str(args, 'look')
+      if (look !== undefined && !CHART_LOOKS.includes(look)) throw new ToolError(`look is ${listed(CHART_LOOKS)}.`)
+      if (look !== undefined) patch.variant = look
+      const volume = bool(args, 'volume')
+      if (volume !== undefined) patch.volume = volume
+      if (args.series !== undefined) patch.series = seriesPatch(args.series, c)
       if (grouping !== undefined) patch.grouping = grouping === 'percent' ? 'percentStacked' : grouping
       if (legend !== undefined) patch.legend = legend
       const cells = str(args, 'range')
@@ -885,8 +1045,8 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
       const alt = altArg(args, c.alt)
       if (alt) patch.alt = alt
       const moving = place.some((v) => v !== undefined)
-      if (!Object.keys(patch).length && !moving) throw new ToolError('Give what to change: title, x_title, y_title, kind, grouping, legend, range, colors, x, y, width, height, alt_text or decorative.')
-      if (Object.keys(patch).length) e.run({ cmd: 'setChart', sheet: s, index: i - 1, patch })
+      if (!Object.keys(patch).length && !moving) throw new ToolError('Give what to change: title, x_title, y_title, second_title, kind, look, volume, grouping, legend, range, colors, series, x, y, width, height, alt_text or decorative.')
+      if (Object.keys(patch).length && !e.run<boolean>({ cmd: 'setChart', sheet: s, index: i - 1, patch })) throw new ToolError(patch.series && kind === undefined ? 'That series can’t be drawn that way beside the others in its chart.' : `This chart’s cells can’t make that. ${cannotBe(kind ?? typeOf(c)) ?? ''}`.trim())
       if (moving) {
         const [x, y, w, h] = place
         e.run({ cmd: 'moveChart', sheet: s, index: i - 1, x: Math.round(x ?? c.x), y: Math.round(y ?? c.y), w: Math.round(Math.max(20, w ?? c.w)), h: Math.round(Math.max(20, h ?? c.h)) })
