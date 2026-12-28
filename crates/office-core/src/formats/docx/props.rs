@@ -603,6 +603,21 @@ pub fn patch_para_props(props: &ParaProps, ppr: &mut Element) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_themes_shade_is_known_by_its_255ths() {
+        // Both of the ways Word has 65% and 35%.
+        for (attrs, by) in [
+            (("themeTint", "A6"), 35),
+            (("themeTint", "A5"), 35),
+            (("themeTint", "99"), 40),
+            (("themeShade", "BF"), -25),
+            (("themeShade", "80"), -50),
+        ] {
+            let el = w_val("color", "000000").with_attr(ns::W, "themeColor", "text1").with_attr(ns::W, attrs.0, attrs.1);
+            assert_eq!(read_color(&el).unwrap().shade(), Some(("tx1", by)), "{attrs:?}");
+        }
+    }
     use crate::xml::parse_element;
 
     fn el(inner: &str, local: &str) -> Element {
