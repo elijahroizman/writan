@@ -1630,6 +1630,9 @@ fn page_items(
     let picture_boxes: Vec<BBox> =
         page.pictures.iter().map(|&i| BBox { x: pictures[i].x, y: pictures[i].y, w: pictures[i].w, h: pictures[i].h }).collect();
     rejoin_prose(&mut lines, &columns::gutters(&page.pieces));
+    if floating.is_some() {
+        columns::contents(&mut lines);
+    }
     // Tables take part as wholes: their cells side by side aren't columns of text.
     let table_boxes: Vec<BBox> = tables.iter().map(|t| t.bbox).collect();
     let mut boxes = picture_boxes.clone();
@@ -3086,7 +3089,7 @@ fn continues(paragraph: &[Piece], q: &Piece, left: f64, right: f64) -> bool {
     let first = &paragraph[0];
     let s = last.size.max(q.size);
     let gap = q.baseline - last.baseline;
-    if gap <= last.size * 0.5 || q.b.y < last.b.y || last.is_equation() || q.is_equation() {
+    if gap <= last.size * 0.5 || q.b.y < last.b.y || last.is_equation() || q.is_equation() || !last.tabs.is_empty() || !q.tabs.is_empty() {
         return false;
     }
     if paragraph.len() >= 2 {
@@ -5340,5 +5343,31 @@ mod tests {
         };
         assert!(broken("These are the rules for every kind of heavy-", "duty truck that is sold in the country").contains("heavy-duty"));
         assert!(broken("These are the rules for every kind of com-", "pactly built truck that is sold in there").contains("compactly"));
+    }
+
+    #[test]
+    fn a_contents_pages_numbers_stay_beside_their_titles() {
+        let piece = |v: Value| piece_from(serde_json::from_value(v).unwrap(), 0, &RulesByY::new(&[])).unwrap();
+        let entry = |y: f64, section: &str, title: &str, page: &str| {
+            vec![
+                text(72.0, y, 14.0, section),
+                text(96.0, y, 120.0, title),
+                text(230.0, y, 250.0, ". . . . . . ."),
+                text(530.0, y, 10.0, page),
+            ]
+        };
+        let rows = [
+            entry(100.0, "1", "Introduction", "10"),
+            entry(116.0, "1.1", "The fonts there are", "17"),
+            entry(146.0, "A.2", "Installing them", "24"),
+            // A line that has a number in it, and some that are in a table of them.
+            vec![text(72.0, 200.0, 100.0, "Chapter"), text(300.0, 200.0, 10.0, "12")],
+            vec![text(72.0, 220.0, 100.0, "Apples"), text(480.0, 220.0, 10.0, "12"), text(530.0, 220.0, 10.0, "13")],
+        ];
+        let mut lines: Vec<Vec<Piece>> = rows.into_iter().map(|row| row.into_iter().map(piece).collect()).collect();
+        columns::contents(&mut lines);
+        assert_eq!(lines.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1, 1, 2, 3]);
+        assert_eq!(lines[2][0].text(), "A.2\tInstalling them\t. . . . . . .\t24");
+        assert_eq!(lines[2][0].tabs.last(), Some(&(540.0, true)), "The number ends where it did");
     }
 }
