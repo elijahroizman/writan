@@ -6,12 +6,13 @@ import { memo, useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { Act, ActGrid } from '../blocks'
 import type { MenuEntry } from '../../components/ui'
-import { Button, Checkbox, IconButton, PopoverMenu, Section, SelectField, TextField } from '../../components/ui'
+import { Checkbox, IconButton, PopoverMenu, Section, SelectField, TextField } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
 import type { SheetsEngine } from '../../engine/sheets/engine'
-import type { PivotArea, PivotForm, PivotOp, PivotStyle, PivotView } from '../../engine/sheets/pivot'
+import type { PivotArea, PivotForm, PivotOp, PivotView } from '../../engine/sheets/pivot'
 import { VALUES } from '../../engine/sheets/pivot'
 import { fieldName } from './pivotWords'
+import { StylePicker } from './StylePicker'
 
 /** What the PivotTable controls do. Each says why itself when the engine refuses. */
 export interface PivotActions {
@@ -303,26 +304,7 @@ const FORMS: { value: PivotForm; label: string }[] = [
   { value: 'tabular', label: 'Tabular' },
 ]
 
-/** A small picture of a table in a style. */
-const StylePicture = memo(function StylePicture({ style }: { style: PivotStyle }) {
-  const look = ([fill, color]: [string | null, string | null]) => ({ background: fill ?? undefined, color: color ?? undefined })
-  return (
-    <table className="ed-table-picture" aria-hidden="true">
-      <tbody>
-        {([style.header, style.body, style.body, style.total] as const).map((part, r) => (
-          <tr key={r}>
-            {[0, 1, 2].map((c) => (
-              <td key={c} style={{ ...look(part), ...(style.line && (r === 0 ? { borderBottom: `1px solid ${style.line}` } : r === 3 ? { borderTop: `1px solid ${style.line}` } : {})) }} />
-            ))}
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  )
-})
-
 function Design({ engine, view, change }: { engine: SheetsEngine; view: PivotView; change: Change }) {
-  const [styles, setStyles] = useState<PivotStyle[] | null>(null)
   const o = view.options
   const set = (patch: Record<string, unknown>) => change({ do: 'setOptions', patch })
   // What the fields in the table say, when they all say the same.
@@ -339,22 +321,9 @@ function Design({ engine, view, change }: { engine: SheetsEngine; view: PivotVie
     ['Repeat labels', every((f) => f.repeat), { repeat: !every((f) => f.repeat) }],
     ['Blank rows', every((f) => f.blankRows), { blankRows: !every((f) => f.blankRows) }],
   ]
-  const shown = o.style.replace(/^PivotStyle/, '').replace(/(\d+)$/, ' $1') || 'No style'
   return (
     <Section title="Design" collapsible>
-      <Button block aria-expanded={!!styles} aria-label={`PivotTable style: ${shown}`} onClick={() => setStyles(styles ? null : engine.pivotStyles())}>
-        <span className="btn-label">{shown}</span>
-        <ChevronDown size={14} />
-      </Button>
-      {styles && (
-        <div className="table-looks ed-table-looks" role="group" aria-label="PivotTable styles">
-          {styles.map((s) => (
-            <button key={s.name} type="button" title={s.name} aria-label={s.name} aria-pressed={s.name === o.style} className={`table-look ${s.name === o.style ? 'on' : ''}`} onClick={() => set({ style: s.name === o.style ? '' : s.name })}>
-              <StylePicture style={s} />
-            </button>
-          ))}
-        </div>
-      )}
+      <StylePicker label="PivotTable style" value={o.style} read={() => engine.pivotStyles()} onPick={(style) => set({ style })} />
       <SelectField label="Form" value={o.form} options={FORMS} onChange={(form) => set({ form })} />
       <SelectField
         label="Subtotals"

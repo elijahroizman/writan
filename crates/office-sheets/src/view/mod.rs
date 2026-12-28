@@ -43,6 +43,7 @@ mod slicers;
 pub(crate) mod sort;
 pub mod spark_edit;
 mod sparks;
+pub mod table_edit;
 mod table_look;
 mod trends;
 mod turned;

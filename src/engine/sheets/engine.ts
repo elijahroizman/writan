@@ -424,6 +424,18 @@ export interface RuleSpec {
   bold: boolean
   /** A color scale's colors, lowest first, or a data bar's one color. */
   colors: string[]
+  /** For `iconSet`. */
+  icons: Icons | null
+}
+
+/** A set of icons (`rules::Icons` in Rust), and from where each but the first shows. */
+export interface Icons {
+  /** Excel's name for it, which starts with how many it has: `3Arrows`. */
+  set: string
+  reverse: boolean
+  /** Shows the icon without the value. */
+  only: boolean
+  from: { kind: string; value: string; over: boolean }[]
 }
 
 /** A table, by the name formulas call it. */
@@ -431,7 +443,18 @@ export interface TableView {
   name: string
   range: string
   alt: AltText
+  /** Its style's name, or null. */
+  style: string | null
+  header: boolean
+  total: boolean
+  rowBands: boolean
+  columnBands: boolean
+  firstColumn: boolean
+  lastColumn: boolean
 }
+
+/** What changes about a table (`table_edit::TablePatch` in Rust). An empty `style` is none. */
+export type TablePatch = Partial<Pick<TableView, 'header' | 'total' | 'rowBands' | 'columnBands' | 'firstColumn' | 'lastColumn'> & { style: string }>
 
 /** A name for a range or a formula (`names::Name` in Rust). */
 export interface DefinedName {
@@ -1182,6 +1205,23 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     return this.pivotDo<{ chart: number }>({ ask: 'chart', sheet, name, kind, combine })
   }
 
+  // ── Tables
+  /** The styles tables can have: the workbook's own, then Excel's. */
+  async tableStyles(): Promise<PivotStyle[]> {
+    await this.loadCommands()
+    return this.disposed ? [] : this.tableStylesNow()
+  }
+
+  /** The same, or none while the code that answers hasn't loaded. */
+  tableStylesNow() {
+    return this.askPivots<PivotStyle[]>({ ask: 'tables', table: 'styles' }) ?? []
+  }
+
+  /** Changes a table's style or which rows it has, once the code that does has loaded (`loadCommands`). Says why it can't. */
+  changeTable(sheet: number, name: string, patch: TablePatch): string | null {
+    return this.pivotDo<never>({ ask: 'tables', table: 'set', sheet, name, patch })?.error ?? null
+  }
+
   // ── Names
   /** The names someone gave ranges and formulas. */
   definedNames() {
@@ -1364,7 +1404,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     if (ask.ask === 'refreshAll') return !this.sheets.every((_, i) => allows(i, 'pivotTables') || !this.pivotIn(i, WHOLE))
     if (ask.ask === 'create') return !!ask.to && !allows((ask.to as number[])[0], 'pivotTables')
     if (ask.ask === 'names') return false
-    if (ask.ask === 'sparks') return !allows(sheet)
+    if (ask.ask === 'sparks' || ask.ask === 'tables') return !allows(sheet)
     if (ask.ask === 'shapes') return !allows(sheet, 'objects')
     if (ask.ask === 'slicers') return !allows(sheet, ...(['pick', 'range'].includes((ask.op as SliceOp | undefined)?.do ?? '') ? (['pivotTables', 'autoFilter'] as const) : (['objects'] as const)))
     return !allows(sheet, 'pivotTables')
