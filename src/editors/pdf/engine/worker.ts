@@ -2165,9 +2165,9 @@ interface Proof {
 /**
  * How much of the ink of the words in a box (in pixels) can be seen: where taking the words away changes the picture.
  * That goes for whatever hides them. `ink` is how much there is, and `whole` whether what's seen is about as
- * wide and high as the box, so nothing cuts it off.
+ * wide and high as the box, so nothing cuts it off. `most` is how solid it is at best, of 255.
  */
-function seenIn(proof: Proof, x0: number, y0: number, x1: number, y1: number): { ink: number; share: number; whole: boolean } {
+function seenIn(proof: Proof, x0: number, y0: number, x1: number, y1: number): { ink: number; share: number; whole: boolean; most: number } {
   const { width, height, all, none, alone } = proof
   const [l, t, r, b] = [Math.max(0, Math.floor(x0)), Math.max(0, Math.floor(y0)), Math.min(width, Math.ceil(x1)), Math.min(height, Math.ceil(y1))]
   let most = 0
@@ -2194,8 +2194,39 @@ function seenIn(proof: Proof, x0: number, y0: number, x1: number, y1: number): {
     }
   }
   const whole = seen > 0 && at[2] - at[0] >= (x1 - x0) * 0.6 - 1.5 && at[3] - at[1] >= (y1 - y0) * 0.6 - 1.5
-  return { ink, share: ink ? seen / ink : 0, whole }
+  return { ink, share: ink ? seen / ink : 0, whole, most }
 }
+
+/**
+ * Text objects in groups that don't lie over each other. Taken away together, words written over others would
+ * make those look as if they were seen.
+ */
+function apart(items: { obj: number; box: Box }[]): number[][] {
+  const CELL = 24
+  const placed = new Map<string, { box: Box; group: number }[]>()
+  const groups: number[][] = []
+  for (const { obj, box: b } of items) {
+    // (Lines and letters next to each other touch a little.)
+    const box = { x: b.x + b.w * 0.15, y: b.y + b.h * 0.25, w: b.w * 0.7, h: b.h * 0.5 }
+    const lists: { box: Box; group: number }[][] = []
+    for (let y = Math.floor(box.y / CELL); y <= Math.floor((box.y + box.h) / CELL); y++) {
+      for (let x = Math.floor(box.x / CELL); x <= Math.floor((box.x + box.w) / CELL); x++) {
+        const key = `${x},${y}`
+        if (!placed.has(key)) placed.set(key, [])
+        lists.push(placed.get(key)!)
+      }
+    }
+    const taken = new Set(lists.flatMap((list) => list.filter((o) => overlaps(o.box, box)).map((o) => o.group)))
+    let group = 0
+    while (taken.has(group)) group++
+    ;(groups[group] ??= []).push(obj)
+    for (const list of lists) list.push({ box, group })
+  }
+  return groups
+}
+
+/** Most groups of `apart` that are drawn one by one. */
+const MOST_GROUPS = 12
 
 /** Draws annotations on a bitmap that shows the region `r` of the page. */
 function drawMarks(p: PdfPageObject, pagePtr: number, ids: string[], r: Box, scale: number, bitmap: number) {
@@ -2252,13 +2283,13 @@ function drawnText(p: PdfPageObject, pagePtr: number, a: Annot, over: string[]):
         if (type === 3 || type === 4 || (type === 2 && mod.FPDFPath_CountSegments(obj) > 40)) art = true
       }
       for (let i = 0, n = mod.FPDFPage_CountObjects(own); i < n; i++) visit(mod.FPDFPage_GetObject(own, i), 0)
-      const chars: number[][] = []
+      const chars: { at: number[]; obj: number }[] = []
       let text = ''
       for (let i = 0, count = mod.FPDFText_CountChars(tp); i < count; i++) {
         const code = mod.FPDFText_GetUnicode(tp, i)
         if (code >= 0x20 || code === 10) text += String.fromCodePoint(code)
         if (code <= 0x20 || code === 0xa0 || mod.FPDFText_IsGenerated(tp, i) === 1) continue
-        if (mod.FPDFText_GetCharBox(tp, i, nums, nums + 8, nums + 16, nums + 24)) chars.push([0, 8, 16, 24].map((o) => getD(nums + o)))
+        if (mod.FPDFText_GetCharBox(tp, i, nums, nums + 8, nums + 16, nums + 24)) chars.push({ at: [0, 8, 16, 24].map((o) => getD(nums + o)), obj: mod.FPDFText_GetTextObject(tp, i) })
       }
       text = text.trim()
       const [pw, ph] = [mod.FPDF_GetPageWidthF(own), mod.FPDF_GetPageHeightF(own)]
@@ -2283,30 +2314,44 @@ function drawnText(p: PdfPageObject, pagePtr: number, a: Annot, over: string[]):
           for (const obj of objs) mod.FPDFPageObj_SetIsActive(obj, true)
         }
       }
+      // Where each piece of text is, by its characters.
+      const boxes = new Map<number, Box>()
+      for (const { at: [left, right, bottom, top], obj } of chars) {
+        const box = { x: left, y: ph - top, w: right - left, h: top - bottom }
+        boxes.set(obj, boxes.has(obj) ? unionBox(boxes.get(obj)!, box) : box)
+      }
+      const groups = apart([...boxes].map(([obj, box]) => ({ obj, box })))
+      if (groups.length > MOST_GROUPS) return { text, plain: false }
       const alone = without(rest, () => drawn(width, height, false, draw))
-      const proofWith = (marks: string[]): Proof => {
+      const isPlain = (marks: string[]) => {
         const look = () => drawn(width, height, true, (bitmap) => {
           draw(bitmap)
           drawMarks(p, pagePtr, marks, a.box, scale, bitmap)
         })
-        return { width, height, all: look(), none: without(texts, look), alone }
+        const all = look()
+        return groups.every((group) => {
+          const own = new Set(group)
+          const some = groups.length > 1 ? without([...rest, ...texts.filter((obj) => !own.has(obj))], () => drawn(width, height, false, draw)) : alone
+          const proof = { width, height, all, none: without(group, look), alone: some }
+          return chars.every(({ at: [left, right, bottom, top], obj }) => {
+            if (!own.has(obj)) return true
+            const at = [[left, ph - top], [right, ph - bottom]].map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]])
+            const { share, whole } = seenIn(proof, Math.min(at[0][0], at[1][0]), Math.min(at[0][1], at[1][1]), Math.max(at[0][0], at[1][0]), Math.max(at[0][1], at[1][1]))
+            return whole && share >= 0.6
+          })
+        })
       }
-      const isPlain = (proof: Proof) => chars.every(([left, right, bottom, top]) => {
-        const at = [[left, ph - top], [right, ph - bottom]].map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]])
-        const { share, whole } = seenIn(proof, Math.min(at[0][0], at[1][0]), Math.min(at[0][1], at[1][1]), Math.max(at[0][0], at[1][0]), Math.max(at[0][1], at[1][1]))
-        return whole && share >= 0.6
-      })
-      const proof = proofWith([])
+      const copy = drawn(width, height, true, draw)
       // The copy has to look as the page does, and nothing in it be see-through.
       const real = drawn(width, height, true, (bitmap) => drawMarks(p, pagePtr, [a.id], a.box, scale, bitmap))
       let [ink, most, off] = [0, 0, 0]
       for (let o = 0; o < real.length; o += 4) {
         if (alone[o + 3] > 100) ink++
         most = Math.max(most, alone[o + 3])
-        if (Math.abs(real[o] - proof.all[o]) + Math.abs(real[o + 1] - proof.all[o + 1]) + Math.abs(real[o + 2] - proof.all[o + 2]) > 300) off++
+        if (Math.abs(real[o] - copy[o]) + Math.abs(real[o + 1] - copy[o + 1]) + Math.abs(real[o + 2] - copy[o + 2]) > 300) off++
       }
-      if (most < 180 || off > ink * 0.25 + 8 || !isPlain(proof)) return { text, plain: false }
-      const covered = over.length > 0 && !isPlain(proofWith(over))
+      if (most < 180 || off > ink * 0.25 + 8 || !isPlain([])) return { text, plain: false }
+      const covered = over.length > 0 && !isPlain(over)
       return { text, plain: !covered, covered, lines: rest.length > 0 }
     } finally {
       free(nums)
@@ -2591,7 +2636,9 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       if (slant && !style.italic) style = { ...style, italic: true }
       let color: string | undefined
       if (!style.invisible && mod.FPDFText_GetFillColor(tp, i, rgba, rgba + 4, rgba + 8, rgba + 12)) {
-        const [cr, cg, cb] = [0, 4, 8].map((o) => mod.pdfium.getValue(rgba + o, 'i32') & 0xff)
+        // (See-through text is as light as it looks on paper.)
+        const alpha = mod.pdfium.getValue(rgba + 12, 'i32') & 0xff
+        const [cr, cg, cb] = [0, 4, 8].map((o) => Math.round(255 - ((255 - (mod.pdfium.getValue(rgba + o, 'i32') & 0xff)) * alpha) / 255))
         color = ((1 << 24) | (cr << 16) | (cg << 8) | cb).toString(16).slice(1).toUpperCase()
       }
       let glyph = -1
@@ -2818,20 +2865,25 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
           ys.push(at.y)
         }
         if (!xs.length) continue
+        const box = [xs, ys].every((all) => all.every((v) => v - Math.min(...all) < 0.5 || Math.max(...all) - v < 0.5))
+        const corners = new Set(xs.map((x, i) => `${x - Math.min(...xs) < 0.5},${ys[i] - Math.min(...ys) < 0.5}`)).size
+        // (Cut to nothing is a box too.)
+        if (!box || (corners < 4 && Math.max(...xs) - Math.min(...xs) > 0.5 && Math.max(...ys) - Math.min(...ys) > 0.5)) return null
         const [x, y] = [Math.max(cut.x, Math.min(...xs)), Math.max(cut.y, Math.min(...ys))]
         cut = { x, y, w: Math.min(cut.x + cut.w, Math.max(...xs)) - x, h: Math.min(cut.y + cut.h, Math.max(...ys)) - y }
       }
       return cut
     }
-    const visit = (obj: number, toPage: Matrix, depth: number, cut: Box | null) => {
+    const visit = (obj: number, toPage: Matrix, depth: number, cut: Box | null, faint = false) => {
       const type = mod.FPDFPageObj_GetType(obj)
+      if ((type === 1 || type === 5) && !faint) faint = !!mod.FPDFPageObj_HasTransparency(obj)
       if (type === 5 /* form */) {
         if (depth >= MAX_NESTING) tooDeep = true
         if (depth >= MAX_NESTING || !mod.FPDFPageObj_GetMatrix(obj, bounds)) return
         const within = cutTo(obj, toPage, cut)
         const inner = compose(toPage, [0, 4, 8, 12, 16, 20].map((o) => getF(bounds + o)) as Matrix)
         const n = mod.FPDFFormObj_CountObjects(obj)
-        for (let i = 0; i < n; i++) visit(mod.FPDFFormObj_GetObject(obj, i), inner, depth + 1, within)
+        for (let i = 0; i < n; i++) visit(mod.FPDFFormObj_GetObject(obj, i), inner, depth + 1, within, faint)
         return
       }
       ;(type === 3 ? photos : others).push(obj)
@@ -2847,14 +2899,18 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       if (type === 1) {
         const own = cutTo(obj, toPage, cut)
         const inside = own && box.x > own.x - 2 && box.y > own.y - 2 && box.x + box.w < own.x + own.w + 2 && box.y + box.h < own.y + own.h + 2
-        if (!inside) doubtful.add(obj)
-        else drawnTexts.push({ obj, box, at: drawnSoFar })
+        if (!inside || faint) doubtful.add(obj)
+        drawnTexts.push({ obj, box, at: drawnSoFar })
         return
       }
       // (A thin line hides nothing.)
-      const outline = type === 2 && mod.FPDFPath_GetDrawMode(obj, bounds, bounds + 4) && mod.pdfium.getValue(bounds, 'i32') === 0 &&
-        mod.FPDFPageObj_GetStrokeWidth(obj, bounds) && getF(bounds) < 3
-      if (Math.min(box.w, box.h) > 2 && !outline) cells(box, (from, to) => void latest.fill(drawnSoFar, from, to))
+      let covers = box
+      if (type === 2 && mod.FPDFPath_GetDrawMode(obj, bounds, bounds + 4) && mod.pdfium.getValue(bounds, 'i32') === 0) {
+        const own = mod.FPDFPageObj_GetMatrix(obj, bounds) ? compose(toPage, [0, 4, 8, 12, 16, 20].map((o) => getF(bounds + o)) as Matrix) : toPage
+        const width = (mod.FPDFPageObj_GetStrokeWidth(obj, bounds) ? getF(bounds) : 1) * Math.max(Math.hypot(own[0], own[1]), Math.hypot(own[2], own[3]))
+        covers = width < 3 ? { x: 0, y: 0, w: 0, h: 0 } : { x: box.x - width / 2, y: box.y - width / 2, w: box.w + width, h: box.h + width }
+      }
+      if (Math.min(covers.w, covers.h) > 2) cells(covers, (from, to) => void latest.fill(drawnSoFar, from, to))
       if (type === 4) return
       if (type === 3) {
         // Some converters draw a fraction's line as a picture.
@@ -2993,26 +3049,14 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         const { width, height, data } = renderRegion(pc.pagePtr, area, scale)
         return { width, height, pixels: new Uint8Array(data) }
       }
-      // (Only these words: others may be written over what hides them.)
-      const words = texts.filter((obj) => doubtful.has(obj))
       const { width, height, pixels: all } = look()
-      const none = without(words, look).pixels
-      const alone = without([...others.filter((obj) => !doubtful.has(obj)), ...photos], look).pixels
-      const proof = { width, height, all, none, alone }
-      const isHidden = (c: Place) => {
-        if (!c || !doubtful.has(c.obj)) return false
-        const { x, y, w, h } = c.box
-        const { ink, share } = seenIn(proof, (x + w * 0.1 - area.x) * scale, (y - area.y) * scale, (x + w * 0.9 - area.x) * scale, (y + h - area.y) * scale)
-        return ink ? share < 0.3 : cutOff.has(c.obj)
-      }
+      const plainOnes = fragments.flatMap((t) => (t.invisible ? [] : placesOf(t).filter((c) => c && !doubtful.has(c.obj)) as { box: Box }[]))
+      let bare: Uint8Array | undefined
       // The same words can be drawn twice, over what hides the first ones, and PDFium only tells of those: they
       // show when what all the page's words draw there is just what these would.
-      let bare: Uint8Array | undefined
-      const plainOnes = fragments.flatMap((t) => (t.invisible ? [] : placesOf(t).filter((c) => c && !doubtful.has(c.obj)) as { box: Box }[]))
-      const isTwin = (word: Place[]) => {
+      const isTwin = (word: Place[], alone: Uint8Array) => {
         // (Unless PDFium does tell of them.)
-        const told = word.filter((c) => c && plainOnes.some(({ box: b }) => Math.abs(b.x + b.w / 2 - c.box.x - c.box.w / 2) < c.box.h * 0.2 && Math.abs(b.y + b.h / 2 - c.box.y - c.box.h / 2) < c.box.h * 0.2))
-        if (told.length) return false
+        if (word.some((c) => c && plainOnes.some(({ box: b }) => Math.abs(b.x + b.w / 2 - c.box.x - c.box.w / 2) < c.box.h * 0.2 && Math.abs(b.y + b.h / 2 - c.box.y - c.box.h / 2) < c.box.h * 0.2))) return false
         bare ??= without(texts, look).pixels
         let [both, either] = [0, 0]
         for (const c of word) {
@@ -3031,17 +3075,35 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         }
         return either > 0 && both > either * 0.6
       }
-      const hiddenIn = (chars: Place[]) => {
-        const off = chars.map(isHidden)
-        for (let from = 0; from < chars.length; from++) {
-          if (!off[from]) continue
-          let to = from
-          while (to < chars.length && off[to]) to++
-          if (isTwin(chars.slice(from, to))) off.fill(false, from, to)
-          from = to
+      // (Words that lie over others are looked at apart: they may be written over what hides those.)
+      const wanted = new Set(asked.flatMap((t) => placesOf(t).map((c) => c?.obj)))
+      const groups = apart(drawnTexts.filter(({ obj }) => doubtful.has(obj) && wanted.has(obj)))
+      if (groups.length > MOST_GROUPS) groups.push(groups.splice(MOST_GROUPS).flat())
+      const unseen = new Set<Place>()
+      for (const group of groups) {
+        const own = new Set(group)
+        const none = without(group, look).pixels
+        const alone = without([...others.filter((obj) => !own.has(obj)), ...photos], look).pixels
+        const isHidden = (c: Place) => {
+          if (!c || !own.has(c.obj)) return false
+          const { x, y, w, h } = c.box
+          const { ink, share, most } = seenIn({ width, height, all, none, alone }, (x + w * 0.1 - area.x) * scale, (y - area.y) * scale, (x + w * 0.9 - area.x) * scale, (y + h - area.y) * scale)
+          return ink ? share < 0.3 || (most < 13 && cutOff.has(c.obj)) : cutOff.has(c.obj)
         }
-        return off
+        for (const sp of asked.flatMap((t) => t.spans)) {
+          const chars = places.get(sp) ?? []
+          const off = chars.map(isHidden)
+          for (let from = 0; from < chars.length; from++) {
+            if (!off[from]) continue
+            let to = from
+            while (to < chars.length && off[to]) to++
+            const word = chars.slice(from, to)
+            if (!isTwin(word, alone)) word.forEach((c) => unseen.add(c))
+            from = to
+          }
+        }
       }
+      const hiddenIn = (chars: Place[]) => chars.map((c) => unseen.has(c))
       const gone = new Set<number>()
       for (const t of asked) {
         const hidden = new Map(t.spans.map((sp) => [sp, hiddenIn(places.get(sp) ?? [])]))
@@ -3082,26 +3144,37 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     // Words drawn unseen are a scan's, read off it, when they're over one: a picture (in strips, or not) of a
     // good part of the page, or a smaller one, such as a receipt, that shows something where they are.
     // Anywhere else they're hidden, and stay so.
+    let shown: { pixels: Uint8Array; width: number; height: number; scale: number } | undefined
     const isRead = (box: Box) => {
       const over = fragments.filter((t) => t.invisible && centerIn(box, t))
-      const lines = new Set(over.map((t) => Math.round(t.baseline / 4))).size
-      const words = over.flatMap((t) => t.spans.map((sp) => sp.text).join('').split(/\s+/).filter(Boolean)).length
-      if (!over.length || (lines < 2 && (words < 2 || over.reduce((sum, t) => sum + t.w, 0) < box.w * 0.5))) return false
-      const area = areaOf(box)
-      const scale = Math.min(2, Math.sqrt(500_000 / (area.w * area.h)))
-      const { width, height, data } = without(others, () => renderRegion(pc.pagePtr, area, scale))
-      const pixels = new Uint8Array(data)
+      if (!over.length) return false
+      if (!shown) {
+        const scale = Math.min(2, Math.sqrt(1_500_000 / pageArea))
+        const { width, height, data } = without(others, () => renderRegion(pc.pagePtr, pageBox, scale))
+        shown = { pixels: new Uint8Array(data), width, height, scale }
+      }
+      const { pixels, width, height, scale } = shown
+      // Something dark and something light along most of the words.
+      // (Inside the picture: its own edge is no word.)
       const shows = (t: Box) => {
-        let [least, most] = [255, 0]
-        for (let y = Math.max(0, Math.floor((t.y - area.y) * scale)), end = Math.min(height, (t.y + t.h - area.y) * scale); y < end; y++) {
-          for (let x = Math.max(0, Math.floor((t.x - area.x) * scale)), to = Math.min(width, (t.x + t.w - area.x) * scale); x < to; x++) {
-            const o = (y * width + x) * 4
-            const light = (pixels[o] * 0.3 + pixels[o + 1] * 0.6 + pixels[o + 2] * 0.1) * (pixels[o + 3] / 255) + 255 - pixels[o + 3]
-            least = Math.min(least, light)
-            most = Math.max(most, light)
+        const [l, r] = [Math.max(0, Math.ceil(Math.max(t.x, box.x + 1.5) * scale)), Math.min(width, Math.floor(Math.min(t.x + t.w, box.x + box.w - 1.5) * scale))]
+        const [top, bottom] = [Math.max(0, Math.ceil(Math.max(t.y, box.y + 1.5) * scale)), Math.min(height, Math.floor(Math.min(t.y + t.h, box.y + box.h - 1.5) * scale))]
+        const step = Math.max(1, Math.round((bottom - top) * 0.6))
+        let [parts, marked] = [0, 0]
+        for (let from = l; from < r; from += step) {
+          let [least, most] = [255, 0]
+          for (let y = top; y < bottom; y++) {
+            for (let x = from; x < Math.min(r, from + step); x++) {
+              const o = (y * width + x) * 4
+              const light = (pixels[o] * 0.3 + pixels[o + 1] * 0.6 + pixels[o + 2] * 0.1) * (pixels[o + 3] / 255) + 255 - pixels[o + 3]
+              least = Math.min(least, light)
+              most = Math.max(most, light)
+            }
           }
+          parts++
+          if (most - least > 40) marked++
         }
-        return most - least > 40
+        return marked > parts * 0.5
       }
       return over.filter(shows).length >= over.length * 0.6
     }
@@ -3260,13 +3333,18 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       const scaleFor = (b: Box, want: number) => Math.max(0.25, Math.min(want, Math.sqrt(MAX_PICTURE_PIXELS / Math.max(1, b.w * b.h))))
       if (figures.length || backdrops.length) {
         // No picture has words in it: a drawing's labels are text over it.
-        for (const obj of texts) mod.FPDFPageObj_SetIsActive(obj, false)
-        try {
+        // (But for a page with forms nested too deep to tell all of its words: there they stay in it.)
+        const drawFigures = () => {
           for (const f of figures) {
             const box = clipToPage(f.box)
             if (box.w < 2 || box.h < 2) continue
             out.push({ box, figure: true, bare: !tooDeep, ...renderRegion(pc.pagePtr, box, scaleFor(box, 2)) })
           }
+        }
+        if (tooDeep) drawFigures()
+        for (const obj of texts) mod.FPDFPageObj_SetIsActive(obj, false)
+        try {
+          if (!tooDeep) drawFigures()
           for (const f of backdrops) {
             const box = clipToPage(f.box)
             if (box.w < 2 || box.h < 2) continue
