@@ -2100,13 +2100,12 @@ function displayBox(p: PdfPageObject, l: number, b: number, r: number, t: number
   return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) }
 }
 
-/** A region of the page drawn on a transparent background, as RGBA pixels. With `marks`, its annotations and fields too. */
-function renderRegion(pagePtr: number, r: Box, scale: number, marks?: Box): { width: number; height: number; data: ArrayBuffer } {
+/** A region of the page drawn on a transparent background, as RGBA pixels. */
+function renderRegion(pagePtr: number, r: Box, scale: number): { width: number; height: number; data: ArrayBuffer } {
   const width = Math.max(1, Math.round(r.w * scale))
   const height = Math.max(1, Math.round(r.h * scale))
   const bitmap = mod.FPDFBitmap_Create(width, height, 1)
   if (!bitmap) throw new Error('Couldn’t render the PDF artwork.')
-  const form = marks && hasForms ? openForm(pagePtr) : null
   const matrix = scratch(24)
   const clip = scratch(16)
   try {
@@ -2114,8 +2113,7 @@ function renderRegion(pagePtr: number, r: Box, scale: number, marks?: Box): { wi
     new Float32Array(heap().HEAPF32.buffer, matrix, 6).set([scale, 0, 0, scale, -scale * r.x, -scale * r.y])
     new Float32Array(heap().HEAPF32.buffer, clip, 4).set([0, 0, width, height])
     // FPDF_REVERSE_BYTE_ORDER (RGBA) | FPDF_RENDER_LIMITEDIMAGECACHE
-    mod.FPDF_RenderPageBitmapWithMatrix(bitmap, pagePtr, matrix, clip, 0x10 | 0x200 | (marks ? 0x01 : 0))
-    if (marks && form) mod.FPDF_FFLDraw(form.handle, bitmap, pagePtr, Math.round(-scale * r.x), Math.round(-scale * r.y), Math.round(marks.w * scale), Math.round(marks.h * scale), 0, 0x01 | 0x10)
+    mod.FPDF_RenderPageBitmapWithMatrix(bitmap, pagePtr, matrix, clip, 0x10 | 0x200)
     const stride = mod.FPDFBitmap_GetStride(bitmap)
     const src = mod.FPDFBitmap_GetBuffer(bitmap)
     const out = new Uint8Array(width * height * 4)
@@ -2123,11 +2121,67 @@ function renderRegion(pagePtr: number, r: Box, scale: number, marks?: Box): { wi
     for (let y = 0; y < height; y++) out.set(bytes.subarray(src + y * stride, src + y * stride + width * 4), y * width * 4)
     return { width, height, data: out.buffer }
   } finally {
-    form?.close()
     mod.FPDFBitmap_Destroy(bitmap)
     free(matrix)
     free(clip)
   }
+}
+
+/** Some annotations in a region of the page, and nothing else on it, on a transparent background, or null when none shows there. */
+function renderMarks(p: PdfPageObject, pagePtr: number, ids: string[], r: Box, scale: number): { width: number; height: number; data: ArrayBuffer } | null {
+  const width = Math.max(1, Math.round(r.w * scale))
+  const height = Math.max(1, Math.round(r.h * scale))
+  const bitmap = mod.FPDFBitmap_Create(width, height, 1)
+  if (!bitmap) return null
+  const matrix = scratch(24)
+  try {
+    mod.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0x00000000)
+    for (const id of ids) {
+      new Float32Array(heap().HEAPF32.buffer, matrix, 6).set([scale, 0, 0, scale, -scale * r.x, -scale * r.y])
+      withAnnot(p, id, (annot) => mod.EPDF_RenderAnnotBitmap(bitmap, pagePtr, annot, AppearanceMode.Normal, matrix, 0x10))
+    }
+    const stride = mod.FPDFBitmap_GetStride(bitmap)
+    const src = mod.FPDFBitmap_GetBuffer(bitmap)
+    const out = new Uint8Array(width * height * 4)
+    const bytes = heap().HEAPU8
+    for (let y = 0; y < height; y++) out.set(bytes.subarray(src + y * stride, src + y * stride + width * 4), y * width * 4)
+    for (let i = 3; i < out.length; i += 4) if (out[i]) return { width, height, data: out.buffer }
+    return null
+  } finally {
+    mod.FPDFBitmap_Destroy(bitmap)
+    free(matrix)
+  }
+}
+
+/**
+ * Whether a free text annotation shows just what it says it does: its drawing writes the same words, in
+ * plain sight, and they fit its box. Others say something else than what's seen, or can't be seen.
+ */
+function showsItsText(p: PdfPageObject, a: Annot): boolean {
+  const raw = a.raw as PdfAnnotationObject & { opacity?: number; fontSize?: number }
+  const said = raw.contents ?? ''
+  const drawing: string | undefined = withAnnot(p, a.id, (annot) => {
+    const len = mod.FPDFAnnot_GetAP(annot, AppearanceMode.Normal, 0, 0)
+    if (len <= 2) return ''
+    const buf = scratch(len)
+    try {
+      mod.FPDFAnnot_GetAP(annot, AppearanceMode.Normal, buf, len)
+      return mod.pdfium.UTF16ToString(buf)
+    } finally {
+      free(buf)
+    }
+  })
+  if (!drawing || (raw.opacity ?? 1) < 1) return false
+  const strings = /\((?:\\[\s\S]|[^\\()])*\)/g
+  // What can hide words: transparency, drawing them unseen, or something else drawn there.
+  if (/\b(?:gs|Tr|Do|BI|sh)\b/.test(drawing.replace(strings, '()'))) return false
+  const written = (drawing.match(strings) ?? []).map((t) =>
+    t.slice(1, -1).replace(/\\([0-7]{1,3})|\\([\s\S])/g, (_, octal, c) => (octal ? String.fromCharCode(parseInt(octal, 8)) : ({ n: '\n', r: '\r', t: '\t', b: '', f: '' } as Record<string, string>)[c] ?? c)))
+  const letters = (t: string) => t.replace(/\s+/g, '')
+  if (letters(written.join('')) !== letters(said)) return false
+  const size = raw.fontSize || 12
+  const lines = Math.max(written.length, said.split(/\r\n?|\n/).length)
+  return lines * size <= a.box.h + size * 0.25 && written.every((t) => t.length * size * 0.4 <= a.box.w)
 }
 
 /** Whether text lies in a grid: two rows or more of two cells or more, whose columns line up (left, right or centred). */
@@ -2154,7 +2208,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
   // (What's hidden, or outside the page as it's shown, isn't to be read.)
   const flagged = (a: Annot, flags: string[]) => flags.some((flag) => (a.raw.flags as readonly string[] | undefined)?.includes(flag))
   const showing = annots.filter(({ box: b, ...a }) =>
-    b.x < p.size.width && b.y < p.size.height && b.x + b.w > 0 && b.y + b.h > 0 && !flagged({ box: b, ...a }, ['hidden', 'noView', 'invisible']))
+    b.x < p.size.width && b.y < p.size.height && b.x + b.w > 0 && b.y + b.h > 0 && !flagged({ box: b, ...a }, ['hidden', 'noView']))
   const whole = ({ box: b }: Annot) => b.x > -1 && b.y > -1 && b.x + b.w < p.size.width + 1 && b.y + b.h < p.size.height + 1
   // A list says what's picked in the file's own codes; the page shows the options' names.
   const shown = (f: Field) => f.options.filter((o) => o.selected).map((o) => o.label).join(', ') || f.value
@@ -2164,8 +2218,9 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     return { ...box, kind: f.kind, name: f.name, value: f.password ? '' : shown(f), checked: f.checked, multiline: f.multiline, size: f.fontSize, options: f.options.map((o) => o.label) }
   })
   // Text typed on the page is text. (On a turned page, or turned itself, it's drawn with the rest.)
-  const typed = (a: Annot) => a.type === PdfAnnotationSubtype.FREETEXT && whole(a) && !p.rotation && !(a.raw as { rotation?: number }).rotation && !!a.raw.contents?.trim()
-  const notes: LayoutNote[] = showing.filter(typed).map((a) => {
+  const typed = (a: Annot) => a.type === PdfAnnotationSubtype.FREETEXT && whole(a) && !p.rotation && !(a.raw as { rotation?: number }).rotation && !!a.raw.contents?.trim() && showsItsText(p, a)
+  const typedOnes = new Set(showing.filter(typed))
+  const notes: LayoutNote[] = [...typedOnes].map((a) => {
     const raw = a.raw as PdfAnnotationObject & { fontSize?: number; fontColor?: string; fontFamily?: number; textAlign?: number; color?: string }
     const style = (raw.fontFamily ?? 4) % 4
     return {
@@ -2175,7 +2230,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     }
   })
   // Everything else on top of the page is drawn as it is: stamps, signatures, highlights, fields the page's edge cuts.
-  const drawnAlone = showing.filter((a) => a.type !== PdfAnnotationSubtype.LINK && a.type !== PdfAnnotationSubtype.POPUP && !fillable(a) && !typed(a))
+  const drawnAlone = showing.filter((a) => a.type !== PdfAnnotationSubtype.LINK && a.type !== PdfAnnotationSubtype.POPUP && !fillable(a) && !typedOnes.has(a))
   const pc = ctx().acquirePage(p.index)
   const ink = scratch(32)
   const rect = scratch(16)
@@ -2466,7 +2521,6 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     const shapes: { box: Box; curved: boolean; parts: number }[] = []
     const others: number[] = []
     const texts: number[] = []
-    const photos: number[] = []
     const pageBox = { x: 0, y: 0, w: p.size.width, h: p.size.height }
     const pageArea = p.size.width * p.size.height
     const seg = scratch(8)
@@ -2545,7 +2599,6 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       }
       if (type !== 3) others.push(obj)
       if (type === 1) texts.push(obj)
-      if (type === 3) photos.push(obj)
       if ((type !== 2 && type !== 3) || !mod.FPDFPageObj_GetBounds(obj, bounds, bounds + 4, bounds + 8, bounds + 12)) return
       const [l, bt, r, t] = [getF(bounds), getF(bounds + 4), getF(bounds + 8), getF(bounds + 12)]
       const [ma, mb, mc, md, me, mf] = toPage
@@ -2662,8 +2715,13 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       return cx >= outer.x && cx <= outer.x + outer.w && cy >= outer.y && cy <= outer.y + outer.h
     }
     // Words nobody can see are a scan's, read off it, when they're over one: a picture (in strips, or not)
-    // of a good part of the page. Anywhere else they're hidden, and stay so.
-    const scans = mergeBoxes(images, 1, (a, b) => ({ box: unionBox(a.box, b.box), scale: a.scale })).filter((s) => s.box.w * s.box.h > pageArea * 0.25)
+    // of a good part of the page, or a smaller one with lines of them, such as a receipt. Anywhere else
+    // they're hidden, and stay so.
+    const linesOver = (box: Box) => new Set(fragments.filter((t) => t.invisible && centerIn(box, t)).map((t) => Math.round(t.baseline / 4))).size
+    const scans = mergeBoxes(images, 1, (a, b) => ({ box: unionBox(a.box, b.box), scale: a.scale })).filter(({ box }) => {
+      const part = (box.w * box.h) / pageArea
+      return part > 0.25 || (part > 0.04 && linesOver(box) >= 3)
+    })
     for (let i = fragments.length - 1; i >= 0; i--) {
       if (fragments[i].invisible && !scans.some((scan) => centerIn(scan.box, fragments[i]))) fragments.splice(i, 1)
     }
@@ -2719,13 +2777,28 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       if (cells.length && cells.filter((s) => fragments.some((t) => centerIn(s.box, t))).length * 2 > cells.length) return false
       return !isGrid(inner.filter((t) => !t.angle))
     })
-    // A chart has numbers along it, each on its own or with other numbers. Its labels are part of it.
-    // (Numbered lines of text have the text beside them.)
-    const isNumber = (t: LayoutFragment) => /^[\s\d.,%$€£+−-]*\d[\s\d.,%$€£+−-]*$/.test(t.spans.map((sp) => sp.text).join(''))
+    // A chart has an axis: numbers in line, with nothing written beside them, that go up evenly as they
+    // go along, or bars. Its labels are part of it. (Prices, dates and numbered lines aren't that.)
+    const numberOf = (t: LayoutFragment) => {
+      const text = t.spans.map((sp) => sp.text).join('').trim()
+      return !t.angle && /^[$€£+−-]?\d[\d.,]*\s?%?$/.test(text) ? Number(text.replace('−', '-').replace(/[^\d.-]/g, '')) : NaN
+    }
+    const isEven = (points: [number, number][]) => {
+      points.sort((a, b) => a[0] - b[0])
+      const steps = points.slice(1).map(([at, v], i) => (v - points[i][1]) / Math.max(0.1, at - points[i][0]))
+      return steps.some((step, i) => i > 0 && step !== 0 && Math.abs(steps[i - 1] / step - 1) < 0.1)
+    }
     const isChart = (box: Box) => {
-      const near = fragments.filter((t) => overlaps(box, t, Math.max(10, t.size * 2.5)))
-      const alone = (t: LayoutFragment) => !near.some((o) => o !== t && !isNumber(o) && Math.abs(o.baseline - t.baseline) < t.size * 0.5 && o.x < t.x + t.w + t.size * 4 && o.x + o.w > t.x - t.size * 4)
-      return near.filter((t) => isNumber(t) && alone(t)).length >= 3
+      if (looksLikeBarChart(box)) return true
+      const near = fragments.filter((t) => !t.angle && overlaps(box, t, Math.max(10, t.size * 2.5)))
+      const beside = (a: LayoutFragment, b: LayoutFragment) => Math.abs(a.baseline - b.baseline) < a.size * 0.5
+      const words = near.filter((t) => Number.isNaN(numberOf(t)))
+      const numbers = near.filter((t) => !Number.isNaN(numberOf(t)) && !words.some((w) => beside(t, w)))
+      return numbers.some((t) => {
+        const down = numbers.filter((o) => Math.abs(o.x + o.w - t.x - t.w) < 3 || Math.abs(o.x - t.x) < 3)
+        const across = numbers.filter((o) => beside(t, o))
+        return isEven(down.map((o) => [o.baseline, numberOf(o)])) || isEven(across.map((o) => [o.x + o.w / 2, numberOf(o)]))
+      })
     }
     // A shape or two behind some words is no drawing with labels: it's drawn without the words, which stay text.
     const isBackdrop = (f: (typeof figures)[number]) =>
@@ -2833,21 +2906,21 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       }
     }
     if (withPictures && drawnAlone.length) {
-      const all = [...others, ...photos]
-      for (const obj of all) mod.FPDFPageObj_SetIsActive(obj, false)
-      try {
-        for (const a of drawnAlone.slice(0, 500)) {
-          const [x, y] = [Math.max(0, a.box.x), Math.max(0, a.box.y)]
-          const box = { x, y, w: Math.min(p.size.width, a.box.x + a.box.w) - x, h: Math.min(p.size.height, a.box.y + a.box.h) - y }
-          if (box.w < 1 || box.h < 1) continue
-          const drawing = renderRegion(pc.pagePtr, box, Math.max(0.25, Math.min(2, Math.sqrt(MAX_PICTURE_PIXELS / (box.w * box.h)))), pageBox)
-          const pixels = new Uint8Array(drawing.data)
-          if (!pixels.some((v, i) => i % 4 === 3 && v > 0)) continue
-          out.push({ box, figure: false, mark: a.type === PdfAnnotationSubtype.HIGHLIGHT ? 'under' : 'over', ...drawing })
-        }
-      } finally {
-        for (const obj of all) mod.FPDFPageObj_SetIsActive(obj, true)
+      const scaleOf = (b: Box) => Math.max(0.25, Math.min(2, Math.sqrt(MAX_PICTURE_PIXELS / (b.w * b.h))))
+      const onPage = (b: Box): Box => {
+        const [x, y] = [Math.max(0, b.x), Math.max(0, b.y)]
+        return { x, y, w: Math.max(0.5, Math.min(p.size.width, b.x + b.w) - x), h: Math.max(0.5, Math.min(p.size.height, b.y + b.h) - y) }
       }
+      // Each on its own, but for a page with hundreds: the rest are one drawing.
+      const own = drawnAlone.slice(0, 200)
+      for (const a of own) {
+        const box = onPage(a.box)
+        const drawing = renderMarks(p, pc.pagePtr, [a.id], box, scaleOf(box))
+        if (drawing) out.push({ box, figure: false, mark: a.type === PdfAnnotationSubtype.HIGHLIGHT ? 'under' : 'over', ...drawing })
+      }
+      const rest = drawnAlone.slice(own.length)
+      const drawing = rest.length ? renderMarks(p, pc.pagePtr, rest.map((a) => a.id), pageBox, scaleOf(pageBox)) : null
+      if (drawing) out.push({ box: pageBox, figure: false, mark: 'over', ...drawing })
     }
     return { width: p.size.width, height: p.size.height, fragments, pictures: out, rules, boxes, paint, glyphs, ...(fields.length ? { fields } : {}), ...(notes.length ? { notes } : {}) }
   } finally {

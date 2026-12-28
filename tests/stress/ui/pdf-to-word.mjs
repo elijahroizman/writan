@@ -145,6 +145,8 @@ try {
   assert.match(await convertPage(`${shapes}${squares}${words(396, 'Approved')}`), /Approved/, 'With more to the shapes, too')
   const borders = ' 0 G 1 w 20 420 572 340 re S 20 30 572 340 re S'
   assert.match(await convertPage(`${shapes}${squares}${borders}${words(396, 'Approved')}`), /Approved/, 'And with lines round them')
+  const prices = [['Tea', 3], ['Coffee', 5], ['Cake', 4], ['Juice', 6]].map(([what, price], i) => `${words(300 - i * 30, what)} BT /F 12 Tf 500 ${300 - i * 30} Td (${price}.00) Tj ET`).join('')
+  assert.match(await convertPage(`0.8 0.9 1 rg 20 100 m 592 100 l 592 340 l 300 370 l 20 340 l h f${squares}${prices}`), /Coffee/, 'A price list is no chart')
   // Words that can't be seen, over a shape and over a logo.
   const secret = `${words(700, 'Seen')} BT 3 Tr /F 12 Tf 72 300 Td (Secret) Tj ET`
   assert.doesNotMatch(await convertPage(`0.8 0.9 1 rg 0 0 m 612 0 l 0 700 l h f${secret}`), /Secret/)
@@ -167,11 +169,19 @@ try {
   assert.doesNotMatch(await convertPage(words(720, 'A form'), '/Annots[7 0 R]', [cut]), /Secret/)
   console.log('PASS form fields say what the page shows')
 
-  const mark = (rest) => convertPage(words(720, 'A page'), '/Annots[7 0 R]', [`7 0 obj<</Type/Annot/Rect[80 600 300 660]/F 4${rest}>>endobj`, '8 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 220 60]/Length 27>>stream\n1 0 0 rg 10 10 200 40 re f  \nendstream endobj'])
-  assert.match(await mark('/Subtype/FreeText/DA(/Helv 12 Tf 0 g)/Contents(Typed on it)'), /Typed on it/, 'Text typed on a page is text')
-  await mark('/Subtype/Stamp/AP<</N 8 0 R>>')
+  const look = (drawing) => `8 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 220 60]/Resources<</Font<</F 5 0 R>>/ExtGState<</Clear<</ca 0>>>>>>/Length ${drawing.length}>>stream\n${drawing}\nendstream endobj`
+  const mark = (rest, drawing) => convertPage(words(720, 'A page'), '/Annots[7 0 R]', [`7 0 obj<</Type/Annot/Rect[80 600 300 660]${rest}/AP<</N 8 0 R>>>>endobj`, look(drawing)])
+  const typed = (said, before = '') => `${before} BT 0 g /F 12 Tf 4 40 Td (${said}) Tj ET`
+  const note = (said) => `/Subtype/FreeText/F 4/DA(/Helv 12 Tf 0 g)/Contents(${said})`
+  assert.match(await mark(note('Typed on it'), typed('Typed on it')), /Typed on it/, 'Text typed on a page is text')
+  assert.equal(media, 0)
+  assert.doesNotMatch(await mark(note('Secret'), typed('Approved')), /Secret/, 'What it shows counts, not what it says')
+  assert.equal(media, 1)
+  assert.doesNotMatch(await mark(note('Secret'), typed('Secret', '/Clear gs')), /Secret/, 'What can’t be seen stays so')
+  const square = '1 0 0 rg 10 10 200 40 re f'
+  await mark('/Subtype/Stamp/F 1', square)
   assert.equal(media, 1, 'A stamp is there')
-  await convertPage(words(720, 'A page'), '/Annots[7 0 R]', ['7 0 obj<</Type/Annot/Subtype/Stamp/Rect[80 600 300 660]/F 2/AP<</N 8 0 R>>>>endobj', '8 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 220 60]/Length 27>>stream\n1 0 0 rg 10 10 200 40 re f  \nendstream endobj'])
+  await mark('/Subtype/Stamp/F 2', square)
   assert.equal(media, 0, 'But not a hidden one')
   console.log('PASS typed text and stamps come along')
 
