@@ -1,10 +1,12 @@
 // A slide's animations as the inspector lists them: the ones on each paragraph of a text, one after another,
 // are one row.
 
-import type { AnimationSequence, EffectPlace, SlideEffect } from '../../../engine/slides/engine'
+import type { AnimationBuild, AnimationSequence, EffectPlace, SlideEffect } from '../../../engine/slides/engine'
 
 export interface Row {
   places: EffectPlace[]
+  /** How the chart or diagram it's on comes in, when that's by its parts. */
+  build?: Exclude<AnimationBuild, 'whole'>
   /** The first of them. */
   effect: SlideEffect
   trigger?: string
@@ -13,7 +15,7 @@ export interface Row {
 }
 
 const follows = (a: SlideEffect, b: SlideEffect) =>
-  !!a.paragraphs && !!b.paragraphs && a.frame === b.frame && a.class === b.class && a.preset === b.preset && a.subtype === b.subtype && b.paragraphs[0] > a.paragraphs[1]
+  ((!!a.paragraphs && !!b.paragraphs && b.paragraphs[0] > a.paragraphs[1]) || (!!a.part && !!b.part && (a.part === 'bg' || a.build === b.build) && b.part !== 'bg')) && a.frame === b.frame && a.class === b.class && a.preset === b.preset && a.subtype === b.subtype
 
 export function rowsOf(sequences: readonly AnimationSequence[]): Row[] {
   const rows: Row[] = []
@@ -22,8 +24,11 @@ export function rowsOf(sequences: readonly AnimationSequence[]): Row[] {
     effects.forEach((effect, i) => {
       const click = !trigger && effect.start === 'click' ? ++clicks : undefined
       const last = rows.at(-1)
-      if (i && last && follows(effects[i - 1], effect)) last.places.push([s, i])
-      else rows.push({ places: [[s, i]], effect, trigger, click })
+      if (i && last && follows(effects[i - 1], effect)) {
+        last.places.push([s, i])
+        // What's behind the parts doesn't say which they are.
+        last.build = effect.build === 'each' && effects[last.places[0][1]].start !== 'with' && (effect.start === 'with' || last.build === 'level') ? 'level' : effect.build
+      } else rows.push({ places: [[s, i]], effect, trigger, click, build: effect.build })
     })
   })
   return rows
@@ -43,7 +48,7 @@ export function placesAfter(was: readonly AnimationSequence[], now: readonly Ani
   return picked.flatMap(([s, i]): EffectPlace[] => {
     const e = was[s]?.effects[i]
     if (!e) return []
-    const like = (o: SlideEffect | undefined) => !!o && o.frame === e.frame && o.class === e.class && o.preset === e.preset && String(o.paragraphs) === String(e.paragraphs)
+    const like = (o: SlideEffect | undefined) => !!o && o.frame === e.frame && o.class === e.class && o.preset === e.preset && o.part === e.part && String(o.paragraphs) === String(e.paragraphs)
     if (like(now[s]?.effects[i])) return [[s, i]]
     const all = now.flatMap((q, a) => q.effects.flatMap((o, b): EffectPlace[] => (like(o) ? [[a, b]] : [])))
     return all.sort((a, b) => Math.abs(a[1] - i) - Math.abs(b[1] - i)).slice(0, 1)

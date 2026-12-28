@@ -10,7 +10,10 @@
 use std::collections::{HashMap, HashSet};
 
 use office_core::model::{Frame, FrameContent, Slide};
-use office_core::xml::{ns, parse_element, Element, Node};
+use office_core::xml::{
+    ns::{self, A, R},
+    parse_element, Element, Node,
+};
 use office_engine::merge;
 use serde::{Deserialize, Serialize};
 
@@ -123,6 +126,31 @@ impl Fx {
         Some((number(range, "st")?, number(range, "end")?))
     }
 
+    /// The part of a chart or diagram it's on (`a:chart`, `a:dgm`).
+    fn graphic(&self) -> Option<&Element> {
+        target(&self.el)?.child(P, "graphicEl")?.elements().next()
+    }
+
+    /// What that part is called: `s0` for a chart's first series, `c1` for its second category, `s0c1` for a
+    /// point, `bg` for what's behind them all, and a diagram's shape by its id.
+    pub fn part(&self) -> Option<String> {
+        part_name(self.graphic()?)
+    }
+
+    /// How the shape builds, for one of its parts.
+    fn build(&self) -> Option<Build> {
+        let part = self.graphic()?;
+        if part.is(A, "dgm") {
+            return Some(Build::Each);
+        }
+        Some(match part.attr("bldStep")? {
+            "category" => Build::Category,
+            "ptInSeries" => Build::SeriesPoints,
+            "ptInCategory" => Build::CategoryPoints,
+            _ => Build::Series,
+        })
+    }
+
     fn each_target(&mut self, f: &mut dyn FnMut(&mut Element)) {
         fn walk(el: &mut Element, f: &mut dyn FnMut(&mut Element)) {
             if el.is(P, "spTgt") {
@@ -171,9 +199,15 @@ impl Fx {
         });
     }
 
-    fn key(&self) -> (Option<u32>, Option<(u32, u32)>, String, u32) {
+    /// What tells it from others: its shape, which part or paragraphs of that, and which effect it is.
+    fn key(&self) -> (Option<u32>, String, String, u32) {
         let class = self.node().attr("presetClass").unwrap_or_default().to_string();
-        (self.frame(), self.paragraphs(), class, number(self.node(), "presetID").unwrap_or(0))
+        (
+            self.frame(),
+            self.part().unwrap_or_else(|| format!("{:?}", self.paragraphs())),
+            class,
+            number(self.node(), "presetID").unwrap_or(0),
+        )
     }
 
     fn length(&self) -> u32 {
@@ -194,6 +228,112 @@ impl Fx {
         };
         let share = p("tmPct").with_attr("", "val", ((percent.clamp(0.0, 1000.0) * 1000.0).round() as u32).to_string());
         self.node_mut().place(p("iterate").with_attr("", "type", kind).with_child(share), NODE);
+    }
+
+    fn followers(&self) -> impl Iterator<Item = &Element> {
+        self.node().child(P, "subTnLst").into_iter().flat_map(Element::elements)
+    }
+
+    /// Has `new` follow the effect in place of what was there of its kind.
+    fn put_follower(&mut self, new: Option<Element>, kind: fn(&Element) -> bool) {
+        let mut list = self.node().child(P, "subTnLst").cloned().unwrap_or_else(|| p("subTnLst"));
+        list.children.retain(|n| !matches!(n, Node::Element(e) if kind(e)));
+        list.children.extend(new.map(Node::Element));
+        self.node_mut().remove_children(P, "subTnLst");
+        if list.elements().next().is_some() {
+            self.node_mut().place(list, NODE);
+        }
+    }
+
+    fn after(&self) -> Option<After> {
+        let el = self.followers().find(|e| dims(e))?;
+        let next = ctn(el).is_some_and(|n| n.attr("masterRel") == Some("nextClick"));
+        if el.is(P, "set") {
+            return Some(if next { After::HideNext } else { After::Hide });
+        }
+        let color = el.child(P, "to")?.elements().next()?.attr("val")?.to_string();
+        Some(After::Dim { color })
+    }
+
+    fn set_after(&mut self, after: &After) -> Result<(), String> {
+        let node = p("cTn").with_attr("", "dur", "1").with_attr("", "fill", "hold").with_attr("", "display", "0");
+        let node = |next: bool| {
+            let rel = if next { "nextClick" } else { "sameClick" };
+            let node = node.clone().with_attr("", "masterRel", rel).with_attr("", "afterEffect", "1");
+            // At once is when the effect ends.
+            let ends = p("cond").with_attr("", "evt", "end").with_attr("", "delay", "0").with_child(p("tn").with_attr("", "val", EFFECT));
+            if next {
+                node
+            } else {
+                node.with_child(p("stCondLst").with_child(ends))
+            }
+        };
+        let on = p("tgtEl").with_child(target(&self.el).cloned().unwrap_or_else(|| p("spTgt")));
+        let does = |next: bool, what: &str| {
+            let names = p("attrNameLst").with_child(p("attrName").with_text(what));
+            p("cBhvr").with_child(node(next)).with_child(on.clone()).with_child(names)
+        };
+        let hidden = |next: bool| {
+            let to = p("to").with_child(p("strVal").with_attr("", "val", "hidden"));
+            p("set").with_child(does(next, "style.visibility")).with_child(to)
+        };
+        let new = match after {
+            After::None => None,
+            After::Hide => Some(hidden(false)),
+            After::HideNext => Some(hidden(true)),
+            After::Dim { color } => {
+                let hex = color.len() == 6 && color.bytes().all(|b| b.is_ascii_hexdigit());
+                if !hex && !color.bytes().all(|b| b.is_ascii_alphanumeric()) || color.is_empty() {
+                    return Err("That isn’t a color".into());
+                }
+                let to = Element::new(A, if hex { "srgbClr" } else { "schemeClr" }).with_attr("", "val", color);
+                let mut does = does(true, "ppt_c");
+                does.set_attr("", "override", "childStyle");
+                let turn = p("animClr").with_attr("", "clrSpc", "rgb").with_attr("", "dir", "cw").with_child(does);
+                Some(turn.with_child(p("to").with_child(to)))
+            }
+        };
+        self.put_follower(new, dims);
+        Ok(())
+    }
+
+    fn sound(&self) -> Option<Sound> {
+        let el = self.followers().find(|e| sounds(e))?;
+        if el.is(P, "cmd") {
+            return Some(Sound::Stop);
+        }
+        let on = el.descendant(P, "sndTgt")?;
+        Some(Sound::Play { media: on.attr_ns(R, "embed")?.to_string(), name: on.attr("name").unwrap_or_default().to_string() })
+    }
+
+    fn set_sound(&mut self, sound: &Sound) {
+        // Both go off as the effect starts.
+        let begins = p("cond").with_attr("", "evt", "begin").with_attr("", "delay", "0").with_child(p("tn").with_attr("", "val", EFFECT));
+        let node = p("cTn").with_attr("", "display", "0").with_attr("", "masterRel", "sameClick");
+        let node = node.with_child(p("stCondLst").with_child(begins));
+        let slide = || p("tgtEl").with_child(p("sldTgt"));
+        let new = match sound {
+            Sound::None => None,
+            Sound::Stop => {
+                let does = p("cBhvr").with_child(node).with_child(slide());
+                Some(p("cmd").with_attr("", "type", "evt").with_attr("", "cmd", "onstopaudio").with_child(does))
+            }
+            Sound::Play { media, name } => {
+                let ends = p("cond").with_attr("", "evt", "onStopAudio").with_attr("", "delay", "0").with_child(slide());
+                let node = node.with_child(p("endCondLst").with_child(ends));
+                let on = p("sndTgt").with_attr(R, "embed", media).with_attr("", "name", name);
+                Some(p("audio").with_child(p("cMediaNode").with_child(node).with_child(p("tgtEl").with_child(on))))
+            }
+        };
+        self.put_follower(new, sounds);
+    }
+
+    /// Gives the sounds it plays the ids `name` gives for theirs, or takes them out.
+    fn name_sounds(&mut self, name: &mut dyn FnMut(&str) -> Option<String>) {
+        if let Some(Sound::Play { media, name: said }) = self.sound() {
+            let sound = name(&media).map_or(Sound::None, |media| Sound::Play { media, name: said });
+            self.set_sound(&sound);
+        }
     }
 
     /// Runs what it does in `ms`, all of it as much slower or faster.
@@ -249,11 +389,90 @@ pub struct FxView {
     /// How much longer all of them take than one.
     #[serde(skip_serializing_if = "is_zero")]
     pub spread_ms: u32,
+    /// The part of a chart or diagram it's on ([`Fx::part`]), and how that builds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build: Option<Build>,
+    /// What becomes of its shape once it has played, if anything.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<After>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound: Option<Sound>,
     /// Where a motion path goes, as `p:animMotion` says it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// Its `p:cTn`, for playing it.
     pub markup: String,
+}
+
+/// How a chart or diagram comes in.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Build {
+    Whole,
+    Series,
+    Category,
+    /// Each point, series by series or category by category.
+    SeriesPoints,
+    CategoryPoints,
+    /// Each shape of a diagram, and all those of a level at once.
+    Each,
+    Level,
+}
+
+/// A part of a chart or diagram to animate: its `a:chart` or `a:dgm`, and whether it comes with the one before.
+pub struct Part {
+    pub el: Element,
+    pub with: bool,
+}
+
+/// What becomes of a shape once its effect has played.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum After {
+    None,
+    /// It turns this color, as `RRGGBB` or a theme's name for one, with the next click.
+    Dim {
+        color: String,
+    },
+    /// It goes at once, or with the next click.
+    Hide,
+    HideNext,
+}
+
+/// What's heard as an effect starts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Sound {
+    None,
+    /// Whatever was playing stops.
+    Stop,
+    Play {
+        media: String,
+        name: String,
+    },
+}
+
+fn part_name(part: &Element) -> Option<String> {
+    if part.is(A, "dgm") {
+        return Some(if part.attr("bldStep") == Some("bg") { "bg".into() } else { part.attr("id")?.to_string() });
+    }
+    let n = |name: &str| part.attr(name).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    Some(match part.attr("bldStep")? {
+        "gridLegend" => "bg".into(),
+        "series" => format!("s{}", n("seriesIdx")),
+        "category" => format!("c{}", n("categoryIdx")),
+        "ptInSeries" | "ptInCategory" => format!("s{}c{}", n("seriesIdx"), n("categoryIdx")),
+        _ => return None,
+    })
+}
+
+/// A part of a chart, by the numbers of its series and category. PowerPoint writes -3 where neither counts, and
+/// -4 for all of them.
+pub fn chart_part(step: &str, series: i64, category: i64) -> Element {
+    let el = Element::new(A, "chart").with_attr("", "seriesIdx", series.to_string());
+    el.with_attr("", "categoryIdx", category.to_string()).with_attr("", "bldStep", step)
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -288,6 +507,10 @@ impl Fx {
             pieces: pieces.map(|(by, _)| by),
             gap: pieces.map(|(_, gap)| (gap / f64::from(self.length().max(1)) * 10_000.0).round() / 100.0),
             spread_ms: self.spread(frames),
+            part: self.part(),
+            build: self.build(),
+            after: self.after(),
+            sound: self.sound(),
             path: motion.and_then(|m| m.attr("path")).map(str::to_string),
             markup: node.to_xml_string(),
         }
@@ -332,7 +555,16 @@ pub enum Op {
         #[serde(default)]
         gap: Option<f64>,
         #[serde(default)]
+        after: Option<After>,
+        #[serde(default)]
+        sound: Option<Sound>,
+        #[serde(default)]
         path: Option<String>,
+    },
+    /// Has effects be on a chart or diagram as a whole, or one like the first on each part of it.
+    Build {
+        on: Vec<Place>,
+        by: Build,
     },
     /// Has effects be on a shape as a whole, or one like the first on `each` of its paragraphs.
     Paragraphs {
@@ -453,7 +685,8 @@ impl Timing {
     }
 
     /// Changes it for a slide with `frames`. Answers the places of the effects the change was about.
-    pub fn change(&mut self, op: &Op, frames: &[Frame]) -> Result<Vec<Place>, String> {
+    /// `parts` gives those of a chart or diagram.
+    pub fn change(&mut self, op: &Op, frames: &[Frame], parts: &dyn Fn(u32, Build) -> Vec<Part>) -> Result<Vec<Place>, String> {
         let there = |id: u32| frames.iter().find(|f| f.id == id).ok_or("That shape can’t be animated on its own");
         match op {
             Op::Add { frame, paragraphs, markup, start, trigger, at } => {
@@ -505,11 +738,19 @@ impl Timing {
                 }
                 Ok(on.clone())
             }
-            Op::Set { on, start, delay_ms, duration_ms, repeat, pieces, gap, path } => {
+            Op::Set { on, start, delay_ms, duration_ms, repeat, pieces, gap, after, sound, path } => {
+                // A diagram's shapes that come in with the first of their level still do.
+                let first = on.iter().min().copied();
+                let mut starts = Vec::with_capacity(on.len());
                 for &place in on {
                     let fx = self.at(place)?;
-                    if let Some(start) = start {
-                        fx.start = *start;
+                    starts.push((fx.start, fx.build() == Some(Build::Each)));
+                }
+                let level = starts.iter().all(|(_, each)| *each) && starts.iter().any(|(s, _)| *s != starts[0].0);
+                for &place in on {
+                    let fx = self.at(place)?;
+                    if let Some(start) = start.filter(|_| !level || Some(place) == first || fx.start != Start::With) {
+                        fx.start = start;
                     }
                     if let Some(ms) = delay_ms {
                         set_delay(fx.node_mut(), (*ms).min(600_000));
@@ -525,6 +766,12 @@ impl Timing {
                     }
                     if pieces.is_some() || gap.is_some() {
                         fx.set_pieces(*pieces, *gap);
+                    }
+                    if let Some(after) = after {
+                        fx.set_after(after)?;
+                    }
+                    if let Some(sound) = sound {
+                        fx.set_sound(sound);
                     }
                     if let Some(path) = path {
                         set_path(&mut fx.el, path)?;
@@ -545,6 +792,29 @@ impl Timing {
                     fx
                 };
                 let made: Vec<Fx> = if count == 0 { vec![put(None)] } else { (0..count).map(|i| put(Some(i))).collect() };
+                let n = made.len();
+                self.sequences[s].effects.splice(at..at, made);
+                Ok((at..at + n).map(|i| (s, i)).collect())
+            }
+            Op::Build { on, by } => {
+                let &(s, at) = on.iter().min().ok_or(GONE)?;
+                let first = self.at((s, at))?.clone();
+                let frame = first.frame().ok_or("That animation isn’t on a shape")?;
+                let parts = parts(there(frame)?.id, *by);
+                if parts.is_empty() && *by != Build::Whole {
+                    return Err("That can’t come in part by part".into());
+                }
+                self.take(on)?;
+                let put = |part: Option<&Part>| {
+                    let mut fx = first.clone();
+                    fx.node_mut().remove_attr("", "grpId");
+                    fx.start = if part.is_some_and(|p| p.with) { Start::With } else { first.start };
+                    fx.each_target(&mut |t| {
+                        t.children = part.map(|p| Node::Element(self::p("graphicEl").with_child(p.el.clone()))).into_iter().collect();
+                    });
+                    fx
+                };
+                let made: Vec<Fx> = if parts.is_empty() { vec![put(None)] } else { parts.iter().map(|p| put(Some(p))).collect() };
                 let n = made.len();
                 self.sequences[s].effects.splice(at..at, made);
                 Ok((at..at + n).map(|i| (s, i)).collect())
@@ -668,7 +938,8 @@ fn paragraph_count(frame: &Frame) -> u32 {
 fn checked(markup: &str) -> Result<Element, String> {
     let node = parse_element(markup).map_err(|_| "That isn’t an animation")?;
     fn fine(el: &Element) -> bool {
-        (el.in_ns(P) || el.in_ns(ns::A)) && el.attrs.iter().all(|a| a.ns.is_none() || a.is_ns_decl()) && el.elements().all(fine)
+        let named = |a: &office_core::xml::Attr| a.ns.is_none() || a.is_ns_decl() || el.is(P, "sndTgt") && a.local == "embed";
+        (el.in_ns(P) || el.in_ns(ns::A)) && el.attrs.iter().all(named) && el.elements().all(fine)
     }
     let class = node.attr("presetClass").is_some_and(|c| matches!(c, "entr" | "exit" | "emph" | "path"));
     let ok = node.is(P, "cTn") && class && fine(&node) && children(&node).next().is_some() && target(&node).is_some();
@@ -801,11 +1072,39 @@ fn collect(el: &Element, out: &mut Vec<Fx>, first: &mut bool) {
         _ => Start::With,
     };
     *first = false;
-    out.push(Fx { start, el: el.clone() });
+    // What waits for the effect itself says so without its id, which copies, and others' changes, don't have.
+    let own = node.attr("presetClass").and(node.attr("id")).map(str::to_string);
+    let mut el = el.clone();
+    if let Some(id) = own {
+        each_wait(&mut el, &mut |tn| {
+            if tn.attr("val") == Some(&id) {
+                tn.set_attr("", "val", EFFECT);
+            }
+        });
+    }
+    out.push(Fx { start, el });
 }
 
-/// Stands for the id of the sequence a condition is in, until [`renumber`].
+fn each_wait(el: &mut Element, f: &mut dyn FnMut(&mut Element)) {
+    if el.is(P, "tn") {
+        f(el);
+    }
+    el.elements_mut().for_each(|e| each_wait(e, f));
+}
+
+/// Whether something that follows an effect dims or hides its shape.
+fn dims(el: &Element) -> bool {
+    (el.is(P, "set") || el.is(P, "animClr")) && ctn(el).is_some_and(|n| n.attr("afterEffect").is_some_and(|v| v == "1" || v == "true"))
+}
+
+/// Whether it's a sound, or stops one.
+fn sounds(el: &Element) -> bool {
+    el.is(P, "audio") || el.is(P, "cmd") && el.attr("cmd").is_some_and(|c| c.eq_ignore_ascii_case("onstopaudio"))
+}
+
+/// Stand for the id of the sequence a condition is in, and of its effect, until [`renumber`].
 const SEQUENCE: &str = "sequence";
+const EFFECT: &str = "effect";
 
 fn new_sequence(trigger: Option<u32>) -> Element {
     let seq = p("seq").with_attr("", "concurrent", "1").with_attr("", "nextAc", "seek");
@@ -828,9 +1127,12 @@ fn new_sequence(trigger: Option<u32>) -> Element {
 
 /// Gives every time node an id, in the order they're in, and has what names one name its new one.
 fn renumber(timing: &mut Element) {
-    fn ids(el: &mut Element, next: &mut u32, new: &mut HashMap<String, String>, sequence: &mut String) {
+    fn ids(el: &mut Element, next: &mut u32, new: &mut HashMap<String, String>, sequence: &mut String, effect: &mut String) {
         if el.is(P, "cTn") {
             let id = next.to_string();
+            if el.attr("presetClass").is_some() {
+                effect.clone_from(&id);
+            }
             *next += 1;
             if let Some(old) = el.attr("id") {
                 new.entry(old.to_string()).or_insert_with(|| id.clone());
@@ -849,7 +1151,10 @@ fn renumber(timing: &mut Element) {
         if el.is(P, "tn") && el.attr("val") == Some(SEQUENCE) {
             el.set_attr("", "val", format!("={sequence}"));
         }
-        el.elements_mut().for_each(|e| ids(e, next, new, sequence));
+        if el.is(P, "tn") && el.attr("val") == Some(EFFECT) {
+            el.set_attr("", "val", format!("={effect}"));
+        }
+        el.elements_mut().for_each(|e| ids(e, next, new, sequence, effect));
     }
     fn names(el: &mut Element, new: &HashMap<String, String>) {
         if el.is(P, "tn") {
@@ -861,7 +1166,7 @@ fn renumber(timing: &mut Element) {
         el.elements_mut().for_each(|e| names(e, new));
     }
     let mut new = HashMap::new();
-    ids(timing, &mut 1, &mut new, &mut String::new());
+    ids(timing, &mut 1, &mut new, &mut String::new(), &mut String::new());
     names(timing, &new);
 }
 
@@ -875,12 +1180,19 @@ fn group_builds(sequences: &mut [Sequence], old: Option<&Element>, frames: &[Fra
             used.entry(f).or_default().insert(g);
         }
     }
+    // Charts and diagrams.
+    let raw = |f: &Frame| matches!(&f.content, FrameContent::Raw { xml, .. } if xml.is(P, "graphicFrame") || xml.descendant(P, "graphicFrame").is_some());
+    let graphic = |id: u32| frames.iter().any(|f| f.id == id && raw(f));
+    let mut parts: HashMap<u32, Vec<Element>> = HashMap::new();
     let mut wanted: Vec<(u32, u32, bool)> = Vec::new();
     // The paragraphs of one build are together.
     let mut last: Option<(u32, String, u32, u32)> = None;
     for fx in sequences.iter_mut().flat_map(|s| &mut s.effects) {
-        let Some(frame) = fx.frame().filter(|f| with_text(*f).is_some()) else { continue };
-        let by = fx.paragraphs().is_some();
+        let Some(frame) = fx.frame().filter(|f| with_text(*f).is_some() || graphic(*f)) else { continue };
+        let by = fx.paragraphs().is_some() || fx.graphic().is_some();
+        if let Some(part) = fx.graphic() {
+            parts.entry(frame).or_default().push(part.clone());
+        }
         let (_, _, class, preset) = fx.key();
         let group = number(fx.node(), "grpId").unwrap_or_else(|| {
             let along = last.as_ref().filter(|(f, c, p, _)| by && *f == frame && *c == class && *p == preset).map(|l| l.3);
@@ -911,11 +1223,22 @@ fn group_builds(sequences: &mut [Sequence], old: Option<&Element>, frames: &[Fra
                 _ => {}
             }
             list.push(b);
-        } else if !b.is(P, "bldP") && animated.contains(&frame) {
+        } else if let (true, Some(i)) = (b.is(P, "bldGraphic") && graphic(frame), i) {
+            let (.., by) = wanted.remove(i);
+            let new = graphic_build(frame, by, b.attr("grpId"), &parts);
+            let how = |b: &Element| b.path(P, &["bldSub"]).and_then(|s| s.elements().next()?.attr("bld").map(str::to_string));
+            // A diagram's says how PowerPoint offers it.
+            let same = how(b) == how(&new) || by && parts.get(&frame).is_some_and(|p| p[0].is(A, "dgm")) && how(b).is_some();
+            list.push(if same { b.clone() } else { new });
+        } else if !b.is(P, "bldP") && !graphic(frame) && animated.contains(&frame) {
             list.push(b.clone());
         }
     }
     for (frame, group, by) in wanted {
+        if graphic(frame) {
+            list.push(graphic_build(frame, by, Some(&group.to_string()), &parts));
+            continue;
+        }
         let mut b = p("bldP").with_attr("", "spid", frame.to_string()).with_attr("", "grpId", group.to_string());
         if by {
             b.set_attr("", "build", "p");
@@ -928,6 +1251,33 @@ fn group_builds(sequences: &mut [Sequence], old: Option<&Element>, frames: &[Fra
         list.push(b);
     }
     (!list.children.is_empty()).then_some(list)
+}
+
+/// How a chart or diagram builds, for the list: as one, or `by` its parts.
+fn graphic_build(frame: u32, by: bool, group: Option<&str>, parts: &HashMap<u32, Vec<Element>>) -> Element {
+    let out = p("bldGraphic").with_attr("", "spid", frame.to_string()).with_attr("", "grpId", group.unwrap_or("0"));
+    let parts = parts.get(&frame).map(Vec::as_slice).unwrap_or_default();
+    let Some(step) = parts.iter().find(|p| part_name(p).as_deref() != Some("bg")).or(parts.first()).filter(|_| by) else {
+        return out.with_child(p("bldAsOne"));
+    };
+    let how = if step.is(A, "dgm") {
+        Element::new(A, "bldDgm").with_attr("", "bld", "one")
+    } else {
+        let bld = match step.attr("bldStep") {
+            Some("category") => "category",
+            Some("ptInSeries") => "seriesEl",
+            Some("ptInCategory") => "categoryEl",
+            _ => "series",
+        };
+        let el = Element::new(A, "bldChart").with_attr("", "bld", bld);
+        // It says so when what's behind the parts isn't animated.
+        if parts.iter().any(|p| part_name(p).as_deref() == Some("bg")) {
+            el
+        } else {
+            el.with_attr("", "animBg", "0")
+        }
+    };
+    out.with_child(p("bldSub").with_child(how))
 }
 
 // ---- on a slide ----
@@ -951,8 +1301,54 @@ pub(crate) fn animates(slide: &Slide) -> bool {
     slide.origin.get().and_then(|o| o.child(P, "timing")).is_some_and(any)
 }
 
+/// The charts and diagrams a slide animates part by part, and how they build.
+pub(crate) fn built(slide: &Slide) -> HashMap<u32, Build> {
+    if !has(slide) {
+        return HashMap::new();
+    }
+    let effects = Timing::of(slide).sequences.into_iter().flat_map(|s| s.effects);
+    let mut out = HashMap::new();
+    for e in effects {
+        // What's behind the parts doesn't say which they are.
+        let known = e.part().is_some_and(|p| p != "bg");
+        if let Some((frame, build)) = e.frame().zip(e.build()) {
+            if known || !out.contains_key(&frame) {
+                out.insert(frame, build);
+            }
+        }
+    }
+    out
+}
+
 fn has(slide: &Slide) -> bool {
     slide.origin.get().is_some_and(|o| o.child(P, "timing").is_some())
+}
+
+/// Has the animations of a chart built by its parts go on doing that when those become `now`: a new one comes in
+/// as the one before it does, and those of parts that are gone go.
+pub(crate) fn rebuild(slide: &mut Slide, frame: u32, was: &[Part], now: &[Part]) {
+    let names = |parts: &[Part]| parts.iter().filter_map(|p| part_name(&p.el)).collect::<Vec<_>>();
+    let (old, new) = (names(was), names(now));
+    // More parts than there may be: it stays as it was.
+    if old == new || new.is_empty() {
+        return;
+    }
+    let mut timing = Timing::of(slide);
+    for s in &mut timing.sequences {
+        s.effects.retain(|e| e.frame() != Some(frame) || e.part().is_none_or(|p| new.contains(&p) || !old.contains(&p)));
+        for (i, _) in new.iter().enumerate().skip(1).filter(|(_, n)| !old.contains(n)) {
+            let on = |e: &Fx, part: &String| e.frame() == Some(frame) && e.part().as_ref() == Some(part);
+            // From the last, so those before keep their places.
+            for at in (0..s.effects.len()).rev().filter(|&at| on(&s.effects[at], &new[i - 1])).collect::<Vec<_>>() {
+                let mut fx = s.effects[at].clone();
+                fx.each_target(&mut |t| t.children = vec![Node::Element(p("graphicEl").with_child(now[i].el.clone()))]);
+                s.effects.insert(at + 1, fx);
+            }
+        }
+    }
+    timing.sequences.retain(|s| !s.effects.is_empty());
+    let timing = timing.write(&slide.frames);
+    put(slide, timing);
 }
 
 /// Has a slide's animations go with its shapes and paragraphs after a change to it.
@@ -983,14 +1379,38 @@ pub(crate) fn follow(was: &Slide, now: &mut Slide) {
 }
 
 /// The effects of shapes, as text, for copies of those: which shape by its place in `ids`, and how it starts.
-pub(crate) fn copied(slide: &Slide, ids: &[u32]) -> Vec<(usize, Start, String)> {
-    let timing = Timing::of(slide);
-    let effects = timing.sequences.iter().filter(|s| s.trigger.is_none()).flat_map(|s| &s.effects);
-    effects.filter_map(|e| Some((ids.iter().position(|id| Some(*id) == e.frame())?, e.start, e.node().to_xml_string()))).collect()
+/// `sound` gives what each is to call a sound it plays.
+pub(crate) fn copied(slide: &Slide, ids: &[u32], sound: &mut dyn FnMut(&str) -> Option<String>) -> Vec<(usize, Start, String)> {
+    let mut out = Vec::new();
+    for s in Timing::of(slide).sequences.into_iter().filter(|s| s.trigger.is_none()) {
+        for mut e in s.effects {
+            let Some(i) = ids.iter().position(|id| Some(*id) == e.frame()) else { continue };
+            e.name_sounds(sound);
+            out.push((i, e.start, e.node().to_xml_string()));
+        }
+    }
+    out
+}
+
+/// Goes through the sounds of an effect that was copied.
+pub(crate) fn sounds_in(markup: &str, f: &mut dyn FnMut(&str) -> Option<String>) {
+    if let Ok(node) = checked(markup) {
+        Fx { start: Start::Click, el: p("par").with_child(node) }.name_sounds(f);
+    }
+}
+
+/// The media the sounds of a slide's animations are, when they name them.
+pub(crate) fn sounds_named(slide: &Slide) -> Vec<String> {
+    let effects = Timing::of(slide).sequences.into_iter().flat_map(|s| s.effects);
+    let media = effects.filter_map(|e| match e.sound() {
+        Some(Sound::Play { media, .. }) => Some(media),
+        _ => None,
+    });
+    media.filter_map(|m| office_core::formats::common::from_media_ref(&m).map(str::to_string)).collect()
 }
 
 /// Has copies move as what they're copies of does, after everything else.
-pub(crate) fn paste(slide: &mut Slide, effects: &[(usize, Start, String)], ids: &[u32]) {
+pub(crate) fn paste(slide: &mut Slide, effects: &[(usize, Start, String)], ids: &[u32], sound: &mut dyn FnMut(&str) -> Option<String>) {
     let mut timing = Timing::of(slide);
     let mut any = false;
     for (i, start, markup) in effects {
@@ -998,6 +1418,7 @@ pub(crate) fn paste(slide: &mut Slide, effects: &[(usize, Start, String)], ids: 
         node.remove_attr("", "grpId");
         let mut fx = Fx { start: *start, el: p("par").with_child(node) };
         fx.each_target(&mut |t| t.set_attr("", "spid", id.to_string()));
+        fx.name_sounds(sound);
         timing.sequence(None).effects.push(fx);
         any = true;
     }

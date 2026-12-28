@@ -164,6 +164,8 @@ pub(crate) struct SlideCtx<'a> {
     pub tpl_layout: Option<&'a crate::Template>,
     pub tpl_master: Option<&'a crate::Template>,
     pub animated_text: HashSet<u32>,
+    /// The charts and diagrams that come in part by part.
+    pub built: std::collections::HashMap<u32, crate::timing::Build>,
 }
 
 impl<'a> SlideCtx<'a> {
@@ -172,7 +174,7 @@ impl<'a> SlideCtx<'a> {
         let (art_layout, art_master) = art.chain(slide.layout.as_deref());
         let paint = Paint::with_templates(doc, slide, tpl_layout, tpl_master);
         let animated_text = crate::animated_text_frames(slide);
-        Self { paint, art_layout, art_master, tpl_layout, tpl_master, animated_text }
+        Self { paint, art_layout, art_master, tpl_layout, tpl_master, animated_text, built: crate::timing::built(slide) }
     }
 }
 
@@ -413,13 +415,17 @@ impl Drawer<'_, '_, '_> {
                 let target = pkg.and_then(|pkg| office_core::formats::pptx::chart_source(pkg, part, xml, chart_part.as_deref()));
                 if let Some(chart) = target.and_then(|target| {
                     let picture = xml.descendant(ns::A, "blip").is_some();
+                    let build = sctx.built.get(&f.id).copied();
+                    if build.is_some() {
+                        return super::chart::draw(self.ctx, self.doc, &sctx.paint, (&target, edits), picture, b, build);
+                    }
                     self.graphics.chart(sctx, &target, edits, picture, b, || {
-                        super::chart::draw(self.ctx, self.doc, &sctx.paint, &target, edits, picture, b)
+                        super::chart::draw(self.ctx, self.doc, &sctx.paint, (&target, edits), picture, b, None)
                     })
                 }) {
                     items.push(chart);
                 } else {
-                    self.raw(sctx, part, xml, &b, &mut items);
+                    self.raw(sctx, part, xml, &b, sctx.built.contains_key(&f.id), &mut items);
                 }
             }
         }
@@ -813,7 +819,7 @@ impl Drawer<'_, '_, '_> {
     /// Objects the model keeps whole (charts, diagrams, embedded objects): a SmartArt diagram's
     /// shapes, else their fallback picture if they have one, else a quiet box where they are.
     #[inline(never)]
-    fn raw(&mut self, sctx: &SlideCtx<'_>, part: Option<&str>, xml: &Element, b: &Boxed, out: &mut Vec<Item>) {
+    fn raw(&mut self, sctx: &SlideCtx<'_>, part: Option<&str>, xml: &Element, b: &Boxed, built: bool, out: &mut Vec<Item>) {
         let old = xml.child(ns::MC, "Fallback").and_then(|f| f.elements().next());
         let old = old.and_then(|e| office_core::formats::pptx::shape_frame(self.doc.package.as_ref()?, part?, e));
         if let Some(mut old) = old {
@@ -829,7 +835,17 @@ impl Drawer<'_, '_, '_> {
             let frames = self.graphics.diagram(pkg, part, data, size);
             if !frames.is_empty() {
                 let drawing = office_core::formats::diagram::drawing_part(pkg, part, data);
-                self.diagram(sctx, drawing.as_deref(), &frames, size, b, out);
+                if !built {
+                    self.diagram(sctx, drawing.as_deref(), &frames, size, b, out);
+                    return;
+                }
+                // Each shape on its own, with its text.
+                let named = |f: &Frame| f.origin.get().and_then(|o| o.attr("modelId")).map(str::to_string);
+                for same in frames.chunk_by(|a, b| named(a).is_some() && named(a) == named(b)) {
+                    let mut items = Vec::new();
+                    self.diagram(sctx, drawing.as_deref(), same, size, b, &mut items);
+                    out.extend(super::chart::part(self.ctx, named(&same[0]).unwrap_or_default(), items, None));
+                }
                 return;
             }
         }
@@ -1026,7 +1042,7 @@ pub fn paint_chart(
     let (art, slide) = (ArtSet { parts: Default::default() }, Slide::default());
     let sctx = SlideCtx::new(doc, &art, &slide);
     let b = Boxed { w, h, ..Default::default() };
-    graphics.chart(&sctx, target, &[], has_picture, b, || super::chart::draw(ctx, doc, &sctx.paint, target, &[], has_picture, b))
+    graphics.chart(&sctx, target, &[], has_picture, b, || super::chart::draw(ctx, doc, &sctx.paint, (target, &[]), has_picture, b, None))
 }
 
 /// A shape as [`paint_shape`] draws it, without its effects.

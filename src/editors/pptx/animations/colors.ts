@@ -9,6 +9,10 @@ export interface Palette {
 
 const THEME: Record<string, string> = { tx1: 'dk1', bg1: 'lt1', tx2: 'dk2', bg2: 'lt2' }
 
+/** What an animation's color, `RRGGBB` or a theme's name for one, is in `palette`. */
+export const themed = (color: string, palette: Palette): string | null =>
+  /^[0-9a-f]{6}$/i.test(color) ? color.toUpperCase() : (palette.colors[THEME[color] ?? color]?.replace('#', '').toUpperCase() ?? null)
+
 function hex(text: string): Rgb | null {
   const m = /^#?([0-9a-f]{6})$/i.exec(text)
   return m ? ([0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)) as Rgb) : null

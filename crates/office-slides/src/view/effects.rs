@@ -312,7 +312,7 @@ fn layer_in([x0, y0, x1, y1]: [f64; 4], mut items: Vec<Item>, look: Layer) -> It
 }
 
 /// The box around everything items draw (left, top, right, bottom).
-fn extent(items: &[Item], size: &dyn Fn(u32) -> f64) -> Option<[f64; 4]> {
+pub(super) fn extent(items: &[Item], size: &dyn Fn(u32) -> f64) -> Option<[f64; 4]> {
     let mut out: Option<[f64; 4]> = None;
     let mut add = |[a, b, c, d]: [f64; 4]| {
         out = Some(out.map_or([a, b, c, d], |o| [o[0].min(a), o[1].min(b), o[2].max(c), o[3].max(d)]));
