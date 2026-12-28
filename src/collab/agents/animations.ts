@@ -1,7 +1,7 @@
 // A slide's animations for agents: as read_document lists them, and animate_slide.
 
 import { alongPath, amountOf, choiceOf, CLASSES, colorOf, effectLabel, kindOf, kindsOf, markupOf, type EffectKind } from '../../editors/pptx/animations/catalog'
-import { readPath, writePath } from '../../editors/pptx/animations/motionPath'
+import { readPath, writePath } from '../../engine/freeform/path'
 import { themed } from '../../editors/pptx/animations/colors'
 import { rowsOf, type Row } from '../../editors/pptx/animations/rows'
 import { isWave, soundsIn } from '../../editors/pptx/animations/sounds'

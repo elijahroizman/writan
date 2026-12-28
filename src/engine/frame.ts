@@ -74,3 +74,26 @@ export function turnedTo(b: FrameBox, x: number, y: number, snap: boolean): numb
   if (snap) rot = Math.round(rot / 15) * 15
   return ((rot % 360) + 360) % 360
 }
+
+/** A box that may be flipped too, before it's turned. */
+export interface FlippedBox extends FrameBox {
+  flipH: boolean
+  flipV: boolean
+}
+
+/** Where on the slide or page a point of a box's own is. */
+export function outOfBox(b: FlippedBox, [px, py]: [number, number]): [number, number] {
+  const a = (b.rot * Math.PI) / 180
+  const x = (px - b.w / 2) * (b.flipH ? -1 : 1)
+  const y = (py - b.h / 2) * (b.flipV ? -1 : 1)
+  return [b.x + b.w / 2 + x * Math.cos(a) - y * Math.sin(a), b.y + b.h / 2 + x * Math.sin(a) + y * Math.cos(a)]
+}
+
+/** Where in a box a point on the slide or page is, before the box is flipped and turned. */
+export function intoBox(b: FlippedBox, [px, py]: [number, number]): [number, number] {
+  const a = (b.rot * Math.PI) / 180
+  const [dx, dy] = [px - b.x - b.w / 2, py - b.y - b.h / 2]
+  const x = dx * Math.cos(a) + dy * Math.sin(a)
+  const y = dy * Math.cos(a) - dx * Math.sin(a)
+  return [(b.flipH ? -x : x) + b.w / 2, (b.flipV ? -y : y) + b.h / 2]
+}

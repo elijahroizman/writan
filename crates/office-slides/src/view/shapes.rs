@@ -15,7 +15,7 @@ use super::clicks::{put_click, show_jump};
 use super::commands::{centered_text, for_each_shape, px_emu, shape_style, xfrm_of};
 use super::draw::Boxed;
 use super::painter::shape_markup;
-use super::{find_frame_mut, SlidesView};
+use super::{find_frame, find_frame_mut, SlidesView};
 
 /// What a shape would be with one of its handles dragged somewhere, in its box's own pixels.
 #[derive(Clone, Debug, Serialize)]
@@ -90,6 +90,23 @@ fn put_geometry(props: &mut Element, geometry: Element) {
     props.place(geometry, office_core::drawing::shape::SP_PR);
 }
 
+/// Makes a line a shape, as one whose points are its own is.
+fn unconnect(f: &mut Frame) {
+    let FrameContent::Shape { connector, .. } = &mut f.content else { return };
+    if !std::mem::take(connector) {
+        return;
+    }
+    let Some(mut el) = f.origin.get().cloned() else { return };
+    el.local = "sp".into();
+    if let Some(nv) = el.child_mut(ns::P, "nvCxnSpPr") {
+        nv.local = "nvSpPr".into();
+        if let Some(c) = nv.child_mut(ns::P, "cNvCxnSpPr") {
+            *c = Element::new(ns::P, "cNvSpPr");
+        }
+    }
+    f.origin = Origin::new(el);
+}
+
 impl SlidesView {
     /// A shape (a DrawingML preset: `rect`, `ellipse`, `star5`…) in the middle of the slide. `square` makes it as
     /// wide as it's high, and `ends` says which ends of a line have an arrowhead.
@@ -161,21 +178,18 @@ impl SlidesView {
         id
     }
 
-    /// The points of a shape on the slide shown, in its box's pixels before it's flipped and turned.
-    pub fn points(&mut self, host: &mut dyn Measurer, id: u32) -> Option<Vec<Freeform>> {
-        self.frame(id).filter(|f| matches!(f.content, FrameContent::Shape { connector: false, .. }))?;
-        self.select_frames(vec![id]);
-        let (_, b) = self.selected_boxes(host).pop()?;
-        freeform::points(&geometry_of(self.frame(id)?), b.w, b.h)
+    /// The points of a shape or line, in its box's pixels before it's flipped and turned, with where that box is.
+    pub fn points(&mut self, host: &mut dyn Measurer, index: usize, id: u32) -> Option<(Vec<Freeform>, Boxed)> {
+        let b = self.drawer_boxes(host, index).into_iter().find(|(of, _)| *of == id)?.1;
+        let f = find_frame(&super::designs::slide_in(&self.doc, index)?.frames, id)?;
+        let shape = matches!(f.content, FrameContent::Shape { .. }).then(|| freeform::points(&geometry_of(f), b.w, b.h))??;
+        Some((shape, b))
     }
 
-    /// Gives a shape other points, as [`Self::points`] has them. Its box goes around them, and none that stayed moves on
-    /// the slide.
+    /// Gives a shape on the slide shown other points, as [`Self::points`] has them. Its box goes around them, and none
+    /// that stayed moves on the slide.
     pub fn set_points(&mut self, host: &mut dyn Measurer, id: u32, shape: &[Freeform]) -> bool {
-        if self.points(host, id).is_none() {
-            return false;
-        }
-        let Some((_, was)) = self.selected_boxes(host).pop() else { return false };
+        let Some((_, was)) = self.points(host, self.sel.active, id) else { return false };
         let made = freeform::bounds(shape).and_then(|b| Some((b, freeform::geometry(shape, b)?)));
         let Some(([left, top, right, bottom], geometry)) = made else { return false };
         // Where the middle of the new box is on the slide.
@@ -187,6 +201,7 @@ impl SlidesView {
             let Some(f) = find_frame_mut(&mut s.frames, id) else { return };
             change_props(f, &mut |props| put_geometry(props, geometry.clone()));
             f.shape.xfrm = Some(xfrm_of(&to));
+            unconnect(f);
         });
         true
     }

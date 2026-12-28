@@ -2,27 +2,21 @@
 // there, one being drawn, and the slide with its animations playing.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { DrawPath, type PagePlace } from '../../../engine/freeform/DrawPath'
+import { drawnPath, mapped, movedHandle, movedPath, movedPoint, readPath, splitLeg, withoutPoint, writePath, type Path, type Point } from '../../../engine/freeform/path'
+import { useHeld } from '../../../engine/freeform/useHeld'
 import { useEngineSelector } from '../../../engine/selector'
 import type { AnimationSequence, Element, SlidesEngine } from '../../../engine/slides/engine'
 import { SlideImage } from '../../../engine/slides/SlideImage'
 import { Steps } from '../Steps'
 import { drawn } from './AnimationsSection'
-import { drawnPath, movedHandle, movedPath, movedPoint, readPath, simplified, splitLeg, withoutPoint, writePath, type Path, type Point } from './motionPath'
 import { pickedRow, rowsOf, type AnimatingProps, type Row } from './rows'
 import { quiet } from './sounds'
 import { slideSteps, stepDuration, type AnimationStep } from './steps'
-import './animations.css'
-
-/** Where the slide is in the canvas, and how many screen pixels a slide pixel takes. */
-export interface CanvasPlace {
-  left: number
-  top: number
-  px: number
-}
 
 const NO_LIST: AnimationSequence[] = []
 
-export function AnimationsOverlay({ engine, at, state, onState }: AnimatingProps & { engine: SlidesEngine; at: CanvasPlace }) {
+export function AnimationsOverlay({ engine, at, state, onState }: AnimatingProps & { engine: SlidesEngine; at: PagePlace }) {
   const { index, revision, list, frames, elements } = useEngineSelector(
     engine,
     (e) => ({ index: e.state.active, revision: e.slides[e.state.active]?.revision ?? 0, list: e.animations(e.state.active), frames: e.state.frames, elements: e.elements }),
@@ -40,15 +34,15 @@ export function AnimationsOverlay({ engine, at, state, onState }: AnimatingProps
   if (state.drawing) {
     const from = middle(state.drawing.frames[0])
     const finish = (path: Path | null) => {
-      const places = path && state.drawing ? drawn(engine, index, state.drawing, writePath(path)) : null
+      const places = path && from && state.drawing ? drawn(engine, index, state.drawing, writePath(mapped(path, ([x, y]) => [(x - from[0]) / W, (y - from[1]) / H]))) : null
       onState({ drawing: null, ...(places ? { picked: places, playing: { places } } : {}) })
     }
-    return from && <Drawing key={index} at={at} size={[W, H]} from={from} onEnd={finish} />
+    return from && <DrawPath key={index} tool="freeform" at={at} size={[W, H]} from={from} onEnd={finish} />
   }
   const shown = rows.filter((r) => r.effect.path && r.effect.frame && frames.includes(r.effect.frame))
   if (!shown.length || engine.state.editing) return null
   return (
-    <svg className="motion-paths" style={{ left: at.left, top: at.top, width: W * at.px, height: H * at.px }}>
+    <svg className="path-marks" style={{ left: at.left, top: at.top, width: W * at.px, height: H * at.px }}>
       {shown.map((r) => {
         const from = middle(r.effect.frame!)
         return (
@@ -73,39 +67,13 @@ export function AnimationsOverlay({ engine, at, state, onState }: AnimatingProps
 /** One shape's path. The picked one's points move by dragging; a double-click on its line adds one, and on a point takes it away. */
 function PathMarks({ row, picked, from, size: [W, H], px, onPick, onChange }: { row: Row; picked: boolean; from: Point; size: Point; px: number; onPick: () => void; onChange: (path: Path) => void }) {
   const text = row.effect.path!
-  const [held, setHeld] = useState<Path | null>(null)
+  const { held, drag: hold } = useHeld(onChange)
   const saved = readPath(text)
   const path = held ?? saved
   const place = ([x, y]: Point): Point => [(from[0] + x * W) * px, (from[1] + y * H) * px]
-  const stop = useRef<(() => void) | null>(null)
-  useEffect(() => () => stop.current?.(), [])
   const drag = (e: React.PointerEvent, moved: (by: Point) => Path) => {
-    if (e.button !== 0) return
-    e.preventDefault()
-    e.stopPropagation()
-    onPick()
-    const [x0, y0] = [e.clientX, e.clientY]
-    let now: Path | null = null
-    const move = (ev: PointerEvent) => {
-      const [dx, dy] = [ev.clientX - x0, ev.clientY - y0]
-      if (!now && Math.hypot(dx, dy) <= 3) return
-      now = moved([dx / px / W, dy / px / H])
-      setHeld(now)
-    }
-    const end = (ev: PointerEvent) => {
-      stop.current?.()
-      setHeld(null)
-      if (now && ev.type !== 'pointercancel') onChange(now)
-    }
-    stop.current = () => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', end)
-      window.removeEventListener('pointercancel', end)
-      stop.current = null
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', end)
-    window.addEventListener('pointercancel', end)
+    if (e.button === 0) onPick()
+    hold(e, ([dx, dy]) => moved([dx / px / W, dy / px / H]))
   }
   const points = [path.from, ...path.legs.map((l) => l.to)]
   // A closed path's last point is its first.
@@ -115,21 +83,21 @@ function PathMarks({ row, picked, from, size: [W, H], px, onPick, onChange }: { 
   const handles = path.legs.length <= 12
   return (
     // The slide's own clicks and menu aren't for it.
-    <g className={`motion-path ${picked ? 'picked' : ''}`} onMouseDown={(e) => (e.preventDefault(), e.stopPropagation())}>
+    <g className={`path-shape ${picked ? 'picked' : ''}`} onMouseDown={(e) => (e.preventDefault(), e.stopPropagation())}>
       {picked && handles &&
         path.legs.flatMap((l, i) =>
           l.curve
             ? ([0, 1] as const).map((w) => {
                 const [a, b] = [placed[i + w], place(l.curve![w])]
-                return <line key={`${i}.${w}`} className="motion-lever" x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} />
+                return <line key={`${i}.${w}`} className="path-lever" x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} />
               })
             : [],
         )}
-      <path className="motion-line" d={drawnPath(path, place)} />
+      <path className="path-line" d={drawnPath(path, place)} />
       {path.legs.map((_, i) => (
         <path
           key={i}
-          className="motion-grab"
+          className="path-grab"
           d={drawnPath({ from: points[i], legs: [path.legs[i]], closed: false }, place)}
           onPointerDown={(e) => drag(e, (by) => movedPath(saved, by))}
           onDoubleClick={() => picked && onChange(splitLeg(saved, i))}
@@ -140,7 +108,7 @@ function PathMarks({ row, picked, from, size: [W, H], px, onPick, onChange }: { 
           l.curve
             ? ([0, 1] as const).map((w) => {
                 const [x, y] = place(l.curve![w])
-                return <circle key={`${i}.${w}`} className="motion-handle" cx={x} cy={y} r={3.5} onPointerDown={(e) => drag(e, (by) => movedHandle(saved, i, w, by))} />
+                return <circle key={`${i}.${w}`} className="path-handle" cx={x} cy={y} r={3.5} onPointerDown={(e) => drag(e, (by) => movedHandle(saved, i, w, by))} />
               })
             : [],
         )}
@@ -150,90 +118,17 @@ function PathMarks({ row, picked, from, size: [W, H], px, onPick, onChange }: { 
         return (
           <rect
             key={i}
-            className={`motion-point ${still ? 'still' : ''}`}
+            className={`path-point ${still ? 'still' : ''}`}
             x={x - 4}
             y={y - 4}
             width={8}
             height={8}
             onPointerDown={(e) => drag(e, (by) => movedPoint(saved, i, by))}
-            onDoubleClick={() => onChange(withoutPoint(saved, i))}
+            onDoubleClick={() => i && onChange(withoutPoint(saved, i))}
           />
         )
       })}
     </g>
-  )
-}
-
-/** A path drawn from a shape's middle: a click adds a point, dragging draws, and a double-click or Enter ends it. */
-function Drawing({ at: { left, top, px }, size: [W, H], from, onEnd }: { at: CanvasPlace; size: Point; from: Point; onEnd: (path: Path | null) => void }) {
-  const box = useRef<SVGSVGElement>(null)
-  const [points, setPoints] = useState<Point[]>([])
-  const [pointer, setPointer] = useState<Point | null>(null)
-  const stroke = useRef<{ x: number; y: number; points: Point[] } | null>(null)
-  const latest = useRef(points)
-  latest.current = points
-  const end = useRef(onEnd)
-  end.current = onEnd
-  const finish = () => {
-    const legs = latest.current.map((to) => ({ to }))
-    end.current(legs.length ? { from: [0, 0], legs, closed: false } : null)
-  }
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (e.key === 'Enter') finish()
-      else if (e.key === 'Escape') end.current(null)
-      else if (e.key === 'Backspace') setPoints((p) => p.slice(0, -1))
-      else return
-      e.preventDefault()
-      e.stopImmediatePropagation()
-    }
-    window.addEventListener('keydown', key, true)
-    return () => window.removeEventListener('keydown', key, true)
-  }, [])
-  const point = (e: React.PointerEvent): Point => {
-    const r = box.current!.getBoundingClientRect()
-    return [((e.clientX - r.left) / px - from[0]) / W, ((e.clientY - r.top) / px - from[1]) / H]
-  }
-  const place = ([x, y]: Point): Point => [(from[0] + x * W) * px, (from[1] + y * H) * px]
-  const all: Point[] = [...points, ...(stroke.current?.points ?? []), ...(pointer ? [pointer] : [])]
-  return (
-    <svg
-      ref={box}
-      className="motion-paths drawing"
-      style={{ left, top, width: W * px, height: H * px }}
-      onMouseDown={(e) => (e.preventDefault(), e.stopPropagation())}
-      onContextMenu={(e) => (e.preventDefault(), e.stopPropagation())}
-      onPointerDown={(e) => {
-        if (e.button !== 0) return
-        e.currentTarget.setPointerCapture(e.pointerId)
-        stroke.current = { x: e.clientX, y: e.clientY, points: [] }
-      }}
-      onPointerMove={(e) => {
-        const s = stroke.current
-        const p = point(e)
-        if (s && (s.points.length || Math.hypot(e.clientX - s.x, e.clientY - s.y) > 4)) s.points.push(p)
-        setPointer(p)
-      }}
-      onPointerUp={(e) => {
-        const s = stroke.current
-        stroke.current = null
-        if (!s) return
-        if (s.points.length) return setPoints((was) => [...was, ...simplified(s.points, 0.004)])
-        // The second press of a double-click is where the first was.
-        const [x, y] = point(e)
-        const last = points.at(-1)
-        if (!last || Math.hypot((x - last[0]) * W, (y - last[1]) * H) * px > 4) setPoints([...points, [x, y]])
-      }}
-      onDoubleClick={finish}
-    >
-      <g className="motion-path picked">
-        <path className="motion-line" d={drawnPath({ from: [0, 0], legs: all.map((to) => ({ to })), closed: false }, place)} />
-        {[[0, 0] as Point, ...points].map((p, i) => {
-          const [x, y] = place(p)
-          return <rect key={i} className="motion-point still" x={x - 4} y={y - 4} width={8} height={8} />
-        })}
-      </g>
-    </svg>
   )
 }
 
@@ -246,7 +141,7 @@ function Playing({ engine, index, revision, list, at: { left, top, px }, run, on
   index: number
   revision: number
   list: readonly AnimationSequence[]
-  at: CanvasPlace
+  at: PagePlace
   run: NonNullable<AnimatingProps['state']['playing']>
   onEnd: () => void
 }) {

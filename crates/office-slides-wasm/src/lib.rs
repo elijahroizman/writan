@@ -409,6 +409,12 @@ impl SlidesDoc {
         json(&self.view.adjustments(id, preset.as_deref()))
     }
 
+    /// The points of a shape on a slide in its box, and where that is: `[shape, { x, y, w, h, rot, … }]`, or `null`.
+    #[wasm_bindgen(js_name = shapePoints)]
+    pub fn shape_points(&mut self, index: usize, id: u32) -> String {
+        json(&self.view.points(&mut JsMeasurer(&self.host), index, id))
+    }
+
     /// The selected frames, for the clipboard.
     #[wasm_bindgen(js_name = copyFrames)]
     pub fn copy_frames(&self) -> String {

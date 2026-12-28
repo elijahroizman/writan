@@ -3,7 +3,8 @@
 
 import { fromHsl, resolved, toHsl, type Palette, type Rgb } from './colors'
 import type { Behavior, Timed } from './markup'
-import { along, readPath } from './motionPath'
+import { along } from './motionPath'
+import { readPath } from '../../../engine/freeform/path'
 import { reveal, type Shown } from './reveal'
 import { hiddenFirst, hiding, lastsPlayed, type AnimationStep, type PlayedEffect } from './steps'
 

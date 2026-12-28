@@ -819,7 +819,7 @@ impl SlidesView {
 
     // ---- picking frames ----
 
-    fn drawer_boxes(&mut self, _host: &mut dyn Measurer, index: usize) -> Vec<(u32, Boxed)> {
+    pub(super) fn drawer_boxes(&mut self, _host: &mut dyn Measurer, index: usize) -> Vec<(u32, Boxed)> {
         let SlidesView { doc, .. } = self;
         let Some(slide) = super::designs::slide_in(doc, index) else { return Vec::new() };
         let (tpl_layout, tpl_master) = crate::slide_templates(doc, slide);

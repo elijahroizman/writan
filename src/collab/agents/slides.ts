@@ -4,6 +4,8 @@
 // answers with the shape or slide as it is once everyone has the change.
 
 import { dateField } from '../../engine/dates'
+import { intoBox, outOfBox } from '../../engine/frame'
+import { mapped, type Path, readOutline, writePath } from '../../engine/freeform/path'
 import type { FillLook, LooksPatch } from '../../engine/looks'
 import { DESIGNS } from '../../engine/slides/designs'
 import type { ChartGrouping, ChartInfo, ChartKind, ChartTable, Element, Footers, SlideComment, SlideCommentOp, SlidesEngine } from '../../engine/slides/engine'
@@ -29,6 +31,7 @@ const cropSides = {
 }
 const box = { x: BOX.x, y: BOX.y, width: BOX.width, height: BOX.height }
 
+const PATH = 'Its outline, in slide pixels, as an SVG path with only absolute M, L, C and Z: "M 100 300 C 150 200 250 200 300 300 L 200 400 Z". M again starts another line of the same shape.'
 const CHART_KINDS: ChartKind[] = ['column', 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter']
 const CHART_GROUPINGS: Record<string, ChartGrouping> = { standard: 'standard', stacked: 'stacked', percent: 'percentStacked' }
 const LEGENDS = ['none', 'right', 'bottom', 'top', 'left']
@@ -186,7 +189,8 @@ export const SLIDES_TOOLS: Tool[] = [
       properties: {
         document: doc,
         slide,
-        kind: { type: 'string', description: `text box, table, ${KIND}` },
+        kind: { type: 'string', description: `text box, table, freeform (with path), ${KIND}` },
+        path: { type: 'string', description: `For a freeform: ${PATH.replace('Its', 'its')} It says where the shape goes.` },
         text: { type: 'string', description: 'Not for a line or table.' },
         rows: { type: 'integer', description: 'Table: 1 to 50. Default 2.' },
         columns: { type: 'integer', description: 'Table: 1 to 20. Default 2.' },
@@ -262,6 +266,7 @@ export const SLIDES_TOOLS: Tool[] = [
         flip_horizontal: { type: 'boolean', description: 'Mirrored left to right.' },
         flip_vertical: { type: 'boolean', description: 'Upside down.' },
         kind: { type: 'string', description: `Makes it another shape: ${KIND}` },
+        path: { type: 'string', description: `${PATH} Gives any shape or line that outline and place. read_document shows a freeform’s.` },
         adjust: { type: 'object', description: 'What its yellow handles change, like {"adj1": 30000}: how round its corners are, how long an arrow’s head. A wrong name answers with the ones it has.', additionalProperties: { type: 'number' } },
         layer: { type: 'string', enum: ['front', 'forward', 'backward', 'back'], description: 'forward and backward move one step.' },
         like: { type: 'string', description: 'A shape on the slide to copy the look of (fill, outline, effects and text, or a table’s style and cells), before the rest.' },
@@ -561,12 +566,32 @@ function commentSlide(e: SlidesEngine, i: number, args: Args, author: string): A
   return { text: action === 'delete' ? 'Deleted the comment.' : 'Done.', after }
 }
 
+/** The outline of a shape that isn't a preset one, unless it has a great many points. */
+function pathLine(e: SlidesEngine, i: number, el: Element): string[] {
+  const own = el.type === 'shape' && !el.preset ? e.shapePoints(el.id, i) : null
+  if (!own) return []
+  const lines = own.shape.flatMap((f) => f.lines)
+  const points = lines.reduce((n, l) => n + l.legs.length, 0)
+  return [`    path: ${points > 40 ? `${points} points, too many to show` : lines.map((l) => writePath(mapped(l, (p) => outOfBox(own.box, p)), 1)).join(' ')}`]
+}
+
+/** `path`, read, or nothing if it wasn't given. */
+function pathArg(args: Args): Path[] | undefined {
+  const text = str(args, 'path')
+  if (text === undefined) return undefined
+  const lines = readOutline(text)
+  if (!lines) throw new ToolError('That path can’t be read. Give it like "M 100 300 C 150 200 250 200 300 300 L 200 400 Z", with only absolute M, L, C and Z.')
+  if (['x', 'y', 'width', 'height'].some((k) => num(args, k) !== undefined)) throw new ToolError('path already says where the shape is. Leave out x, y, width and height.')
+  return lines
+}
+
 /** `head`, each shape under it, and the notes. */
 function placeLines(e: SlidesEngine, i: number, head: string, notes: string): string[] {
   const out = [head]
   const walk = (els: Element[], depth: number) => {
     for (const el of els) {
       out.push(shapeLine(el, depth))
+      if (depth === 1) out.push(...pathLine(e, i, el))
       const chart = el.type === 'chart' && e.chartInfo(i, Number(el.id))
       if (chart) out.push(...chartLines(chart, depth + 1))
       if (el.children) walk(el.children, depth + 1)
@@ -689,7 +714,7 @@ const afterShape = (e: SlidesEngine, i: number, id: string, surround = false) =>
   const order = elementsOf(e, i).map((el) => el.id)
   const at = order.indexOf(id)
   const layer = surround && at >= 0 ? `\nIt’s ${at + 1} of ${order.length} from the back.` : ''
-  return `\nSlide ${i + 1}, now:\n${shapeLine(hit)}${surround ? surroundings(e, i, hit) : ''}${layer}`
+  return `\nSlide ${i + 1}, now:\n${[shapeLine(hit), ...pathLine(e, i, hit)].join('\n')}${surround ? surroundings(e, i, hit) : ''}${layer}`
 }
 
 function findHit(e: SlidesEngine, i: number, id: string): Element | null {
@@ -988,6 +1013,16 @@ function planMove(e: SlidesEngine, id: string, el: Element, args: Args): (() => 
 function planShape(e: SlidesEngine, id: string, el: Element, args: Args): (() => void) | null {
   const kind = str(args, 'kind')
   const adjust = Object.entries((args.adjust ?? {}) as Record<string, unknown>)
+  const path = pathArg(args)
+  if (path) {
+    if (kind !== undefined || adjust.length) throw new ToolError('Give either path, or kind and adjust.')
+    const now = e.shapePoints(id)
+    if (!now || el.mathTag) throw new ToolError(`Shape "${id}" can’t have an outline of its own.`)
+    const lines = path.map((l) => mapped(l, (p) => intoBox(now.box, p)))
+    return () => {
+      if (!e.run<boolean>({ cmd: 'points', id: Number(id), shape: [{ ...now.shape[0], lines }] })) throw new ToolError('That path isn’t a shape.')
+    }
+  }
   if (kind === undefined && !adjust.length) return null
   if (!['shape', 'text', 'connector', 'image'].includes(el.type)) throw new ToolError(`Shape "${id}" can’t be another shape.`)
   const preset = kind === undefined ? undefined : presetOf(e, kind)
@@ -1061,7 +1096,7 @@ async function editShape(e: SlidesEngine, args: Args, local: boolean): Promise<A
   if (like && !look) throw new ToolError(`Shape "${like}" has no look to copy.`)
   const alt = altArg(args, el.alt)
   const shapes = planShape(e, id, el, args)
-  if (!move && !looks && link === undefined && !like && !alt && !shapes) throw new ToolError('Give what to change: kind, adjust, x, y, width, height, rotation, flip_horizontal, flip_vertical, layer, like, fill, outline, outline_width, outline_dash, arrowheads, effects, solid, link, alt_text or decorative.')
+  if (!move && !looks && link === undefined && !like && !alt && !shapes) throw new ToolError('Give what to change: kind, adjust, path, x, y, width, height, rotation, flip_horizontal, flip_vertical, layer, like, fill, outline, outline_width, outline_dash, arrowheads, effects, solid, link, alt_text or decorative.')
   grouped(e, () => {
     move?.()
     if (look) {
@@ -1079,7 +1114,9 @@ async function editShape(e: SlidesEngine, args: Args, local: boolean): Promise<A
 async function addShape(e: SlidesEngine, args: Args, local: boolean): Promise<Answer> {
   placeIndex(e, args.slide)
   const kind = need(str(args, 'kind'), 'the kind').trim().toLowerCase()
-  const made = ['text box', 'textbox', 'text', 'table'].includes(kind) ? null : presetOf(e, kind)
+  const path = pathArg(args)
+  if (!!path !== (kind === 'freeform')) throw new ToolError(path ? 'Only a freeform has a path.' : 'Give the freeform’s path.')
+  const made = path || ['text box', 'textbox', 'text', 'table'].includes(kind) ? null : presetOf(e, kind)
   const text = str(args, 'text')
   const patch = textPatch(args)
   checkSize(args)
@@ -1096,6 +1133,9 @@ async function addShape(e: SlidesEngine, args: Args, local: boolean): Promise<An
       const cols = int(args, 'columns') ?? 2
       if (rows < 1 || rows > 50 || cols < 1 || cols > 20) throw new ToolError('A table has 1 to 50 rows and 1 to 20 columns.')
       id = e.run<string>({ cmd: 'insertTable', rows, cols })
+    } else if (path) {
+      id = e.run<string>({ cmd: 'insertFreeform', shape: [{ lines: path }] })
+      if (id === '0') throw new ToolError('That path isn’t a shape.')
     } else {
       id = e.run<string>({ cmd: 'insertShape', preset: made })
     }

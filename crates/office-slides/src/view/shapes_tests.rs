@@ -110,7 +110,7 @@ fn a_new_bracket_has_no_fill() {
 }
 
 fn line(points: &[[f64; 2]], closed: bool) -> Vec<Freeform> {
-    serde_json::from_value(serde_json::json!([{ "lines": [{ "closed": closed, "nodes": points.iter().map(|p| serde_json::json!({ "at": p })).collect::<Vec<_>>() }] }])).unwrap()
+    serde_json::from_value(serde_json::json!([{ "lines": [{ "closed": closed, "from": points[0], "legs": points[1..].iter().map(|p| serde_json::json!({ "to": p })).collect::<Vec<_>>() }] }])).unwrap()
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn a_freeform_is_drawn_where_its_points_are() {
     // One that's straight across has no height.
     let flat = back.insert_freeform(&line(&[[10.0, 10.0], [90.0, 10.0]], false));
     assert_eq!(of(&mut back, flat).0, [10.0, 10.0, 80.0, 0.0]);
-    assert!(back.points(&mut host, flat).is_some());
+    assert!(back.points(&mut host, 0, flat).is_some());
     reopened(&mut back);
 }
 
@@ -145,14 +145,14 @@ fn a_changed_point_moves_no_other_on_the_slide() {
     v.set_box(&mut host, id, Boxed { rot: 30.0, ..b });
     v.flip(&mut host, true);
     let places = |v: &mut SlidesView| -> Vec<(f64, f64)> {
-        let shape = v.points(&mut FixedMeasurer::default(), id).unwrap();
-        let b = v.selected_boxes(&mut FixedMeasurer::default())[0].1;
-        shape[0].lines[0].nodes.iter().map(|n| b.point(n.at[0] / b.w, n.at[1] / b.h)).collect()
+        let (shape, b) = v.points(&mut FixedMeasurer::default(), 0, id).unwrap();
+        // The last leg goes back to the first point.
+        shape[0].lines[0].legs.iter().rev().map(|l| b.point(l.to[0] / b.w, l.to[1] / b.h)).collect()
     };
     let before = places(&mut v);
-    let mut shape = v.points(&mut host, id).unwrap();
-    let last = shape[0].lines[0].nodes.last_mut().unwrap();
-    last.at = [last.at[0] + 60.0, last.at[1] + 25.0];
+    let mut shape = v.points(&mut host, 0, id).unwrap().0;
+    let first = &mut shape[0].lines[0].legs[0];
+    first.to = [first.to[0] + 60.0, first.to[1] + 25.0];
     assert!(v.set_points(&mut host, id, &shape));
     let after = places(&mut v);
     assert_eq!(before.len(), after.len());
@@ -163,4 +163,19 @@ fn a_changed_point_moves_no_other_on_the_slide() {
     assert_eq!((e.preset, e.shape_style.unwrap().fill_mode), (None, "solid"));
     assert!(v.undo());
     assert_eq!(v.elements(&mut host, 0)[1].preset.as_deref(), Some("triangle"));
+}
+
+#[test]
+fn a_line_whose_points_change_is_a_shape() {
+    let mut host = FixedMeasurer::default();
+    let mut v = opened();
+    let id = v.insert_shape("straightConnector1", false, [false, true]);
+    let mut shape = v.points(&mut host, 0, id).unwrap().0;
+    let to = shape[0].lines[0].legs[0].to;
+    shape[0].lines[0].legs[0].curve = Some([[to[0] / 3.0, -80.0], [to[0] / 1.5, -80.0]]);
+    assert!(v.set_points(&mut host, id, &shape));
+    let (xml, mut back) = reopened(&mut v);
+    assert!(!xml.contains("cxnSp") && xml.contains("<p:cNvSpPr/>") && xml.contains("<a:cubicBezTo>") && xml.contains("tailEnd"), "{xml}");
+    let e = back.elements(&mut host, 0).remove(1);
+    assert_eq!((e.kind, e.height.round(), e.shape_style.unwrap().fill_mode), ("shape", 60.0, "none"));
 }

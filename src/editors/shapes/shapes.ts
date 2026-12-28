@@ -1,6 +1,8 @@
 // Office's preset shapes, in the groups, the order and by the names its own gallery has. A preset's name
 // (`rightArrow`) is DrawingML's, the same in Word, Excel and PowerPoint.
 
+import type { DrawTool } from '../../engine/freeform/freeform'
+
 export interface ShapeChoice {
   preset: string
   label: string
@@ -8,11 +10,19 @@ export interface ShapeChoice {
   ends?: [boolean, boolean]
 }
 
+/** One that's drawn on the page (engine/freeform), and its picture in the gallery. */
+export interface DrawnChoice {
+  tool: DrawTool
+  label: string
+  icon: string
+}
+
 export interface ShapeGroup {
   label: string
   /** A new one is as wide as it's high, as most of these are meant to be. */
   square?: boolean
   shapes: ShapeChoice[]
+  drawn?: DrawnChoice[]
 }
 
 const all = (list: Record<string, string>): ShapeChoice[] => Object.entries(list).map(([preset, label]) => ({ preset, label }))
@@ -26,11 +36,18 @@ export const LINES: ShapeGroup = {
     { preset: 'bentConnector3', label: 'Elbow' },
     { preset: 'bentConnector3', label: 'Elbow arrow', ends: [false, true] },
     { preset: 'bentConnector3', label: 'Elbow double arrow', ends: [true, true] },
-    { preset: 'curvedConnector3', label: 'Curve' },
+    { preset: 'curvedConnector3', label: 'Curved line' },
     { preset: 'curvedConnector3', label: 'Curved arrow', ends: [false, true] },
     { preset: 'curvedConnector3', label: 'Curved double arrow', ends: [true, true] },
   ],
 }
+
+/** The lines that are drawn point by point or by hand, for where that can be done. */
+export const DRAWN_LINES: DrawnChoice[] = [
+  { tool: 'curve', label: 'Curve', icon: 'M0 12C1 2 5 0 7 5S11 14 13 11S16 4 18 2' },
+  { tool: 'freeform', label: 'Freeform', icon: 'M3 1L10 4L16 1L18 13H7L0 9Z' },
+  { tool: 'scribble', label: 'Scribble', icon: 'M0 8C3 1 7 0 6 6S1 13 4 13S9 2 12 2S9 13 12 12S15 7 18 9' },
+]
 
 export const SHAPE_GROUPS: ShapeGroup[] = [
   {

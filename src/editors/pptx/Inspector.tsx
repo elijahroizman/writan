@@ -45,10 +45,12 @@ import {
   Underline,
   Ungroup,
   Video,
+  Spline,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { lazy, memo, Suspense, useEffect, useMemo, useState, type ComponentProps } from 'react'
 import { useCollab } from '../../collab/state'
+import { editPoints, startDrawing, stopFreeform, useFreeformIn } from '../../engine/freeform/freeform'
 import { useEngineSelector } from '../../engine/selector'
 import { loadImage } from './loadImage'
 import { pickImages, showError } from '../../lib/platform'
@@ -81,7 +83,7 @@ import { CHART_KINDS, pasted, tableOf, withoutRow, withRow, withSeries, type Dat
 import { EffectFields, FillFields, LineFields, SolidFields } from '../shapes/LookFields'
 import { isSolid } from '../shapes/looks'
 import { ShapeMenu } from '../shapes/ShapeMenu'
-import { ACTION_BUTTONS, LINES, SHAPE_GROUPS } from '../shapes/shapes'
+import { ACTION_BUTTONS, DRAWN_LINES, LINES, SHAPE_GROUPS } from '../shapes/shapes'
 import type { AnimatingProps } from './animations/rows'
 import { CommentsSection } from './CommentsPanel'
 import { hasText } from './types'
@@ -90,7 +92,7 @@ const AnimationsSection = lazy(() => import('./animations/AnimationsSection').th
 
 type TextStyle = Partial<TextLook>
 
-const NEW_SHAPES = [LINES, ...SHAPE_GROUPS, ACTION_BUTTONS]
+const NEW_SHAPES = [{ ...LINES, drawn: DRAWN_LINES }, ...SHAPE_GROUPS, ACTION_BUTTONS]
 
 const FONTS = ['Helvetica Neue', 'Arial', 'Avenir Next', 'Calibri', 'Futura', 'Georgia', 'Gill Sans', 'Inter', 'Menlo', 'Times New Roman', 'Verdana']
 const SWATCHES = ['FFFFFF', '000000', '6B6B70', '4F8CFF', 'FF8A3D', 'F2555A', '3ECF8E', 'A98BFF', 'F5A524']
@@ -408,6 +410,10 @@ const InsertSection = memo(function InsertSection({
           groups={NEW_SHAPES}
           draw={(w, h) => engine.doc.shapeOutlines(w, h)}
           onPick={({ preset, ends }, { square }) => engine.run({ cmd: 'insertShape', preset, square, ends })}
+          onDraw={({ tool }) => {
+            engine.run({ cmd: 'selectFrames', ids: [] })
+            startDrawing(engine, tool)
+          }}
           onClose={() => setShapeMenu(null)}
         />
       )}
@@ -440,6 +446,14 @@ function ChangeShape({ engine, line, picture }: { engine: SlidesEngine; line?: b
       )}
     </>
   )
+}
+
+/** Whether an object's points can be changed: an equation's box is only as large as it is. */
+export const pointsEditable = (el: Element) => !el.mathTag && ['shape', 'text', 'connector'].includes(el.type)
+
+function EditPointsAct({ engine, id }: { engine: SlidesEngine; id: string }) {
+  const on = useFreeformIn(engine).pointsOf === id
+  return <Act icon={<Spline size={15} />} label="Edit points" active={on} onMouseDown={(e) => e.preventDefault()} onClick={() => (on ? stopFreeform() : editPoints(engine, id))} />
 }
 
 /** Whether the picked shapes can be grouped: a layout's placeholders have to stay its own. */
@@ -875,6 +889,7 @@ function ArrangeSection({
         {el.type === 'image' && <Act icon={<Crop size={15} />} label="Crop" disabled={!onCrop} title={onCrop ? 'Crop' : 'A rotated or flipped picture can’t be cropped here'} onClick={() => onCrop?.()} />}
         {el.type === 'image' && el.media && !el.linkTag && !el.mathTag && <Act icon={<Pencil size={15} />} label="Edit" title="Edit in the Images editor" onClick={() => onEdit(el.id)} />}
         {!el.mathTag && ['shape', 'text', 'connector', 'image'].includes(el.type) && <ChangeShape engine={engine} line={el.type === 'connector'} picture={el.type === 'image'} />}
+        {pointsEditable(el) && <EditPointsAct engine={engine} id={el.id} />}
         {el.type === 'group' && <Act icon={<Ungroup size={15} />} label="Ungroup" onClick={() => engine.run({ cmd: 'ungroup' })} title={withKeys('Ungroup', 'pptx.ungroup')} />}
         <Act icon={<Copy size={15} />} label="Duplicate" onClick={() => engine.run({ cmd: 'duplicate' })} title={withKeys('Duplicate', 'pptx.duplicate')} />
         <Act icon={<Trash2 size={15} />} label="Delete" onClick={() => engine.run({ cmd: 'delete' })} />
