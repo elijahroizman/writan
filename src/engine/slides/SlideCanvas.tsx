@@ -266,6 +266,11 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     if (!drag) return
     let raf = 0
     let pending: { clientX: number; clientY: number; shiftKey: boolean } | null = null
+    // What letting go reads, which may be before the next render.
+    const set = (next: Drag) => {
+      dragRef.current = next
+      setDrag(next)
+    }
     const flush = () => {
       raf = 0
       const ev = pending
@@ -279,33 +284,33 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
           const dx = p.x - d.x0
           const dy = p.y - d.y0
           const moved = d.moved || Math.hypot(dx, dy) * px > 3
-          setDrag({ ...d, dx, dy, moved, lines: moved ? engine.linesFollowing(d.ids, dx, dy) : [] })
+          set({ ...d, dx, dy, moved, lines: moved ? engine.linesFollowing(d.ids, dx, dy) : [] })
           break
         }
         case 'resize':
-          setDrag({ ...d, next: resized(d.box, d.handle, p.x - d.x0, p.y - d.y0, ev.shiftKey || isPicture(engine, d.box.id)) })
+          set({ ...d, next: resized(d.box, d.handle, p.x - d.x0, p.y - d.y0, ev.shiftKey || isPicture(engine, d.box.id)) })
           break
         case 'rotate': {
-          setDrag({ ...d, rot: turnedTo(d.box, p.x, p.y, ev.shiftKey) })
+          set({ ...d, rot: turnedTo(d.box, p.x, p.y, ev.shiftKey) })
           break
         }
         case 'end': {
           const { over, site } = siteAt(d.shapes, p.x, p.y, 14 / px)
           const [x, y] = over && site !== null ? over[2][site] : [p.x, p.y]
           const to: [string, number] | null = over && site !== null ? [over[0], site] : null
-          setDrag({ ...d, over, at: { x, y, to }, next: engine.lineDragged(d.id, d.side, x, y, to) })
+          set({ ...d, over, at: { x, y, to }, next: engine.lineDragged(d.id, d.side, x, y, to) })
           break
         }
         case 'adjust':
-          setDrag({ ...d, next: engine.adjusting(d.handle, p.x, p.y) })
+          set({ ...d, next: engine.adjusting(d.handle, p.x, p.y) })
           break
         case 'marquee':
-          setDrag({ ...d, x1: p.x, y1: p.y })
+          set({ ...d, x1: p.x, y1: p.y })
           break
         case 'text':
           // Until it moves, a double-click keeps the word it picked.
           if (!d.moved && Math.hypot(p.x - d.x0, p.y - d.y0) * px <= 3) break
-          if (!d.moved) setDrag({ ...d, moved: true })
+          if (!d.moved) set({ ...d, moved: true })
           run({ cmd: 'textDrag', x: p.x, y: p.y })
           break
       }

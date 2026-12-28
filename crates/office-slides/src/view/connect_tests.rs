@@ -104,3 +104,19 @@ fn a_files_own_line_stays_until_its_shape_moves() {
     v.move_frames(&mut host, &[a], 0.0, 10.0);
     assert_eq!(ends(&v, line)[0], [200, 160]);
 }
+
+#[test]
+fn a_line_between_the_same_sides_of_shapes_in_line_holds_both() {
+    let mut host = FixedMeasurer::default();
+    let (mut v, [a, b, line]) = joined();
+    v.set_box(&mut host, b, Boxed { x: 100.0, y: 300.0, w: 100.0, h: 100.0, ..Default::default() });
+    // Its box is a little wider than the two ends are apart.
+    assert!(v.set_end(line, 1, [0.0; 2], Some((b, 3))));
+    assert_eq!(held(&v, line), [Some((a, 3)), Some((b, 3))]);
+    v.insert_text_box();
+    v.move_frames(&mut host, &[b], 50.0, 0.0);
+    assert_eq!((ends(&v, line), held(&v, line)), ([[200, 150], [250, 350]], [Some((a, 3)), Some((b, 3))]));
+    // Dropped on something that's gone, an end is free.
+    assert!(v.set_end(line, 1, [300.0, 300.0], Some((99, 0))));
+    assert_eq!((ends(&v, line)[1], held(&v, line)), ([300, 300], [Some((a, 3)), None]));
+}

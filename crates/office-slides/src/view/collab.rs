@@ -1059,12 +1059,11 @@ pub(crate) fn merge_slide(base: &Slide, ours: &Slide, theirs: &Slide, prefer: bo
     }
     // Each shape one of them moved took the line attached to it along, which is no change to the line.
     let both = |b: &Frame, o: &Frame, t: &Frame| {
-        merge_frame(b, o, t, false)
-            .or_else(|| merge_frame(b, o, &super::connect::laid_as(o, t)?, false))
-            .or_else(|| merge_frame(b, o, t, prefer))
+        let laid = || super::connect::laid_alike(b, o, t).and_then(|(o, t)| merge_frame(b, &o, &t, false));
+        merge_frame(b, o, t, false).or_else(laid).or_else(|| merge_frame(b, o, t, prefer))
     };
     let mut frames = merge::keyed(&base.frames, &ours_frames, &theirs_frames, |f| f.id, both, prefer)?;
-    super::connect::follow(&base.frames, &mut frames, &|f| f.shape.xfrm.clone());
+    super::connect::follow(&base.frames, &mut frames, [&|f| f.shape.xfrm.clone(), &|f| f.shape.xfrm.clone()]);
     let timing = crate::timing::merged(base, ours, theirs, &frames, prefer)?;
     let mut slide = Slide { frames, ..meta };
     if timing.is_some() {
@@ -1079,7 +1078,8 @@ fn apart(base: &Slide, ours: &Slide, theirs: &Slide) -> Vec<Frame> {
     let old: HashSet<u32> = base.frames.iter().map(|f| f.id).collect();
     let ours_new: HashMap<u32, &Frame> = ours.frames.iter().filter(|f| !old.contains(&f.id)).map(|f| (f.id, f)).collect();
     let mut next = [base, ours, theirs].iter().map(|s| super::free_id(&s.frames)).max().unwrap_or(2);
-    theirs
+    let mut given = Vec::new();
+    let mut frames: Vec<Frame> = theirs
         .frames
         .iter()
         .map(|f| {
@@ -1088,12 +1088,18 @@ fn apart(base: &Slide, ours: &Slide, theirs: &Slide) -> Vec<Frame> {
                 if f.name == format!("Shape {}", f.id) {
                     f.name = format!("Shape {next}");
                 }
+                given.push((f.id, next));
                 f.id = next;
                 next += 1;
             }
             f
         })
-        .collect()
+        .collect();
+    // Their new lines are attached to their new shapes.
+    for f in frames.iter_mut().filter(|f| !given.is_empty() && !old.contains(&f.id)) {
+        super::connect::moved_ids(f, &given);
+    }
+    frames
 }
 
 /// Merges two changes to one frame: whole, or the text in a shape by paragraph when that's all
@@ -1428,6 +1434,15 @@ mod tests {
         let x = room.views[1].frame(line).unwrap().shape.xfrm.clone().unwrap();
         assert_eq!([x.x, x.y, x.width, x.height].map(|v| v.0 / 9525), [200, 150, 230, 50]);
         assert!(x.flip_v && !x.flip_h);
+        // One makes it an elbow while the other moves a shape.
+        room.views[0].select_frames(vec![line]);
+        room.views[0].change_shape("bentConnector3");
+        room.views[1].move_frames(&mut host, &[shapes[1]], 0.0, 100.0);
+        room.sync();
+        room.agree();
+        let f = room.views[1].frame(line).unwrap();
+        let x = f.shape.xfrm.clone().unwrap();
+        assert_eq!((f.shape.preset.as_deref(), x.width.0 / 9525, x.height.0 / 9525), (Some("bentConnector3"), 230, 50));
     }
 
     #[test]
