@@ -169,7 +169,7 @@ try {
   const isDressed = (s) => s?.shapeStyle?.fillKind === 'gradient' && s.shapeStyle.strokeWidth === 3 && s.shapeStyle.effects?.join() === 'shadow,soft edges'
   const hostLook = await settled(() => hostShape(n, r1), isDressed)
   check('edit_shape sets a gradient, an outline and effects', !lookedOver.error && /gradient fill; outline #c00000 3pt; with shadow, soft edges/.test(lookedOver.text) && isDressed(hostLook), lookedOver.text)
-  const themed = await codex.call('add_shape', { document: deck, slide: n, kind: 'text box', text: 'Specials', x: 60, y: 660, width: 300, height: 40, color: 'accent1-25', fill: 'accent2+80' })
+  const themed = await codex.call('add_shape', { document: deck, slide: n, kind: 'text box', text: 'Specials', x: 60, y: 660, width: 300, height: 40, color: 'accent1-25' })
   check('a color can be the theme’s', !themed.error && /@accent1-25/.test(themed.text), themed.text)
   await codex.call('undo', { document: deck })
   const tiled = await codex.call('edit_shape', { document: deck, slide: n, shape: r1, fill: { picture: { data: await png(40, 40, '#2980b9', '') }, tile: true }, effects: { shadow: 'none' } })

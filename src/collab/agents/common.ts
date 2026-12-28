@@ -174,8 +174,14 @@ export function hexColor(v: string, what: string): string {
 
 /** The same for where a `theme`'s color goes too: `accent1+40`, or what it's read as, `#8FAADC@accent1+40`. */
 export function pickedColor(v: string, what: string, theme: ThemeColors): string {
-  const [plain, name = plain] = v.trim().split('@')
-  return themeColor(theme, name) ?? `#${hexColor(plain, what).toUpperCase()}`
+  const [plain, name] = v.trim().split('@')
+  const known = themeColor(theme, name ?? plain)
+  if (known) return known
+  const hex = `#${hexColor(plain, what).toUpperCase()}`
+  if (!name) return hex
+  // The theme has more of them than there are to pick from.
+  if (!/^(dk1|lt1|dk2|lt2|hlink|folHlink)([+-]\d{1,2})?$/.test(name)) throw new ToolError(`The theme has no color “${name}”. It has bg1, tx1, bg2, tx2 and accent1 to accent6.`)
+  return `${hex}@${name}`
 }
 
 /** A short version of long text, for answers. */
