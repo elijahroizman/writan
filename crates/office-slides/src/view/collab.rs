@@ -1057,12 +1057,9 @@ pub(crate) fn merge_slide(base: &Slide, ours: &Slide, theirs: &Slide, prefer: bo
             *f = t.clone();
         }
     }
-    // Each shape one of them moved took the line attached to it along, which is no change to the line.
-    let both = |b: &Frame, o: &Frame, t: &Frame| {
-        let laid = || super::connect::laid_alike(b, o, t).and_then(|(o, t)| merge_frame(b, &o, &t, false));
-        merge_frame(b, o, t, false).or_else(laid).or_else(|| merge_frame(b, o, t, prefer))
-    };
-    let mut frames = merge::keyed(&base.frames, &ours_frames, &theirs_frames, |f| f.id, both, prefer)?;
+    // Each shape one of them moved took the lines attached to it along, which is no change to those.
+    let [ours_frames, theirs_frames] = [ours_frames, theirs_frames].map(|side| super::connect::before_following(&base.frames, side));
+    let mut frames = merge::keyed(&base.frames, &ours_frames, &theirs_frames, |f| f.id, |b, o, t| merge_frame(b, o, t, prefer), prefer)?;
     super::connect::follow(&base.frames, &mut frames, [&|f| f.shape.xfrm.clone(), &|f| f.shape.xfrm.clone()]);
     let timing = crate::timing::merged(base, ours, theirs, &frames, prefer)?;
     let mut slide = Slide { frames, ..meta };
@@ -1095,9 +1092,9 @@ fn apart(base: &Slide, ours: &Slide, theirs: &Slide) -> Vec<Frame> {
             f
         })
         .collect();
-    // Their new lines are attached to their new shapes.
-    for f in frames.iter_mut().filter(|f| !given.is_empty() && !old.contains(&f.id)) {
-        super::connect::moved_ids(f, &given);
+    // Only their own changes attach a line to one of their new shapes.
+    if !given.is_empty() {
+        frames.iter_mut().for_each(|f| super::connect::moved_ids(f, &given));
     }
     frames
 }
@@ -1443,6 +1440,22 @@ mod tests {
         let f = room.views[1].frame(line).unwrap();
         let x = f.shape.xfrm.clone().unwrap();
         assert_eq!((f.shape.preset.as_deref(), x.width.0 / 9525, x.height.0 / 9525), (Some("bentConnector3"), 230, 50));
+        // One lets an end go while the other moves the shape at the other end.
+        assert!(room.views[0].set_end(line, 0, [50.0, 20.0], None));
+        room.views[1].move_frames(&mut host, &[shapes[1]], 10.0, 0.0);
+        room.sync();
+        room.agree();
+        let b = super::super::Boxed::of(room.views[1].frame(line).unwrap().shape.xfrm.as_ref().unwrap());
+        let ends = [b.place(0.0, 0.0), b.place(b.w, b.h)].map(|(x, y)| (x.round(), y.round()));
+        assert_eq!(ends, [(50.0, 20.0), (440.0, 250.0)]);
+        // One deletes the line while the other moves a shape.
+        room.views[0].select_frames(vec![line]);
+        room.views[0].delete_frames();
+        room.views[1].move_frames(&mut host, &[shapes[1]], 10.0, 0.0);
+        room.sync();
+        room.agree();
+        assert!(room.views[1].frame(line).is_none());
+        assert_eq!(room.views[0].frame(shapes[1]).unwrap().shape.xfrm.as_ref().unwrap().x.0 / 9525, 450);
     }
 
     #[test]

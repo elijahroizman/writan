@@ -120,3 +120,44 @@ fn a_line_between_the_same_sides_of_shapes_in_line_holds_both() {
     assert!(v.set_end(line, 1, [300.0, 300.0], Some((99, 0))));
     assert_eq!((ends(&v, line)[1], held(&v, line)), ([300, 300], [Some((a, 3)), None]));
 }
+
+#[test]
+fn a_line_in_a_group_follows_what_changes_there() {
+    let mut host = FixedMeasurer::default();
+    let (mut v, [a, b, line]) = joined();
+    v.sel.frames = vec![a, b, line];
+    v.group(&mut host);
+    v.change_shape("ellipse");
+    let kids = |v: &SlidesView| match &v.frame(v.sel.frames[0]).unwrap().content {
+        FrameContent::Group { frames } => frames.clone(),
+        _ => panic!(),
+    };
+    // An ellipse's sites 3 and 1 are at its bottom left and top left.
+    let to = kids(&v).into_iter().find(|f| f.id == line).unwrap();
+    let near = |p: [f64; 2], x: f64, y: f64| (p[0] - x).hypot(p[1] - y) < 1.0;
+    let [from, into] = own_ends(&to).unwrap();
+    assert!(near(from, 114.6, 185.4) && near(into, 414.6, 314.6), "{from:?} {into:?}");
+    assert_eq!(attached(&to), [Some((a, 3)), Some((b, 1))]);
+}
+
+#[test]
+fn a_line_follows_a_title_its_layout_moves() {
+    let mut host = FixedMeasurer::default();
+    let mut v = super::super::tests::themed();
+    let at = super::super::tests::design(&v, "Two Content");
+    let layout = v.slide(at).unwrap().part.clone().unwrap();
+    v.add_slide(0, Some(&layout));
+    let slide = v.sel.active;
+    let title = v.shown().unwrap().frames[0].id;
+    let line = v.insert_shape("line", false, [false; 2]);
+    assert!(v.set_end(line, 0, [0.0; 2], Some((title, 2))));
+    let was = ends(&v, line)[0];
+    v.set_active(at);
+    let on_layout = v.shown().unwrap().frames[0].id;
+    v.move_frames(&mut host, &[on_layout], 30.0, 40.0);
+    v.set_active(slide);
+    assert_eq!(ends(&v, line)[0], [was[0] + 30, was[1] + 40]);
+    assert!(v.undo());
+    v.set_active(slide);
+    assert_eq!(ends(&v, line)[0], was);
+}

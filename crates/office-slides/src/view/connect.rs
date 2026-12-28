@@ -6,13 +6,14 @@ use office_core::drawing::Xfrm;
 use office_core::model::{Frame, FrameContent, Origin, Slide};
 use office_core::xml::{ns, Element};
 use office_engine::geometry::{self, connect};
+use office_engine::merge;
 use serde::Serialize;
 
 use super::commands::{in_groups, px_emu};
 use super::draw::{Boxed, Map};
 use super::painter::shape_markup;
 use super::shapes::{change_props, geometry_of, set_adjustments};
-use super::{find_frame, find_frame_mut, SlidesView};
+use super::{find_frame, find_frame_mut, SStep, SlidesView};
 
 const ENDS: [&str; 2] = ["stCxn", "endCxn"];
 
@@ -25,6 +26,9 @@ type Attached = (u32, usize);
 
 /// Where a frame is, which a placeholder may take from its layout.
 type Place<'a> = &'a dyn Fn(&Frame) -> Option<Xfrm>;
+
+/// A slide's index, and where the frames on it are that don't say so themselves.
+pub(super) type GivenPlaces = (usize, Vec<(u32, Option<Xfrm>)>);
 
 fn is_line(f: &Frame) -> bool {
     matches!(f.content, FrameContent::Shape { connector: true, .. })
@@ -154,39 +158,50 @@ fn far(a: [f64; 2], b: [f64; 2]) -> bool {
     (a[0] - b[0]).hypot(a[1] - b[1]) > 0.5
 }
 
-/// What kind of line it is, however often it turns.
-fn kind(f: &Frame) -> String {
-    match preset(f).trim_end_matches(|c: char| c.is_ascii_digit()) {
-        "straightConnector" => "line".into(),
-        kind => kind.into(),
-    }
+/// Whether there are attached lines, in groups too.
+fn any_attached(frames: &[Frame]) -> bool {
+    frames.iter().any(|f| attached(f) != [None; 2] || matches!(&f.content, FrameContent::Group { frames } if any_attached(frames)))
 }
 
-/// Two changes to a line that's attached to the same as it was, with one of them where the other one is: that comes from
-/// what it's attached to. One that made it another kind of line keeps that.
-pub(super) fn laid_alike(base: &Frame, ours: &Frame, theirs: &Frame) -> Option<(Frame, Frame)> {
-    let to = attached(ours);
-    if to == [None; 2] || to != attached(theirs) {
-        return None;
+/// One side of two changes to a slide, `side`, with its lines where they were in `base` if all that happened to them came
+/// from what they're attached to. Merged with the other side's, they go where they belong then ([`follow`]).
+pub(super) fn before_following(base: &[Frame], side: Vec<Frame>) -> Vec<Frame> {
+    if !any_attached(base) {
+        return side;
     }
-    let lay_as = |f: &Frame, like: &Frame| {
+    let as_was = |f: &Frame| {
+        let b = base.iter().find(|b| b.id == f.id).filter(|b| is_line(f) && attached(b) != [None; 2] && !merge::same(*b, f))?;
         let mut out = f.clone();
-        let geometry = geometry_of(like).into_owned();
-        change_props(&mut out, &mut |props| props.place(geometry.clone(), office_core::drawing::shape::SP_PR));
-        out.shape.xfrm = like.shape.xfrm.clone();
-        out
+        let geometry = geometry_of(b).into_owned();
+        if !geometry_of(f).same_content(&geometry) {
+            change_props(&mut out, &mut |props| props.place(geometry.clone(), office_core::drawing::shape::SP_PR));
+        }
+        out.shape.xfrm = b.shape.xfrm.clone();
+        for (side, to) in attached(b).into_iter().enumerate().filter(|&(side, to)| to != attached(f)[side]) {
+            attach(&mut out, side, to);
+        }
+        Some(out)
     };
-    Some(match kind(theirs) == kind(base) {
-        true => (ours.clone(), lay_as(theirs, ours)),
-        false => (lay_as(ours, theirs), theirs.clone()),
-    })
+    let were: Vec<Frame> = side.iter().map(|f| as_was(f).unwrap_or_else(|| f.clone())).collect();
+    let mut again = were.clone();
+    follow(base, &mut again, [&|f| f.shape.xfrm.clone(), &|f| f.shape.xfrm.clone()]);
+    side.into_iter().zip(were).zip(again).map(|((f, was), again)| if merge::same(&again, &f) { was } else { f }).collect()
 }
 
 /// After a change from `before` to `after`: moves the ends of lines with what they're attached to, and lets go of what a
 /// line was moved away from or is gone. `places` says where frames were and are.
 pub(super) fn follow(before: &[Frame], after: &mut [Frame], places: [Place; 2]) {
-    if after.iter().all(|f| attached(f) == [None; 2]) {
+    if !any_attached(after) {
         return;
+    }
+    // Lines in a group, among what's in it, which has its own coordinates.
+    for f in after.iter_mut() {
+        let was = before.iter().find(|b| b.id == f.id);
+        if let (Some(FrameContent::Group { frames: was }), FrameContent::Group { frames }) = (was.map(|b| &b.content), &mut f.content) {
+            if was != frames {
+                follow(was, frames, places);
+            }
+        }
     }
     let was = |f: &Frame| before.iter().find(|b| b.id == f.id);
     let same = |a: &Frame, b: &Frame| {
@@ -272,12 +287,47 @@ fn shown(f: &Frame) -> Option<LinePreview> {
 impl SlidesView {
     /// Moves the lines on a slide that's being changed with what they're attached to.
     pub(super) fn follow_lines(&self, before: &Slide, after: &mut Slide) {
-        if after.frames.iter().all(|f| attached(f) == [None; 2]) {
+        if !any_attached(&after.frames) {
             return;
         }
-        let like = Slide { frames: Vec::new(), ..after.clone() };
-        let places: [Place; 2] = [&|f| crate::resolve_xfrm(&self.doc, before, f), &|f| crate::resolve_xfrm(&self.doc, &like, f)];
-        follow(&before.frames, &mut after.frames, places);
+        // The rest of the slide says which layout it's on.
+        let mut frames = std::mem::take(&mut after.frames);
+        follow(
+            &before.frames,
+            &mut frames,
+            [&|f| crate::resolve_xfrm(&self.doc, before, f), &|f| crate::resolve_xfrm(&self.doc, after, f)],
+        );
+        after.frames = frames;
+    }
+
+    /// For each slide and layout with attached lines, where what takes its place from a layout or master is.
+    pub(super) fn given_places(&self) -> Vec<GivenPlaces> {
+        let given =
+            |s: &Slide| s.frames.iter().filter(|f| f.shape.xfrm.is_none()).map(|f| (f.id, crate::resolve_xfrm(&self.doc, s, f))).collect();
+        self.all_slides().filter(|(_, s)| any_attached(&s.frames)).map(|(i, s)| (i, given(s))).collect()
+    }
+
+    /// Moves lines with what a changed layout or master has moved, which was where [`Self::given_places`] had it. Gives the
+    /// steps it took.
+    pub(super) fn follow_given(&mut self, given: Vec<GivenPlaces>) -> Vec<SStep> {
+        let mut steps = Vec::new();
+        for (index, places) in given {
+            let Some(before) = self.slide(index).cloned() else { continue };
+            let mut after = before.clone();
+            let was = |f: &Frame| f.shape.xfrm.clone().or_else(|| places.iter().find(|p| p.0 == f.id)?.1.clone());
+            follow(&before.frames, &mut after.frames, [&was, &|f| crate::resolve_xfrm(&self.doc, &before, f)]);
+            if merge::same(&before, &after) {
+                continue;
+            }
+            let (before, after) = (Box::new(before), Box::new(after));
+            let step = match index < super::DESIGNS {
+                true => SStep::Slide { index, before, after },
+                false => SStep::Template { before, after },
+            };
+            self.apply(&step, false);
+            steps.push(step);
+        }
+        steps
     }
 
     /// What lines can be attached to on the slide shown: the id of each shape, its box, and where its sites are.
