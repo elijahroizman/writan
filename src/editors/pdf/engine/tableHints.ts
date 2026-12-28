@@ -1,9 +1,11 @@
 import { layoutTables, type PdfFontInfo } from '@context-dot-dev/tablextract/pdf'
 import type { PageLayout, TableHint } from './protocol'
 
+export type HintedPage = Pick<PageLayout, 'width' | 'height' | 'fragments' | 'rules'>
+
 /** Use PDFium's existing text and rules in Tablextract's bottom-up coordinates.
  * Leave text, typography, column widths and borders to the Word writer. */
-export function tableHints({ width, height, fragments, rules }: PageLayout): TableHint[] {
+export function tableHints({ width, height, fragments, rules }: HintedPage): TableHint[] {
   const hints: TableHint[] = []
   const fonts = new Map<string, PdfFontInfo>()
   const items = fragments.filter(f => !f.angle && !f.rtl && !f.invisible && f.spans.length).map(f => {

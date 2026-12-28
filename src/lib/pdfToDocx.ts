@@ -6,10 +6,11 @@
 import { missingFont, replacementFont } from '../check/fonts'
 import { host, loadFonts } from '../engine/host'
 import { PdfEngine, Priority } from '../editors/pdf/engine/client'
-import type { LayoutPicture, PageInfo, PageLayout } from '../editors/pdf/engine/protocol'
+import type { LayoutPicture, PageInfo, PageLayout, TableHint } from '../editors/pdf/engine/protocol'
 import { isScannedPage } from '../editors/pdf/ocr'
 import type { OcrPageResult } from './ocr/types'
-import { pdfToDocxOffThread } from './convertClient'
+import { tableHinter } from '../editors/pdf/engine/tableHintsClient'
+import { pdfToDocxOffThread, warmConvertWorker } from './convertClient'
 import tableModelUrl from './tableModel.bin?url'
 
 export interface PdfToDocxOptions {
@@ -44,7 +45,7 @@ interface PageOut {
   width: number
   height: number
   fragments: FragmentOut[]
-  tableHints?: PageLayout['tableHints']
+  tableHints?: TableHint[]
   rules: PageLayout['rules']
   boxes: PageLayout['boxes']
   paint?: PageLayout['paint']
@@ -55,6 +56,7 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
   const { signal, onProgress } = opts
   // A copy of its own: drawing the pictures alone switches the rest of each page off.
   const engine = await PdfEngine.create()
+  const hinter = tableHinter(signal)
   try {
     onProgress?.('Opening PDF…')
     const opened = await engine.call('open', [opts.pdfBytes.slice().buffer, opts.password ?? '', opts.layers ?? {}], { signal })
@@ -75,12 +77,15 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
     // Keep one layout throughout the document. Scanned pages need OCR.
     const positioned = !scans.length && !stats.some((stat) => stat.ocrLayer) && stats.some((stat) => stat.fixedLayout)
     const out: PageOut[] = []
+    const hints: Promise<TableHint[] | undefined>[] = []
     const media: Uint8Array[] = []
     let offset = 0
     for (let i = 0; i < pages.length; i++) {
       signal?.throwIfAborted()
       onProgress?.(pages.length > 1 ? `Reading page ${i + 1} of ${pages.length}…` : 'Reading the page…')
       const layout = await engine.call('layout', [pages[i].key, true, positioned], { signal, priority: Priority.action })
+      hints.push(hinter.find(layout))
+      if (i === pages.length - 1) warmConvertWorker()
       const pictures: PictureOut[] = []
       for (const picture of layout.pictures) {
         const encoded = await encodePicture(picture)
@@ -91,7 +96,7 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
       }
       // A scan's text layer (an OCR'd PDF) is text read off the scan.
       const fragments = layout.fragments.map(({ invisible, ...f }) => (invisible ? { ...f, ocr: true } : f))
-      out.push({ width: layout.width, height: layout.height, fragments, tableHints: layout.tableHints, rules: layout.rules, boxes: layout.boxes, paint: layout.paint, pictures })
+      out.push({ width: layout.width, height: layout.height, fragments, rules: layout.rules, boxes: layout.boxes, paint: layout.paint, pictures })
     }
 
     if (scans.length && opts.recognize) {
@@ -105,6 +110,8 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
         page.fragments = [...own, ...ocrFragments(result, page.width, page.height).filter(free)]
       }
     }
+    for (const [i, found] of (await Promise.all(hints)).entries()) out[i].tableHints = found
+    hinter.end()
     signal?.throwIfAborted()
 
     onProgress?.('Building Word document…')
@@ -119,6 +126,7 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
     const model = opts.tableModel && !positioned ? await tableModel(signal) : undefined
     return await pdfToDocxOffThread(JSON.stringify({ title: opts.title, pages: out, positioned }), blob, model, signal)
   } finally {
+    hinter.end()
     engine.destroy()
   }
 }

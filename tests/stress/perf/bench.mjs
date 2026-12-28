@@ -4654,6 +4654,11 @@ try {
     })
     console.log(JSON.stringify({ type, appMs, ...stats, mainThread: summarizeMainThread({ convert: stats.mainThread }), errors: logs }))
   } else if (type === 'pdf-docx' || type === 'pdf-docx-ai') {
+    // With the network, the time and memory go under names of their own: a build without it has
+    // nothing to compare them with. 'pdf-docx' converts the same paper without it.
+    const ai = type === 'pdf-docx-ai'
+    let modelPeakMb = 0
+    const sampler = ai && process.platform === 'linux' ? setInterval(() => (modelPeakMb = Math.max(modelPeakMb, pageMemoryMb())), 50) : null
     const stats = await page.evaluate(async ({ file, tableModel }) => {
       const { pdfToDocx } = await window.__loadPdfOcrTestApi()
       const res = await fetch(`/__fs?path=${encodeURIComponent(file)}`)
@@ -4665,8 +4670,15 @@ try {
       // Whether this build has the network at all: main may not.
       const has = performance.getEntriesByType('resource').some((r) => /tableModel/.test(r.name))
       return { convertMs: phase.ms, outputBytes: bytes.length, mainThread: phase.mainThread, tableModel: has }
-    }, { file: target ?? `${root}generated/${type === 'pdf-docx-ai' ? 'normal-paper' : 'dense-layout'}.pdf`, tableModel: type === 'pdf-docx-ai' })
-    console.log(JSON.stringify({ type, appMs, ...stats, mainThread: summarizeMainThread({ convert: stats.mainThread }), errors: logs }))
+    }, { file: target ?? `${root}generated/${ai ? 'normal-paper' : 'dense-layout'}.pdf`, tableModel: ai })
+    clearInterval(sampler)
+    const mainThread = summarizeMainThread({ convert: stats.mainThread })
+    if (!ai) console.log(JSON.stringify({ type, appMs, ...stats, mainThread, errors: logs }))
+    else {
+      const { convertMs, tableModel, outputBytes } = stats
+      const timed = tableModel ? { modelMs: convertMs, mainThread, ...(modelPeakMb ? { modelPeakMb } : {}) } : { modelMs: null, mainThread: null }
+      console.log(JSON.stringify({ type, appMs, tableModel, outputBytes, ...timed, errors: logs }))
+    }
   } else if (type === 'convert') {
     const docxFile = `${root}generated/large-document.docx`
     const xlsxFile = `${root}generated/formula-workbook.xlsx`

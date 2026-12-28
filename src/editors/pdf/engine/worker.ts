@@ -2757,18 +2757,7 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
         }
       }
     }
-    const result: PageLayout = { width: p.size.width, height: p.size.height, fragments, pictures: out, rules, boxes, paint }
-    // Limit the extra layout pass to ordinary text pages. Unsupported pages still use
-    // the Word writer's own table detection.
-    if (fragments.length >= 6 && fragments.length <= 5000 && rules.length <= 5000) {
-      try {
-        const { tableHints } = await import('./tableHints')
-        result.tableHints = tableHints(result)
-      } catch {
-        // Hints are optional, including on older webviews.
-      }
-    }
-    return result
+    return { width: p.size.width, height: p.size.height, fragments, pictures: out, rules, boxes, paint }
   } finally {
     free(rect)
     free(point)
