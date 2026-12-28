@@ -107,6 +107,8 @@ export class CommentStore {
     if (op.do === 'add' && 'at' in op) this.active = id
     this.recorder?.(JSON.stringify({ undo: undo(id), redo: redo(id) }))
     this.show(editor)
+    this.paint(editor)
+    this.emit()
   }
 
   /** Read the threads of a document that was just opened. */
@@ -325,7 +327,7 @@ export function CommentsSection({ store, editor, canAdd, canComment, children }:
     >
       {store.draft && (
         <div className="comment active">
-          <div className="comment-quote">{store.draft.map((part) => part.text).join('\n')}</div>
+          <div className="comment-quote">{store.draft.map((part) => part.text.replaceAll('\uFFFC', '')).join('\n')}</div>
           <Composer
             autoFocus
             placeholder="Add a comment"

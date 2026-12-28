@@ -441,6 +441,50 @@ try {
   for (const name of stories.names) await cardOf(name).getByRole('button', { name: 'Delete thread' }).click()
   const empty = await storyParts()
   check('nor does a deleted comment, and the text in its run stays', stories.names.every((_, i) => countOf(empty[i], i * 2) === '0,0,0' && empty[i].includes(`kept${i * 2}`)), JSON.stringify(empty.map((x, i) => countOf(x, i * 2))))
+
+  // 9. A comment on several paragraphs: shown on each, kept on its text, and in the file from the first to the last.
+  const again = join(TMP, 'word-comments-again.docx')
+  writeFileSync(again, fixture.bytes)
+  await open(page, again)
+  await page.waitForFunction((n) => document.querySelectorAll('.view[data-active="true"] .comment').length === n && !window.__docxEditor?.progressive, fixture.threadsCount)
+  const run = (...cmds) => page.evaluate((cmds) => cmds.forEach((c) => window.__docxEditor.run(c)), cmds)
+  const paras = () => page.evaluate(() => JSON.parse(window.__docxEditor.doc.paragraphs()).map((p) => p.text))
+  const before = await paras()
+  await run({ cmd: 'select', anchor: [[7], 8], focus: [[9], 7] })
+  await view.getByRole('button', { name: /Add comment/ }).click()
+  const quoteIs = async (what, want, on = view.locator('.comment', { hasText: 'On all three' })) => {
+    await page.waitForTimeout(420)
+    const got = await on.locator('.comment-quote').textContent()
+    check(what, got === want.join('\n').replaceAll('\uFFFC', ''), JSON.stringify(got))
+  }
+  await quoteIs('a new comment covers all of the selected paragraphs', [before[7].slice(8), before[8], before[9].slice(0, 7)], view.locator('.comment').first())
+  await page.getByPlaceholder('Add a comment').fill('On all three')
+  await page.getByRole('button', { name: 'Comment', exact: true }).click()
+  await view.locator('.comment', { hasText: 'On all three' }).waitFor()
+  const spans = () =>
+    page.evaluate(() => {
+      const e = window.__docxEditor
+      const id = e.markStyles.comments.activeId
+      return new Set(e.overlay.marks.filter((m) => m[5] === 'comments' && m[6] === id).map((m) => Math.round(m[2]))).size
+    })
+  check('all of its lines are highlighted as the current comment', (await spans()) >= 3, String(await spans()))
+  await run({ cmd: 'select', anchor: [[8], 7], focus: [[8], 7] }, { cmd: 'insertText', text: ' new' }, { cmd: 'enter' })
+  const split = [before[7].slice(8), `${before[8].slice(0, 7)} new`, before[8].slice(7), before[9].slice(0, 7)]
+  await quoteIs('it covers what’s typed in it, and both parts of a paragraph split in two', split)
+  const written = async () => {
+    const zip = await JSZip.loadAsync(Uint8Array.from(await page.evaluate(async () => [...(await window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId).getBytes())])))
+    const id = (await zip.file('word/comments.xml').async('string')).match(/w:id="(\d+)"(?:(?!<w:comment ).)*On all three/s)?.[1]
+    const xml = (await zip.file('word/document.xml').async('string')).match(/<w:p[ >].*?<\/w:p>/gs)
+    return ['RangeStart', 'RangeEnd', 'Reference'].map((m) => xml.findIndex((p) => p.includes(`<w:comment${m} w:id="${id}"`))).join()
+  }
+  check('the file has it from the first paragraph to the last', (await written()) === '7,10,10', await written())
+  await run({ cmd: 'undo' }, { cmd: 'undo' })
+  await quoteIs('undo takes the edits back', [before[7].slice(8), before[8], before[9].slice(0, 7)])
+  await run({ cmd: 'undo' })
+  check('and then the comment', (await view.locator('.comment', { hasText: 'On all three' }).count()) === 0)
+  await run({ cmd: 'redo' })
+  await view.locator('.comment', { hasText: 'On all three' }).waitFor()
+  check('redo brings it back', (await written()) === '7,9,9', await written())
 } catch (err) {
   check('word-comments test finished without exception', false, String(err?.stack ?? err))
 } finally {
