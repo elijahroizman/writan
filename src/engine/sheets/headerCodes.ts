@@ -2,6 +2,8 @@
 // `&[Page]` for what's filled in on each page, as Excel's own dialog shows them. How the text looks is
 // in the codes too, and stays with it.
 
+import { sameLook, type TextLook, type TextRun } from './runs'
+
 /** What a header can fill in: its name in Excel's dialog, and its code. */
 export const HEADER_FIELDS = [
   { name: 'Page', code: 'P', label: 'Page number' },
@@ -73,34 +75,10 @@ export function withText(section: string, text: string): string {
   return text && lead + (/&\d+$/.test(lead) && /^\d/.test(codes) ? ' ' : '') + codes
 }
 
-/** How some of a header's text looks. What isn't there is as the workbook's normal text. */
-export interface HeaderLook {
-  font?: string
-  /** In points. */
-  size?: number
-  bold?: boolean
-  italic?: boolean
-  underline?: 'single' | 'double'
-  strike?: boolean
-  vert?: 'super' | 'sub'
-  /** Excel's old outline and shadow, which don't show but stay. */
-  outline?: boolean
-  shadow?: boolean
-  /** As the code has it: `FF0000`, or a theme's color and how much lighter or darker (`04+034`). */
-  color?: string
-}
-export interface HeaderRun {
-  /** With `&[Page]` for what's filled in. */
-  text: string
-  look: HeaderLook
-}
-
-export const sameLook = (a: HeaderLook, b: HeaderLook) => (['font', 'size', 'bold', 'italic', 'underline', 'strike', 'vert', 'outline', 'shadow', 'color'] as const).every((k) => (a[k] || undefined) === (b[k] || undefined))
-
 /** A section's text with how each part looks. */
-export function runsOf(section: string): HeaderRun[] {
-  const runs: HeaderRun[] = []
-  let look: HeaderLook = {}
+export function runsOf(section: string): TextRun[] {
+  const runs: TextRun[] = []
+  let look: TextLook = {}
   for (let i = 0; i < section.length; ) {
     const piece = next(section, i)
     i += piece.length
@@ -130,9 +108,9 @@ export function runsOf(section: string): HeaderRun[] {
 }
 
 /** The codes for text that looks so. `normal` is the size of the workbook's normal text. */
-export function codesOf(runs: HeaderRun[], normal: number): string {
+export function codesOf(runs: TextRun[], normal: number): string {
   let out = ''
-  let now: HeaderLook = {}
+  let now: TextLook = {}
   for (const { text, look } of runs) {
     if (!text) continue
     if (now.underline !== look.underline && now.underline) out += now.underline === 'single' ? '&U' : '&E'

@@ -1,7 +1,7 @@
 // The spreadsheet grid: cells drawn by the engine a block at a time as the view scrolls, column
 // letters and row numbers that stay in view, the selection, and typing into cells.
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { PeerBox, together } from '../../collab/cursors'
 import { usePlaces } from '../../collab/state'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
@@ -9,9 +9,12 @@ import { useFieldSpelling } from '../../lib/fieldSpelling'
 import { isMac } from '../../lib/platform'
 import { isPainting, paintSelection, usePainting } from '../painter'
 import { useEngineSelector } from '../selector'
-import { darkHtml, useDarkPage } from '../pageColors'
+import { plainColor } from '../../lib/themeColors'
+import { darkHtml, pageColor, useDarkPage } from '../pageColors'
 import { ChartSvg } from './Chart'
 import type { PivotMark } from './pivot'
+import { lookCss, RichText } from './RichText'
+import type { TextLook, TextRun } from './runs'
 import { ShapeFrames, useShapeDrags, type ShapeDrags } from './Shapes'
 import type { ShapePlace } from './shapes'
 import { SlicerBox, type SlicerActions } from './Slicers'
@@ -51,6 +54,8 @@ interface Props {
   refBoxes?: { r0: number; c0: number; r1: number; c1: number; color: string }[]
   /** Hooks for the box typed into on the cell (suggestions, the caret). */
   editorHooks?: EditorHooks
+  /** The text of the cell being edited, once its parts look different. */
+  parts?: CellParts | null
   /** A ⌘-click (Ctrl on Windows) on a cell that isn't being pointed at for a formula. True when it opened something. */
   onOpenCell?: (row: number, col: number) => boolean
   /** The cell under the pointer (`null` when it's on none, or pressed), and where cells are in the window. */
@@ -80,11 +85,25 @@ interface Props {
   workbookSource?: { tabId: string; name: string; path: string | null }
 }
 
+/** Text being edited whose parts look different, and how those that say nothing look. `at` is what to select in it. */
+export interface CellParts {
+  runs: TextRun[]
+  base: TextLook
+  at: [number, number] | null
+}
+
 export interface EditorHooks {
   onFocus: (el: HTMLTextAreaElement | HTMLInputElement) => void
   onCaret: (el: HTMLTextAreaElement | HTMLInputElement) => void
   /** Keys the suggestions want first; true when handled. */
   onKeyDown: (e: React.KeyboardEvent) => boolean
+  onParts?: (runs: TextRun[], at: [number, number]) => void
+  /** What's selected in text whose parts look different. */
+  onLetters?: (at: [number, number]) => void
+  /** Bold, italic or underline from the keyboard, for what's selected. */
+  onLook?: (key: 'bold' | 'italic' | 'underline') => void
+  /** Undoes a change to it, or redoes one. */
+  onHistory?: (back: boolean) => void
 }
 
 type Box = { x: number; y: number; w: number; h: number }
@@ -306,6 +325,7 @@ export const Grid = memo(function Grid({
   onPoint,
   refBoxes = [],
   editorHooks,
+  parts,
   onFilter,
   onPivotMenu,
   onPivotFold,
@@ -1321,17 +1341,21 @@ export const Grid = memo(function Grid({
               onClose={() => inputRef.current?.focus({ preventScroll: true })}
             />
           )}
-          {editing !== null && editingHere && (
-            <CellEditor
-              hooks={editorHooks}
-              value={editing}
+          {editing !== null &&
+            editingHere &&
+            createElement(parts ? PartsEditor : CellEditor, {
+              hooks: editorHooks,
+              value: editing,
+              parts: parts!,
+              family: (font) => engine.doc.cssFamily(font),
+              px: (points) => Math.max(parts ? 6 : 11, points * (96 / 72) * z),
               // By side, as which way its text goes is its own.
-              style={{ [g.rtl ? 'right' : 'left']: curX, top: curY, minWidth: curW, minHeight: curH, fontSize: Math.max(11, (engine.cell?.size ?? 11) * (96 / 72) * z) }}
-              onChange={onEdit}
-              onCommit={(move) => onCommit(editing, move)}
-              onCancel={() => onEdit(null)}
-            />
-          )}
+              style: { [g.rtl ? 'right' : 'left']: curX, top: curY, minWidth: curW, minHeight: curH },
+              size: engine.cell?.size ?? 11,
+              onChange: onEdit,
+              onCommit: (move) => onCommit(editing, move),
+              onCancel: () => onEdit(null),
+            })}
         </>
       )}
     </>
@@ -1406,22 +1430,73 @@ export const Grid = memo(function Grid({
   )
 })
 
-/** The box typed into on the cell itself. Enter and Tab commit and move; Escape cancels. */
-function CellEditor({
-  value,
-  style,
-  hooks,
-  onChange,
-  onCommit,
-  onCancel,
-}: {
+interface CellEditorProps {
   value: string
   style: React.CSSProperties
+  /** The cell's font size in points, and what points are on the screen. */
+  size: number
+  px: (points: number) => number
+  family: (font: string) => string
   hooks?: EditorHooks
   onChange: (v: string) => void
   onCommit: (move: 'down' | 'right' | 'up' | 'left' | 'none') => void
   onCancel: () => void
-}) {
+}
+
+export const LOOK_KEYS: Record<string, 'bold' | 'italic' | 'underline' | undefined> = { b: 'bold', i: 'italic', u: 'underline' }
+
+/** Enter and Tab commit and move, and Escape cancels. True for Enter with a key that makes it a new line. */
+function editorKey(e: React.KeyboardEvent, { hooks, onCommit, onCancel }: Pick<CellEditorProps, 'hooks' | 'onCommit' | 'onCancel'>): boolean {
+  if (e.key === 'Enter' && (e.altKey || (isMac ? false : e.ctrlKey))) return true
+  if (e.key === 'Enter' || e.key === 'Tab') onCommit(e.key === 'Tab' ? (e.shiftKey ? 'left' : 'right') : e.shiftKey ? 'up' : 'down')
+  else if (e.key === 'Escape') onCancel()
+  else {
+    const look = (isMac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey && LOOK_KEYS[e.key.toLowerCase()]
+    if (!look) return false
+    hooks?.onLook?.(look)
+  }
+  e.preventDefault()
+  return false
+}
+
+/** The box typed into on a cell whose text has parts that look different. */
+function PartsEditor({ parts, style, px, family, hooks, onCommit, onCancel }: CellEditorProps & { parts: CellParts }) {
+  const css = (look: TextLook) => ({
+    ...lookCss(look, look.size ? `${px(look.size) * (look.vert ? 0.7 : 1)}px` : undefined, look.color && pageColor(plainColor(look.color), 'ink')),
+    fontFamily: look.font && family(look.font),
+  })
+  return (
+    <RichText
+      className="sg-editor"
+      dir="auto"
+      data-engine-input=""
+      aria-label="Cell text"
+      style={{ ...style, ...css(parts.base) }}
+      spellCheck={false}
+      runs={parts.runs}
+      at={parts.at}
+      css={css}
+      onMouseDown={(e) => e.stopPropagation()}
+      onChange={(runs, at) => hooks?.onParts?.(runs, at)}
+      onSelect={(_, at) => hooks?.onLetters?.(at)}
+      onKeyDown={(e, insert) => {
+        const key = e.key.toLowerCase()
+        if ((isMac ? e.metaKey : e.ctrlKey) && !e.altKey && (key === 'z' || key === 'y')) {
+          e.preventDefault()
+          hooks?.onHistory?.(key === 'z' && !e.shiftKey)
+        } else if (editorKey(e, { hooks, onCommit, onCancel })) {
+          e.preventDefault()
+          insert('\n')
+        }
+        e.stopPropagation()
+        return true
+      }}
+    />
+  )
+}
+
+/** The box typed into on the cell itself. */
+function CellEditor({ value, style, size, px, hooks, onChange, onCommit, onCancel }: CellEditorProps) {
   const ref = useRef<HTMLTextAreaElement>(null)
   // A formula isn't prose.
   const prose = !value.trimStart().startsWith('=')
@@ -1441,7 +1516,7 @@ function CellEditor({
       dir="auto"
       data-engine-input=""
       value={value}
-      style={style}
+      style={{ ...style, fontSize: px(size) }}
       spellCheck={nativeSpelling && prose}
       onMouseDown={(e) => e.stopPropagation()}
       onFocus={(e) => hooks?.onFocus(e.currentTarget)}
@@ -1452,18 +1527,7 @@ function CellEditor({
           e.stopPropagation()
           return
         }
-        if (e.key === 'Enter' && (e.altKey || (isMac ? false : e.ctrlKey))) return
-        if (e.key === 'Enter') {
-          e.preventDefault()
-          onCommit(e.shiftKey ? 'up' : 'down')
-        } else if (e.key === 'Tab') {
-          e.preventDefault()
-          onCommit(e.shiftKey ? 'left' : 'right')
-        } else if (e.key === 'Escape') {
-          e.preventDefault()
-          onCancel()
-        }
-        e.stopPropagation()
+        if (!editorKey(e, { hooks, onCommit, onCancel })) e.stopPropagation()
       }}
     />
   )

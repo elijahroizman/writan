@@ -583,6 +583,12 @@ try {
   const looked = await a.page.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 0, 6)))
   check('format_cells gives cells every look the inspector does', !looks.error && unreadable.error && looked.color.endsWith('@accent2') && looked.gradient?.from === 'center' && looked.gradient.stops[0][1].endsWith('@accent1+40') && looked.diagonalUp && looked.borderColor.endsWith('@dk1') && looked.shrink && looked.numberFormat === '0.0 "kg"', `${looks.text}\n${unreadable.text}\n${JSON.stringify(looked)}`)
 
+  await codex.call('write_cells', { document: book, cells: { G2: 'CO2 and H2O' } })
+  const lowered = await codex.call('format_cells', { document: book, range: 'G2', part: '2', subscript: true })
+  const number = await codex.call('format_cells', { document: book, range: 'B2', part: '1', bold: true })
+  const parts = await a.page.evaluate(() => window.__sheets.cellText(0, 1, 6).runs?.map((r) => r.text + (r.look.vert ?? '')).join('|'))
+  check('format_cells formats part of a cell’s text', !lowered.error && number.error && parts === 'CO|2sub| and H|2sub|O', `${lowered.text}\n${number.text}\n${parts}`)
+
   const linked = await codex.call('format_cells', { document: book, range: 'A1', link: 'example.com/plan' })
   const badLink = await codex.call('format_cells', { document: book, range: 'A1', link: 'javascript:alert(1)' })
   const withLink = (await codex.call('read_document', { document: book })).text
