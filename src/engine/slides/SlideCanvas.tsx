@@ -13,6 +13,7 @@ import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorF
 import { isMac } from '../../lib/platform'
 import { spellingMenu } from '../../lib/spelling'
 import { isPainting, paintSelection, usePainter, usePainting } from '../painter'
+import { stopFreeform, useFreeformIn } from '../freeform/freeform'
 import { useEngineSelector } from '../selector'
 import { useDarkPage } from '../pageColors'
 import { useCaretBlink } from '../caretBlink'
@@ -21,6 +22,7 @@ import { usePhotos } from './photos'
 import type { Adjusting, Box, Element, SlideComment, SlidesEngine } from './engine'
 import { CommentMarks, type CommentMarksProps } from './CommentMarks'
 import { DESIGNS } from './engine'
+import { SlideFreeform } from './SlideFreeform'
 import type { SlideSpelling } from './spelling'
 import { slideWordAt, watchSlideSpelling } from './spelling'
 import './slides.css'
@@ -105,6 +107,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     },
     null,
   )!
+  const { pointsOf } = useFreeformIn(engine)
   const caretRef = useRef<HTMLDivElement>(null)
   const showCaret = useCaretBlink(caretRef, inputRef, canvasState.text)
   // A click or key that leaves the caret where it is renders nothing.
@@ -207,6 +210,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     if (e.button !== 0) return
     e.preventDefault()
     inputRef.current?.focus({ preventScroll: true })
+    if (pointsOf) stopFreeform()
     const p = toSlide(e.clientX, e.clientY)
     const target = e.target as HTMLElement
     const adjust = target.closest<HTMLElement>('[data-adjust]')?.dataset.adjust
@@ -602,7 +606,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
               className={`sc-box ${st.editing === b.id ? 'editing' : ''}`}
               style={{ left: b.x + moveOffset.dx, top: b.y + moveOffset.dy, width: b.w, height: b.h, rotate: `${b.rot}deg`, borderWidth: 1.5 / px }}
             >
-              {boxes.length === 1 && !st.editing && (
+              {boxes.length === 1 && !st.editing && !pointsOf && (
                 <>
                   {HANDLES.map((h) => (
                     <div key={h} className="sc-handle" data-handle={h} style={{ ...handlePlace(h, b.w, b.h), width: 9 / px, height: 9 / px, margin: `${-5 / px}px 0 0 ${-5 / px}px`, borderWidth: 1.5 / px, cursor: `${cursorFor(h, b.rot)}` }} />
@@ -675,6 +679,17 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
           <CommentMarks {...comments} engine={engine} slide={canvasState.slideId} list={canvasState.comments} elements={canvasState.elements} px={px} left={left} top={top} revision={slideRev} />
         )}
         {over?.({ left, top, px })}
+        {active && (
+          <SlideFreeform
+            engine={engine}
+            at={{ left, top, px }}
+            slide={canvasState.slideId}
+            revision={canvasState.slideRev}
+            frames={canvasState.frames}
+            editing={!!canvasState.editing}
+            onDrawn={() => inputRef.current?.focus({ preventScroll: true })}
+          />
+        )}
         {frameOverlay && overFrame && (
           <div className="sc-frame-overlay" style={{ left: left + overFrame.x * px, top: top + overFrame.y * px, width: overFrame.width * px, height: overFrame.height * px, rotate: `${overFrame.rotation}deg` }}>
             {frameOverlay.node}

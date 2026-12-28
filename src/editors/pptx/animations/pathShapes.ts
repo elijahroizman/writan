@@ -1,7 +1,7 @@
 // The motion paths people can add, by their numbers in PowerPoint: lines a quarter of the slide long, and
 // shapes a quarter of it wide, as high as they're wide.
 
-import { writePath, type Leg, type Point } from './motionPath'
+import { writePath, type Leg, type Point } from '../../../engine/freeform/path'
 
 const W = 0.25
 const line = (...points: Point[]) => writePath({ from: [0, 0], legs: points.map((to) => ({ to })), closed: false })

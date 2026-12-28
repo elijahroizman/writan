@@ -28,7 +28,8 @@ use super::table_style::{self, CellFills, TableStyles};
 use super::text::{self, emu_px, Body, Cascade, Paint, TextFlow};
 
 /// A frame's box on the slide, in pixels.
-#[derive(Copy, Clone, Debug, Default, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Boxed {
     pub x: f64,
     pub y: f64,

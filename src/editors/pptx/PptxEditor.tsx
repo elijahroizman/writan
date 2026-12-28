@@ -25,6 +25,7 @@ import {
   Ungroup,
   History,
   MessageSquarePlus,
+  Spline,
 } from 'lucide-react'
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type MutableRefObject } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -35,6 +36,7 @@ import { finishAltText } from '../AltText'
 import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
 import { Button, CenterState, IconButton, PopoverMenu, Section } from '../../components/ui'
+import { editPoints } from '../../engine/freeform/freeform'
 import { useEngineSelector } from '../../engine/selector'
 import type { Element, SlideInfo } from '../../engine/slides/engine'
 import { DESIGNS, SlidesEngine } from '../../engine/slides/engine'
@@ -63,7 +65,7 @@ import type { Restack } from './arrange'
 import { NOT_ANIMATING, type Animating } from './animations/rows'
 import type { CommentActions, DraftComment } from './CommentsPanel'
 import { DesignStrip } from './DesignStrip'
-import { addMaster, canGroup, Inspector, masterCount, placeOfLayout, placeOfMaster } from './Inspector'
+import { addMaster, canGroup, Inspector, masterCount, placeOfLayout, placeOfMaster, pointsEditable } from './Inspector'
 import { loadImage } from './loadImage'
 import { NotesPane } from './Notes'
 import type { Audience } from './audience'
@@ -696,6 +698,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       items.push({ label: 'Edit equation', icon: <Sigma size={14} />, onSelect: () => openMathModal(Number(el.id)) })
     }
     items.push({ label: 'Duplicate', icon: <Copy size={14} />, shortcut: keysFor('pptx.duplicate'), onSelect: () => engine.run({ cmd: 'duplicate' }) })
+    if (el && pointsEditable(el)) items.push({ label: 'Edit points', icon: <Spline size={14} />, onSelect: () => editPoints(engine, el.id) })
     if (croppable(el, ids.length)) items.push({ label: 'Crop', icon: <Crop size={14} />, onSelect: startCrop })
     if (ids.length > 1) items.push({ label: 'Group', disabled: !canGroup(engine), icon: <Group size={14} />, shortcut: keysFor('pptx.group'), separatorBefore: true, onSelect: () => engine.run({ cmd: 'group' }) })
     else if (el?.type === 'group') items.push({ label: 'Ungroup', icon: <Ungroup size={14} />, shortcut: keysFor('pptx.ungroup'), separatorBefore: true, onSelect: () => engine.run({ cmd: 'ungroup' }) })

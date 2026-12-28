@@ -107,7 +107,7 @@ try {
   await playing.waitFor({ state: 'detached', timeout: 5000 })
   const pathOf = () => page.evaluate(() => window.__slides.animations(0).flatMap((s) => s.effects).findLast((e) => e.path)?.path)
   check('a new path goes a quarter of the slide to the right', (await pathOf()) === 'M 0 0 L 0.25 0', await pathOf())
-  const grip = view.locator('.motion-path.picked .motion-point').last()
+  const grip = view.locator('.path-shape.picked .path-point').last()
   const g = await grip.boundingBox()
   const slide = await view.locator('.sc-slide').first().boundingBox()
   await page.mouse.move(g.x + 4, g.y + 4)
@@ -119,7 +119,7 @@ try {
   if (shots) await shot(page, `${shots}/slides-animating-path.png`)
   await choose('Effect', 'Shape')
   await playing.waitFor({ state: 'detached', timeout: 5000 })
-  check('it can be a shape', (await pathOf()).endsWith('Z') && (await view.locator('.motion-path.picked .motion-handle').count()) === 8, await pathOf())
+  check('it can be a shape', (await pathOf()).endsWith('Z') && (await view.locator('.path-shape.picked .path-handle').count()) === 8, await pathOf())
 
   // Changed the moment it stops playing, before React has run the effects of that render.
   await page.evaluate(() => {
@@ -144,7 +144,7 @@ try {
 
   // Drawn on the slide: two clicks, then a double-click.
   await choose('Effect', 'Custom path')
-  await view.locator('.motion-paths.drawing').waitFor()
+  await view.locator('.path-marks.drawing').waitFor()
   await page.mouse.click(slide.x + slide.width * 0.7, slide.y + slide.height * 0.3)
   await page.mouse.click(slide.x + slide.width * 0.8, slide.y + slide.height * 0.7)
   await page.mouse.dblclick(slide.x + slide.width * 0.3, slide.y + slide.height * 0.8)

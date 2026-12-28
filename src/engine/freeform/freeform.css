@@ -1,16 +1,16 @@
-/* Motion paths over the slide being edited (AnimationsOverlay.tsx), in the colors of a selected shape's box. */
-.motion-paths {
+/* Paths and points over the page being edited: freeforms and PowerPoint's motion paths, in the colors of a selected shape's box. */
+.path-marks {
   position: absolute;
   overflow: visible;
   pointer-events: none;
 }
 
-.motion-paths.drawing {
+.path-marks.drawing {
   pointer-events: auto;
   cursor: crosshair;
 }
 
-.motion-line {
+.path-line {
   fill: none;
   stroke: var(--pptx-selection, var(--accent));
   stroke-width: 1.5;
@@ -18,11 +18,11 @@
   opacity: 0.6;
 }
 
-.motion-path.picked .motion-line {
+.path-shape.picked .path-line {
   opacity: 1;
 }
 
-.motion-grab {
+.path-grab {
   fill: none;
   stroke: transparent;
   stroke-width: 11;
@@ -30,13 +30,13 @@
   cursor: move;
 }
 
-.motion-lever {
+.path-lever {
   stroke: var(--pptx-selection, var(--accent));
   opacity: 0.5;
 }
 
-.motion-point,
-.motion-handle {
+.path-point,
+.path-handle {
   fill: #fff;
   stroke: var(--pptx-selection, var(--accent));
   stroke-width: 1.5;
@@ -44,7 +44,15 @@
   cursor: move;
 }
 
-.motion-point.still {
+.path-point.still {
   fill: var(--pptx-selection, var(--accent));
   pointer-events: none;
+}
+
+.path-point.still.closing {
+  fill: #fff;
+}
+
+.path-point.on {
+  fill: var(--pptx-selection, var(--accent));
 }

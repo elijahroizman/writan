@@ -297,6 +297,10 @@ Slides, layouts and masters each have a **Background** in the inspector: a color
 
 **Insert › Shape** has the shapes of PowerPoint's own gallery: lines, rectangles, basic shapes, block arrows, equation shapes, flowchart shapes, stars and banners, callouts and action buttons. A new one goes in the middle of the slide.
 
+Three of the lines are drawn on the slide. With **Curve**, click for each point the line bends through. With **Freeform**, click for corners or drag to draw by hand. Both end with a double-click or Enter, and close into a shape when you click where they started; Backspace takes back the last point, and Esc stops. **Scribble** is drawn in one drag.
+
+**Edit points** in the inspector, or in the menu when you right-click, changes the outline of any shape or line. Drag a point to move it, and click it to get the round handles that bend the lines beside it. Drag the outline, or double-click it, to add a point, and press Delete to take one away. Right-click a point or the outline for more: smooth, straight and corner points, straight and curved segments, and opening or closing the path. Press Esc or click elsewhere when you're done.
+
 Drag a shape's yellow handles to change how it looks, such as how round its corners are, how long an arrow's head is or where a speech bubble points. **Change shape** in the inspector makes it another shape and keeps its text, colors and place, and **Crop to shape** gives a picture a shape's outline.
 
 **Link** in the inspector says what a click on a shape or picture does in a slideshow: open a web address, go to the next or previous slide, the first or last one, the one shown before or any other, or end the show. Action buttons start with one of these. A link to a slide follows it when it moves.

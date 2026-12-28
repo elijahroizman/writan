@@ -5,21 +5,20 @@ use serde::{Deserialize, Serialize};
 use super::*;
 use crate::outline::{self, Pt, Run, Seg};
 
-/// A point an outline goes through, and where its curves on the way there and on from there are pulled to. Without
-/// that they're straight.
+/// A line, or a curve pulled towards two handles, to a point.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Node {
-    pub at: Pt,
+pub struct Leg {
+    pub to: Pt,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub before: Option<Pt>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub after: Option<Pt>,
+    pub curve: Option<[Pt; 2]>,
 }
 
-/// One line without a gap, in pixels in the shape's box.
+/// One line without a gap, in pixels in the shape's box. The last leg of a closed one goes back to where it starts.
+/// (`Path` in `src/engine/freeform/path.ts`.)
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Line {
-    pub nodes: Vec<Node>,
+    pub from: Pt,
+    pub legs: Vec<Leg>,
     #[serde(default)]
     pub closed: bool,
 }
@@ -44,35 +43,33 @@ fn yes() -> bool {
 
 impl Line {
     fn of(run: &Run) -> Line {
-        let mut nodes = vec![Node { at: run.start, before: None, after: None }];
-        for seg in &run.segs {
-            let (after, before) = match *seg {
-                Seg::Line(_) => (None, None),
-                Seg::Cubic(a, b, _) => (Some(a), Some(b)),
-            };
-            nodes.last_mut().into_iter().for_each(|n| n.after = after);
-            nodes.push(Node { at: seg.end(), before, after: None });
+        let leg = |seg: &Seg| match *seg {
+            Seg::Line(to) => Leg { to, curve: None },
+            Seg::Cubic(a, b, to) => Leg { to, curve: Some([a, b]) },
+        };
+        let mut legs: Vec<Leg> = run.segs.iter().map(leg).collect();
+        if run.closed {
+            match legs.last_mut() {
+                Some(last) if outline::dist(last.to, run.start) < 0.02 => last.to = run.start,
+                _ => legs.push(Leg { to: run.start, curve: None }),
+            }
         }
-        // The point a closed line ends on is the one it started from.
-        if run.closed && nodes.len() > 2 && outline::dist(nodes[0].at, nodes[nodes.len() - 1].at) < 0.02 {
-            nodes[0].before = nodes.pop().and_then(|n| n.before);
-        }
-        Line { nodes, closed: run.closed }
+        Line { from: run.start, legs, closed: run.closed }
     }
 
-    fn run(&self) -> Option<Run> {
-        let first = self.nodes.first()?;
-        let ends = self.nodes.iter().skip(1).chain(self.closed.then_some(first));
-        let seg = |(a, b): (&Node, &Node)| match (a.after, b.before) {
-            (None, None) => Seg::Line(b.at),
-            (p, q) => Seg::Cubic(p.unwrap_or(a.at), q.unwrap_or(b.at), b.at),
-        };
-        let mut segs: Vec<Seg> = self.nodes.iter().zip(ends).map(seg).collect();
-        // Closing draws the last line, unless that's a curve.
-        if self.closed && matches!(segs.last(), Some(Seg::Line(_))) {
+    fn run(&self) -> Run {
+        let mut segs: Vec<Seg> = self.legs.iter().map(|l| l.curve.map_or(Seg::Line(l.to), |[a, b]| Seg::Cubic(a, b, l.to))).collect();
+        // Closing draws a line back to the start.
+        if self.closed && segs.len() > 1 && matches!(segs.last(), Some(Seg::Line(p)) if *p == self.from) {
             segs.pop();
         }
-        Some(Run { start: first.at, segs, closed: self.closed })
+        Run { start: self.from, segs, closed: self.closed }
+    }
+
+    /// Its points, each once.
+    fn points(&self) -> impl Iterator<Item = Pt> + '_ {
+        let back = self.closed && self.legs.last().is_some_and(|l| l.to == self.from);
+        std::iter::once(self.from).chain(self.legs.iter().take(self.legs.len() - back as usize).map(|l| l.to))
     }
 }
 
@@ -98,7 +95,7 @@ pub fn points(geometry: &Element, w: f64, h: f64) -> Option<Vec<Freeform>> {
 
 /// The box around some points' outlines (left, top, right, bottom).
 pub fn bounds(shape: &[Freeform]) -> Option<[f64; 4]> {
-    let runs: Vec<Run> = shape.iter().flat_map(|p| &p.lines).filter_map(Line::run).collect();
+    let runs: Vec<Run> = shape.iter().flat_map(|p| &p.lines).map(Line::run).collect();
     outline::bounds(&runs).filter(|b| b.iter().all(|v| v.is_finite() && v.abs() < 1e6))
 }
 
@@ -125,7 +122,7 @@ pub fn geometry(shape: &[Freeform], bounds: [f64; 4]) -> Option<Element> {
             path.set_attr("", "stroke", "0");
         }
         for line in &part.lines {
-            let run = line.run().filter(|r| !r.segs.is_empty())?;
+            let run = Some(line.run()).filter(|r| !r.segs.is_empty())?;
             path.push(a("moveTo").with_child(pt(run.start)));
             for seg in &run.segs {
                 path.push(match *seg {
@@ -137,8 +134,8 @@ pub fn geometry(shape: &[Freeform], bounds: [f64; 4]) -> Option<Element> {
                 path.push(a("close"));
             }
             // Where connectors can be attached: PowerPoint has one at each point.
-            for node in &line.nodes {
-                let [x, y] = at(node.at);
+            for p in line.points() {
+                let [x, y] = at(p);
                 for (axis, side, v, of) in [("X", "w", x, &w), ("Y", "h", y, &h)] {
                     let formula = format!("*/ {v} {side} {of}");
                     guides.push(a("gd").with_attr("", "name", format!("connsite{axis}{n}")).with_attr("", "fmla", formula));
@@ -171,11 +168,11 @@ mod tests {
             for (p, q) in shape.iter().zip(&again) {
                 assert_eq!((&p.fill, p.stroke, p.lines.len()), (&q.fill, q.stroke, q.lines.len()), "{name}");
                 for (l, m) in p.lines.iter().zip(&q.lines) {
-                    assert_eq!((l.closed, l.nodes.len()), (m.closed, m.nodes.len()), "{name}");
-                    for (a, b) in l.nodes.iter().zip(&m.nodes) {
-                        let near = |p: Pt, q: Pt| (p[0] - around[0] - q[0]).hypot(p[1] - around[1] - q[1]) < 0.05;
-                        assert!(near(a.at, b.at), "{name}: {a:?} {b:?}");
-                        assert_eq!((a.before.is_some(), a.after.is_some()), (b.before.is_some(), b.after.is_some()), "{name}");
+                    assert_eq!((l.closed, l.legs.len()), (m.closed, m.legs.len()), "{name}");
+                    let near = |p: Pt, q: Pt| (p[0] - around[0] - q[0]).hypot(p[1] - around[1] - q[1]) < 0.05;
+                    for (a, b) in l.legs.iter().zip(&m.legs) {
+                        let curves = a.curve.iter().flatten().zip(b.curve.iter().flatten()).all(|(p, q)| near(*p, *q));
+                        assert!(near(a.to, b.to) && curves && a.curve.is_some() == b.curve.is_some(), "{name}: {a:?} {b:?}");
                     }
                 }
             }
@@ -185,10 +182,10 @@ mod tests {
     #[test]
     fn points_that_arent_a_shape_make_none() {
         let line = |nodes: &[Pt]| {
-            let nodes = nodes.iter().map(|&at| Node { at, before: None, after: None }).collect();
-            vec![Freeform { lines: vec![Line { nodes, closed: false }], fill: norm(), stroke: true }]
+            let legs = nodes[1..].iter().map(|&to| Leg { to, curve: None }).collect();
+            vec![Freeform { lines: vec![Line { from: nodes[0], legs, closed: false }], fill: norm(), stroke: true }]
         };
-        assert!(geometry(&line(&[]), [0.0; 4]).is_none() && geometry(&line(&[[1.0, 1.0]]), [0.0; 4]).is_none());
+        assert!(geometry(&[], [0.0; 4]).is_none() && geometry(&line(&[[1.0, 1.0]]), [0.0; 4]).is_none());
         assert!(geometry(&line(&[[0.0, 0.0], [5.0, 0.0]]), [0.0, 0.0, 5.0, 0.0]).is_some());
         let mut odd = line(&[[0.0, 0.0], [5.0, 0.0]]);
         odd[0].fill = "tartan".into();

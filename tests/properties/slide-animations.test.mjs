@@ -8,7 +8,8 @@ import { test } from 'node:test'
 
 const at = '../../src/editors/pptx/animations'
 const { calculation } = await import(`${at}/formula.ts`)
-const { along, movedPoint, readPath, reversedPath, simplified, splitLeg, withoutPoint, writePath } = await import(`${at}/motionPath.ts`)
+const { along, reversedPath } = await import(`${at}/motionPath.ts`)
+const { closedUp, fitted, movedLever, movedPoint, opened, pointCount, pointKind, readOutline, readPath, simplified, splitLeg, withoutLeg, withoutPoint, withPointKind, writePath } = await import('../../src/engine/freeform/path.ts')
 const { pickedRow, placesAfter, rowsOf } = await import(`${at}/rows.ts`)
 const { reveal } = await import(`${at}/reveal.ts`)
 const { shapedPath } = await import(`${at}/pathShapes.ts`)
@@ -96,4 +97,39 @@ test('what’s picked stays picked when others change the list', () => {
   const was = [{ effects: [fx('2', 10), fx('3', 2)] }]
   assert.deepEqual(placesAfter(was, [{ effects: [fx('5', 1), fx('2', 10), fx('3', 2)] }], [[0, 1]]), [[0, 2]])
   assert.deepEqual(placesAfter(was, [{ effects: [fx('2', 10)] }], [[0, 1]]), [])
+})
+
+test('points can be smoothed, freed, opened and closed without moving the outline elsewhere', () => {
+  const square = readPath('M 0 0 L 1 0 L 1 1 L 0 1 Z')
+  const smooth = withPointKind(square, 0, 'smooth')
+  assert.equal(pointKind(smooth, 0), 'smooth')
+  assert.deepEqual(smooth.legs.map((l) => l.to), square.legs.map((l) => l.to))
+  // A straight point's other handle turns but keeps its length; a corner's stays.
+  const turned = movedLever(smooth, 0, 1, [0.5, 0], 'straight')
+  assert.equal(pointKind(turned, 0), 'straight')
+  assert.deepEqual(movedLever(smooth, 0, 1, [0.5, 0], 'corner').legs[3], smooth.legs[3])
+  const open = opened(square, 2)
+  assert.deepEqual([open.from, open.legs.at(-1).to, open.legs.length, pointCount(open)], [[1, 1], [1, 1], 4, 5])
+  assert.deepEqual(closedUp(open), { ...open, closed: true })
+  assert.equal(closedUp(readPath('M 0 0 L 1 0 L 1 1')).legs.length, 3)
+  assert.deepEqual(withoutLeg(square, 1), [{ from: [1, 1], legs: [{ to: [0, 1] }, { to: [0, 0] }, { to: [1, 0] }], closed: false }])
+  assert.deepEqual(withoutLeg(readPath('M 0 0 L 1 0 L 2 0 L 3 0'), 1).map((p) => p.from), [[0, 0], [2, 0]])
+  // Without its first point, a closed path starts at the next.
+  assert.deepEqual(withoutPoint(square, 0), { from: [1, 0], legs: [{ to: [1, 1] }, { to: [0, 1] }, { to: [1, 0] }], closed: true })
+  assert.equal(withoutPoint(readPath('M 0 0 L 1 0'), 0).legs.length, 1)
+})
+
+test('a line drawn by hand becomes a few curves close to it', () => {
+  const circle = Array.from({ length: 200 }, (_, i) => [100 * Math.cos(i / 32), 100 * Math.sin(i / 32)])
+  const path = fitted(circle, 1.5)
+  assert.ok(path.legs.length < 40)
+  const place = along(path, 1)
+  for (let i = 0; i <= 50; i++) assert.ok(Math.abs(Math.hypot(...place(i / 50)) - 100) < 2)
+  const corner = fitted([[0, 0], [50, 0], [100, 0], [100, 50], [100, 100]], 1.5)
+  assert.deepEqual(corner.legs, [{ to: [100, 0] }, { to: [100, 100] }])
+})
+
+test('an outline is read whole or not at all', () => {
+  assert.equal(readOutline('M 0 0 L 5 5 Z M 9 9 C 1 1 2 2 3 3').length, 2)
+  for (const bad of ['', 'L 5 5', 'M 0 0', 'M 0 0 A 1 1 0 0 1 5 5', 'M 0 0 l 5 5', 'M 0 0 L 5 NaN']) assert.equal(readOutline(bad), null, bad)
 })

@@ -3,6 +3,8 @@
 
 import { DESIGNS } from './designs'
 import type { AltText } from '../alt'
+import type { FlippedBox } from '../frame'
+import type { Freeform } from '../freeform/freeform'
 import type { FillLook, Looks } from '../looks'
 import { host, preloadFonts } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
@@ -740,6 +742,12 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   /** What the selected shape would be with one of its handles dragged to a point on the slide. */
   adjusting(handle: number, x: number, y: number): Adjusting | null {
     return JSON.parse(this.doc.adjusting(handle, x, y)) as Adjusting | null
+  }
+
+  /** A shape's or line's points, in its box's pixels before it's flipped and turned, and where that is. */
+  shapePoints(id: string, index = this.state.active): { shape: Freeform[]; box: FlippedBox } | null {
+    const got = JSON.parse(this.doc.shapePoints(index, Number(id))) as [Freeform[], FlippedBox] | null
+    return got && { shape: got[0], box: got[1] }
   }
 
   /** Keep only the last chart the inspector requested. */
