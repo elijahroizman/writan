@@ -891,9 +891,10 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     // An equation came in without the math font (typed, pasted, from a collaborator): send it.
     // The code that takes it comes on demand, and laying out again then asks for the font.
     if (this.module.hasOnDemand()) sendMathFontIfWanted(this.module, this.mathFontArrived)
-    sendOnDemandIfWanted('word', this.module, this.onDemandArrived)
     this.loadOverlay()
     const state = JSON.parse(this.doc.state()) as WordState & { pages: number }
+    // (The caret can have come into a content control, whose code these ask for.)
+    sendOnDemandIfWanted('word', this.module, this.onDemandArrived)
     // The page the caret (or selected picture) is on.
     const page = this.overlay.caret?.[0] ?? this.overlay.image?.[0] ?? this.overlay.drawing?.[0] ?? this.overlay.rects[0]?.[0] ?? this.state.page.current - 1
     state.page = { current: Math.min(page, state.pages - 1) + 1, total: state.pages }

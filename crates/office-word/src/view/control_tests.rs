@@ -416,3 +416,27 @@ fn controls_in_a_text_box_hold_too() {
     v.insert_text("Bo");
     assert_eq!(says(&mut v), ("fixedBo".into(), 2));
 }
+
+#[test]
+fn nothing_in_a_control_changes_until_its_code_is_here() {
+    let page = sdt(r#"<w:docPartObj><w:docPartGallery w:val="Page Numbers (Top of Page)"/></w:docPartObj>"#, &para("1"));
+    let mut v = open(&(page + &para("end")));
+    assert!(!on_demand::needed(&v.doc));
+    office_engine::on_demand::set_here(false);
+    caret(&mut v, &[0], "1");
+    v.insert_text("X");
+    assert!(v.refused() == 1 && on_demand::wanted());
+    caret(&mut v, &[1], "end");
+    let control = r#"[{"type":"paragraph","content":[{"type":"raw","xml":XML}]}]"#;
+    let mark = serde_json::to_value(sdt_mark()).unwrap().to_string();
+    v.paste("", Some(&control.replace("XML", &mark)));
+    v.insert_text("!");
+    office_engine::on_demand::set_here(true);
+    assert_eq!(shown(&mut v), "[1|]end!|");
+}
+
+fn sdt_mark() -> Element {
+    let mut el = Element::new(ns::W, "sdt");
+    marks::set_key(&mut el, "1");
+    el
+}

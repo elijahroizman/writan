@@ -19,6 +19,7 @@ use office_slides::view::{Boxed, Graphics, ShapeArt};
 use serde_json::Value;
 
 use super::border_art;
+use super::controls::{fillable, without_controls};
 use super::drawings::Shapes;
 use super::resolve::resolved_latex_spec;
 use super::shape_make::ShapeDraft;
@@ -140,7 +141,8 @@ on_demand! {
         view.line_ends()
     }
 
-    fn guard_controls(view: &mut WordView, story: StoryId, splices: &mut Vec<Splice>) -> bool, else false;
+    /// Until this is here, nothing in a control is changed: whether that's allowed isn't known.
+    fn guard_controls(view: &mut WordView, story: StoryId, splices: &mut Vec<Splice>) -> bool, else true;
     {
         view.guard_controls(story, splices)
     }
@@ -150,7 +152,7 @@ on_demand! {
         view.put_marks_back(e)
     }
 
-    fn rekey_pasted(view: &WordView, blocks: &mut [Block]) -> (), else ();
+    fn rekey_pasted(view: &WordView, blocks: &mut [Block]) -> (), else without_controls(blocks);
     {
         view.rekey_pasted(blocks)
     }
@@ -552,7 +554,8 @@ pub fn needed(doc: &Document) -> bool {
         }
         _ => false,
     } || framed(doc.origin.get(), "body");
-    body || crate::word(doc).is_some_and(|w| w.headers.iter().any(|s| any(&s.blocks)) || w.notes.iter().any(|n| any(&n.blocks)))
+    body || crate::word(doc)
+        .is_some_and(|w| w.headers.iter().map(|s| &s.blocks).chain(w.notes.iter().map(|n| &n.blocks)).any(|b| any(b) || fillable(b)))
 }
 
 /// Whether the section that `inside` of an element ends has pictures around its pages.
