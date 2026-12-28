@@ -557,6 +557,24 @@ impl SheetsDoc {
         self.view.select(sheet, (ar, ac), (fr, fc));
     }
 
+    /// The theme's colors to pick from, `[[name, "#rrggbb"], …]`.
+    #[wasm_bindgen(js_name = themeColors)]
+    pub fn theme_colors(&self) -> String {
+        json(&self.view.theme_colors())
+    }
+
+    /// The number formats the workbook has of its own.
+    #[wasm_bindgen(js_name = numberFormats)]
+    pub fn number_formats(&self) -> String {
+        json(&self.view.own_number_formats())
+    }
+
+    /// Changes when there are more of them.
+    #[wasm_bindgen(js_name = numberFormatCount)]
+    pub fn number_format_count(&self) -> usize {
+        self.view.number_format_count()
+    }
+
     /// A sheet's conditional formatting rules, highest priority first (see `RuleView`).
     #[wasm_bindgen(js_name = conditionalRules)]
     pub fn conditional_rules(&self, sheet: usize) -> String {

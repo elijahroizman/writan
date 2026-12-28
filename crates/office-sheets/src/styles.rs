@@ -617,7 +617,8 @@ fn write_font(f: &Font) -> Element {
 }
 
 fn write_fill(f: &Fill) -> Element {
-    if let Some(gradient) = f.gradient.as_deref().and_then(|g| office_core::xml::parse_element(g).ok()) {
+    if let Some(mut gradient) = f.gradient.as_deref().and_then(|g| office_core::xml::parse_element(g).ok()) {
+        gradient.attrs.retain(|a| !a.is_ns_decl());
         return x("fill").with_child(gradient);
     }
     let mut p = x("patternFill").with_attr("", "patternType", &f.pattern);

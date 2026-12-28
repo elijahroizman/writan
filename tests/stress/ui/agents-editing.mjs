@@ -567,10 +567,10 @@ try {
   const outside = await codex.call('format_cells', { document: book, range: 'D1', like: 'A1:B2' })
   await codex.call('format_cells', { document: book, range: 'D1:E1', like: 'A1', bold: false })
   const d1 = () => a.page.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 0, 3)))
-  const copied = await settled(d1, (c) => c.fill === 'DDEBF7' && !c.bold)
+  const copied = await settled(d1, (c) => c.fill === '#DDEBF7' && !c.bold)
   await codex.call('undo', { document: book })
   const plain = await settled(d1, (c) => !c.fill)
-  check('format_cells copies a format with `like`, as one edit within the range', outside.error && copied.fill === 'DDEBF7' && !copied.bold && !plain.fill, `${outside.text}\n${JSON.stringify([copied, plain])}`)
+  check('format_cells copies a format with `like`, as one edit within the range', outside.error && copied.fill === '#DDEBF7' && !copied.bold && !plain.fill, `${outside.text}\n${JSON.stringify([copied, plain])}`)
   const noted = await codex.call('comment_cell', { document: book, cell: 'B1', text: 'Which year?' })
   await a.page.locator('.view[data-active="true"] .comment', { hasText: 'Which year?' }).waitFor()
   await codex.call('comment_cell', { document: book, cell: 'B1', action: 'reply', text: 'Found it: 2026' })
@@ -578,6 +578,11 @@ try {
   const resolved = await codex.call('comment_cell', { document: book, cell: 'B1', action: 'resolve' })
   const listed = (await codex.call('read_document', { document: book })).text
   check('comment_cell comments, answers and resolves, and everyone sees it', !noted.error && taken.error && /Now: B1 \(resolved\) Codex: Which year\? \/ Codex: Found it: 2026/.test(resolved.text) && listed.includes('- B1 (resolved) Codex: Which year?'), `${noted.text}\n${taken.text}\n${resolved.text}`)
+  const looks = await codex.call('format_cells', { document: book, range: 'G1', color: 'accent2', fill: { gradient: ['accent1+40', '#FFFFFF'], from: 'center' }, borders: 'diagonal_up', border_color: 'tx1', shrink: true, number_format: '0.0 kg' })
+  const unreadable = await codex.call('format_cells', { document: book, range: 'G1', number_format: '0 "kg' })
+  const looked = await a.page.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 0, 6)))
+  check('format_cells gives cells every look the inspector does', !looks.error && unreadable.error && looked.color.endsWith('@accent2') && looked.gradient?.from === 'center' && looked.gradient.stops[0][1].endsWith('@accent1+40') && looked.diagonalUp && looked.borderColor.endsWith('@dk1') && looked.shrink && looked.numberFormat === '0.0 "kg"', `${looks.text}\n${unreadable.text}\n${JSON.stringify(looked)}`)
+
   const linked = await codex.call('format_cells', { document: book, range: 'A1', link: 'example.com/plan' })
   const badLink = await codex.call('format_cells', { document: book, range: 'A1', link: 'javascript:alert(1)' })
   const withLink = (await codex.call('read_document', { document: book })).text

@@ -122,7 +122,7 @@ try {
   await page.waitForFunction(() => document.querySelector('.view[data-active="true"] [aria-label="Format painter"][aria-pressed="true"]'))
   await drag(await cellAt(1, 0), await cellAt(2, 1))
   let e = await cell(2, 1)
-  check('Excel: a drag paints the cells it goes over', e.bold && e.display === '$10.00' && e.fill === 'DDEBF7' && !(await on()), JSON.stringify(e))
+  check('Excel: a drag paints the cells it goes over', e.bold && e.display === '$10.00' && e.fill === '#DDEBF7' && !(await on()), JSON.stringify(e))
   await page.keyboard.press(`${mod}+Z`)
   e = await cell(2, 1)
   check('Excel: one undo takes it back', !e.bold && e.display === '10', JSON.stringify(e))

@@ -8,8 +8,8 @@ import {
   AlignVerticalJustifyStart,
   Baseline,
   Grid2x2,
+  Shrink,
   ListTree,
-  PaintBucket,
   Snowflake,
   ClipboardPaste,
   Copy,
@@ -59,11 +59,13 @@ import { loadImage } from '../pptx/loadImage'
 import { Act, ActGrid, ColorButton, FormatPainter, InspectorBlocks, painterActions, Tools } from '../blocks'
 import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
-import { Button, CenterState, IconButton, NumberField, PopoverMenu, Section, SelectField, TextField } from '../../components/ui'
+import { Button, CenterState, ColorField, IconButton, NumberField, PopoverMenu, Section, SelectField, TextField, ThemeColorsButton } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
 import type { SelectionStats, SortPlan } from '../../engine/sheets/engine'
 import { forgetCopy, readClipboard } from '../../engine/sheets/clipboard'
-import { columnName, SheetsEngine } from '../../engine/sheets/engine'
+import { cellFill, columnName, fillPatch, SheetsEngine } from '../../engine/sheets/engine'
+import { formatCode } from '../../engine/sheets/formatCode'
+import type { FillLook } from '../../engine/looks'
 import { a1, callAt, canPointAt, nameAt, quoteSheet, REF_COLORS, refsIn } from '../../engine/sheets/formula'
 import type { PageSetup } from '../../engine/sheets/pages'
 import { changePage } from '../../engine/sheets/setPage'
@@ -79,6 +81,7 @@ import { addressFor } from '../../lib/linkAddress'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
 import { dirname, isMac, pickImages } from '../../lib/platform'
 import { commentAt, CommentsSection, useCellPeek, type CommentActions, type DraftComment } from './CommentsPanel'
+import { FillFields } from '../shapes/LookFields'
 import { FONTS } from './fonts'
 import { FormulaHelp } from './FormulaHelp'
 import { LinkSection } from './LinkPanel'
@@ -1528,17 +1531,23 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       onGroupMenu: (x: number, y: number) => actionsRef.current.groupMenu(x, y),
       onBreaksMenu: (x: number, y: number) => actionsRef.current.breaksMenu(x, y),
       onHeaders: () => setHeaders(engine.pageSetup(engine.state.sheet)),
-      onOpenBordersMenu: (x: number, y: number) =>
+      onOpenBordersMenu: (x: number, y: number) => {
+        const { diagonalUp, diagonalDown, borderColor } = engine.cell ?? {}
+        // New ones go with those the cell has. Black is what they are anyway.
+        const add = (patch: Record<string, unknown>) => format(borderColor && borderColor !== '#000000' ? { ...patch, borderColor } : patch)
         setMenu({
           x,
           y,
           items: [
-            { label: 'All borders', onSelect: () => format({ borders: 'all' }) },
-            { label: 'Outside borders', onSelect: () => format({ borders: 'outside' }) },
-            { label: 'Bottom border', onSelect: () => format({ borders: 'bottom' }) },
+            { label: 'All borders', onSelect: () => add({ borders: 'all' }) },
+            { label: 'Outside borders', onSelect: () => add({ borders: 'outside' }) },
+            { label: 'Bottom border', onSelect: () => add({ borders: 'bottom' }) },
+            { label: diagonalUp ? 'Remove diagonal up' : 'Diagonal up', onSelect: () => add({ diagonalUp: !diagonalUp }) },
+            { label: diagonalDown ? 'Remove diagonal down' : 'Diagonal down', onSelect: () => add({ diagonalDown: !diagonalDown }) },
             { label: 'No borders', onSelect: () => format({ borders: 'none' }) },
           ],
-        }),
+        })
+      },
       onChartChange: (patch: Record<string, unknown>) => actionsRef.current.setChart(patch),
       onOpenSparks: () => actionsRef.current.openSparks(),
       onPickPictures: () => actionsRef.current.pickPictures(),
@@ -2198,6 +2207,9 @@ const SheetInspector = memo(function SheetInspector({
   )
 })
 
+/** Not a format: the choice to type one. */
+const TYPED = '\0'
+
 /** The Cells block: its head names the selected cells, then the number format; the text tools come in as children. */
 const CellNumberFormatSection = memo(function CellNumberFormatSection({
   engine,
@@ -2220,14 +2232,45 @@ const CellNumberFormatSection = memo(function CellNumberFormatSection({
     },
     { title: '', numberFormat: '' },
   )
+  // The workbook's own can be read again only once there are more.
+  const count = useEngineSelector(engine, (e) => e.doc.numberFormatCount(), 0)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const own = useMemo(() => (JSON.parse(engine.doc.numberFormats()) as string[]).filter((code) => !NUMBER_FORMATS.some((f) => f.value === code)), [engine, count])
+  const options = useMemo(() => [...NUMBER_FORMATS, ...own.map((code) => ({ value: code, label: code })), { value: TYPED, label: 'Custom…' }], [own])
+  const [typing, setTyping] = useState<string | null>(null)
+  useEffect(() => setTyping(null), [title])
+  const finish = (typed: string) => {
+    const out = formatCode(typed)
+    if ('error' in out) return void showDialog({ kind: 'info', title: 'Can’t use this format', message: out.error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+    setTyping(null)
+    if (out.code !== numberFormat) onFormat({ numberFormat: out.code })
+  }
   return (
     <Section title="Cells" actions={<span className="block-count">{title}</span>}>
       <SelectField
-        value={NUMBER_FORMATS.some((f) => f.value === numberFormat) ? numberFormat : null}
+        value={typing !== null ? TYPED : options.some((f) => f.value === numberFormat) ? numberFormat : null}
         placeholder={numberFormat || 'Custom'}
-        options={NUMBER_FORMATS}
-        onChange={(v) => onFormat({ numberFormat: v })}
+        options={options}
+        onChange={(v) => {
+          setTyping(v === TYPED ? numberFormat : null)
+          if (v !== TYPED) onFormat({ numberFormat: v })
+        }}
       />
+      {typing !== null && (
+        <TextField
+          autoFocus
+          aria-label="Number format"
+          defaultValue={typing}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              // It would press the button of what `finish` may open.
+              e.preventDefault()
+              finish(e.currentTarget.value)
+            }
+            if (e.key === 'Escape') setTyping(null)
+          }}
+        />
+      )}
       {children}
     </Section>
   )
@@ -2250,11 +2293,12 @@ const CellTextSection = memo(function CellTextSection({
       underline: !!e.cell?.underline,
       strike: !!e.cell?.strike,
       color: e.cell?.color ?? null,
-      fill: e.cell?.fill ?? null,
+      fill: e.cell ? JSON.stringify(cellFill(e.cell)) : 'null',
       csv: e.state.csv,
     }),
-    { font: 'Calibri', size: 11, bold: false, italic: false, underline: false, strike: false, color: null as string | null, fill: null as string | null, csv: false },
+    { font: 'Calibri', size: 11, bold: false, italic: false, underline: false, strike: false, color: null as string | null, fill: 'null', csv: false },
   )
+  const fill = useMemo(() => JSON.parse(t.fill) as FillLook | null, [t.fill])
   const fontOptions = useMemo(
     () => [...new Set([...(t.font ? [t.font] : []), ...FONTS])].map((f) => ({ value: f, label: f })),
     [t.font],
@@ -2280,13 +2324,9 @@ const CellTextSection = memo(function CellTextSection({
           <Strikethrough size={15} />
         </IconButton>
         <ColorButton value={t.color} label="Text color" icon={<Baseline size={15} />} onChange={(hex) => onFormat({ color: hex })} />
-        <ColorButton value={t.fill} label="Fill" icon={<PaintBucket size={15} />} onChange={(hex) => onFormat({ fill: hex })} />
+        {!t.csv && <ThemeColorsButton theme={engine.theme} value={t.color} onPick={(color) => onFormat({ color })} />}
       </Tools>
-      {t.fill && (
-        <ActGrid columns={1}>
-          <Act icon={<PaintBucket size={15} />} label="No fill" onClick={() => onFormat({ fill: '' })} />
-        </ActGrid>
-      )}
+      <FillFields cell label="Fill" look={fill} kinds={['none', 'color', 'gradient', 'pattern']} accent={engine.theme.find((c) => c[0] === 'accent1')?.[1] ?? '#4472C4'} theme={t.csv ? undefined : engine.theme} onChange={(look) => onFormat(fillPatch(look))} />
     </>
   )
 })
@@ -2302,15 +2342,18 @@ const CellAlignSection = memo(function CellAlignSection({
   onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
   onOpenBordersMenu: (x: number, y: number) => void
 }) {
-  const { align, valign, wrap, merged } = useEngineSelector(
+  const { align, valign, wrap, shrink, merged, borderColor, csv } = useEngineSelector(
     engine,
     (e) => ({
       align: (e.cell?.align as 'left' | 'center' | 'right' | null) ?? null,
       valign: (e.cell?.valign as 'top' | 'center' | 'bottom' | null) ?? 'bottom',
       wrap: !!e.cell?.wrap,
+      shrink: !!e.cell?.shrink,
       merged: !!e.cell?.merged,
+      borderColor: e.cell?.borderColor ?? null,
+      csv: e.state.csv,
     }),
-    { align: null as 'left' | 'center' | 'right' | null, valign: 'bottom' as 'top' | 'center' | 'bottom', wrap: false, merged: false },
+    { align: null as 'left' | 'center' | 'right' | null, valign: 'bottom' as 'top' | 'center' | 'bottom', wrap: false, shrink: false, merged: false, borderColor: null as string | null, csv: false },
   )
   return (
     <Section title="Alignment">
@@ -2338,7 +2381,10 @@ const CellAlignSection = memo(function CellAlignSection({
           </IconButton>
         ))}
       </Tools>
-      <ActGrid columns={3}>
+      <ActGrid>
+        <Act icon={<Merge size={15} />} label={merged ? 'Unmerge' : 'Merge'} title={merged ? 'Unmerge cells' : 'Merge cells'} onClick={() => onRun({ cmd: 'merge', sheet: engine.state.sheet, range: engine.range })} />
+        <Act icon={<WrapText size={15} />} label="Wrap" title="Wrap text" active={wrap} onClick={() => onFormat({ wrap: !wrap })} />
+        <Act icon={<Shrink size={15} />} label="Shrink" title="Shrink text to fit its cell" active={shrink} onClick={() => onFormat({ shrink: !shrink })} />
         <Act
           icon={<Grid2x2 size={15} />}
           label="Borders"
@@ -2348,9 +2394,8 @@ const CellAlignSection = memo(function CellAlignSection({
             onOpenBordersMenu(r.left, r.bottom + 4)
           }}
         />
-        <Act icon={<WrapText size={15} />} label="Wrap" title="Wrap text" active={wrap} onClick={() => onFormat({ wrap: !wrap })} />
-        <Act icon={<Merge size={15} />} label={merged ? 'Unmerge' : 'Merge'} title={merged ? 'Unmerge cells' : 'Merge cells'} onClick={() => onRun({ cmd: 'merge', sheet: engine.state.sheet, range: engine.range })} />
       </ActGrid>
+      {borderColor && <ColorField value={borderColor} label="Border color" theme={csv ? undefined : engine.theme} onChange={(hex) => onFormat({ borderColor: hex })} />}
     </Section>
   )
 })

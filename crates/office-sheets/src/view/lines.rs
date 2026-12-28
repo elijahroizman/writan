@@ -588,7 +588,7 @@ mod tests {
         v.format(0, whole, &FormatPatch { fill: Some("00FF00".into()), ..Default::default() });
         let (text, blank) = v.copy(0, range("T3:U3"), None);
         v.paste(0, range("W3"), &text, blank);
-        assert_eq!((v.cell_info(0, at("X3")).fill.as_deref(), v.cell_info(0, at("W3")).fill), (Some("00FF00"), None));
+        assert_eq!((v.cell_info(0, at("X3")).fill.as_deref(), v.cell_info(0, at("W3")).fill), (Some("#00FF00"), None));
         // It repeats over a whole number of blocks, and goes in once over anything else.
         v.paste(0, range("A10:D13"), &text, clip());
         assert_eq!(shows(&v, &["C10", "D12", "C13", "E10"]), ["1,234.6", "2,469.1", "5", ""]);
