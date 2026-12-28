@@ -88,14 +88,14 @@ try {
   // Afterwards.
   await select(star)
   await add('Entrance')
-  await choose('Afterwards', 'Changes color on next click')
+  await choose('After', 'Recolor on next click')
   check('a shape can change color afterwards', (await effects())[0].after?.color === 'A6A6A6', JSON.stringify((await effects())[0].after))
   await section.getByPlaceholder('Color afterwards').fill('#FF0000')
   await page.keyboard.press('Enter')
   check('to any color', (await effects())[0].after?.color === 'FF0000', JSON.stringify((await effects())[0].after))
   await select(box)
   await add('Entrance')
-  await choose('Afterwards', 'Hides')
+  await choose('After', 'Hide')
 
   // Open a file that already plays a sound on the first effect and stops it on the second.
   await page.evaluate((bytes) => {
