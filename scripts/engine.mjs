@@ -228,11 +228,14 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
     // The functions most formulas use stay apart from the others, so a browser optimizes them sooner.
     const worksheetFunctions = ['call', 'text', 'other'].map((name) => `*::eval::${name}_function*`)
     const rare = ['View>::copy_format*', 'View>::paint_format*', 'View>::set_alt_text*'].map((name) => `*${name}`)
+    // The steps of PDF to Word, which would all end up in one function of 176 KB. Optimizing that took
+    // the browser up to 50 MB more, at the point where writing the document takes the most memory already.
+    const pdfToWord = ['page_items', 'read_tables', 'find_ruled_tables', 'proposed', 'build_table', 'fonts::settle', 'look::dress', 'net::*read', 'positioned::', 'segmented::'].map((name) => `*::pdf_docx::${name}*`)
     const noInline = {
       'office-word-wasm': [...rare, '*::view::chart::*', '*::WordView>::enter*', '*::WordView>::find*', '*::WordView>::toggle*'],
       'office-slides-wasm': [...rare, '*::pptx::chart::save*', '*::view::chart::draw*', '*::view::chart::by_part*', '*SlidesView>::parts_of*', '*SlidesView>::chart_parts*', '*::view::wordart::draw*', '*::view::draw::Drawer>::table*', '*::view::draw::Drawer>::raw*', '*SlidesView>::comment*', '*::comments::follow_cells*', '*SlidesView>::animat*', '*::timing::*', '*SlidesView>::insert_chart*', '*::pptx::chart_table::*', '*::pptx::comments::*'],
       'office-sheets-wasm': [...rare, '*SheetsView>::comment', '*SheetsView>::comment::*', '*SheetsView>::set_link*', '*SheetsView>::link_typed*', '*SheetsView>::carr*', '*View>::set_page_setup*', '*View>::hide_lines*', '*View>::group_lines*', '*View>::fold_group*', '*View>::show_levels*', '*View>::outline_steps*', '*View>::clear_outline*', '*View>::set_summary*', '*::xlsx::read::fast_row*', ...worksheetFunctions],
-      'office-convert-wasm': ['*::xlsx::read::fast_row*', '*::convert::recalculate_missing_formulas*', ...worksheetFunctions],
+      'office-convert-wasm': ['*::xlsx::read::fast_row*', '*::convert::recalculate_missing_formulas*', ...worksheetFunctions, ...pdfToWord],
     }[job.pkg] ?? []
     // The split goes by names too, and by calls to the functions it splits at.
     const splits = job.split && profile === 'release' && wasmSplitPath
