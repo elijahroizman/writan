@@ -85,7 +85,7 @@ try {
     await page.waitForFunction(() => window.__tried)
     await dialog.getByText('Writan couldn’t quit').waitFor()
     check(`${how}, which fails: it says so`, /can’t close/.test(await dialog.textContent()))
-    await dialog.getByRole('button', { name: 'OK' }).click()
+    await dialog.getByRole('button', { name: 'OK', exact: true }).click()
     check(`${how}, which fails: what's still unsaved is kept again, before anything is typed`, await kept(3), JSON.stringify(await rows()))
     await edit('LATER')
     await page.waitForTimeout(2500)

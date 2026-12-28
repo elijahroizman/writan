@@ -525,20 +525,53 @@ impl WordView {
         }
     }
 
-    /// For agents: the alt text of what's in each U+FFFC of a body paragraph's text. That's one thing,
-    /// or each of the drawings anchored together there.
-    pub fn alt_texts(&self, path: &pos::Path) -> Vec<Vec<Option<AltText>>> {
+    /// For agents: the alt text of what's in each U+FFFC of a body paragraph's text, or what it says when
+    /// that's text. That's one thing, or each of the drawings anchored together there. The marks nothing
+    /// shows ([`Self::hidden_marks`]) aren't among them.
+    pub fn alt_texts(&self, path: &pos::Path) -> Vec<Vec<serde_json::Value>> {
         let Some(p) = pos::para(self.body(), path) else { return Vec::new() };
+        let shown = |alt: AltText| shown(alt).map_or(serde_json::Value::Null, |alt| serde_json::json!(alt));
         let of = |inline: &Inline| match inline {
             Inline::Image(img) => vec![vec![shown(AltText::new(img.description.as_deref(), img.decorative))]],
             Inline::Raw { xml } => match places_in(xml) {
-                none if none.is_empty() => vec![vec![None]],
-                places => vec![places.iter().map(|place| at(xml, &place.at).and_then(|el| shown(drawing_alt(el)))).collect()],
+                none if none.is_empty() => vec![vec![self.object_says(xml).map_or(serde_json::Value::Null, Into::into)]],
+                places => vec![places
+                    .iter()
+                    .map(|place| at(xml, &place.at).map_or(serde_json::Value::Null, |el| shown(drawing_alt(el))))
+                    .collect()],
             },
-            Inline::Text(run) => run.text.matches(text::OBJECT).map(|_| vec![None]).collect(),
+            Inline::Text(run) => run.text.matches(text::OBJECT).map(|_| vec![serde_json::Value::Null]).collect(),
             Inline::Break { .. } => Vec::new(),
         };
-        p.content.iter().flat_map(of).collect()
+        p.content.iter().filter(|i| !super::fields::is_mark(i)).flat_map(of).collect()
+    }
+
+    /// What markup that isn't a drawing says: a link with a field in it, someone's inserted field, a note's number.
+    fn object_says(&self, xml: &Element) -> Option<String> {
+        use super::resolve::{link_parts, raw_show, RawShow};
+        if xml.is(ns::W, "hyperlink") {
+            return Some(link_parts(xml).into_iter().map(|(t, _)| t).collect());
+        }
+        match raw_show(xml) {
+            RawShow::Text(s) | RawShow::Simple(_, s) => Some(s),
+            RawShow::NoteRef(id, kind) | RawShow::TrackedNoteRef(id, kind, false) => {
+                let what = if kind == crate::NoteKind::Footnote { "footnote" } else { "endnote" };
+                Some(format!("[{what} {}]", self.extras.note_label(kind, &id)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Which characters of a paragraph's text, in UTF-16 units, are marks that nothing shows.
+    pub fn hidden_marks(p: &office_core::model::Paragraph) -> Vec<usize> {
+        let (mut at, mut out) = (0, Vec::new());
+        for inline in &p.content {
+            if super::fields::is_mark(inline) {
+                out.push(at);
+            }
+            at += if let Inline::Text(r) = inline { r.text.encode_utf16().count() } else { 1 };
+        }
+        out
     }
 
     pub fn set_alt_text(&mut self, alt: &AltText) {

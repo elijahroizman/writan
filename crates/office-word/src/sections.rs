@@ -312,10 +312,9 @@ impl LineNumbers {
 }
 
 impl Section {
-    /// Whether its page numbers are worked out here as Word has them. Ones with the chapter's
-    /// number in front, or in a format not known here, aren't.
+    /// Whether its page numbers are worked out here as Word has them. Ones in a format not known here aren't.
     pub fn pages_followed(&self) -> bool {
-        self.page_chapter.is_none() && self.page_format.as_deref().is_none_or(|f| crate::numbering::FORMATS.contains(&f))
+        self.page_format.as_deref().is_none_or(|f| crate::numbering::FORMATS.contains(&f))
     }
 
     pub fn parse(sect: &Element) -> Section {

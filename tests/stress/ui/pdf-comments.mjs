@@ -249,7 +249,7 @@ try {
   await shot('closed')
   await page.keyboard.press('Delete')
   await page.getByText('doesn’t allow its marks and comments').waitFor()
-  await page.getByRole('button', { name: 'OK' }).click()
+  await page.getByRole('button', { name: 'OK', exact: true }).click()
   assert.equal(await dirty(), false)
 
   // Encrypted, a deleted comment still goes from the file, and the rest can still be read.

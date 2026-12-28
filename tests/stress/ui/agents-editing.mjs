@@ -427,6 +427,32 @@ try {
     check('…and takes it out', !cleared.error && /There’s no watermark\./.test((await codex.call('set_watermark', { document: docId })).text), cleared.text)
     for (let i = 0; i < 3; i++) await codex.call('undo', { document: docId })
   }
+  // Captions, and what refers to them.
+  {
+    const refs = (name, args) => codex.call(name, { document: docId, ...args })
+    const asIs = (await codex.call('read_document', { document: docId })).text
+    const captioned = await refs('edit_caption', { paragraph: cellPara, text: ': What dishes cost' })
+    const n = Number(/The caption is paragraph (\d+)/.exec(captioned.text)?.[1])
+    check('edit_caption numbers a table’s caption, above it', !captioned.error && /\(Caption\) Table 1: What dishes cost/.test(captioned.text), captioned.text)
+    const pointed = await refs('edit_cross_reference', { paragraph: 1, to: n })
+    check('edit_cross_reference puts its label and number in', !pointed.error && /Table 1$/m.test(pointed.text), pointed.text)
+    const known = await refs('edit_cross_reference', {})
+    check('…and lists what there is', known.text.includes(`Table captions:\n- [${n}] Table 1: What dishes cost`), known.text)
+    const relabeled = await refs('edit_caption', { paragraph: n, label: 'Menu', numbers: 'A' })
+    const updated = await refs('update_fields', {})
+    const followed = (await codex.call('read_document', { document: docId })).text
+    check('update_fields brings the reference up to date', /Updated 1 cross-reference of 1/.test(updated.text) && /Menu A$/m.test(followed), `${relabeled.text}\n${updated.text}\n${followed}`)
+    const marked = await refs('edit_bookmark', { name: 'Top', paragraph: 1 })
+    const bad = await refs('edit_bookmark', { name: 'two words', paragraph: 1 })
+    check('edit_bookmark puts one on, by a name Word takes', !marked.error && bad.error, `${marked.text}\n${bad.text}`)
+    const listed = await refs('insert_contents', { after: 1, captions: 'menu' })
+    const contents = (await codex.call('read_document', { document: docId })).text
+    check('insert_contents lists the captions', !listed.error && /Menu A: What dishes cost.*1$/m.test(contents), contents)
+    for (let i = 0; i < 6; i++) await codex.call('undo', { document: docId })
+    const back = (await codex.call('read_document', { document: docId })).text
+    const words = (t) => t.split('\n').filter((l) => l.startsWith('[')).join('\n')
+    check('undo takes each back', words(back) === words(asIs), back)
+  }
   await codex.call('edit_table', { document: docId, paragraph: cellPara, action: 'add_row_below' })
   await codex.call('edit_table', { document: docId, paragraph: cellPara, alt_text: 'What dishes cost' })
   const afterRow = (await codex.call('read_document', { document: docId })).text
