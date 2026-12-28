@@ -673,6 +673,7 @@ fn boxes_and_whiskers_take_series_and_treemaps_keep_their_levels() {
     let cats = dimension("strDim", "cat", "$A$2:$A$5", &[&QUARTERS]);
     let one = |i: usize, f: &str| {
         let values = dimension("numDim", "val", &format!("${f}$2:${f}$5"), &[&["1", "2", "3", "4"]]);
+        let values = values.replace("</cx:f>", &format!("</cx:f><cx:nf>Sheet1!${f}$1</cx:nf>"));
         let data = format!(r#"<cx:data id="{i}">{cats}{values}</cx:data>"#);
         let series = format!(
             r#"<cx:series layoutId="boxWhisker" uniqueId="{{0000000{i}-1111-4222-8333-444444444444}}" formatIdx="{i}"><cx:tx><cx:txData><cx:f>Sheet1!${f}$1</cx:f><cx:v>Series {}</cx:v></cx:txData></cx:tx><cx:dataId val="{i}"/></cx:series>"#,
@@ -694,6 +695,8 @@ fn boxes_and_whiskers_take_series_and_treemaps_keep_their_levels() {
     let (xml, cells, _) = saved(&v.save().unwrap());
     for one in [
         r#"<cx:data id="1">"#,
+        "<cx:f>Sheet1!$B$2:$B$6</cx:f><cx:nf>Sheet1!$B$1</cx:nf>",
+        "<cx:f>Sheet1!$D$2:$D$6</cx:f><cx:nf>Sheet1!$D$1</cx:nf>",
         r#"<cx:data id="3">"#,
         r#"uniqueId="{00000003-1111-4222-8333-444444444444}" formatIdx="3""#,
         "<cx:f>Sheet1!$D$2:$D$6</cx:f>",
@@ -748,7 +751,8 @@ fn other_newer_charts_take_rows() {
         ("clusteredColumn", format!("{cats}{values}"), line),
         ("clusteredColumn", values.clone(), ""),
         ("funnel", format!("{cats}{values}"), ""),
-        ("regionMap", map, ""),
+        ("regionMap", map.clone(), ""),
+        ("regionMap", map.replace("<cx:f>Sheet1!$C$2:$C$5</cx:f>", ""), ""),
     ] {
         let has = source.contains("strDim");
         let (mut v, id) = newer(&format!(r#"<cx:data id="0">{source}</cx:data>"#), &named(layout, rest));
@@ -766,6 +770,9 @@ fn other_newer_charts_take_rows() {
         assert_eq!(xml.contains("paretoLine"), !rest.is_empty());
         assert_eq!([cells[1][1].as_str(), cells[3][1].as_str(), cells[4][1].as_str()], ["#9", "#3", ""], "{layout}");
         if layout == "regionMap" {
+            assert!(xml.contains(r#"<cx:lvl ptCount="3"><cx:pt idx="1">p1</cx:pt><cx:pt idx="2">p3</cx:pt></cx:lvl>"#), "{xml}");
+        }
+        if source.contains("$C$2") {
             assert_eq!([cells[1][2].as_str(), cells[2][2].as_str(), cells[3][2].as_str(), cells[4][2].as_str()], ["", "p1", "p3", ""]);
         }
         assert_eq!(data(&reopen(&mut v), id), data(&v, id));

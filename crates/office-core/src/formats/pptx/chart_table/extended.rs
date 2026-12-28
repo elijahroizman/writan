@@ -2,7 +2,7 @@
 //! series names its data by id, and the data is beside the chart: `cx:strDim` and `cx:numDim`, with their cells.
 
 use super::*;
-use crate::xml::ns::{self, CX};
+use crate::xml::ns::CX;
 
 const PLOT: [&str; 3] = ["chart", "plotArea", "plotAreaRegion"];
 
@@ -32,7 +32,8 @@ fn dimension(data: &Element, category: bool) -> Option<&Element> {
     data.elements().find(|d| super::super::chart::dimension(d, category))
 }
 
-/// What a row has besides a category and a value, such as which country a map means by a name.
+/// What a row has besides a category and a value, such as which country a map means by a name. It may be only in
+/// the chart, with no cells.
 fn others(data: &Element) -> impl Iterator<Item = &Element> {
     let main = |d: &Element| [true, false].iter().any(|c| super::super::chart::dimension(d, *c));
     data.elements().filter(move |d| is_dimension(d) && !main(d))
@@ -76,7 +77,7 @@ pub(super) fn region(root: &Element) -> Option<Region> {
         out.categories = categories;
     }
     let mut used: Vec<u32> = out.used().collect();
-    for d in all.iter().filter_map(|s| data(root, s)).flat_map(others) {
+    for d in all.iter().filter_map(|s| data(root, s)).flat_map(others).filter(|d| d.child(CX, "f").is_some()) {
         let (columns, on) = turned(cells(Some(d))?)?;
         if columns.0 != columns.1 || on != lines {
             return None;
@@ -92,7 +93,8 @@ pub(super) fn movable(root: &Element) -> bool {
     let mut refs = root.child(CX, "chartData").into_iter().flat_map(|d| d.children_named(CX, "data")).flat_map(Element::elements);
     root.descendant(CX, "externalData").is_some()
         && series(root).next().is_some()
-        && series(root).all(|s| data(root, s).is_some_and(|d| dimension(d, false).is_some() && others(d).next().is_none()))
+        && series(root)
+            .all(|s| data(root, s).is_some_and(|d| dimension(d, false).is_some() && others(d).all(|o| o.child(CX, "f").is_none())))
         && refs.all(|d| d.child(CX, "f").is_none_or(|f| !linked(&f.text())))
 }
 
@@ -180,6 +182,9 @@ pub(super) fn apply(root: &mut Element, table: &ChartTable, changes: &mut Change
             if super::super::chart::dimension(d, false) {
                 let values = table.series[i].values.iter().map(|v| v.map(format_number));
                 put(d, Some(at.values(at.series[i].values)), vec![level(had.first(), values)], was.is_none());
+                if let Some(name) = d.child_mut(CX, "nf") {
+                    name.children = vec![Node::Text(at.name(i))];
+                }
             } else if super::super::chart::dimension(d, true) {
                 let all = std::iter::once(&table.categories).chain(table.groups.iter().rev()).take(at.categories.len().max(1));
                 let levels = all.enumerate().map(|(n, l)| level(had.get(n), l.iter().cloned().map(Some))).collect();
@@ -189,7 +194,10 @@ pub(super) fn apply(root: &mut Element, table: &ChartTable, changes: &mut Change
                 let old = had.first().map(points).unwrap_or_default();
                 let rows = (0..table.categories.len()).map(|n| table.rows.as_ref().map_or(Some(n), |r| r[n]));
                 let now: Vec<Option<String>> = rows.map(|r| old.get(r?).cloned().filter(|v| !v.is_empty())).collect();
-                let (_, range) = cells(Some(d))?;
+                let Some((_, range)) = cells(Some(d)) else {
+                    put(d, None, vec![level(had.first(), now.into_iter())], false);
+                    continue;
+                };
                 let column = if at.across { range.start.row } else { range.start.col };
                 let number = d.is(CX, "numDim");
                 put(d, Some(at.values(column)), vec![level(had.first(), now.iter().cloned())], was.is_none());
@@ -302,7 +310,7 @@ fn resize(root: &mut Element, table: &ChartTable) -> Option<()> {
 
 /// Puts others in place of the elements called `name`.
 fn swap(el: &mut Element, name: &str, with: Vec<Element>) {
-    let is = |n: &Node| matches!(n, Node::Element(e) if e.is(ns::CX, name));
+    let is = |n: &Node| matches!(n, Node::Element(e) if e.is(CX, name));
     let at = el.children.iter().position(is).unwrap_or(el.children.len());
     el.children.retain(|n| !is(n));
     el.children.splice(at..at, with.into_iter().map(Node::Element));
