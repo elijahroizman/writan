@@ -477,7 +477,7 @@ const sheetsSplit = {
     'office_sheets::view::slicers::',
     'office_sheets::view::shape_edit::',
     'office_sheets::view::spark_edit::',
-    'office_sheets::view::table_edit::',
+    'office_sheets::view::table_edit::answer',
     'office_sheets::view::names::answer',
     'office_sheets::view::SheetsView>::set_name',
     'office_sheets::view::trends::',
