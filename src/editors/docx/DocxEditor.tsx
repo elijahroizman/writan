@@ -1373,6 +1373,8 @@ function ImageSection({ onCrop, onEdit }: { onCrop: () => void; onEdit: () => vo
   const editor = useDocxEditor()
   const image = useEditorState((s) => s.image)
   if (!editor || !image) return null
+  // One in turned text has no frame to crop.
+  const turned = !editor.overlay.image && !editor.overlay.drawing
   // A linked Excel chart is drawn again from its workbook, so editing it would be lost.
   const linked = !!editor.state.linkTag
   const ratio = image.widthEmu ? image.heightEmu / image.widthEmu : 1
@@ -1408,8 +1410,8 @@ function ImageSection({ onCrop, onEdit }: { onCrop: () => void; onEdit: () => vo
           onCommit={(h) => resize((h * EMU_PER_INCH) / ratio, h * EMU_PER_INCH)}
         />
         <Button
-          disabled={!image.canCrop || !!image.rotationDegrees}
-          title={image.rotationDegrees ? 'A rotated picture can’t be cropped here' : image.canCrop ? 'Crop' : 'A flipped picture can’t be cropped here'}
+          disabled={!image.canCrop || !!image.rotationDegrees || turned}
+          title={image.rotationDegrees || turned ? 'A rotated picture can’t be cropped here' : image.canCrop ? 'Crop' : 'A flipped picture can’t be cropped here'}
           onMouseDown={(e) => e.preventDefault()}
           onClick={onCrop}
         >
