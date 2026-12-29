@@ -114,6 +114,7 @@ async function platformTests(platform) {
     assert.equal(movedBuiltIn(altGr('ą', 'KeyA'), 'docx'), undefined)
     // Ctrl+Alt+M (Windows reports AltGraph for it too) adds a comment, and Ctrl+Alt+A changes the theme.
     assert.equal(runs(altGr('m', 'KeyM')), 'docx.comment')
+    assert.equal(runs(altGr('m', 'KeyM'), 'pdf'), 'pdf.comment')
     assert.equal(runs(altGr('a', 'KeyA')), 'change-theme')
   })
 

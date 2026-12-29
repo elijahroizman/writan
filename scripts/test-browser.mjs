@@ -46,6 +46,7 @@ const all = [
   ['tests/stress/ui/servers.mjs', 9],
   ['tests/stress/ui/slides-animations.mjs', 8],
   ['tests/stress/native/pdf-flatten.mjs', 8],
+  ['tests/stress/ui/pdf-new-comments.mjs', 8],
   ['tests/stress/ui/pdf-vector-export.mjs', 7],
   ['tests/stress/ui/pdf-comments-fields.mjs', 7],
   ['tests/stress/ui/pdf-signed.mjs', 7],
