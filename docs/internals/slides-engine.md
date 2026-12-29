@@ -15,7 +15,7 @@ Drawings of charts and SmartArt are kept by what they're made of (`graphics.rs`)
 
 Text copied from a slide is there four ways, and a paste takes the first it knows:
 
-- **As the slide has it**, for other slides: what the text says itself, which follows the box it's put in as in PowerPoint, and the same with what it inherited written out, for a new box that has nothing to follow (`rich.rs`).
+- **As the slide has it**, for other slides: what the text says itself, which follows the box it's put in as in PowerPoint, and the same with what it inherited written out, for a new box that has nothing to follow (`rich.rs`). Theme colors and fonts stay the theme's in both, so in another presentation they're that one's.
 - **With its look worked out** (`crates/office-engine/src/rich.rs`), for Word documents. Word puts its text there too, for slides.
 - **As HTML**, for other apps. Theirs is read in the page (`src/lib/richText.ts`), never put in it.
 - **As plain text.**

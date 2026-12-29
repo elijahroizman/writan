@@ -1,5 +1,5 @@
 //! Text copied and pasted with its formatting. Between slides it goes as what the text says itself, so that the rest follows the
-//! box it's put in, as in PowerPoint. In a new box there's nothing to follow, so it's put in as it looked. Other documents and
+//! box it's put in, as in PowerPoint. In a new box there's nothing to follow, so it's put in as it looked, in the theme's own fonts and colors where it had those. Other documents and
 //! apps get and give [`office_engine::rich`].
 
 use office_core::formats::dml::{read_para_props, read_run_props, PPR};
