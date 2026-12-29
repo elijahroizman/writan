@@ -450,8 +450,8 @@ pub fn tailnet_status() -> Tailnet {
 /// Shares the server on the person's tailnet, or stops. `open_link` opens a link they have to
 /// follow first.
 pub fn share_on_tailnet(on: bool, open_link: impl Fn(&str)) -> Result<Tailnet, String> {
-    let port = port();
     let turned_off = TURNED_OFF.load(Ordering::Relaxed);
+    let port = port();
     let status = tailnet::set(port, on, open_link)?;
     let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut config = Config::load().ok_or("Agents aren't let in.")?;
