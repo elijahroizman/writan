@@ -4,7 +4,7 @@
 
 <h1 align="center">Writan</h1>
 
-<p align="center">The open-source editor for Word, PowerPoint, Excel and PDF files.</p>
+<p align="center">One app for all your documents.</p>
 
 <p align="center">
   <a href="https://github.com/elijahroizman/writan/releases/latest"><strong>Download</strong></a> ·
@@ -16,85 +16,93 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/report-dark.webp" />
-    <img src="./.github/readme/report-light.webp" width="100%" alt="A design report open in Writan, with a picture of a library at dusk. Claude is editing it too: its named caret is at the end of a sentence it has just added." />
+    <img src="./.github/readme/report-light.webp" width="100%" alt="A design report open in Writan, with a picture of a library at dusk. An AI agent is editing it too: its named caret is at the end of a sentence it has just added." />
   </picture>
 </p>
 
-Writan opens and edits Word, PowerPoint, Excel, PDF and Markdown files on your computer. Other people and agents like Claude Code can edit the same document with you.
+Writan opens and edits Word, PowerPoint, Excel, PDF, Markdown, LaTeX, text and image files. Work on them by yourself, with other people, or with your AI agents.
 
-It runs on macOS, Windows and Linux. You don't need an account.
+It runs on macOS, Windows and Linux.
 
 ## What you get
 
-- **Office files.** Edit `.docx`, `.pptx` and `.xlsx` files directly, and send them to people who use Office.
-- **Your agents.** Claude Code, Codex, Antigravity, Grok Build, Hermes Agent and Pi can [edit the document you have open](./docs/user/ai-agents.md). They run on the subscriptions you already have.
-- **Live editing.** [Share a document](./docs/user/sharing.md) with a six-digit code or a browser link. The file stays on your computer.
-- **PDFs.** Sign them, fill in forms, move pages, or [convert them to Word](./docs/user/pdf-to-word.md).
-- **Fast.** The installer is about 25 MB. CI checks changes to the app for slowdowns.
-- **Private.** Your documents aren't uploaded to us, unless you send one with a bug report. Writan sends anonymous usage data, which you can turn off. [PRIVACY.md](./PRIVACY.md) lists all of it.
-- **Open.** MIT licensed.
+- **One window.** Every file opens as a tab, whatever type it is.
+- **Office compatible.** Documents, slides and workbooks save in their original format. Anything Writan can't edit stays in the file.
+- **Agents in the document.** Claude Code, Codex, Antigravity, Grok Build, Hermes Agent, Pi and other MCP agents edit the file you have open. You can watch them work, and undo only their changes.
+- **Live collaboration.** Share a six-digit code, and people can join from the app or a browser.
+- **PDF editing.** Sign, fill in forms, rearrange pages, or convert to Word.
+- **Local files.** Everything is saved on your computer. No account needed.
+- **Small.** The installer is about 25 MB.
+- **Open source.** MIT licensed.
 
 ## Install
 
 ### Desktop app
 
-[Download Writan](https://github.com/elijahroizman/writan/releases/latest) for your system:
+[Download Writan](https://github.com/elijahroizman/writan/releases/latest) for macOS, Windows or Linux.
 
-| System | File |
+| Platform | File |
 | --- | --- |
-| macOS 13.3 or later | `aarch64.dmg` for Apple silicon, `x64.dmg` for Intel |
-| Windows 10 or 11 | `x64-setup.exe` |
+| macOS 13.3+ | `aarch64.dmg` (Apple silicon) or `x64.dmg` (Intel) |
+| Windows 10 and 11 | `x64-setup.exe` |
 | Debian, Ubuntu | `.deb` |
 | Fedora | `.rpm` |
-| Arch Linux, Omarchy | `.pkg.tar.zst` |
+| Arch Linux | `.pkg.tar.zst` |
 
-On Linux, this picks the right package and installs it:
+You can also install it on Linux with one command:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/elijahroizman/writan/main/install.sh | sh
 ```
 
-Windows may show a warning, because Writan isn't code signed there yet. Click **More info**, then **Run anyway**.
+The Windows app isn't code signed yet. If you see a warning, click **More info**, then **Run anyway**.
 
 ### Command line
 
-`writan report.docx` opens a file and `writan .` opens a folder. The command comes with Writan on Windows and Linux. On a Mac, turn it on in **Settings › General › Command line**.
+```bash
+writan .              # open a folder
+writan report.docx    # open a file
+```
 
-### Connect an agent
+The `writan` command is included on Windows and Linux. On macOS, install it from **Settings › General › Command line**.
 
-You need one agent that is installed and signed in, such as [Claude Code](https://claude.com/product/claude-code) or [Codex](https://developers.openai.com/codex/cli). Open **Settings › AI agents** in Writan and click **Connect** next to it.
+### Agents
 
-[Install Writan](./docs/user/install.md) covers nightly builds, default apps and uninstalling.
+1. Install an agent and sign in to it.
+2. Open **Settings › AI agents** in Writan and click **Connect**.
+3. Open a document and ask the agent to work on it.
 
-## Why another document editor?
+For an agent that isn't listed, copy the MCP address from the same page.
 
-Document editors feel like they haven't changed in the last 10+ years. I wanted one that's fast, works on the files I already have, and lets agents and other people edit with me. So I built Writan.
+## Why Writan?
 
-It's open source. If you want it to work differently, you can change it.
+Document editors have barely changed in the last ten years. Editing with other people usually means moving your files to a cloud service. Using AI usually means copying text in and out of a chat, or a crappy sidebar that nobody asked for.
+
+Writan does both in the document itself, and the file stays on your computer.
 
 ## Documentation
 
-- [Install and first launch](./docs/user/install.md)
+- [Install](./docs/user/install.md)
 - [AI agents](./docs/user/ai-agents.md)
-- [Share a document](./docs/user/sharing.md)
-- [Updates, stable and nightly](./docs/user/updating.md)
-- [What Writan can't do yet](./docs/user/limitations.md)
+- [Sharing](./docs/user/sharing.md)
+- [Keyboard shortcuts](./docs/user/keyboard-shortcuts.md)
+- [Limitations](./docs/user/limitations.md)
+- [Privacy and usage data](./PRIVACY.md)
 - [FAQ](./docs/user/faq.md)
 
-The [user guide](./docs/user/README.md) has a page for everything else.
+[All docs](./docs/user/README.md) has the full list.
 
 ## Contributing
 
-Small, focused fixes are the most likely to be merged. Open an issue before you start on anything large.
+Small, focused fixes are the most likely to be merged. For anything large, open an issue first.
 
-- Report bugs and suggest ideas in [issues](https://github.com/elijahroizman/writan/issues/new/choose), and [security problems](./SECURITY.md) privately.
-- Read [CONTRIBUTING.md](./CONTRIBUTING.md) before you open a pull request. AI agents follow [AGENTS.md](./AGENTS.md).
-- Build from source with the [development guide](./docs/internals/development.md). The [architecture page](./docs/internals/architecture.md) explains how it works.
+- [Report a bug or suggest an idea](https://github.com/elijahroizman/writan/issues/new/choose)
+- [Report a security problem](./SECURITY.md)
+- [Contributing guide](./CONTRIBUTING.md)
+- [Build from source](./docs/internals/development.md)
 
 ## License
 
-The source code is licensed under the [MIT License](./LICENSE).
+[MIT](./LICENSE)
 
-Writan uses [PDFium](https://pdfium.googlesource.com/pdfium/), [EmbedPDF](https://github.com/embedpdf/embed-pdf-viewer), [CodeMirror](https://codemirror.net), [markdown-it](https://github.com/markdown-it/markdown-it) and other open source projects. **Settings › About › Open-source licenses** lists all of them.
-
-The themes and theme editor are adapted from [T3 Code](https://github.com/pingdotgg/t3code) by T3 Tools Inc., under its [MIT license](./assets/third-party/T3-Code-LICENSE.txt).
+The themes and theme editor are adapted from [T3 Code](https://github.com/pingdotgg/t3code) ([license](./assets/third-party/T3-Code-LICENSE.txt)). Other open source projects used in Writan are listed in **Settings › About › Open-source licenses**.
