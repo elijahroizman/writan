@@ -1654,7 +1654,16 @@ fn columns_renamed<'n>(src: &str, new: &impl Fn(&str) -> Option<&'n str>) -> Opt
             break;
         }
     }
-    (from > 0).then(|| out + &src[from..])
+    if from == 0 {
+        return None;
+    }
+    out.push_str(&src[from..]);
+    // Nor do they stay when it no longer needs them, so that a name that changes back leaves the formula as it was.
+    let bare = |name: &&str| !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_');
+    Some(match out.strip_prefix("[@[").and_then(|rest| rest.strip_suffix("]]")).filter(bare) {
+        Some(name) => format!("[@{name}]"),
+        None => out,
+    })
 }
 
 /// The same for what `is_it` says yes to, given the sheet that's written before it (`Data!Sales`), if there is one, and what

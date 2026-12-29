@@ -16,12 +16,15 @@ use crate::tables;
 
 /// The most characters Excel lets a column's name have.
 const MAX_NAME: usize = 255;
+/// Where what slicers pick from is.
+pub(super) const SLICERS: &str = "xl/slicerCaches/";
 
 /// The columns of a table that a change to its part calls something else.
 #[derive(Clone, Debug)]
 pub(super) struct Renamed {
     /// What the table is called: its two names, which are mostly the same.
     table: Vec<String>,
+    id: Option<String>,
     range: Range,
     /// From what to what.
     pub columns: Vec<(String, String)>,
@@ -42,7 +45,7 @@ impl Renamed {
         let was: HashMap<String, String> = columns(before).filter_map(|c| Some((c.attr("id")?.to_string(), named(c)))).collect();
         let columns =
             columns(after).filter_map(|c| Some((was.get(c.attr("id")?)?.clone(), named(c)))).filter(|(old, new)| old != new).collect();
-        let out = Renamed { table: called(before), range: tables::range(after)?, columns };
+        let out = Renamed { table: called(before), id: before.attr("id").map(str::to_string), range: tables::range(after)?, columns };
         (!out.columns.is_empty()).then_some(out)
     }
 
@@ -73,10 +76,11 @@ impl Renamed {
         rename_columns(f, is, |column| self.columns.iter().find(|(old, _)| same_name(old, column)).map(|(_, new)| new.as_str()))
     }
 
-    /// Whether a change to a cell is only that its formula says the new names.
+    /// Whether all a change to a cell does is have its formula say the new names.
     pub fn is_all(&self, old: Option<&SheetCell>, new: Option<&SheetCell>) -> bool {
         let text = |c: Option<&SheetCell>| c.and_then(|c| c.formula.as_deref().cloned());
-        text(old).and_then(|f| self.formula(&f, true)).is_some_and(|f| Some(f) == text(new))
+        let style = |c: Option<&SheetCell>| c.and_then(|c| c.style);
+        style(old) == style(new) && text(old).and_then(|f| self.formula(&f, true)).is_some_and(|f| Some(f) == text(new))
     }
 
     /// Has a cell's formula say the new names.
@@ -85,6 +89,11 @@ impl Renamed {
             set_formula_markup(&mut cell.origin, &f);
             cell.formula = Some(Box::new(f));
         }
+    }
+
+    /// The same, for the table where it is now.
+    pub fn at(self, range: Range) -> Renamed {
+        Renamed { range, ..self }
     }
 
     pub fn covers(&self, at: CellRef) -> bool {
@@ -104,7 +113,8 @@ impl Renamed {
         !gone.is_empty() && Renamed { columns: gone, ..self.clone() }.formula(f, inside).is_some()
     }
 
-    /// Whether a step writes a formula that says a name no column has any more, where the one before it didn't.
+    /// Whether a step writes a formula that says a name no column has any more, where the one before it didn't, or makes a
+    /// slicer that does.
     pub fn missed_by(&self, step: &CStep, on: Option<usize>) -> bool {
         match step {
             CStep::Cells { sheet, cells } => cells.iter().any(|(at, old, new)| {
@@ -115,6 +125,13 @@ impl Renamed {
             CStep::Names { before, after } => {
                 after.0.iter().any(|n| !before.0.iter().any(|b| b.formula == n.formula) && self.misses(&n.formula, false))
             }
+            CStep::Part { name, before, after } if before.is_empty() && name.starts_with(SLICERS) => {
+                let xml = office_core::xml::parse(after).ok();
+                xml.is_some_and(|x| {
+                    let of = sliced(&x.root).filter(|of| of.attr("tableId") == self.id.as_deref());
+                    of.is_some() && x.root.attr("sourceName").is_some_and(|n| self.columns.iter().any(|(old, _)| *old == unescape(n)))
+                })
+            }
             _ => false,
         }
     }
@@ -122,6 +139,11 @@ impl Renamed {
 
 fn table(part: &[u8]) -> Option<Element> {
     office_core::xml::parse(part).ok().map(|x| x.root).filter(|root| root.is(ns::X, "table"))
+}
+
+/// Which column of which table a slicer picks from, by their ids. (The slicers' own code isn't here until something needs it.)
+fn sliced(cache: &Element) -> Option<&Element> {
+    cache.elements().flat_map(Element::elements).flat_map(Element::elements).find(|e| e.local == "tableSlicerCache")
 }
 
 fn called(table: &Element) -> Vec<String> {
@@ -262,7 +284,8 @@ impl SheetsView {
                     c.set_attr("", "name", escape(name).replace('\n', "_x000a_"));
                 }
             }
-            let renamed = Renamed { table: called(&xml.root), range, columns: renamed };
+            let id = xml.root.attr("id").map(str::to_string);
+            let renamed = Renamed { table: called(&xml.root), id, range, columns: renamed };
             self.rename_columns(sheet, &part, xml, &renamed, steps);
         }
     }
@@ -360,22 +383,23 @@ impl SheetsView {
                 };
                 !(before.0.len() == after.0.len() && before.0.iter().zip(&after.0).all(same))
             }
-            CStep::Part { name, .. } => !name.starts_with("xl/slicerCaches/"),
+            CStep::Part { name, .. } => !name.starts_with(SLICERS),
             _ => true,
         });
     }
 
     /// Has the slicers of the table in `part` say what the columns they pick from are called.
-    fn name_slicers(&mut self, part: &str) -> Vec<CStep> {
+    pub(super) fn name_slicers(&mut self, part: &str) -> Vec<CStep> {
         let Some(pkg) = self.doc.package.as_mut() else { return Vec::new() };
         let Ok(table) = pkg.xml(part) else { return Vec::new() };
         let mut steps = Vec::new();
-        let caches: Vec<String> = pkg.part_names().filter(|name| name.starts_with("xl/slicerCaches/")).map(str::to_string).collect();
+        let caches: Vec<String> = pkg.part_names().filter(|name| name.starts_with(SLICERS)).map(str::to_string).collect();
         for name in caches {
             let Ok(mut xml) = pkg.xml(&name) else { continue };
-            let of = super::slicers::within(&xml.root, "tableSlicerCache").filter(|of| of.attr("tableId") == table.root.attr("id"));
+            let of = sliced(&xml.root).filter(|of| of.attr("tableId") == table.root.attr("id"));
             let column = of.and_then(|of| columns(&table.root).find(|c| c.attr("id") == of.attr("column")));
-            let Some(called) = column.and_then(|c| c.attr("name")).filter(|n| xml.root.attr("sourceName") != Some(*n)) else { continue };
+            let called = column.and_then(|c| c.attr("name"));
+            let Some(called) = called.filter(|n| xml.root.attr("sourceName") != Some(*n)) else { continue };
             xml.root.set_attr("", "sourceName", called);
             let (before, after) = (pkg.part(&name).map(<[u8]>::to_vec).unwrap_or_default(), xml.to_bytes());
             put_part(pkg, &name, &after);
@@ -534,7 +558,7 @@ mod tests {
         super::super::slicers::answer(&mut v, &mut FixedMeasurer::default(), serde_json::from_value(ask).unwrap()).unwrap();
         v.set_input(0, at("B1"), "Price");
         let pkg = Package::read(&v.save().unwrap()).unwrap();
-        let cache = pkg.part_names().find(|n| n.starts_with("xl/slicerCaches/")).unwrap().to_string();
+        let cache = pkg.part_names().find(|n| n.starts_with(SLICERS)).unwrap().to_string();
         assert!(String::from_utf8_lossy(pkg.part(&cache).unwrap()).contains(r#"sourceName="Price""#));
     }
 
