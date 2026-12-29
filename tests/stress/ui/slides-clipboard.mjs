@@ -86,7 +86,6 @@ try {
   await run({ cmd: 'selectFrames', ids: [] })
   await paste({ 'text/plain': 'alt' }, true)
   await page.waitForFunction((n) => window.__slides.elements.length > n, start4)
-  await page.waitForTimeout(300)
   all = await elements()
   check('a picture that comes with text is pasted once, as a picture', all.length === start4 + 1 && all.at(-1).type === 'image', all.slice(start4).map((e) => e.type).join())
 } finally {
