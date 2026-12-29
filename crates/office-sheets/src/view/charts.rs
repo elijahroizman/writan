@@ -23,6 +23,20 @@ use office_core::formats::xlsx::{dates::DateSystem, numfmt};
 /// EMUs in a pixel at 96 dpi.
 const EMU_PX: f64 = 9525.0;
 
+/// What a link finds a chart by.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct KnownChart {
+    pub title: Option<String>,
+    /// Its own, which it keeps. Only some files have them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Its shape's number in the drawing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
+    /// The first cell each series plots.
+    pub cells: String,
+}
+
 /// A chart as the app draws it.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,12 +55,6 @@ pub struct ChartView {
     /// Whether it plots a PivotTable, which a scatter chart can't.
     pub pivot: bool,
     pub alt: AltText,
-    /// What links know it by: its own id, its number in the drawing, and the first cell each series plots.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub number: Option<u32>,
-    pub cells: String,
     /// Grid pixels.
     pub x: f64,
     pub y: f64,
@@ -845,6 +853,17 @@ impl SheetsView {
         own.or_else(|| self.doc.package.as_ref()?.content_type(part))
     }
 
+    /// What links find each of a sheet's charts by.
+    pub fn known_charts(&self, sheet: usize) -> Vec<KnownChart> {
+        let charts = self.sheets().get(sheet).map_or(&[][..], |s| &s.charts);
+        let known = office_core::formats::xlsx::chart::known_by(charts, self.doc.package.as_ref());
+        let of = |(c, (id, number)): (&Chart, _)| {
+            let cells: Vec<_> = c.series.iter().map(|s| s.values.split(':').next().unwrap_or_default()).collect();
+            KnownChart { title: c.title.clone(), id, number, cells: cells.join(",") }
+        };
+        charts.iter().zip(known).map(of).collect()
+    }
+
     /// A sheet's charts as the app draws them.
     pub fn charts(&mut self, sheet: usize) -> Vec<ChartView> {
         self.grid(sheet);
@@ -1123,9 +1142,6 @@ impl SheetsView {
                     legend: c.legend,
                     pivot: c.pivot.is_some(),
                     alt: c.alt.clone(),
-                    id: c.id.clone(),
-                    number: c.source.as_ref().map(|s| s.number).filter(|n| *n > 0),
-                    cells: c.series.iter().map(|s| s.values.split(':').next().unwrap_or_default()).collect::<Vec<_>>().join(","),
                     x,
                     y,
                     w,

@@ -311,10 +311,9 @@ fn a_combination_chart_from_a_file_keeps_each_kind_and_its_look() {
     assert_eq!(c.series[1].look.as_ref().unwrap().dash.as_deref(), Some("dash"));
 }
 
-/// What a chart is drawn from, without its number and colors, which its file only says once it's saved.
+/// What a chart is drawn from, without colors its file only says once it's saved.
 fn drawn(v: &mut SheetsView) -> serde_json::Value {
     let mut c = serde_json::to_value(&v.charts(0)[0]).unwrap();
-    c.as_object_mut().unwrap().remove("number");
     for s in c["series"].as_array_mut().unwrap() {
         s.as_object_mut().unwrap().remove("color");
         for part in ["trends", "errors"] {

@@ -25,7 +25,7 @@ try {
   await saveBook()
   await open(page, BOOK)
   await page.waitForFunction(() => window.__sheets !== window.__made && window.__sheets?.chartsOf(0).length === 2)
-  const ids = await page.evaluate(() => [window.__made, window.__sheets].map((e) => e.chartsOf(0).map((c) => c.id).join()))
+  const ids = await page.evaluate(() => [window.__made, window.__sheets].map((e) => e.knownCharts(0).map((c) => c.id).join()))
   check('new charts have ids of their own, which the file keeps', ids[0] === ids[1] && new Set(ids[0].split(',')).size === 2 && ids[0].startsWith('{'), ids.join(' | '))
 
   const view = page.locator('.view[data-active="true"]')

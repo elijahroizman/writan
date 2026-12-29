@@ -30,7 +30,7 @@ You can rename, move or change a linked chart, and the link still finds it.
 - **Updating replaces the table.** Changes you made to it in the document, such as bold text, are lost. Format the cells in the workbook instead.
 - The table takes the text, bold, italic, colors, fill and alignment of the cells. Fonts, borders, merged cells and conditional formatting don't come along.
 - The link always shows the same cells. If you add rows below or above them in the workbook, link the new range.
-- A link stops updating when you move or rename the workbook or rename the sheet. Unlink it and add it again.
+- A link stops updating when you move or rename the workbook, rename the sheet, or move the chart to another sheet. Unlink it and add it again. Saving the workbook in another app can do the same to a chart's link.
 - Charts made in other apps, in an older Writan or in Excel 2013 or older can change so much that Writan isn't sure which one is linked. It then leaves the picture as it is. So does a link from an older Writan whose chart was renamed before the link updated.
 - A workbook with a [password](file-types.md#passwords) has to be open for its links to update.
 - Only Writan updates these links. In Word and PowerPoint they're an ordinary table or picture.

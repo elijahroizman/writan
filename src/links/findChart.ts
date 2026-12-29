@@ -2,6 +2,8 @@
 // changed, and others added or deleted. Showing another chart as if it were the linked one is worse than
 // not updating, so there's none when it isn't clear.
 
+import type { KnownChart } from '../engine/sheets/engine'
+
 /** What a link remembers of its chart. Those older Writans made have only its place and title. */
 export interface LinkedChart {
   /** The chart's place among the sheet's. */
@@ -10,14 +12,6 @@ export interface LinkedChart {
   chartId?: string
   chartNumber?: number
   chartCells?: string
-}
-
-/** What a chart is known by (see `ChartView`). */
-export interface KnownChart {
-  title: string | null
-  id?: string
-  number?: number
-  cells: string
 }
 
 export const rememberChart = (chart: KnownChart, chartIndex: number): LinkedChart => ({
@@ -37,13 +31,9 @@ export function findLinkedChart(charts: readonly KnownChart[], link: LinkedChart
     if (link.chartTitle ? charts[at]?.title === link.chartTitle : charts[at]) return at
     return link.chartTitle ? only(places((c) => c.title === link.chartTitle)) : null
   }
-  const own = link.chartId ? places((c) => c.id === link.chartId) : []
-  if (own.length === 1) return own[0]
-  // One with another id is another chart. Apps other than Excel can leave the ids out when they save.
-  const could = (c: KnownChart) => !link.chartId || (own.length ? c.id === link.chartId : !c.id)
+  if (link.chartId) return only(places((c) => c.id === link.chartId))
   // Without an id, two of the other three say it's the same one. A new chart can get a deleted one's number.
-  const numbered = (c: KnownChart) => !!link.chartNumber && c.number === link.chartNumber
-  const alike = (c: KnownChart) => [numbered(c), !!link.chartTitle && c.title === link.chartTitle, !!c.cells && c.cells === link.chartCells].filter(Boolean).length > 1
-  const found = places((c) => could(c) && alike(c))
-  return only(found.filter((i) => numbered(charts[i]))) ?? only(found)
+  const alike = (c: KnownChart) =>
+    [!!link.chartNumber && c.number === link.chartNumber, !!link.chartTitle && c.title === link.chartTitle, !!c.cells && c.cells === link.chartCells].filter(Boolean).length > 1
+  return only(places(alike))
 }
