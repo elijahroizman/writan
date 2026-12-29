@@ -1,13 +1,15 @@
-// The inspector's Page and Header sections, and its menu of section breaks.
+// The inspector's Page and Header sections.
 
-import { Droplet, FoldVertical, Hash, SquareSplitVertical, Trash2 } from 'lucide-react'
+import { Droplet, FoldVertical, Hash, Trash2 } from 'lucide-react'
 import { Fragment, type ReactNode, useState } from 'react'
-import { Button, Checkbox, NumberField, PopoverMenu, Section, Segmented, SelectField } from '../../components/ui'
+import { Button, Checkbox, NumberField, Section, Segmented, SelectField } from '../../components/ui'
 import { type PageSetup, useDocxEditor, usePageSetup, useWordSelector } from '../../engine/word/react'
 import { withKeys } from '../../state/shortcuts'
-import { Act } from '../blocks'
+import { BreakMenu, SECTION_STARTS as STARTS } from './BreakMenu'
 import { TWIPS_PER_INCH } from './fields'
 import { changeLayout } from './useCommands'
+
+export { BreakMenu }
 
 const PAPER: Record<string, [number, number]> = {
   letter: [12240, 15840],
@@ -16,57 +18,8 @@ const PAPER: Record<string, [number, number]> = {
   a5: [8391, 11906],
 }
 
-const STARTS = [
-  { value: 'nextPage', label: 'New page' },
-  { value: 'continuous', label: 'Same page' },
-  { value: 'evenPage', label: 'Even page' },
-  { value: 'oddPage', label: 'Odd page' },
-]
-
 /** The narrowest column, in twips: half an inch. */
 const NARROWEST = 720
-
-/** Starts a new section, or column, at the caret. */
-export function BreakMenu({ disabled }: { disabled: boolean }) {
-  const editor = useDocxEditor()
-  const inTable = useWordSelector((e) => !!e.state.table, false)
-  const [menu, setMenu] = useState<{ x: number; y: number; opener: HTMLElement } | null>(null)
-  return (
-    <>
-      <Act
-        icon={<SquareSplitVertical size={15} />}
-        label="Section break"
-        disabled={disabled}
-        aria-haspopup="menu"
-        aria-expanded={!!menu}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={(e) => {
-          const rect = e.currentTarget.getBoundingClientRect()
-          setMenu({ x: rect.left, y: rect.bottom + 4, opener: e.currentTarget })
-        }}
-      />
-      {menu && (
-        <PopoverMenu
-          anchor={menu}
-          opener={menu.opener}
-          onClose={() => setMenu(null)}
-          items={[
-            // A table is all in one section.
-            ...STARTS.map(({ value, label }) => ({ label, disabled: inTable, onSelect: () => changeLayout(editor, { change: 'break', start: value }) })),
-            {
-              label: 'Column break',
-              separatorBefore: true,
-              onSelect: () => {
-                editor?.runAndReveal({ cmd: 'columnBreak' })
-                editor?.focus()
-              },
-            },
-          ]}
-        />
-      )}
-    </>
-  )
-}
 
 /** Shown while a header or footer is open: which pages it's on, page numbers, and the way back to the text. */
 export function HeaderFooterSection({ position }: { position: 'header' | 'footer' }) {

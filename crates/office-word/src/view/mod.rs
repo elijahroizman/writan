@@ -3280,16 +3280,33 @@ impl Objects for PageObjects<'_, '_> {
         let Some(Inline::Image(img)) = p.content.get(inline as usize) else { return };
         let id = format!("{}:{}", para.0.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("."), inline);
         let picture = |id| Item::Image { x, y, w, h, media: img.media.clone(), crop: image_crop(img), id };
-        let props = img.origin.get().and_then(|o| o.descendant(ns::PIC, "spPr")).filter(|p| drawings::framed(p));
-        let part = props.and_then(|_| self.part.clone().or_else(|| drawings::story_part(self.doc, self.story)));
-        out.push(match props.zip(part) {
+        let sp_pr = img.origin.get().and_then(|o| o.descendant(ns::PIC, "spPr"));
+        let framed = sp_pr.filter(|p| drawings::framed(p));
+        let part = framed.and_then(|_| self.part.clone().or_else(|| drawings::story_part(self.doc, self.story)));
+        out.push(match framed.zip(part) {
             // Its line and effects, as a picture beside the text has them.
             Some((props, part)) => {
                 let picture = Item::Image { x: 0.0, y: 0.0, w, h, media: img.media.clone(), crop: image_crop(img), id: None };
                 let items = self.shapes.cut_out(ctx, &part, props, picture, (w, h), Default::default());
                 Item::Group { x, y, w, h, rot: 0.0, fh: false, fv: false, clip: false, id: Some(id), items }
             }
-            None => picture(Some(id)),
+            None => match sp_pr.and_then(|p| drawings::simple_picture_border(self.doc, p)) {
+                Some((stroke, sw)) => {
+                    let picture = Item::Image { x: 0.0, y: 0.0, w, h, media: img.media.clone(), crop: image_crop(img), id: None };
+                    let border = Item::Path {
+                        x: 0.0,
+                        y: 0.0,
+                        d: format!("M0 0H{}V{}H0Z", display::r(w), display::r(h)),
+                        fill: None,
+                        stroke: Some(stroke),
+                        sw: display::r(sw),
+                        dash: "solid",
+                        ink: false,
+                    };
+                    Item::Group { x, y, w, h, rot: 0.0, fh: false, fv: false, clip: false, id: Some(id), items: vec![picture, border] }
+                }
+                None => picture(Some(id)),
+            },
         });
     }
 

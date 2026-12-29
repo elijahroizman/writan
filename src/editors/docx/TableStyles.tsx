@@ -1,14 +1,14 @@
 // The table styles in the inspector's Table section: which one the table is in, the ones there are to pick, and which
-// parts of the table have their looks. The engine's code loads on demand.
+// parts of the table have their looks. The engine's code and style gallery load on demand.
 
 import { ChevronDown } from 'lucide-react'
-import { memo, useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { Button, Checkbox } from '../../components/ui'
 import type { TablePart, TableState, TableStyleInfo } from '../../engine/word/engine'
 import { useDocxEditor } from '../../engine/word/react'
-import { LookGrid } from '../blocks'
-import { cellStyle, USUAL } from './tableLooks'
 import { useCommands } from './useCommands'
+
+const TableStyleGallery = lazy(() => import('./TableStyleGallery').then((m) => ({ default: m.TableStyleGallery })))
 
 const FLAGS: [TablePart, string][] = [
   ['firstRow', 'Header row'],
@@ -18,23 +18,6 @@ const FLAGS: [TablePart, string][] = [
   ['bandedRows', 'Row bands'],
   ['bandedColumns', 'Column bands'],
 ]
-
-/** A small picture of a table in a style. */
-const TablePicture = memo(function TablePicture({ parts }: { parts: TableStyleInfo['parts'] }) {
-  return (
-    <table className="ed-table-picture" aria-hidden="true">
-      <tbody>
-        {Array.from({ length: 4 }, (_, r) => (
-          <tr key={r}>
-            {Array.from({ length: 4 }, (_, c) => (
-              <td key={c} style={cellStyle(parts, USUAL, r, c, 4, 4)} />
-            ))}
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  )
-})
 
 export function TableStyles({ table }: { table: TableState }) {
   const editor = useDocxEditor()
@@ -54,11 +37,9 @@ export function TableStyles({ table }: { table: TableState }) {
         <ChevronDown size={14} />
       </Button>
       {styles && (
-        <LookGrid
-          label="Table styles"
-          scroll
-          looks={styles.map((s) => ({ id: s.id, name: s.name, on: s.id === table.style, picture: <TablePicture parts={s.parts} />, onPick: () => run({ cmd: 'tableLook', style: s.id }) }))}
-        />
+        <Suspense fallback={null}>
+          <TableStyleGallery styles={styles} table={table} onPick={(style) => run({ cmd: 'tableLook', style })} />
+        </Suspense>
       )}
       <div className="grid-2">
         {FLAGS.map(([part, label]) => (

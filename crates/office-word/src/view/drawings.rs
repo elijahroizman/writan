@@ -692,7 +692,22 @@ impl<'a> Shapes<'a> {
         let (rot, flips) = turned(props);
         let items = match props.filter(|p| framed(p)) {
             Some(props) => self.cut_out(ctx, part, props, picture, (w, h), (rot, flips)),
-            None => vec![picture],
+            None => match props.and_then(|p| simple_picture_border(self.doc, p)) {
+                Some((stroke, sw)) => vec![
+                    picture,
+                    Item::Path {
+                        x: 0.0,
+                        y: 0.0,
+                        d: format!("M0 0H{}V{}H0Z", display::r(w), display::r(h)),
+                        fill: None,
+                        stroke: Some(stroke),
+                        sw: display::r(sw),
+                        dash: "solid",
+                        ink: false,
+                    },
+                ],
+                None => vec![picture],
+            },
         };
         Some(if rot != 0.0 || flips != (false, false) { vec![group(items, w, h, rot, flips)] } else { items })
     }
@@ -935,12 +950,55 @@ impl<'a> Shapes<'a> {
     }
 }
 
-/// Whether a picture is more than a rectangle: cut to another outline, or with a line or effects.
+/// Whether `<a:ln>` is a plain single solid line (no custom dash, compound style, arrow ends,
+/// or non-solid fill) that the base module can paint directly on a rectangular picture.
+pub(super) fn is_simple_solid_ln(ln: &Element) -> bool {
+    if ln.child(ns::A, "solidFill").is_none() {
+        return false;
+    }
+    if ln.attr("cmpd").is_some_and(|c| c != "sng") {
+        return false;
+    }
+    for child in ln.elements() {
+        match child.local.as_str() {
+            "solidFill" => {}
+            "prstDash" if child.attr("val").is_none_or(|v| v == "solid") => {}
+            "headEnd" | "tailEnd" if child.attr("type").is_none_or(|t| t == "none") => {}
+            "miter" | "round" | "bevel" => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Paints a simple solid rectangular picture border directly in the base module so normal
+/// documents with bordered screenshots/photos don't trigger `office_word_on_demand.wasm`.
+pub(super) fn simple_picture_border(doc: &Document, props: &Element) -> Option<(String, f64)> {
+    let ln = props.child(ns::A, "ln")?;
+    if !is_simple_solid_ln(ln) {
+        return None;
+    }
+    let solid = ln.child(ns::A, "solidFill")?;
+    let color = office_core::drawing::Color::in_drawingml(solid)?;
+    let css = super::resolve::paint_color(doc.theme.as_ref(), &color).css();
+    // Match `office_core::drawing::shape::Line::parse` + `office_slides::view::draw::line_css`:
+    // unit-suffixed lengths parse via `Emu::parse(w, 1)` and omitted `w` defaults to 1 px.
+    let width = ln.attr("w").and_then(|w| Emu::parse(w, 1)).map(emu_px).unwrap_or(1.0).max(0.5);
+    Some((css, width))
+}
+
+/// Whether a picture needs the on-demand shape renderer: cut to a non-rectangular outline,
+/// carrying effects, or stroked with a fancy (dashed/compound/gradient/pattern/arrowed) line.
 pub(super) fn framed(props: &Element) -> bool {
     let has = |list: &str| props.child(ns::A, list);
     let cut = has("prstGeom").and_then(|g| g.attr("prst")).is_some_and(|p| p != "rect") || has("custGeom").is_some();
     let cast = has("effectLst").is_some_and(|l| l.elements().next().is_some());
-    cut || cast || has("ln").is_some_and(|l| l.child(ns::A, "solidFill").is_some())
+    let fancy_ln = has("ln").is_some_and(|l| {
+        (l.child(ns::A, "solidFill").is_some() && !is_simple_solid_ln(l))
+            || l.child(ns::A, "gradFill").is_some()
+            || l.child(ns::A, "pattFill").is_some()
+    });
+    cut || cast || fancy_ln
 }
 
 /// A shape's markup as a slide's, for the code that draws those.
