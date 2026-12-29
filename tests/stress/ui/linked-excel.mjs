@@ -1,6 +1,8 @@
 // Linked Excel ranges and charts in Word and Slides: live auto-update when the source
 // workbook changes, manifest persistence in saved .docx/.pptx packages, and unlink.
-import { launch } from './harness.mjs'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { launch, open, settled, TMP } from './harness.mjs'
 
 const { browser, page, logs } = await launch()
 const errors = []
@@ -141,6 +143,29 @@ try {
   await page.waitForFunction(() => window.__docxEditor.doc.paint(0, true).includes('1000'), null, { timeout: 15000 })
   const slidesStill700 = await page.evaluate(() => JSON.parse(window.__slides.doc.elements(0)).some((e) => (e.text || '').includes('700')))
   check('unlinked Slides range stays at 700 while linked Word range updates to 1000', slidesStill700)
+
+  // 7. Text goes around the chart in Word: it goes on following the workbook, also after the file is opened again.
+  const chartShown = () => page.evaluate(() => /"media":"([^"]+)"/.exec(window.__docxEditor.doc.paint(0, true))?.[1])
+  const setValue = (text) => page.evaluate((text) => window.__sheets.run({ cmd: 'input', sheet: 0, row: 1, col: 1, text }), text)
+  const chartFollows = async (text) => {
+    const was = await chartShown()
+    await setValue(text)
+    return settled(chartShown, (now) => now && now !== was).then((now) => !!now && now !== was)
+  }
+  const word = await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.find((t) => t.kind === 'docx').id)
+  await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), word)
+  await page.locator('.view[data-active=true] .docx-page img').first().click()
+  const wrapping = page.locator('label.field:visible', { has: page.locator('.field-label', { hasText: /^Text wrapping$/ }) }).locator('select')
+  await wrapping.selectOption('square')
+  await page.waitForFunction(() => window.__docxEditor.state.drawing)
+  check('a chart that text goes around is still linked', (await page.evaluate(() => window.__docxEditor.linkedTags())).length === 2)
+  check('…and follows the workbook', await chartFollows('360'))
+  const wrapped = join(TMP, 'wrapped-chart.docx')
+  writeFileSync(wrapped, Buffer.from(await page.evaluate(async (id) => [...(await window.__workspace.getEditor(id).getBytes())], word)))
+  await page.evaluate(() => (window.__firstDocx = window.__docxEditor))
+  await open(page, wrapped)
+  await page.waitForFunction(() => window.__docxEditor !== window.__firstDocx && window.__docxLinks?.links.length === 2)
+  check('…and once the file is opened again', await chartFollows('370'))
 } catch (e) {
   check('linked excel flow', false, e.stack || e.message)
 }
