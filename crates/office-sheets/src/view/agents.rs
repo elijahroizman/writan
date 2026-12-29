@@ -562,7 +562,7 @@ struct Walk {
     names_changed: bool,
     parts: BTreeSet<String>,
     /// The tables' columns the agent's changes call something else, in order.
-    columns: Vec<super::headers::Renamed>,
+    columns: Vec<(String, super::headers::Renamed)>,
     /// Those the person's change being followed does.
     renaming: Vec<super::headers::Renamed>,
     kept: usize,
@@ -617,9 +617,6 @@ impl Walk {
     /// shifts and sheet names. `None` when it uses cells the agent put in, whose sheet is then adopted.
     fn reference(&mut self, on: Id, f: &str) -> Option<String> {
         let mut f = f.to_string();
-        for renamed in self.columns.iter().rev() {
-            f = renamed.clone().back().formula(&f, false).unwrap_or(f);
-        }
         let shifted: Vec<Id> = self.shifts.iter().filter(|(i, s)| !s.is_empty() && !self.adopted.contains(i)).map(|(i, _)| *i).collect();
         for sheet in shifted {
             let broken = f.matches("#REF!").count();
@@ -644,13 +641,20 @@ impl Walk {
     }
 
     /// [`Walk::reference`] for a cell's formula.
-    fn formula(&mut self, id: Id, cell: &mut SheetCell) -> Option<()> {
+    fn formula(&mut self, id: Id, at: CellRef, cell: &mut SheetCell) -> Option<()> {
         let Some(was) = cell.formula.as_deref().cloned() else {
             // One that shares another cell's formula stays with it.
             return (!crate::cell_has_formula(cell) || (self.renames().is_empty() && self.shifts.values().all(Vec::is_empty)))
                 .then_some(());
         };
-        let f = self.reference(id, &was)?;
+        let mut f = self.reference(id, &was)?;
+        for (part, renamed) in self.columns.iter().rev() {
+            // By where the table is without the agent's changes, as the cell is.
+            let pkg = self.without.doc.package.as_ref();
+            let range = pkg.and_then(|pkg| crate::tables::range(&pkg.xml_shared(part).ok()?.root));
+            let inside = self.without.table_sheet(part) == self.at(id) && range.is_some_and(|r| r.contains(at));
+            f = renamed.clone().back().formula(&f, inside).unwrap_or(f);
+        }
         if f != was {
             super::commands::rewrite_formula(cell, f);
         }
@@ -667,16 +671,14 @@ impl Walk {
             let ours = self.without.sheets()[sheet].cell(at).cloned();
             let (b, t) = (before.as_ref(), after.as_ref());
             // One that only follows a column's new name does so with the column (see [`Walk::part`]).
-            let formula = |c: Option<&SheetCell>| c.and_then(|c| c.formula.as_deref().cloned());
-            let follows =
-                formula(b).is_some_and(|f| self.renaming.iter().any(|r| r.formula(&f, true).is_some_and(|f| Some(f) == formula(t))));
+            let follows = self.renaming.iter().any(|r| r.is_all(b, t));
             // What's in the cell and how it looks are told apart.
             let mut cell = if follows || same_content(b, t) {
                 ours.clone()
             } else {
                 let mut new = after.clone();
                 if let Some(c) = &mut new {
-                    if self.formula(id, c).is_none() {
+                    if self.formula(id, at, c).is_none() {
                         self.adopt.insert(id);
                         return None;
                     }
@@ -866,6 +868,10 @@ impl Walk {
             return Err(Stays);
         }
         self.without.apply(step, false);
+        for (_, renamed) in self.columns.iter().rev() {
+            let back = renamed.clone().back();
+            self.without.rewrite_names(|_, f| back.formula(f, false).unwrap_or_else(|| f.to_string()));
+        }
         Ok(())
     }
 
@@ -921,7 +927,7 @@ impl Walk {
                     }
                     CStep::Part { name, .. } if agent => {
                         self.parts.insert(name.clone());
-                        self.columns.extend(super::headers::Renamed::by(step));
+                        self.columns.extend(super::headers::Renamed::by(step).map(|r| (name.clone(), r)));
                         continue;
                     }
                     _ if agent || !adopted => continue,
@@ -1054,7 +1060,7 @@ impl Walk {
                 }
                 CStep::Part { name, .. } if agent => {
                     self.parts.insert(name.clone());
-                    self.columns.extend(super::headers::Renamed::by(step));
+                    self.columns.extend(super::headers::Renamed::by(step).map(|r| (name.clone(), r)));
                 }
                 CStep::Part { name, before, after } => self.part(name, before, after)?,
                 CStep::Book { before, after, shift, moved, .. } => match shift {
