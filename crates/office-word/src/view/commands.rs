@@ -749,6 +749,9 @@ impl WordView {
                 let whole = e.undoes.is_some();
                 let done = collab::undoing(self, e.undoes.clone(), |v| v.shared_replay(steps.clone(), whole));
                 let same = |(a, b): (&WStep, &WStep)| matches!((a, b), (WStep::Text(_, a), WStep::Text(_, b)) if a.container == b.container && a.index == b.index && a.inserted == b.inserted);
+                if done.iter().any(super::drawing_edit::restores_picture) {
+                    self.journal_invalidate();
+                }
                 if done.len() != steps.len() || !done.iter().zip(&steps).all(same) {
                     let there = |s: &&WStep| matches!(s, WStep::Text(story, _) if *story == to.0);
                     caret = done.last().filter(there).and_then(super::collab::caret_after);

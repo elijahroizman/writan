@@ -343,9 +343,10 @@ fn name_relationships(pkg: &mut Package, part: &str, had: &crate::opc::rels::Rel
     Ok(())
 }
 
-/// Whether something under `el` names the relationship `id`.
+/// Whether something under `el` names the relationship `id`, in an attribute of any name: older markup has some of its
+/// own (`o:relid`).
 fn names(el: &Element, id: &str) -> bool {
-    el.attrs.iter().any(|a| a.value == id && a.ns.as_deref().is_some_and(|n| ns::same(n, ns::R))) || el.elements().any(|e| names(e, id))
+    el.attrs.iter().any(|a| a.value == id) || el.elements().any(|e| names(e, id))
 }
 
 /// The children of `p:sld`, in schema order. A transition with something newer in it is in an `mc:AlternateContent`.
