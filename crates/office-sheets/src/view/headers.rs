@@ -141,7 +141,7 @@ impl Renamed {
     }
 
     /// Whether a formula says a name that no column has any more.
-    fn misses(&self, f: &str, inside: bool) -> bool {
+    pub fn misses(&self, f: &str, inside: bool) -> bool {
         let gone: Vec<_> =
             self.columns.iter().filter(|(old, _)| !self.columns.iter().any(|(_, new)| same_name(old, new))).cloned().collect();
         !gone.is_empty() && Renamed { columns: gone, ..self.clone() }.formula(f, inside).is_some()
@@ -199,15 +199,15 @@ fn called(table: &Element) -> Vec<String> {
     ["displayName", "name"].iter().filter_map(|k| table.attr(k)).map(str::to_string).collect()
 }
 
-fn columns(table: &Element) -> impl Iterator<Item = &Element> {
+pub(super) fn columns(table: &Element) -> impl Iterator<Item = &Element> {
     table.child(ns::X, "tableColumns").into_iter().flat_map(|l| l.children_named(ns::X, "tableColumn"))
 }
 
-fn columns_mut(table: &mut Element) -> impl Iterator<Item = &mut Element> {
+pub(super) fn columns_mut(table: &mut Element) -> impl Iterator<Item = &mut Element> {
     table.child_mut(ns::X, "tableColumns").into_iter().flat_map(|l| l.elements_mut().filter(|c| c.is(ns::X, "tableColumn")))
 }
 
-fn named(column: &Element) -> String {
+pub(super) fn named(column: &Element) -> String {
     unescape(column.attr("name").unwrap_or(""))
 }
 
@@ -229,7 +229,7 @@ fn new_headers<'s>(steps: impl IntoIterator<Item = &'s CStep>) -> Vec<(CellRef, 
 }
 
 /// The row a table's headers are in.
-fn header_row(table: &Element, range: Range) -> Option<u32> {
+pub(super) fn header_row(table: &Element, range: Range) -> Option<u32> {
     (table.attr("headerRowCount") != Some("0")).then_some(range.start.row)
 }
 
@@ -372,7 +372,7 @@ impl SheetsView {
     }
 
     /// What a header cell says. One with a formula says what that comes to.
-    fn header_text(&self, sheet: usize, at: CellRef) -> String {
+    pub(super) fn header_text(&self, sheet: usize, at: CellRef) -> String {
         let mut text = match crate::formula(&self.doc, sheet, at).and_then(|f| crate::formula::parse(&f).ok()) {
             Some(f) => {
                 let mut book = crate::conditional::Stored::new(&self.doc, sheet, self.now);
@@ -388,14 +388,19 @@ impl SheetsView {
         text.chars().take(MAX_NAME).collect()
     }
 
-    /// Has a header cell say `name`, as text, in the last of `steps` that changed it.
-    fn say_header(&mut self, sheet: usize, at: CellRef, name: &str, steps: &mut [CStep]) {
-        let Some(s) = self.sheets_mut().get_mut(sheet) else { return };
+    /// Whether a header cell says `name`, as text.
+    pub(super) fn says_header(&self, sheet: usize, at: CellRef, name: &str) -> bool {
         // Its text can have parts that look different.
         let says = |v: &Value| matches!(v, Value::Text(_) | Value::Rich(_)) && v.display() == name;
-        if s.cell(at).is_some_and(|c| says(&c.value) && !crate::cell_has_formula(c)) {
+        self.sheets().get(sheet).and_then(|s| s.cell(at)).is_some_and(|c| says(&c.value) && !crate::cell_has_formula(c))
+    }
+
+    /// Has a header cell say `name`, as text, in the last of `steps` that changed it.
+    fn say_header(&mut self, sheet: usize, at: CellRef, name: &str, steps: &mut [CStep]) {
+        if self.says_header(sheet, at, name) {
             return;
         }
+        let Some(s) = self.sheets_mut().get_mut(sheet) else { return };
         let cell = new_cell(s, at);
         cell.value = Value::Text(name.into());
         cell.formula = None;
@@ -497,7 +502,7 @@ impl SheetsView {
 }
 
 /// The name a column gets that says `text`, beside `others`.
-fn free(text: &str, others: &BTreeMap<u32, String>) -> String {
+pub(super) fn free(text: &str, others: &BTreeMap<u32, String>) -> String {
     let taken = |name: &str| others.values().any(|other| same_name(other, name));
     if text.trim().is_empty() {
         return (1..).map(|n| format!("Column{n}")).find(|n| !taken(n)).unwrap_or_default();
@@ -589,7 +594,7 @@ mod tests {
         same(&mut v, ["Name", "Unit price #1", "Twice"]);
         // Only what's in the table's header does that, and only what it says.
         let revision = v.doc.package.as_ref().unwrap().part("xl/tables/table1.xml").unwrap().to_vec();
-        v.set_input(0, at("D1"), "Beside");
+        v.set_input(0, at("F1"), "Beside");
         v.set_input(0, at("B2"), "5");
         assert_eq!(v.doc.package.as_ref().unwrap().part("xl/tables/table1.xml").unwrap(), revision);
     }

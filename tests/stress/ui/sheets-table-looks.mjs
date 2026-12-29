@@ -52,8 +52,8 @@ try {
   await run({ cmd: 'input', sheet: 0, row: 4, col: 1, text: 'in the way' })
   await view.getByText('Total row').click()
   await view.getByText('The row under the table has to be empty for its totals').waitFor()
-  await run({ cmd: 'undo' })
-  await run({ cmd: 'undo' })
+  // The table took that in, what was typed, and the total row.
+  for (let i = 0; i < 3; i++) await run({ cmd: 'undo' })
   await becomes('undo brings the total back', (t) => t.total)
   const part = await (await saved()).file('xl/tables/table1.xml').async('string')
   check('it’s saved as Excel has it', part.includes('totalsRowCount="1"') && part.includes('totalsRowFunction="sum"') && part.includes('<tableStyleInfo name="TableStyleLight9" showFirstColumn="0" showLastColumn="1" showRowStripes="0" showColumnStripes="0"/>'), part)

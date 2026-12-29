@@ -126,6 +126,7 @@ const all = [
   ['tests/stress/ui/sheets-protection.mjs', 4],
   ['tests/stress/ui/sheets-names.mjs', 4],
   ['tests/stress/ui/sheets-table-looks.mjs', 5],
+  ['tests/stress/ui/sheets-growing-tables.mjs', 2],
   ['tests/stress/ui/pdf-jpx-small.mjs', 3],
   ['tests/stress/ui/themes.mjs', 2],
   ['tests/stress/ui/slides-presenter.mjs', 2],

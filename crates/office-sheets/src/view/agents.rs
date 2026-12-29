@@ -190,6 +190,28 @@ pub(super) fn cell_back(was: Option<&SheetCell>, now: Option<&SheetCell>, to: Op
     Some((crate::cell_has_formula(&cell) || !cell.value.is_empty() || cell.style.is_some()).then_some(cell))
 }
 
+/// What two changes at once make of a cell that was `was`: `live` by the one that counts first, and `made`. `None` when both
+/// put something in it, unless what's there was only `filled` in. One that puts something in keeps the format it came with, if
+/// any.
+pub(super) fn cell_beside(
+    was: Option<&SheetCell>,
+    live: Option<&SheetCell>,
+    made: Option<&SheetCell>,
+    filled: bool,
+) -> Option<Option<SheetCell>> {
+    if let Some(both) = cell_back(was, live, made) {
+        return Some(both);
+    }
+    let puts = !same_content(made, was) && (filled || same_content(live, was));
+    puts.then(|| {
+        let mut cell = made.cloned()?;
+        if cell.style == was.and_then(|c| c.style) {
+            cell.style = live.and_then(|c| c.style);
+        }
+        Some(cell)
+    })
+}
+
 /// Undoing rows or columns deleted from a sheet, which left `base` of `to`, when it's `now`: `to`
 /// with what differs now from `base`, moved to where it was. `None` when more than cells, row
 /// heights, column widths and merges differ, or when both can't be kept. `lines` put the rows or
@@ -1146,7 +1168,7 @@ impl Walk {
                     }
                 }
                 // Only in the undo history, not in what an agent's change is walked through by.
-                CStep::Results(_) => {}
+                CStep::Results(_) | CStep::Grow(_) => {}
                 CStep::Charts { sheet, before, after } => {
                     let id = id(self, *sheet)?;
                     if agent {

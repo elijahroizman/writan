@@ -11,7 +11,15 @@ Sort and filter a list, turn it into a table, fold rows away, highlight cells, a
 
 With a cell of the table selected, the same section changes its name and style, and turns the header row, total row and bands on or off. The total row starts with a total for the last column. Type a formula in its other cells to add more.
 
-To add a row, insert one inside the table: right-click a cell below its header and pick **Insert row above**. To rename a column, type over its header. Formulas can [use the columns by name](excel-formulas.md#use-a-tables-columns-by-name).
+To rename a column, type over its header. Formulas can [use the columns by name](excel-formulas.md#use-a-tables-columns-by-name).
+
+### Add rows and columns
+
+Type or paste right under the last row, or right beside the last column, and the table takes that in. New rows get the formulas, formats and rules of the rows above. A formula you type in an empty column fills the whole column.
+
+To keep what you typed but not in the table, undo once. The table goes back to its old size, or the formula to its one cell.
+
+To add a row in the middle, right-click a cell and pick **Insert row above**.
 
 ## Sort
 
@@ -62,7 +70,8 @@ The section lists the rules on the selected cells, with buttons to edit and dele
 
 ## Limits
 
-- A table doesn't grow when you type below it, and a formula in one cell doesn't fill its column. Insert rows inside the table, and [fill the formula](excel.md#fill-cells) yourself.
+- A table doesn't grow while it has a total row, a filter hides some of its rows, the sheet is protected, or something else is in the new row or column. Turn off **Total row** to add rows, or insert them inside the table.
+- Formulas that say a table's cells by address, such as `=SUM(B2:B9)`, and charts of them don't grow with the table. Use the column's name in formulas, such as `=SUM(Sales[Amount])`.
 - A table can't be turned back into plain cells.
 - A sheet can have one filter besides those of its tables.
 - Filters by color, icon, top 10 or a moving date such as "last month" can't be made. The ones in a file keep their rows hidden, and can be cleared or replaced.

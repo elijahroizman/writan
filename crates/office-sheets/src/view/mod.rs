@@ -20,6 +20,7 @@ mod find;
 mod follow;
 mod freeze;
 mod gridlines;
+mod grow;
 mod headers;
 mod hide;
 pub mod history;
@@ -155,6 +156,8 @@ pub enum CStep {
     Results(Vec<crate::calc::Result>),
     /// An imported Excel part whose references changed, outside the editable sheet model.
     Part { name: String, before: Vec<u8>, after: Vec<u8> },
+    /// What the next steps are for: having a table grow, which other copies make anew. It does nothing itself.
+    Grow(grow::Growth),
 }
 
 /// Every insertion and deletion of rows or columns in a [`CStep::Sheet`] or [`CStep::Book`], in
@@ -295,6 +298,7 @@ impl Step for CStep {
                 }
                 CStep::Names { before, after } => (before.0.len() + after.0.len()) * 128 + 256,
                 CStep::Results(results) => std::mem::size_of_val(results.as_slice()),
+                CStep::Grow(growth) => std::mem::size_of_val(growth),
                 CStep::Part { name, before, after } => name.capacity() + before.capacity() + after.capacity(),
             }
     }
@@ -677,6 +681,10 @@ pub struct SheetsView {
     /// How many steps of the change being taken still go with the rows or columns it inserted or
     /// deleted, and what they are here (`collab`).
     pub(crate) companions: Option<(usize, Vec<CStep>)>,
+    /// The table that a step just taken had grow: its cells come next, and then the rules on them.
+    growing: Option<grow::Growing>,
+    /// The table whose columns the change being taken just called something else, and what.
+    renaming: Option<(String, headers::Renamed)>,
     /// What it has done itself so far (`collab`).
     pub(crate) made: collab::Made,
     /// The sheets it and the changes put on again after it removed, as they were.
@@ -870,6 +878,8 @@ impl SheetsView {
             typing: None,
             comment_at: None,
             companions: None,
+            growing: None,
+            renaming: None,
             made: Default::default(),
             removed: Vec::new(),
             journal: None,
@@ -1136,6 +1146,7 @@ impl SheetsView {
             | CStep::HideSheet { .. }
             | CStep::RenameSheet { .. }
             | CStep::Results(_)
+            | CStep::Grow(_)
             | CStep::ChartRefs { .. }
             | CStep::Shapes { .. }
             | CStep::Charts { .. } => {}

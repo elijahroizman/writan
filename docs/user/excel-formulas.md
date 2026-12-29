@@ -21,7 +21,7 @@ In a [table](excel-data.md#make-a-table), formulas can use column names, so they
 | `=[@Bags]*[@Price]` | Multiplies the two columns in the same row. Works in a cell of the table. |
 | `=SUM(Sales[Amount])` | Adds up the column **Amount** of the table **Sales**. Works anywhere in the workbook. |
 
-Formulas follow when you rename the table or a column.
+Formulas follow when you rename the table or a column, and take in the rows you [add to the table](excel-data.md#add-rows-and-columns). A formula you type in an empty column of a table fills the column.
 
 ## Fill several cells from one formula
 

@@ -706,7 +706,10 @@ try {
   const noStyle = await codex.call('edit_sheet_table', { document: book, table: 'Dishes', style: 'Fancy' })
   check('edit_sheet_table changes a table’s style and rows', /Dishes, A41:B43, TableStyleLight9, with a total row/.test(totaled.text) && noStyle.error, `${totaled.text}\n${noStyle.text}`)
   await codex.call('edit_sheet_table', { document: book, table: 'Dishes', total_row: false })
-  await codex.call('write_cells', { document: book, cells: { A41: 'Typed over', A43: 'In the way' } })
+  const under = await codex.call('write_cells', { document: book, cells: { A41: 'Typed over', A43: 'In the way' } })
+  check('a table takes in what an agent writes under it, and says so', /Wrote 2 cells\. The table Dishes is A41:B43 now\./.test(under.text), under.text)
+  // What was written stays, under the table.
+  await codex.call('undo', { document: book })
   const stuck = await codex.call('edit_sheet_table', { document: book, table: 'Dishes', name: 'Meals', total_row: true })
   check('…and nothing of what it’s asked for when a part can’t be done', stuck.error && /Dishes, A41:B42/.test((await codex.call('read_document', { document: book })).text), stuck.text)
   // A PivotTable, on a sheet of its own.

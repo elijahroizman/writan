@@ -1596,7 +1596,7 @@ mod tests {
         v.set_input(0, at("A4"), "6");
         assert_eq!(v.cell_info(0, at("B1")).display, "10");
         v.shift_rows(0, 2, -1);
-        v.set_input(0, at("A4"), "100");
+        v.set_input(0, at("A5"), "100");
         assert_eq!(v.cell_info(0, at("B1")).display, "10");
         v.set_input(0, at("A3"), "7");
         assert_eq!(v.cell_info(0, at("B1")).display, "11");
