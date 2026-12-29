@@ -325,7 +325,8 @@ impl SheetsView {
             | CStep::Charts { .. }
             | CStep::Shapes { .. }
             | CStep::ChartRefs { .. }
-            | CStep::Results(_) => {}
+            | CStep::Results(_)
+            | CStep::Grow(_) => {}
             CStep::InsertSheet { index, sheet } if !undo => self.calc_after_insert_sheet(*index, sheet, plan),
             CStep::RemoveSheet { index, sheet } if undo => self.calc_after_insert_sheet(*index, sheet, plan),
             CStep::InsertSheet { index, sheet } => self.calc_after_remove_sheet(*index, sheet, plan),
@@ -427,8 +428,12 @@ impl SheetsView {
     /// on a sheet with tables ([`Self::grow_tables`]).
     pub(super) fn change_cells(&mut self, sheet: usize, cells: &[CellRef], mut f: impl FnMut(&mut SheetsView, CellRef)) -> Vec<CellRef> {
         let before = self.sel;
-        let Some(step) = self.cell_changes(sheet, cells, &mut f) else { return Vec::new() };
-        let new = if table_parts(&self.sheets()[sheet]).is_some() { filled(&step, sheet) } else { Vec::new() };
+        let Some(mut step) = self.cell_changes(sheet, cells, &mut f) else { return Vec::new() };
+        let mut new = Vec::new();
+        if table_parts(&self.sheets()[sheet]).is_some() {
+            new = filled(&step, sheet);
+            self.say_table(sheet, &new, &mut step);
+        }
         self.cells_changed(sheet, cells);
         self.record(vec![step], before);
         new
@@ -925,6 +930,7 @@ impl SheetsView {
                     }
                 }
             }
+            CStep::Grow(_) => {}
             CStep::Part { name, before, after } => {
                 self.calc = None;
                 if let Some(pkg) = &mut self.doc.package {
@@ -2256,6 +2262,7 @@ fn step_changes_values(step: &CStep) -> bool {
         | CStep::MoveSheet { .. }
         | CStep::HideSheet { .. }
         | CStep::Results(_)
+        | CStep::Grow(_)
         | CStep::ChartRefs { .. }
         | CStep::Shapes { .. }
         | CStep::Charts { .. } => false,

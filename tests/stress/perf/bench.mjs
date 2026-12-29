@@ -1774,9 +1774,11 @@ try {
       const times = { edit: [], grow: [] }
       const phases = {}
       const time = async (name, row, col, text) => {
-        const t = await probe.measure(async () => { e.run({ cmd: 'input', sheet: at, row, col, text }); await frame() })
+        // Without the frame it's drawn in, which takes longer.
+        let took = 0
+        const t = await probe.measure(async () => { const from = performance.now(); e.run({ cmd: 'input', sheet: at, row, col, text }); took = performance.now() - from; await frame() })
         phases[`${name}${times[name].length}`] = t.mainThread
-        times[name].push(t.ms)
+        times[name].push(took)
       }
       await frame()
       for (let i = 0; i < 20; i++) {

@@ -1168,7 +1168,7 @@ impl Walk {
                     }
                 }
                 // Only in the undo history, not in what an agent's change is walked through by.
-                CStep::Results(_) => {}
+                CStep::Results(_) | CStep::Grow(_) => {}
                 CStep::Charts { sheet, before, after } => {
                     let id = id(self, *sheet)?;
                     if agent {

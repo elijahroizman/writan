@@ -141,7 +141,7 @@ impl Renamed {
     }
 
     /// Whether a formula says a name that no column has any more.
-    fn misses(&self, f: &str, inside: bool) -> bool {
+    pub fn misses(&self, f: &str, inside: bool) -> bool {
         let gone: Vec<_> =
             self.columns.iter().filter(|(old, _)| !self.columns.iter().any(|(_, new)| same_name(old, new))).cloned().collect();
         !gone.is_empty() && Renamed { columns: gone, ..self.clone() }.formula(f, inside).is_some()
