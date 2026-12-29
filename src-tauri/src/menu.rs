@@ -154,7 +154,7 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
             Sep,
             Item("zoom-in", "Zoom In", Some("CmdOrCtrl+=")),
             Item("zoom-out", "Zoom Out", Some("CmdOrCtrl+-")),
-            Item("zoom-reset", "Actual Size", Some("CmdOrCtrl+0")),
+            Item("zoom-reset", "Reset Zoom", Some("CmdOrCtrl+0")),
             Sep,
             Item("focus-mode", "Focus Mode", Some("CmdOrCtrl+.")),
             Sep,

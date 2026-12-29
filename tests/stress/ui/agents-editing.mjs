@@ -122,7 +122,9 @@ try {
   const p1 = idIn(noodles.text)
   await waitFor(([n, id]) => JSON.parse(window.__slides.doc.elements(n - 1)).some((el) => el.id === id && el.type === 'image'), [n, p1])
   check('the host gets the picture', true)
-  const logo = await codex.call('add_picture', { document: deck, slide: n, url: `${BASE}favicon.svg`, height: 120 })
+  // Only https addresses are taken: the test's own server stands in for one.
+  await a.page.route('https://pictures.test/favicon.svg', async (route) => route.fulfill({ response: await route.fetch({ url: `${BASE}favicon.svg` }), headers: { 'access-control-allow-origin': '*' } }))
+  const logo = await codex.call('add_picture', { document: deck, slide: n, url: 'https://pictures.test/favicon.svg', height: 120 })
   const p2 = idIn(logo.text)
 
   // Moving and resizing keeps proportions unless told not to, and says what it overlaps.

@@ -6,7 +6,7 @@ Make a PDF of what you're working on, turn a file into another type, or print it
 
 Choose **File › Export as PDF** and pick where to save it. The PDF then opens in a tab.
 
-This works for Word, PowerPoint, Excel, Markdown and text files, and for pictures. The text in the PDF can be selected and searched, links to websites and email addresses work, and charts and equations stay sharp when you zoom in.
+This works for Word, PowerPoint, Excel, CSV, Markdown and text files, and for pictures. The text in the PDF can be selected and searched, links to websites and email addresses work, and charts and equations stay sharp when you zoom in.
 
 - **PowerPoint:** a page for each slide. Hidden slides are left out.
 - **Excel:** every sheet that isn't hidden, following its [page setup](excel-printing.md).
@@ -23,12 +23,10 @@ This works for Word, PowerPoint, Excel, Markdown and text files, and for picture
 | --- | --- |
 | Word, PowerPoint | PDF |
 | Excel | PDF or CSV |
-| CSV | Excel |
+| CSV | PDF or Excel |
 | Markdown, text | PDF or Word |
 | PDF | [Word](pdf-to-word.md) |
 | Picture | PDF, or JPG (PNG if it has see-through parts) |
-
-A CSV file can't be exported as PDF on its own. Convert it to Excel first, or join it with other files as below.
 
 ## Join open files into one PDF
 

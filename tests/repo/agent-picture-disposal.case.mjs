@@ -1,6 +1,5 @@
 import '../properties/ts-loader.mjs'
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
 import { test } from 'node:test'
 
 const { ToolError } = await import('../../src/collab/agents/common.ts')
@@ -67,57 +66,38 @@ function slidesEngine() {
   return e
 }
 
-async function heldPictureServer() {
+/** The picture's download, which starts and then waits for `finish`. */
+function heldDownload() {
+  const real = globalThis.fetch
   let markStarted
   const started = new Promise((resolve) => (markStarted = resolve))
   let finish
   const release = new Promise((resolve) => (finish = resolve))
-  const server = createServer((req, res) => {
+  globalThis.fetch = async () => {
     markStarted()
-    release.then((ok) => {
-      if (!ok) {
-        res.writeHead(404)
-        res.end()
-        return
-      }
-      res.writeHead(200, { 'content-type': 'image/png', 'content-length': PNG_BYTES.length })
-      res.end(PNG_BYTES)
-    })
-  })
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', resolve)
-  })
-  return {
-    url: `http://127.0.0.1:${server.address().port}/picture.png`,
-    started,
-    finish: (ok = true) => finish(ok),
-    close: async () => {
-      server.closeAllConnections()
-      await new Promise((resolve) => server.close(resolve))
-    },
+    return (await release) ? new Response(PNG_BYTES) : new Response(null, { status: 404 })
   }
+  return { url: 'https://example.com/picture.png', started, finish: (ok = true) => finish(ok), close: () => (globalThis.fetch = real) }
 }
 
 // `ok` false makes the download or the decode fail after the document closes: the agent still hears it closed.
 async function closedDuringDownload(kind, ok) {
-  const server = await heldPictureServer()
+  const download = heldDownload()
   try {
     const e = kind === 'word' ? wordEngine() : slidesEngine()
-    const args = kind === 'word' ? { after: 0, url: server.url } : { slide: 1, url: server.url }
+    const args = kind === 'word' ? { after: 0, url: download.url } : { slide: 1, url: download.url }
     decodes = 0
     const pending = kind === 'word' ? wordTool(e, 'add_picture', args, true) : slidesTool(e, 'add_picture', args, true)
-    await server.started
+    await download.started
     e.dispose()
     const rejection = assert.rejects(pending, closed)
-    server.finish(ok)
+    download.finish(ok)
     await rejection
     // A closed document stops at the download: the picture is never decoded.
     assert.equal(decodes, 0)
     assert.equal(e.inserted, 0)
   } finally {
-    server.finish()
-    await server.close()
+    download.close()
   }
 }
 
@@ -141,4 +121,9 @@ test('PowerPoint add_picture inserts a picture while the document stays open', a
   const answer = await slidesTool(e, 'add_picture', { slide: 1, data: PNG }, true)
   assert.equal(answer.text, 'Added picture "7" on slide 1.')
   assert.equal(e.inserted, 1)
+})
+
+test('add_picture refuses an http address before trying it', async () => {
+  const e = wordEngine()
+  await assert.rejects(wordTool(e, 'add_picture', { after: 0, url: 'http://example.com/picture.png' }, true), /Give an https address/)
 })

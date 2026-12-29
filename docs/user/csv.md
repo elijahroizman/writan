@@ -29,6 +29,8 @@ If accents or other letters look wrong, the file was read in the wrong encoding.
 
 If you type something the encoding can't hold, the file is saved as Unicode instead.
 
+To send one as pages, choose **File › Export as PDF**.
+
 ## Turn a workbook into CSV
 
 Open the workbook, pick **Convert file…** in the command palette and choose CSV. Only the first sheet that isn't hidden is converted.
