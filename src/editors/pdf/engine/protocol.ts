@@ -240,6 +240,8 @@ export interface PageTextStats {
   imageCoverage: number
   /** Share of the page (0–1) covered by its characters; measured only on pages that are mostly a picture. */
   textCoverage: number
+  /** It has invisible text, as a scan has once it's been read; looked for only on pages that are mostly a picture. */
+  textLayer?: boolean
   /** The files that marks on the page hold, when any. */
   files?: AttachedFile[]
 }

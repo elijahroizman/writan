@@ -87,6 +87,20 @@ try {
   await page.keyboard.press('Escape')
   await show.waitFor({ state: 'detached' })
 
+  // In a browser, Escape in full screen can reach the show only as full screen ending.
+  const full = () => page.evaluate(() => !!document.fullscreenElement)
+  await page.waitForFunction(() => !document.fullscreenElement)
+  await page.keyboard.press('F5')
+  await show.waitFor()
+  await page.waitForFunction(() => document.fullscreenElement)
+  await page.evaluate(() => document.exitFullscreen())
+  await show.waitFor({ state: 'detached' })
+  check('leaving full screen ends the show', !(await full()))
+  await page.keyboard.press('F5')
+  await page.keyboard.press('Escape')
+  await show.waitFor({ state: 'detached' })
+  await page.waitForTimeout(500)
+  check('Escape before the show fills the screen leaves nothing full screen', !(await full()))
 } finally {
   await done(browser, logs)
 }

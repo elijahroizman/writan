@@ -698,10 +698,16 @@ export async function askSaveConflict(name: string, again: boolean, unasked = fa
   return answer as 'compare' | 'both' | 'replace' | 'cancel'
 }
 
+// In a browser, going full screen takes a moment. Turning it off before then has to wait for it.
+let wantsFullscreen = false
+let entering: Promise<void> | undefined
+
 export async function setFullscreen(on: boolean): Promise<void> {
   if (!isTauri) {
-    if (on) await document.documentElement.requestFullscreen?.().catch(() => {})
-    else if (document.fullscreenElement) await document.exitFullscreen().catch(() => {})
+    wantsFullscreen = on
+    if (on) return (entering = document.documentElement.requestFullscreen?.().catch(() => {}))
+    await entering
+    if (!wantsFullscreen && document.fullscreenElement) await document.exitFullscreen().catch(() => {})
     return
   }
   const { getCurrentWindow } = await import('@tauri-apps/api/window')
