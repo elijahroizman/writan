@@ -2778,7 +2778,7 @@ const HideLinesActs = memo(function HideLinesActs({ engine, onRun }: { engine: S
   const hide = (rows: boolean, hide: boolean) => {
     const { r0, c0, r1, c1 } = engine.range
     const out = onRun({ cmd: 'hideLines', sheet: engine.state.sheet, rows, from: rows ? r0 : c0, to: rows ? r1 : c1, hide }) as { error?: string } | null
-    if (out?.error) void showDialog({ kind: 'info', title: 'Can’t hide these rows', message: out.error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+    if (out?.error) void showDialog({ kind: 'info', title: `Can’t ${hide ? 'hide' : 'show'} these ${rows ? 'rows' : 'columns'}`, message: out.error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
   }
   return (
     <>
