@@ -6,7 +6,7 @@ Sharing covers `docx`, `pptx` and `xlsx` only (`SHAREABLE` in `src/collab/state.
 
 ## Three parts
 
-- **The relay** (`src-tauri/src/collab/relay.rs`) puts changes in one order and sends each to every copy, its sender included. It never reads a change, so it needs no engine. It has no sockets and no Tauri either, so a cloud server could run the same code.
+- **The relay** (`src-tauri/src/collab/relay.rs`) puts changes in one order and sends each to every copy, its sender included. It never reads a change, so it needs no engine. It has no sockets and no Tauri either.
 - **The engine** (`crates/office-engine/src/collab.rs`, and `view/collab.rs` in each of `crates/office-word`, `crates/office-slides` and `crates/office-sheets`) applies the changes. Every copy opens the same bytes, then applies the same changes in the same order. The host's tab reloads those bytes too when sharing starts.
 - **The page** (`src/collab/session.ts`) carries changes between the two, and holds everything about joining, leaving and saving.
 
