@@ -697,8 +697,9 @@ impl WordView {
         pkg.target(part, pkg.rels_shared(part).ok()?.get(id)?)
     }
 
-    /// Changes a drawing's markup in the story being edited, in the version for newer Words.
-    pub(super) fn edit_drawing(&mut self, id: &DrawingId, f: &dyn Fn(&mut Element)) {
+    /// Changes a drawing's markup in the story being edited, in the version for newer Words. (Not with a `dyn Fn`: what
+    /// one from code that loads on demand calls would be downloaded at every start.)
+    pub(super) fn edit_drawing(&mut self, id: &DrawingId, f: impl Fn(&mut Element)) {
         let root = self.blocks_mut(self.story);
         let splice = edit::change_para(root, &id.path, |p| {
             let Some(Inline::Raw { xml }) = p.content.get_mut(id.inline) else { return };
@@ -719,13 +720,13 @@ impl WordView {
         let was = self.selected_drawing_box(host);
         self.history.seal();
         self.begin_group();
-        self.edit_drawing(&id, &|drawing| {
+        self.edit_drawing(&id, |drawing| {
             if let Some(fill) = super::commands::find_mut(drawing, ns::PIC, "blipFill") {
                 office_core::formats::dml::write_src_rect(fill, crop.map(|v| v / 100.0));
             }
         });
-        match was {
-            Some(DrawingBox(page, x, y, ..)) => self.place_drawing(host, page, (x + dx, y + dy), (w, h)),
+        match was.filter(|b| b.6.floating) {
+            Some(DrawingBox(page, x, y, ..)) => self.move_drawing(host, &id, (page, x + dx, y + dy), (true, true), Some((w, h))),
             None => self.change_selected(&id, Change { size: Some((w, h)), ..Change::default() }, None),
         }
         self.end_group();
@@ -884,10 +885,24 @@ impl WordView {
                 id = self.anchor_at(id, &to);
             }
         }
-        // Where it's placed from can move along with the text that goes around it: look again.
-        let mut size = sized;
+        self.move_drawing(host, &id, (page, x, y), (across, down), sized);
+        self.end_group();
+        self.history.seal();
+    }
+
+    /// Moves a drawing to a place on a page, `across` or `down` or both, and gives it a size.
+    fn move_drawing(
+        &mut self,
+        host: &mut dyn Measurer,
+        id: &DrawingId,
+        (page, x, y): (usize, f64, f64),
+        (across, down): (bool, bool),
+        mut size: Option<(f64, f64)>,
+    ) {
+        // Where it's placed from can move along with the text that goes around it, and so can one that's aligned with
+        // something when its size changes: look again.
         for _ in 0..3 {
-            let Some((on, d)) = self.drawn(host, &id) else { break };
+            let Some((on, d)) = self.drawn(host, id) else { break };
             let (dx, dy) = (x - d.x, y - d.y);
             let change = Change {
                 x: (across && dx.abs() > 0.5).then_some(x - d.from.0),
@@ -898,10 +913,8 @@ impl WordView {
             if change.x.is_none() && change.y.is_none() && change.size.is_none() {
                 break;
             }
-            self.change_selected(&id, change, None);
+            self.change_selected(id, change, None);
         }
-        self.end_group();
-        self.history.seal();
     }
 
     /// Turns the selected drawing to this many degrees.

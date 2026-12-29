@@ -1876,13 +1876,16 @@ function shapePicture(e: WordEngine, args: Args, n: number, which: number, img: 
       return v ?? was[i]
     })
     if (crop[0] + crop[2] > 0.98 || crop[1] + crop[3] > 0.98) throw new ToolError('That would cut away the whole picture.')
-    // Unless a size is given, the picture keeps its scale and shows a different part of itself.
+    // Unless a size is given, the picture keeps its scale and shows a different part of itself, which stays where it is.
+    let [dx, dy] = [0, 0]
     if (w0 === undefined && h0 === undefined) {
       const full = [img.widthEmu / Math.max(0.01, 1 - was[0] - was[2]), img.heightEmu / Math.max(0.01, 1 - was[1] - was[3])]
       w = full[0] * (1 - crop[0] - crop[2])
       h = full[1] * (1 - crop[1] - crop[3])
+      dx = full[0] * (crop[0] - was[0])
+      dy = full[1] * (crop[1] - was[1])
     }
-    e.run({ cmd: 'cropImage', left: crop[0] * 100, top: crop[1] * 100, right: crop[2] * 100, bottom: crop[3] * 100, widthEmu: Math.round(w), heightEmu: Math.round(h) })
+    e.run({ cmd: 'cropImage', left: crop[0] * 100, top: crop[1] * 100, right: crop[2] * 100, bottom: crop[3] * 100, widthEmu: Math.round(w), heightEmu: Math.round(h), dx: Math.round(dx), dy: Math.round(dy) })
   }
   return { text: 'Done.', after: () => pictureNow(e, n, which) }
 }

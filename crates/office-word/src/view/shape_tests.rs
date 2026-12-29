@@ -455,7 +455,7 @@ fn any_act(v: &mut WordView, next: &mut dyn FnMut(u32) -> u32) -> String {
     let text = office_engine::text::flat(p).text;
     let drawn: Vec<usize> = text.match_indices('\u{FFFC}').map(|(i, _)| i).collect();
     let at = |o: usize| Pos::new(Path::top(block), o as u32);
-    let what = next(12);
+    let what = next(14);
     if what > 5 && !drawn.is_empty() {
         let o = drawn[next(drawn.len() as u32) as usize];
         v.set_selection(Selection { anchor: at(o), focus: at(o + 3) });
@@ -485,6 +485,13 @@ fn any_act(v: &mut WordView, next: &mut dyn FnMut(u32) -> u32) -> String {
             act(v, json!({ "do": "looks", "patch": patch }));
         }
         10 => _ = act(v, json!({ "do": "change", "preset": (["star5", "rect"][next(2) as usize]) })),
+        11 => v.crop_picture(&mut host, [f64::from(next(3) * 10), 0.0, 0.0, 0.0], (50 * 9525, 40 * 9525), (i64::from(next(3)) * 9525, 0)),
+        12 => {
+            if let Some(img) = v.state().image {
+                let edited = [PNG, &[next(3) as u8]].concat();
+                v.replace_media(&img.media, edited, "image/png", [None, Some(0.8)][next(2) as usize]);
+            }
+        }
         _ if act(v, json!({ "do": "text" })) => v.insert_text("in"),
         _ => v.nudge_drawing(&mut host, 5.0, 3.0),
     }
@@ -735,6 +742,21 @@ fn a_picture_beside_the_text_is_cropped_and_sized() {
 }
 
 #[test]
+fn whats_left_of_an_aligned_picture_stays_where_it_is() {
+    let to = |axis: &str, from: &str, to: &str| {
+        format!(r#"<wp:position{axis} relativeFrom="{from}"><wp:align>{to}</wp:align></wp:position{axis}>"#)
+    };
+    let body = anchored(OVER, &(to("H", "margin", "right") + &to("V", "margin", "bottom")), (80, 40), super::drawing_tests::PICTURE);
+    let (mut v, mut host) = open(&body);
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+    v.pick_anchored(0);
+    let DrawingBox(_, x, y, ..) = frame(&mut v).unwrap();
+    v.crop_picture(&mut host, [0.0, 0.0, 50.0, 50.0], (40 * 9525, 20 * 9525), (0, 0));
+    let DrawingBox(_, nx, ny, w, h, ..) = frame(&mut v).unwrap();
+    assert!(close([nx, ny, w, h], [x, y, 40.0, 20.0]), "{nx} {ny} {w} {h} from {x} {y}");
+}
+
+#[test]
 fn a_picture_beside_the_text_takes_an_edited_one() {
     let edited = |n: u8| [PNG, &[n]].concat();
     let shown = |v: &mut WordView| {
@@ -773,6 +795,22 @@ fn a_picture_beside_the_text_takes_an_edited_one() {
     assert!(again.replace_media(&media, edited(4), "image/png", None).is_some());
     assert_eq!(shown(&mut again), edited(4));
     assert!(again.replace_media("word/media/none.png", edited(5), "image/png", None).is_none());
+
+    // A copy in the text shows the same picture, so it takes the edited one too, whichever was picked.
+    let mut v = with_picture();
+    let copied = v.copy();
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 0)));
+    v.paste(&copied.0, Some(&copied.1));
+    let pictures = |v: &WordView, media: &str| {
+        super::commands::find_inlines(v.body(), &|i| matches!(i, Inline::Image(img) if img.media == media)).len()
+    };
+    let end = |o| Pos::new(Path::top(0), o);
+    v.set_selection(Selection { anchor: end(5), focus: end(8) });
+    assert!(act(&mut v, wrap("square")));
+    assert_eq!(pictures(&v, &in_text), 1);
+    let beside = v.state().image.unwrap().media;
+    let new = v.replace_media(&beside, edited(6), "image/png", None).unwrap();
+    assert_eq!((pictures(&v, &new), shown(&mut v)), (1, edited(6)));
 }
 
 #[test]
