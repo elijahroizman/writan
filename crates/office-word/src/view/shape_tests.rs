@@ -877,6 +877,20 @@ fn a_picture_in_a_header_footer_or_note_is_picked_and_cropped() {
     }
 }
 
+#[test]
+fn a_footers_picture_is_picked_on_whichever_page_its_clicked() {
+    let (mut v, mut host) = open(&(para("One") + r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"# + &para("Two")));
+    assert!(v.page_count() == 2 && v.edit_header_footer(0, crate::StoryKind::Footer));
+    v.insert_image(PNG, "image/png", 120.0, 110.0);
+    v.layout(&mut host);
+    for page in [1, 0] {
+        let (x, y, w, h) = pictures_on(&mut v, page)[0];
+        v.click(&mut host, page, x + w / 2.0, y + h / 2.0, false, 1);
+        let picked = v.overlay_core(&mut host).image.unwrap_or_else(|| panic!("page {page}: it isn't picked"));
+        assert!(picked.0 == page && close([picked.1, picked.2, picked.3, picked.4], [x, y, w, h]), "page {page}: {picked:?}");
+    }
+}
+
 fn pictures_on(v: &mut WordView, page: usize) -> Vec<(f64, f64, f64, f64)> {
     super::drawing_tests::pictures(&v.paint(&mut FixedMeasurer::default(), page).items)
 }

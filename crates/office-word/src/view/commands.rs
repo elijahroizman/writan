@@ -191,6 +191,11 @@ impl WordView {
     /// A click on a page: places the caret (or extends the selection with shift), selects a word
     /// on a double click and a paragraph on a triple click. A click on a picture selects it.
     pub fn click(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64, extend: bool, count: u32) -> bool {
+        // The same header or footer on another page is edited there from now on.
+        let shows = |p: &super::Page| [p.header, p.footer].into_iter().flatten().any(|i| self.story == StoryId::Story(i));
+        if self.pages.get(page).is_some_and(shows) {
+            self.story_page = page;
+        }
         if !extend && self.click_drawing(host, page, x, y) {
             return true;
         }
@@ -247,9 +252,14 @@ impl WordView {
         let p = pos::para(self.blocks(self.story), &at.path)?.clone();
         let p = &p;
         let (pb, dx, dy) = self.find_box(host, &at.path)?;
+        // (All of a header or footer is in one place, which can take laying it out to know.)
+        let story = matches!(self.story, StoryId::Story(_)).then(|| self.box_page_origin(host, &at.path, 0.0));
         for line in &pb.layout.lines {
             // The paragraph can go on in another column or on another page.
-            let (at_page, px0, py0) = self.box_page_origin(host, &at.path, dy + pb.y + line.top + line.height / 2.0);
+            let (at_page, px0, py0) = match story {
+                Some(at) => at,
+                None => self.box_page_origin(host, &at.path, dy + pb.y + line.top + line.height / 2.0),
+            };
             if at_page != page {
                 continue;
             }
@@ -351,7 +361,8 @@ impl WordView {
         match self.story {
             StoryId::Body => self.sections.iter().find(|s| path.0[0] >= s.first && path.0[0] <= s.last).map_or(0, |s| s.flow.turn_of(path)),
             StoryId::Story(i) => self.story_flow(host, i, self.story_page).map_or(0, |f| f.turn_of(path)),
-            StoryId::Note(_) | StoryId::Box(_) => 0,
+            StoryId::Note(i) => self.note_shown(host, i, None).map_or(0, |n| n.flow.turn_of(path)),
+            StoryId::Box(_) => 0,
         }
     }
 
