@@ -573,7 +573,7 @@ try {
   check('format_cells copies a format with `like`, as one edit within the range', outside.error && copied.fill === '#DDEBF7' && !copied.bold && !plain.fill, `${outside.text}\n${JSON.stringify([copied, plain])}`)
   const joined = await codex.call('format_cells', { document: book, range: 'A3:B4', merge: true })
   await codex.call('undo', { document: book })
-  check('merging tells the agent what it dropped', /kept only A3 and dropped what the other cells had: B3: 14 \| B4: =SUM\(B2:B3\) → 26/.test(joined.text), joined.text)
+  check('merging tells the agent what it dropped', /kept only A3 and dropped what the other cells had: B3: 14 \| B4: =SUM\(B2:B3\)$/.test(joined.text), joined.text)
   const noted = await codex.call('comment_cell', { document: book, cell: 'B1', text: 'Which year?' })
   await a.page.locator('.view[data-active="true"] .comment', { hasText: 'Which year?' }).waitFor()
   await codex.call('comment_cell', { document: book, cell: 'B1', action: 'reply', text: 'Found it: 2026' })
