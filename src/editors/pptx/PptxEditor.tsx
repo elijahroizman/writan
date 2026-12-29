@@ -580,7 +580,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     if (!design) return
     // Someone else can move it while the menu is open, or delete it.
     const on = (f: (index: number) => unknown) => () => engine.designs.filter((d) => d.id === design.id).forEach((d) => f(d.index))
-    const move = (cmd: string, index: number, to: number) => to >= 0 && engine.run({ cmd, index, to })
+    const move = (cmd: string, index: number, to: number) => to >= 0 && to < (design.master ? masterCount(engine) : placeOfLayout(engine, index).count) && engine.run({ cmd, index, to })
     const items: MenuEntry[] = [{ label: 'New layout', icon: <Plus size={14} />, onSelect: on((index) => engine.run({ cmd: 'addLayout', index, copy: false })) }]
     if (design.master) {
       items.push(

@@ -135,7 +135,8 @@ try {
     await design(a.page, 'addLayout', '', { copy: false })
     await a.page.evaluate((name) => window.__slides.run({ cmd: 'renameDesign', index: window.__slides.state.active, name }), name)
   }
-  await settled(() => names(b.page), (now) => now.includes('L1 L2 L3'))
+  const made = await settled(() => names(b.page), (now) => now.includes('L1 L2 L3'))
+  check('the layouts to try', made.includes('L1 L2 L3'), made)
   await a.page.getByRole('option', { name: 'L2', exact: true }).click({ button: 'right' })
   await design(b.page, 'deleteLayout', 'L1')
   await settled(() => names(a.page), (now) => !now.includes('L1'))
