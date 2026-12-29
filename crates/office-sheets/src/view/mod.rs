@@ -20,6 +20,7 @@ mod find;
 mod follow;
 mod freeze;
 mod gridlines;
+mod headers;
 mod hide;
 pub mod history;
 mod icons;

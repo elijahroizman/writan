@@ -68,7 +68,7 @@ impl Table {
                         columns: el
                             .child(ns::X, "tableColumns")?
                             .children_named(ns::X, "tableColumn")
-                            .map(|c| c.attr("name").unwrap_or("").to_string())
+                            .map(|c| office_core::formats::xlsx::unescape(c.attr("name").unwrap_or("")))
                             .collect(),
                     })
                 })

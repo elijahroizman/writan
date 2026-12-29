@@ -137,7 +137,12 @@ fn columns(doc: &Document, sheet: usize, range: Range) -> Result<Columns, String
             let there = tables::range(&table.root)
                 .is_some_and(|r| r.start == range.start && r.end.col == range.end.col && r.end.row.saturating_sub(totals) == range.end.row);
             let columns = table.root.child(ns::X, "tableColumns").filter(|_| there && table.root.attr("headerRowCount") == Some("0"))?;
-            Some(columns.children_named(ns::X, "tableColumn").map(|c| c.attr("name").unwrap_or("").to_string()).collect::<Vec<_>>())
+            Some(
+                columns
+                    .children_named(ns::X, "tableColumn")
+                    .map(|c| office_core::formats::xlsx::unescape(c.attr("name").unwrap_or("")))
+                    .collect::<Vec<_>>(),
+            )
         })
     });
     let first_row = range.start.row + u32::from(names.is_none());
