@@ -7,7 +7,8 @@ import { convertedFrom, newName } from '../lib/oldFormats'
 import { asFileType, isProtected, isTemplate, ownCopy, saveExtensions } from '../lib/officeTypes'
 import * as platform from '../lib/platform'
 import { isOffline, isRemotePath, isServerPath } from '../lib/remote'
-import { openFolderOf, useFolder } from './folder'
+import { markQuit, lastQuit } from '../lib/quitMark'
+import { closeFolderOnQuit, openFolderOf, useFolder } from './folder'
 import { kindEnabled, turnOnLatex } from './latex'
 import { useSettings } from './settings'
 import { track } from './analytics'
@@ -1727,6 +1728,8 @@ function persistPanels() {
 }
 
 interface Session {
+  /** Tells sessions apart, so a quit can say which one it closed (lib/quitMark.ts). */
+  id?: string
   paths: string[]
   /** The active tab's file. */
   active: string | null
@@ -1740,6 +1743,7 @@ interface Session {
 
 // Read once at startup, before anything can overwrite it.
 const initialSession = load<Session>(STORAGE.session, { paths: [], active: null })
+let sessionId = initialSession.id ?? newId()
 let sessionRestored = false
 
 /**
@@ -1773,6 +1777,7 @@ export function persistSession() {
     .filter((paths) => paths.length)
   const sides = split?.map((id) => saved(tabs.find((t) => t.id === id)?.path)) as [string | null, string | null] | undefined
   const session: Session = {
+    id: sessionId,
     paths,
     active,
     activeTab: activeId,
@@ -1786,22 +1791,43 @@ export function persistSession() {
 }
 
 let quitting = false
-/** Quitting closes every tab for the next launch, also while the last ones are still being restored.
- * When quitting fails (`false`) they're remembered again. */
-export function closeTabsOnQuit(on: boolean) {
-  quitting = on
+/** Quitting closes the folder and every tab for the next launch, also while the last ones are still
+ * being restored. Once this resolves, Writan can go. */
+export async function closeOnQuit() {
+  quitting = true
   lastPersistedSession = null
-  if (!on && sessionRestored) return persistSession()
-  localStorage.setItem(STORAGE.session, JSON.stringify(on ? { paths: [], active: null } : initialSession))
+  // The folder first: the next launch looks for the quit's mark only when the session is still there.
+  closeFolderOnQuit(true)
+  localStorage.setItem(STORAGE.session, JSON.stringify({ paths: [], active: null } satisfies Session))
+  await markQuit(sessionId).catch((err) => console.error('Failed to mark the quit:', err))
+}
+
+/** Quitting failed, so it's all remembered again, as a session that quit didn't close. */
+export function reopenAfterQuit() {
+  quitting = false
+  sessionId = newId()
+  closeFolderOnQuit(false)
+  if (sessionRestored) persistSession()
+  else localStorage.setItem(STORAGE.session, JSON.stringify({ ...initialSession, id: sessionId }))
+}
+
+/** The session to restore: none when quitting closed it. */
+async function lastSession(): Promise<Session> {
+  const { id } = initialSession
+  if (!id || (await lastQuit().catch(() => undefined)) !== id) return initialSession
+  sessionId = newId()
+  useFolder.getState().close()
+  return { paths: [], active: null }
 }
 
 export async function restoreSession() {
+  const session = await lastSession()
   try {
-    await reopen(initialSession)
+    await reopen(session)
   } finally {
     try {
-      const recovered = await recover(initialSession)
-      await restoreSplit(initialSession, recovered)
+      const recovered = await recover(session)
+      await restoreSplit(session, recovered)
     } finally {
       sessionRestored = true
       persistSession()

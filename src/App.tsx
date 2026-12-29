@@ -43,7 +43,7 @@ import { flushAnalytics, track } from './state/analytics'
 import { kindOf } from './lib/analytics/events'
 import { appLaunched, startAnalytics } from './lib/analytics/usage'
 import { dimming, useFocus } from './state/focus'
-import { chooseFolder, closeFolderOnQuit, useFolder } from './state/folder'
+import { chooseFolder, useFolder } from './state/folder'
 import { useSettings } from './state/settings'
 import { useRenderReport } from './state/renderReport'
 import { useName } from './state/name'
@@ -52,7 +52,7 @@ import { useTex } from './state/tex'
 import { syncMenu } from './state/shortcuts'
 import { listenForShortcuts } from './state/keyboard'
 import type { DocTab } from './state/workspace'
-import { closeTabsOnQuit, collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, savedOrDiscarded, SPLIT_KINDS, stripEntries, tabOpenedFrom, useWorkspace } from './state/workspace'
+import { closeOnQuit, collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, reopenAfterQuit, restoreSession, savedOrDiscarded, SPLIT_KINDS, stripEntries, tabOpenedFrom, useWorkspace } from './state/workspace'
 import { preloadable } from './lib/preloadable'
 
 const CommandPalette = preloadable(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })))
@@ -765,14 +765,10 @@ let restarting = false
 async function leave(go: () => Promise<void>): Promise<void> {
   try {
     // As late as it can be, so a crash until then still brings everything back.
-    const closeAll = () => {
-      closeTabsOnQuit(true)
-      closeFolderOnQuit(true)
-    }
     // The installer on Windows ends Writan.
-    await installUpdate({ restart: false, keep: async () => (closeAll(), true) })
+    await installUpdate({ restart: false, keep: () => closeOnQuit().then(() => true) })
     await flushAnalytics({ final: true })
-    closeAll()
+    await closeOnQuit()
     await go()
   } catch (err) {
     stayed()
@@ -837,8 +833,7 @@ async function confirmDiscardAll(): Promise<boolean> {
     quitCalledOff = goOnSharing
     stayed = () => {
       sessionFrozen = false
-      closeTabsOnQuit(false)
-      closeFolderOnQuit(false)
+      reopenAfterQuit()
       for (const go of resume) go()
       void import('./lib/recoveryQuit').then((m) => m.resumeRecovery())
     }
