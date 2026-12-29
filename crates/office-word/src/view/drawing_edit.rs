@@ -577,8 +577,9 @@ impl WordView {
     fn on_text(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> bool {
         let Some(at) = self.hit(host, page, x, y) else { return false };
         let Some((pb, _, _)) = self.find_box(host, &at.path) else { return false };
+        let story = matches!(self.story, StoryId::Story(_)).then(|| self.box_page_origin(host, &at.path, 0.0));
         pb.layout.lines.iter().any(|l| {
-            let (on, _, top) = self.box_page_origin(host, &at.path, pb.y + l.top + l.height / 2.0);
+            let (on, _, top) = story.unwrap_or_else(|| self.box_page_origin(host, &at.path, pb.y + l.top + l.height / 2.0));
             let y = y - top - pb.y - l.top;
             on == page && !l.frags.is_empty() && (0.0..l.height).contains(&y)
         })
