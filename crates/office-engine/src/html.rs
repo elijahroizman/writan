@@ -70,7 +70,7 @@ fn write_items<F>(
             Item::Text { x, y, s, text, ws, link, rtl, .. } => {
                 let (ascent, shift, scale) = if (*s as usize) < styles.len() {
                     let id = StyleId(*s);
-                    let ascent = measure.metrics(host, styles.font(id)).ascent;
+                    let ascent = measure.metrics(host, styles.font(id)).drawn;
                     let shift = (styles.get(id).baseline_shift() * 100.0).round() / 100.0;
                     (ascent, shift, styles.get(id).scale)
                 } else {
@@ -800,9 +800,9 @@ mod tests {
             }
             fn metrics(&mut self, font: &crate::measure::Font) -> crate::measure::Metrics {
                 if font.size == 1000 {
-                    crate::measure::Metrics { ascent: 12.5, descent: 3.0, gap: 0.0 }
+                    crate::measure::Metrics { ascent: 12.5, descent: 3.0, gap: 0.0, drawn: 12.5 }
                 } else {
-                    crate::measure::Metrics { ascent: 6.375, descent: 2.0, gap: 0.0 }
+                    crate::measure::Metrics { ascent: 6.375, descent: 2.0, gap: 0.0, drawn: 6.375 }
                 }
             }
         }

@@ -2,7 +2,7 @@
 // inspector read, and what the page view needs to draw. Commands go in; after each one the
 // layout, the selection and the state are brought up to date and subscribers hear about it.
 
-import { fontsSettled, host, preloadFonts } from '../host'
+import { fontsSettled, preloadFonts, wordHost } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
 import { inCurrentFormat } from '../import/client'
 import { expectKind, loadEngine, timer } from '../load'
@@ -604,7 +604,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
       if (bytes) startOnDemand(bytes)
       const [engine, , letter] = await Promise.all([loadEngine('word'), preloadFonts(BASE_FONTS), blank ? letterPaper() : false])
       t('engine+fonts')
-      const doc = trackDoc(new engine.WordDoc(bytes ?? new Uint8Array(), host, letter))
+      const doc = trackDoc(new engine.WordDoc(bytes ?? new Uint8Array(), wordHost, letter))
       t('read')
       const fonts = (JSON.parse(doc.documentFonts()) as string[]).slice(0, 12).map((f) => `"${f.replace(/"/g, '')}"`)
       // Equations lay out with the math font, so a document with any gets it before its first

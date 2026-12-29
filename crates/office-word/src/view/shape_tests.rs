@@ -924,4 +924,33 @@ fn a_linked_range_keeps_the_place_word_gave_it() {
     let xml = body(&mut v);
     assert!(xml.contains(place) && xml.contains("250") && !xml.contains(">100<"), "{xml}");
     assert_eq!(v.linked_tags(), vec![tag]);
+
+#[test]
+fn an_edited_picture_loses_its_drawing_in_svg() {
+    let twin = r#"<a:extLst><a:ext uri="{28A0092B-C50C-407E-A947-70E740481C1C}"/><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rIdPic"/></a:ext></a:extLst>"#;
+    let picture = super::drawing_tests::PICTURE
+        .replace(r#"<a:blip r:embed="rIdPic"/>"#, &format!(r#"<a:blip r:embed="rIdPic" r:link="rIdPic">{twin}</a:blip>"#));
+    let floats = anchored(OVER, &at(("column", 0), ("paragraph", 0)), (80, 40), &picture);
+    let inline = format!(
+        r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="762000" cy="381000"/><a:graphic>{picture}</a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+    );
+    for markup in [inline, floats] {
+        // Untouched, it keeps it, also when another relationship to the picture comes first.
+        let mut pkg = office_core::opc::Package::read(&doc(&markup, "<w:p/>")).unwrap();
+        let mut rels = pkg.rels("word/document.xml").unwrap();
+        let own = rels.0.iter().find(|r| r.target.ends_with("p.png")).unwrap().clone();
+        rels.0.insert(0, office_core::opc::rels::Relationship { id: "rIdFirst".into(), ..own });
+        pkg.put_rels("word/document.xml", &rels);
+        let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+        v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+        v.insert_text("a");
+        assert!(body(&mut v).contains("svgBlip"));
+
+        let new = v.replace_media("word/media/p.png", PNG, "image/png", None);
+        assert!(new.is_some());
+        let xml = body(&mut v);
+        assert!(!xml.contains("svgBlip") && !xml.contains("r:link=") && xml.contains("{28A0092B-C50C-407E-A947-70E740481C1C}"), "{xml}");
+        v.undo();
+        assert!(body(&mut v).contains("svgBlip"), "undo brings back both");
+    }
 }

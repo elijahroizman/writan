@@ -34,6 +34,7 @@ pub mod parts;
 mod refs;
 mod resolve;
 mod restrict;
+mod rich;
 mod section_edit;
 mod section_make;
 mod shape_make;
@@ -3013,6 +3014,8 @@ fn block_matches_geometry(prev: &BlockBox, next: &BlockBox, block: &Block, doc_h
                 && (!np.spec.floats || office_engine::floats::letters(op) == office_engine::floats::letters(np))
                 && op.layout.lines.len() == np.layout.lines.len()
                 && op.layout.lines.iter().zip(&np.layout.lines).all(|(a, b)| a.top == b.top && a.height == b.height && a.ends == b.ends)
+                // How much of a page's last line has to fit.
+                && (0..np.layout.lines.len()).all(|i| units::spare(op, i) == units::spare(np, i))
         }
         (BlockBox::Table(ot), BlockBox::Table(nt), Block::Table(_)) => {
             !doc_has_notes

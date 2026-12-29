@@ -17,8 +17,7 @@ The limits most likely to matter before you rely on Writan for something. Each p
 
 ## PowerPoint
 
-- Slides can't be copied to another presentation, only what's on them. See [presentations](powerpoint.md#limits).
-- Text copied from a slide or pasted into one loses its formatting.
+- Slides can be copied to another presentation in Writan, but not to or from PowerPoint. See [presentations](powerpoint.md#limits).
 - 3-D looks from PowerPoint show, but most can't be changed. See [shapes](powerpoint-shapes.md#limits).
 
 ## Excel

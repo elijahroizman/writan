@@ -11,6 +11,26 @@ What's particular to presentations. The view is in `crates/office-slides/src/vie
 
 Drawings of charts and SmartArt are kept by what they're made of (`graphics.rs`). Fonts, styles and the theme aren't in that key, so a change to those has to call `touch_all()`.
 
+## Text on the clipboard
+
+Text copied from a slide is there four ways, and a paste takes the first it knows:
+
+- **As the slide has it**, for other slides: what the text says itself, which follows the box it's put in as in PowerPoint, and the same with what it inherited written out, for a new box that has nothing to follow (`rich.rs`). Theme colors and fonts stay the theme's in both, so in another presentation they're that one's.
+- **With its look worked out** (`crates/office-engine/src/rich.rs`), for Word documents. Word puts its text there too, for slides.
+- **As HTML**, for other apps. Theirs is read in the page (`src/lib/richText.ts`), never put in it.
+- **As plain text.**
+
+Ink that's only the shape's stays with the shape, and so do a web page's own blacks, whites and grays. White words for a dark shape would be gone on a light slide.
+
+## Slides from another presentation
+
+A copy is a small presentation with only the picked slides (`copied.rs`). Pasting adds the parts they point at to the package **outside the undo history**, each named by its bytes:
+
+- Everyone sharing the deck gets the same names, and the parts go in the change's `extra`, all of them each time. One that was too big to send can have been dropped since.
+- Saving leaves out what no slide shows. Until then they stay for redo, also when undoing a theme puts back an older package (`put_design`).
+- A pasted slide's `relationship_source` is a part that holds only relationships, so its markup keeps its ids.
+- An edited chart keeps its name when it's saved. So a part with the right name can hold something else, and `Brought::put` compares them.
+
 ## Two people on one slide
 
 Changes merge by frame, then by paragraph, table cell or part of a shape's look (`merge_slide` in `collab.rs`). Traps:
