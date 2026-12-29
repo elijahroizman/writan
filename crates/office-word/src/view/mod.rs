@@ -2303,7 +2303,7 @@ impl WordView {
                     art[i] = Some(border_art::Art { name: named.unwrap_or_default().to_string(), size, color, own });
                 }
             }
-            let points = b.filter(|_| lines[i].is_some()).and_then(|b| b.attr_ns(ns::W, "space")).and_then(|v| v.parse::<f64>().ok());
+            let points = b.filter(|_| lines[i].is_some()).and_then(|b| extras::border_number(b, "space"));
             let space = points.unwrap_or(0.0).clamp(0.0, 31.0) * 96.0 / 72.0 + lines[i].as_ref().map_or(0.0, |l| l.width / 2.0);
             at[i] = edge + inward * if from_page { space } else { emu_px(margin) - space };
         }
