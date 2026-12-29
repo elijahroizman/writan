@@ -6,9 +6,9 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const script = fileURLToPath(new URL('./nightly.mjs', import.meta.url))
@@ -26,6 +26,7 @@ const env = {
 delete env.STABLE_RELEASES
 delete env.GITHUB_ACTIONS
 delete env.NOTES
+delete env.TAG
 
 let failures = 0
 function test(name, fn) {
@@ -38,7 +39,7 @@ function test(name, fn) {
   }
   try {
     git('init', '-q', '-b', 'main')
-    fn({ git, commit, run })
+    fn({ dir, git, commit, run })
     console.log(`ok - ${name}`)
   } catch (err) {
     failures++
@@ -91,10 +92,8 @@ test("a hotfix tagged after a nightly stays in the next nightly's notes", ({ git
   commit('feat: after the hotfix')
   const r = run(['notes'], { STABLE_RELEASES: 'v1.0.0 v1.0.1', GITHUB_REPOSITORY: 'owner/repo' })
   assert.equal(r.status, 0, r.stderr)
-  assert.match(r.stdout, /- After the hotfix\.\n/)
-  assert.match(r.stdout, /### Plus 1 more fix or improvement\./)
-  assert.doesNotMatch(r.stdout, /In the last nightly|Before the nightly|First/)
-  assert.match(r.stdout, / · 2 changes since \[the previous nightly\]\(https:\/\/github\.com\/owner\/repo\/releases\/tag\/v1\.1\.0-nightly-2026-11-27-0930\)\./)
+  assert.match(r.stdout, /^\*\*1 bug fix or performance improvement\.\*\*\n/)
+  assert.match(r.stdout, /\[2 changes\]\(https:\/\/github\.com\/owner\/repo\/compare\/v1\.1\.0-nightly-2026-11-27-0930\.\.\.[0-9a-f]{40}\) since the last nightly\n$/)
 })
 
 test("the first nightly of a minor version starts at the stable release, not the last minor's nightlies", ({ git, commit, run }) => {
@@ -109,9 +108,7 @@ test("the first nightly of a minor version starts at the stable release, not the
   commit('fix: after 1.1.0')
   const r = run(['notes'], { STABLE_RELEASES: 'v1.0.0\nv1.1.0' })
   assert.equal(r.status, 0, r.stderr)
-  assert.match(r.stdout, / · 1 change since \[v1\.1\.0\]/)
-  assert.match(r.stdout, /### 1 fix or improvement\./)
-  assert.doesNotMatch(r.stdout, /In 1\.1\.0|In a 1\.1\.0 nightly/)
+  assert.match(r.stdout, /\[1 change\]\(.*\/compare\/v1\.1\.0\.\.\..*\) since v1\.1\.0\n$/)
 })
 
 test('the first new-style nightly starts at the last old-style one', ({ git, commit, run }) => {
@@ -122,9 +119,7 @@ test('the first new-style nightly starts at the last old-style one', ({ git, com
   commit('feat: after it')
   const r = run(['notes'], { STABLE_RELEASES: 'v1.0.0' })
   assert.equal(r.status, 0, r.stderr)
-  assert.match(r.stdout, /- After it\./)
-  assert.doesNotMatch(r.stdout, /In the old nightly|First/)
-  assert.match(r.stdout, / · 1 change since \[the previous nightly\]\(.*\/releases\/tag\/v1\.0\.1-nightly\.202611291133\)/)
+  assert.match(r.stdout, /^\[1 change\]\(.*\/compare\/v1\.0\.1-nightly\.202611291133\.\.\..*\) since the last nightly\n$/)
 })
 
 test('a nightly on another branch is not a baseline', ({ git, commit, run }) => {
@@ -137,20 +132,59 @@ test('a nightly on another branch is not a baseline', ({ git, commit, run }) => 
   commit('feat: on main')
   const r = run(['notes'], { STABLE_RELEASES: 'v1.0.0' })
   assert.equal(r.status, 0, r.stderr)
-  assert.match(r.stdout, /- On main\./)
-  assert.doesNotMatch(r.stdout, /side branch/)
-  assert.match(r.stdout, / · 1 change since \[v1\.0\.0\]/)
+  assert.match(r.stdout, /^\[1 change\]\(.*\/compare\/v1\.0\.0\.\.\..*\) since v1\.0\.0\n$/)
 })
 
-test('without a tag for the stable release every commit is listed', ({ commit, run }) => {
+test('without a tag for the stable release every commit counts', ({ commit, run }) => {
   commit('feat: first')
   commit('fix: second')
   const r = run(['notes'], { STABLE_RELEASES: 'v1.0.0' })
   assert.equal(r.status, 0, r.stderr)
-  assert.match(r.stdout, / · 2 changes\./)
-  assert.match(r.stdout, /- First\./)
-  assert.match(r.stdout, /### Plus 1 more fix or improvement\./)
-  assert.doesNotMatch(r.stdout, /since \[/)
+  assert.equal(r.stdout, '**1 bug fix or performance improvement.**\n\n2 changes\n')
+})
+
+const HIGHLIGHT = '- **Slide animations.** Add, reorder and play them.'
+
+test('the notes are the highlights, a count of the fixes and a link to every change', ({ git, commit, run }) => {
+  commit('feat: first')
+  git('tag', 'v1.0.0')
+  for (const subject of ['feat(slides): animations', 'fix(slides): one', 'perf!: two', 'fix(app)!: three', 'fixture: not a fix', 'test: four']) commit(subject)
+  const r = run(['notes'], { STABLE_RELEASES: 'v1.0.0', GITHUB_REPOSITORY: 'owner/repo', TAG: 'v1.1.0-nightly-2026-11-28-0930', NOTES: `${HIGHLIGHT}\n` })
+  assert.equal(r.status, 0, r.stderr)
+  assert.equal(
+    r.stdout,
+    `${HIGHLIGHT}\n\n**Plus 3 more bug fixes and performance improvements.**\n\n[6 changes](https://github.com/owner/repo/compare/v1.0.0...v1.1.0-nightly-2026-11-28-0930) since v1.0.0\n`,
+  )
+})
+
+test('highlights that are too many, too long or in another form stop the nightly', ({ git, commit, run }) => {
+  commit('feat: first')
+  git('tag', 'v1.0.0')
+  commit('feat: second')
+  const long = `- **Long.** ${'word '.repeat(40)}`
+  for (const [notes, why] of [[Array(7).fill(HIGHLIGHT).join('\n'), /7 highlights/], [long, /At most 35 words/], [`Try this:\n${HIGHLIGHT}`, /this one doesn't: Try this:/], [`${HIGHLIGHT}\rAnd this.`, /this one doesn't: And this\./]]) {
+    const r = run(['notes'], { STABLE_RELEASES: 'v1.0.0', NOTES: notes })
+    assert.equal(r.status, 1)
+    assert.match(r.stderr, why)
+  }
+})
+
+test("changes lists what changed in the app, and exits 3 when nothing did", ({ dir, git, commit, run }) => {
+  const change = (path, subject) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true })
+    writeFileSync(join(dir, path), subject)
+    git('add', '-A')
+    git('commit', '-q', '-m', subject)
+  }
+  commit('feat: first')
+  git('tag', 'v1.0.0')
+  change('docs/user/word.md', 'docs: a page')
+  const none = run(['changes'], { STABLE_RELEASES: 'v1.0.0' })
+  assert.equal(none.status, 3, none.stderr)
+  change('src/App.tsx', 'fix(app): the app')
+  const r = run(['changes'], { STABLE_RELEASES: 'v1.0.0' })
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /^1 change to the app since v1\.0\.0\n\n[0-9a-f]+ fix\(app\): the app\n$/)
 })
 
 if (failures) {
