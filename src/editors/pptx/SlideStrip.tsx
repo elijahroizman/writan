@@ -9,7 +9,7 @@ import { transitionLabel } from './transitions'
 import { webKit } from '../../engine/host'
 import type { SectionInfo, SlideInfo, SlidesEngine } from '../../engine/slides/engine'
 import { undoKey } from '../../engine/slides/SlideCanvas'
-import { copySlides } from '../../engine/slides/slideClipboard'
+import { copySlides, keepCut } from '../../engine/slides/slideClipboard'
 import { SlideImage } from '../../engine/slides/SlideImage'
 
 /** How a click picks slides: on its own, added to or taken from the picked ones, or a run from the last pick. */
@@ -218,7 +218,9 @@ export const SlideStrip = memo(function SlideStrip({
     // Not from a section's name being typed.
     if (e.target !== listRef.current || !copySlides(engine, selected, e.clipboardData)) return
     e.preventDefault()
-    if (cut) onDelete()
+    if (!cut) return
+    keepCut()
+    onDelete()
   }
 
   // The slide itself shows first, with its own thumbnail, which is the same drawing. The other

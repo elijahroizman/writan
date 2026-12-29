@@ -40,7 +40,7 @@ import type { Element, SlideInfo } from '../../engine/slides/engine'
 import { DESIGNS, SlidesEngine } from '../../engine/slides/engine'
 import { slidesPdfSnapshot } from '../../engine/slides/pdf'
 import { SlideCanvas, SLIDES_CLIPBOARD, toggleText } from '../../engine/slides/SlideCanvas'
-import { copySlidesFromMenu, keptSlides, slidesIn } from '../../engine/slides/slideClipboard'
+import { copySlidesFromMenu, keepCut, keptSlides, slidesIn } from '../../engine/slides/slideClipboard'
 import { editPicture } from '../../lib/editPicture'
 import { usePinchZoom } from '../../lib/pinch'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
@@ -508,10 +508,13 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     const slides = engine.slides
     const selectedSlides = currentSelectedSlides()
     const kept = keptSlides()
+    // Someone else can move them while the menu is open.
+    const ids = selectedSlides.map((i) => slides[i].id)
+    const chosen = () => engine.slides.flatMap((s, i) => (ids.includes(s.id) ? [i] : []))
     const clipboard: MenuEntry[] = [
-      { label: 'Cut', icon: <Scissors size={14} />, shortcut: 'Mod+X', onSelect: () => copySlidesFromMenu(engine, selectedSlides) && deleteSlides(selectedSlides) },
-      { label: 'Copy', icon: <Copy size={14} />, shortcut: 'Mod+C', onSelect: () => copySlidesFromMenu(engine, selectedSlides) },
-      ...(kept ? [{ label: 'Paste', icon: <ClipboardPaste size={14} />, shortcut: 'Mod+V', onSelect: () => void pasteSlides(kept, Math.max(...selectedSlides)) }] : []),
+      { label: 'Cut', icon: <Scissors size={14} />, shortcut: 'Mod+X', onSelect: () => copySlidesFromMenu(engine, chosen()) && (keepCut(), deleteSlides(chosen())) },
+      { label: 'Copy', icon: <Copy size={14} />, shortcut: 'Mod+C', onSelect: () => copySlidesFromMenu(engine, chosen()) },
+      ...(kept ? [{ label: 'Paste', icon: <ClipboardPaste size={14} />, shortcut: 'Mod+V', onSelect: () => void pasteSlides(kept, Math.max(...chosen(), 0)) }] : []),
     ]
     const group = selectedSlides.includes(index) && selectedSlides.length > 1 ? selectedSlides : null
     if (group) {

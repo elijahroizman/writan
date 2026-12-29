@@ -105,6 +105,29 @@ try {
   await key('v')
   await page.getByText('Couldn’t paste the slides').waitFor()
   check('and after that, the paste says why it can’t', (await notes('deckA')) === 'a1 a2 b1 b2')
+
+  // Cut ones are nowhere else, so they stay.
+  const c = await open('deckC', 'Dune')
+  await page.evaluate(() => {
+    const bytes = new Uint8Array(17 << 20)
+    for (let i = 0; i < bytes.length; i += 65536) crypto.getRandomValues(bytes.subarray(i, i + 65536))
+    window.deckC.doc.insertImage(bytes, 'image/png', 100, 100, 'Big')
+    window.deckC.run({ cmd: 'notes', index: 0, text: 'c1' })
+  })
+  await page.getByRole('button', { name: 'OK' }).click()
+  await slide(1).click()
+  await key('x')
+  await page.waitForFunction(() => window.deckC.slides.length === 1)
+  await page.evaluate((id) => {
+    window.__workspace.useWorkspace.getState().markDirty(id, false)
+    void window.__workspace.useWorkspace.getState().closeTab(id)
+  }, c)
+  await page.waitForFunction(() => window.deckC.disposed)
+  await show(a)
+  await slide(1).click()
+  await key('v')
+  await page.waitForFunction(() => window.deckA.slides.length === 5, null, { timeout: 60_000 })
+  check('but cut slides are pasted after that too', (await notes('deckA')) === 'a1 c1 a2 b1 b2', await notes('deckA'))
 } finally {
   await done(browser, logs)
 }

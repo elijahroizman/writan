@@ -51,6 +51,12 @@ fn styles_part(pkg: &Package) -> Option<String> {
     pkg.part_names().find(|p| p.ends_with("tableStyles.xml")).map(str::to_string)
 }
 
+/// Whether PowerPoint knows a style without a definition.
+pub(super) fn is_built_in(id: &str) -> bool {
+    let id = id.trim_matches(['{', '}']);
+    BUILT_IN.iter().flatten().any(|b| b.eq_ignore_ascii_case(id))
+}
+
 /// The markup of every table style a package defines.
 pub(super) fn all_markup(pkg: &Package) -> Vec<Element> {
     let xml = styles_part(pkg).and_then(|part| pkg.xml_shared(&part).ok());
