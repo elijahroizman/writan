@@ -331,22 +331,11 @@ fn is_own_name(n: &DefinedName, name: &str) -> bool {
     n.name.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("_xlnm.")) && n.name[6..].eq_ignore_ascii_case(name)
 }
 
-/// Which sheet of the file as it was opened a sheet is: a name's own sheet number is one of those.
-pub(super) fn place_when_opened(doc: &Document, sheet: usize) -> Option<usize> {
-    let office_core::model::Body::Workbook { sheets } = &doc.body else { return None };
-    let part = sheets.get(sheet)?.part.as_ref()?;
-    let pkg = doc.package.as_ref()?;
-    let main = pkg.main_part().ok()?;
-    let rels = pkg.rels_shared(&main).ok()?;
-    let is = |e: &Element| e.attr_ns(ns::R, "id").and_then(|id| pkg.target(&main, rels.get(id)?)).as_ref() == Some(part);
-    doc.origin.get()?.child(ns::X, "sheets")?.children_named(ns::X, "sheet").position(is)
-}
-
 /// Where a sheet's name of Excel's own (`Print_Area`) is among the workbook's. The file says whose each is,
 /// whatever became of the cells it stood for; one set since is whose cells it names.
 fn own_name(doc: &Document, sheet: usize, name: &str) -> Option<usize> {
     let office_core::model::Body::Workbook { sheets } = &doc.body else { return None };
-    let (title, place) = (&sheets.get(sheet)?.name, place_when_opened(doc, sheet));
+    let (title, place) = (&sheets.get(sheet)?.name, super::names::places(doc)[sheet]);
     let all = || crate::names(doc).iter().enumerate().filter(|(_, n)| is_own_name(n, name));
     let of_file = all().find(|(_, n)| place.is_some() && n.sheet == place);
     of_file.or_else(|| all().find(|(_, n)| n.sheet.is_none() && names_cells_of(n, title))).map(|(i, _)| i)

@@ -200,9 +200,13 @@ impl CalcEngine {
         let tables = doc.package.as_ref().map(|pkg| Table::read(pkg, sheets)).unwrap_or_default();
         let names = crate::excel(doc)
             .map(|x| {
+                let local = x.names.iter().any(|n| n.sheet.is_some());
+                let places = if local { crate::view::names::places(doc) } else { Vec::new() };
+                // One whose sheet is gone is on none.
+                let now = |s: usize| crate::view::names::sheet_now(&places, s).unwrap_or(usize::MAX);
                 x.names
                     .iter()
-                    .map(|n| (n, n.sheet.map(|s| s.checked_sub(crate::NEW_SHEET).unwrap_or(s))))
+                    .map(|n| (n, n.sheet.map(now)))
                     .map(|(n, sheet)| GraphName { name: n.name.to_ascii_lowercase(), sheet, expr: crate::parse_formula(&n.formula) })
                     .collect()
             })

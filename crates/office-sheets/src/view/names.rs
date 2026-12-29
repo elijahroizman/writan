@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::collab::Moved;
-use super::page_setup::place_when_opened;
 use super::{valid_table_name, CStep, SheetsView};
 use crate::formula::{self, Expr};
 use crate::{DefinedName, NEW_SHEET};
@@ -35,14 +34,25 @@ fn is_built_in(name: &str) -> bool {
     name.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("_xlnm.")) || name.eq_ignore_ascii_case(crate::SIZE_NAME)
 }
 
-/// Where each sheet was in the file, for those that were.
-fn places(doc: &Document) -> Vec<Option<usize>> {
+/// Which sheet of the file as it was opened each sheet is, for those that were in it: a name's own sheet number is
+/// one of those.
+pub(crate) fn places(doc: &Document) -> Vec<Option<usize>> {
     let office_core::model::Body::Workbook { sheets } = &doc.body else { return Vec::new() };
-    (0..sheets.len()).map(|i| place_when_opened(doc, i)).collect()
+    let parts = parts_when_opened(doc).unwrap_or_default();
+    sheets.iter().map(|s| parts.iter().position(|p| p.is_some() && *p == s.part)).collect()
+}
+
+/// The part of each sheet in the file as it was opened.
+fn parts_when_opened(doc: &Document) -> Option<Vec<Option<String>>> {
+    let pkg = doc.package.as_ref()?;
+    let main = pkg.main_part().ok()?;
+    let rels = pkg.rels_shared(&main).ok()?;
+    let part = |e: &Element| e.attr_ns(ns::R, "id").and_then(|id| pkg.target(&main, rels.get(id)?));
+    Some(doc.origin.get()?.child(ns::X, "sheets")?.children_named(ns::X, "sheet").map(part).collect())
 }
 
 /// Where the sheet of a name is now. `None` once it's deleted.
-fn sheet_now(places: &[Option<usize>], place: usize) -> Option<usize> {
+pub(crate) fn sheet_now(places: &[Option<usize>], place: usize) -> Option<usize> {
     match place.checked_sub(NEW_SHEET) {
         Some(at) => (at < places.len()).then_some(at),
         None => places.iter().position(|p| *p == Some(place)),
@@ -399,5 +409,40 @@ mod tests {
             assert!(v.set_name(None, Some(name(called, None, refers)), 0).is_err(), "{called} {refers}");
         }
         v.set_name(None, Some(name("Ok", None, "=SUM(Sheet1!A1:A2)")), 0).unwrap();
+    }
+
+    /// Two sheets of a file that each have a `Rate` of their own, and a formula that uses it.
+    fn rates() -> SheetsView {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        v.add_sheet();
+        for (sheet, rate) in [(0, "2"), (1, "5")] {
+            v.set_name(None, Some(name("Rate", Some(sheet), rate)), sheet).unwrap();
+            v.set_input(sheet, at("A1"), "=Rate*10");
+        }
+        saved(&mut v).0
+    }
+
+    #[test]
+    fn a_sheets_own_name_from_a_file_stays_with_it() {
+        let shows = |v: &SheetsView| -> Vec<(String, String)> {
+            (0..v.sheets().len()).map(|i| (v.sheets()[i].name.clone(), v.cell_info(i, at("A1")).display)).collect()
+        };
+        let row = |name: &str, shown: &str| (name.to_string(), shown.to_string());
+        let mut v = rates();
+        v.move_sheet(0, 1);
+        assert_eq!(shows(&v), [row("Sheet2", "50"), row("Sheet1", "20")]);
+        // What's typed after it was moved, too.
+        v.set_input(1, at("A2"), "=Rate");
+        v.set_input(1, at("A3"), "=Sheet2!Rate");
+        assert_eq!((v.cell_info(1, at("A2")).display.as_str(), v.cell_info(1, at("A3")).display.as_str()), ("2", "5"));
+        let (again, xml) = saved(&mut v);
+        assert_eq!(shows(&again), shows(&v));
+        assert!(xml.contains(r#"localSheetId="0">5</definedName>"#) && xml.contains(r#"localSheetId="1">2</definedName>"#), "{xml}");
+        (0..3).for_each(|_| _ = v.undo());
+        assert_eq!(shows(&v), [row("Sheet1", "20"), row("Sheet2", "50")]);
+        // A deleted sheet before it moves it as well.
+        v.delete_sheet(0);
+        v.set_input(0, at("A2"), "=Rate");
+        assert_eq!((shows(&v), v.cell_info(0, at("A2")).display), (vec![row("Sheet2", "50")], "5".to_string()));
     }
 }

@@ -996,6 +996,7 @@ pub(crate) fn evaluate_subset(
         tables,
         names,
         parsed_names: &parsed_names,
+        places: std::cell::OnceCell::new(),
         date_system: x.map(|x| x.date_system).unwrap_or_default(),
         now,
         formulas,
@@ -1233,6 +1234,8 @@ struct Workbook<'a> {
     tables: &'a [Table],
     names: &'a [DefinedName],
     parsed_names: &'a [std::cell::OnceCell<Option<Expr>>],
+    /// Which sheet of the file as it was opened each is, once a name needs it.
+    places: std::cell::OnceCell<Vec<Option<usize>>>,
     date_system: DateSystem,
     now: Option<f64>,
     /// Shared, so working one out doesn't copy its tree: a copy recurses, and a sum of a
@@ -1523,7 +1526,8 @@ impl Book for Workbook<'_> {
         if sheet.is_some() && home.is_none() {
             return Some(Expr::Error("#REF!".into()));
         }
-        let idx = find_name(self.names, home, name)?;
+        let place = |home: usize| self.places.get_or_init(|| view::names::places(self.doc)).get(home).copied().flatten();
+        let idx = find_name(self.names, home, name, place)?;
         self.parsed_names.get(idx)?.get_or_init(|| Some(parse_formula(&self.names[idx].formula))).clone()
     }
 
@@ -2289,10 +2293,22 @@ pub fn names(doc: &Document) -> &[DefinedName] {
 /// What [`DefinedName::sheet`] counts from for a name made here: where its sheet is now, after this.
 pub(crate) const NEW_SHEET: usize = 1 << 20;
 
-/// Which of `names` a formula means by `name` on the sheet `home`: the sheet's own before the workbook's.
-pub(crate) fn find_name(names: &[DefinedName], home: Option<usize>, name: &str) -> Option<usize> {
+/// Which of `names` a formula means by `name` on the sheet `home`: the sheet's own before the workbook's. `place` says
+/// which sheet of the file as it was opened a sheet is, and is only asked for a name that's one sheet's own.
+pub(crate) fn find_name(
+    names: &[DefinedName],
+    home: Option<usize>,
+    name: &str,
+    place: impl FnOnce(usize) -> Option<usize>,
+) -> Option<usize> {
     let on = |sheet: Option<usize>| names.iter().position(|n| n.sheet == sheet && n.name.eq_ignore_ascii_case(name));
-    home.and_then(|home| on(Some(NEW_SHEET + home)).or_else(|| on(Some(home)))).or_else(|| on(None))
+    let home = home.filter(|_| names.iter().any(|n| n.sheet.is_some() && n.name.eq_ignore_ascii_case(name)));
+    home.and_then(|home| on(Some(NEW_SHEET + home)).or_else(|| on(Some(place(home)?)))).or_else(|| on(None))
+}
+
+/// [`find_name`] for one name of the workbook's.
+pub(crate) fn name_on(doc: &Document, home: usize, name: &str) -> Option<usize> {
+    find_name(names(doc), Some(home), name, |home| view::names::places(doc).get(home).copied().flatten())
 }
 
 /// A column's width in characters of the default font, if the sheet sets one.
