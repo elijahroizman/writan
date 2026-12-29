@@ -118,12 +118,13 @@ fn search_dirs() -> Vec<PathBuf> {
             "x86_64-linux"
         };
         dirs.extend(texlive_bins(Path::new("/usr/local/texlive"), platform));
-        // Arch's biber, in a folder only login shells have on their PATH.
-        dirs.push("/usr/bin/vendor_perl".into());
     }
     if let Some(path) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&path));
     }
+    // Arch's biber, in a folder only login shells have on their PATH.
+    #[cfg(target_os = "linux")]
+    dirs.push("/usr/bin/vendor_perl".into());
     dirs
 }
 
