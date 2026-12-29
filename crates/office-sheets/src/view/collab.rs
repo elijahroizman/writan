@@ -334,7 +334,8 @@ fn possible(s: &Shift) -> bool {
 
 /// Puts a step that inserts or deletes rows or columns, or renames a sheet, before those that go with it,
 /// where undo has it after them, as it's made: the others do it anew from the first (`take_shift`), or
-/// move the rest past it (`Made`).
+/// move the rest past it (`Made`). New columns' header cells are emptied before the columns go, as a change
+/// of its own.
 fn main_first(steps: &mut [CStep]) {
     let at = |s: &CStep| match s {
         CStep::Sheet { shift: Some(s), .. } | CStep::Book { shift: Some(s), .. } => usize::try_from(-i64::from(s.with)).ok(),
@@ -346,14 +347,22 @@ fn main_first(steps: &mut [CStep]) {
     };
     // An agent's rows on several sheets go back with the same steps.
     while let Some((i, with)) = steps.iter().enumerate().find_map(|(i, s)| Some((i, at(s).filter(|w| *w > 0 && *w <= i)?))) {
+        let on = match &steps[i] {
+            CStep::Sheet { sheet, shift: Some(_), .. } => Some(*sheet),
+            CStep::Book { shift: Some(s), .. } => Some(s.sheet),
+            _ => None,
+        };
+        // Nothing else that goes with them is on their own sheet.
+        let emptied = usize::from(matches!(&steps[i - with], CStep::Cells { sheet, .. } if Some(*sheet) == on));
         match &mut steps[i] {
             CStep::Sheet { shift, moved, .. } | CStep::Book { shift, moved, .. } => {
-                shift.iter_mut().chain(moved.iter_mut().flatten()).for_each(|s| s.with = -s.with);
+                let count = |s: &mut Shift| s.with = -s.with - emptied as i32;
+                shift.iter_mut().chain(moved.iter_mut().flatten()).for_each(count);
             }
             CStep::RenameSheet { with, .. } => *with = -*with,
             _ => {}
         }
-        steps[i - with..=i].rotate_right(1);
+        steps[i - with + emptied..=i].rotate_right(1);
     }
 }
 
@@ -2061,7 +2070,7 @@ impl SheetsView {
         // As a change to the whole workbook when someone has written a formula about the sheet in
         // another that the steps sent have none for.
         for book in [false, true].into_iter().skip(usize::from(book)) {
-            let (main, companions) = self.shift_now_steps(&shifts, book)?;
+            let (main, mut companions) = self.shift_now_steps(&shifts, book)?;
             let more = theirs.iter().zip(&broken).any(|(s, was)| self.broken(s, &shifts) > *was);
             for s in companions.iter().rev() {
                 self.apply(s, true);
@@ -2069,6 +2078,10 @@ impl SheetsView {
             self.sheets_mut().clone_from(&before);
             if more {
                 return None;
+            }
+            // Crash logs up to Writan 1.1 have none for new columns' header cells, and no one else's changes.
+            if companions.len() == with + 1 && since.iter().all(|(own, _)| *own) {
+                companions.pop_if(|s| matches!(s, CStep::Cells { sheet, .. } if *sheet == first.sheet));
             }
             if companions.len() <= with {
                 anew = Some((main, companions));
@@ -3287,7 +3300,14 @@ impl Moved {
                 Some(with) => (k as i64 - i as i64).signum() == with.signum() && k.abs_diff(i) as u64 <= with.unsigned_abs(),
                 None => !matches!(steps[k], CStep::Part { .. }),
             };
-            mains.iter().all(|(i, _)| *i != k) && mains.iter().any(with)
+            // New columns' header cells are there only after those.
+            let heads = |i: usize| match (&steps[i], &steps[k]) {
+                (CStep::Sheet { moved: Some(lines), .. } | CStep::Book { moved: Some(lines), .. }, CStep::Cells { sheet, .. }) => {
+                    k > i && lines.iter().all(|s| !s.rows && s.n > 0 && s.sheet == *sheet)
+                }
+                _ => false,
+            };
+            mains.iter().all(|(i, _)| *i != k) && mains.iter().any(|main| with(main) && !heads(main.0))
         };
         let goes: Vec<bool> = (0..steps.len()).map(goes).collect();
         let order: Vec<usize> = if done { (0..steps.len()).rev().collect() } else { (0..steps.len()).collect() };
@@ -7572,9 +7592,8 @@ mod tests {
             // One without a header row says them only there.
             let shown = if xml.attr("headerRowCount") == Some("0") { &[] } else { names.as_slice() };
             for (col, name) in (range.start.col..).zip(shown) {
-                // A new column's cell is empty until something is typed in it.
                 let said = v.sheets()[on].value(CellRef::new(range.start.row, col)).display();
-                assert!(said == *name || said.is_empty() && name.starts_with("Column"), "{said:?} is called {name:?}");
+                assert!(said == *name, "{said:?} is called {name:?}");
             }
             names
         };
@@ -7633,6 +7652,89 @@ mod tests {
         room.sync();
         room.agree();
         assert_eq!(headers(&room), ["same", "head1", "theirs"]);
+    }
+
+    #[test]
+    fn an_inserted_columns_header_says_its_name_in_every_copy() {
+        let mut room = with_table(2);
+        room.views[0].shift_cols(0, 3, 1);
+        room.sync();
+        room.agree();
+        assert_eq!(headers(&room), ["head0", "Column1", "head1", "head2"]);
+        // Undone and redone, twice.
+        for step in 0..4 {
+            assert!(if step % 2 == 0 { room.views[0].undo() } else { room.views[0].redo() });
+            room.sync();
+            room.agree();
+            let names: &[&str] = if step % 2 == 0 { &["head0", "head1", "head2"] } else { &["head0", "Column1", "head1", "head2"] };
+            assert_eq!(headers(&room), names);
+            assert_eq!(room.views[1].collab_lost(), json!([]));
+        }
+        // Undone after someone else changed the sheet.
+        let mut room = with_table(2);
+        room.views[0].shift_cols(0, 3, 1);
+        room.sync();
+        set(&mut room, 1, "A1", "theirs");
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        assert_eq!(headers(&room), ["head0", "head1", "head2"]);
+        // It stays once someone has typed over it.
+        let mut room = with_table(2);
+        room.views[0].shift_cols(0, 3, 1);
+        room.sync();
+        set(&mut room, 1, "D3", "Price");
+        room.views[0].undo();
+        room.sync();
+        room.agree();
+        assert_eq!(headers(&room), ["head0", "Price", "head1", "head2"]);
+
+        // Two people's at once: the second gets the next name, in its cell as well.
+        for first in [0, 1] {
+            let mut room = with_table(2);
+            room.views[0].shift_cols(0, 3, 1);
+            room.views[1].shift_cols(0, 4, 2);
+            room.send(first);
+            room.sync();
+            room.agree();
+            let mut names = headers(&room);
+            assert_eq!(names.len(), 6);
+            names.sort();
+            assert_eq!(names[..3], ["Column1", "Column2", "Column3"]);
+        }
+        // Someone's formula elsewhere about what moves goes along as well.
+        for first in [0, 1] {
+            let mut room = with_table(2);
+            room.views[0].shift_cols(0, 3, 1);
+            room.views[1].set_input(1, at("A1"), "=Sheet1!D4");
+            room.send(first);
+            room.sync();
+            room.agree();
+            assert_eq!(headers(&room), ["head0", "Column1", "head1", "head2"]);
+            assert_eq!(inputs(&room.views[0], 1), "A1==Sheet1!E4");
+        }
+    }
+
+    #[test]
+    fn a_crash_log_without_new_columns_headers_is_still_read() {
+        let mut v = with_table(1).views.remove(0);
+        v.collab_stop();
+        let bytes = v.save().unwrap();
+        v.recovery_start();
+        v.shift_cols(0, 3, 1);
+        let collab::JournalTake::Delta(op) = v.recovery_take() else { panic!() };
+        let recovered = |op: &serde_json::Value| {
+            let mut v = SheetsView::open(&bytes, "Book.xlsx").unwrap();
+            v.recovery_start();
+            assert!(v.recovery_apply(op), "{op}");
+            v.sheets()[0].value(at("D3")).display().to_string()
+        };
+        assert_eq!(recovered(&op), "Column1");
+        // As Writan 1.1 wrote it.
+        let mut old = op.clone();
+        old["steps"].as_array_mut().unwrap().pop();
+        old["steps"][0]["shift"]["with"] = json!(1);
+        assert_eq!(recovered(&old), "");
     }
 
     #[test]
@@ -7867,7 +7969,11 @@ mod tests {
                     0..3 => v.set_input(0, header, ["One", "Two", "three", "one", "", "=1+1"][next(6) as usize]),
                     3 | 4 => {
                         let name = v.sheets()[0].value(header).display();
-                        if t.header && !name.is_empty() {
+                        // One about a column that was put in is left with #REF! when that's undone, as in Excel.
+                        let xml = office_core::xml::parse(v.doc.package.as_ref().unwrap().part("xl/tables/table1.xml").unwrap()).unwrap();
+                        let list = xml.root.child(ns::X, "tableColumns").unwrap();
+                        let first = |c: &Element| c.attr("name") == Some(&*name) && ["1", "2", "3"].map(Some).contains(&c.attr("id"));
+                        if t.header && list.elements().any(first) {
                             // On another sheet, or in the table itself, in another column.
                             let (sheet, cell, f) = match next(2) {
                                 0 => (1, CellRef::new(next(6), next(2)), format!("=ROWS(Table1[{name}])")),
