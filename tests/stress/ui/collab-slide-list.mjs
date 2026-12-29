@@ -40,13 +40,17 @@ try {
     await a.page.mouse.move(...(await middle(to, y)), { steps: 5 })
   }
   const drop = () => a.page.mouse.up()
+  await run(a.page, { cmd: 'duplicateSlides', indexes: [1] })
+  // The deck draws again once its fonts are in.
+  await slide(3).waitFor()
+  await a.page.waitForTimeout(1000)
   // Leaving the notes saves them, which gives a new slide its name in the file.
   await a.page.getByRole('textbox', { name: 'Speaker notes' }).fill('typed')
-  await drag(slide(1), slide(2), 0.9)()
+  await drag(slide(3), slide(2), 0.2)()
   await drop()
-  check('not shared, a new slide is dragged right after its first notes', (await deck(a.page)) === '? typed', await deck(a.page))
+  check('not shared, a new slide is dragged right after its first notes', (await deck(a.page)) === '? typed ?', await deck(a.page))
 
-  await run(a.page, { cmd: 'duplicateSlides', indexes: [1] }, { cmd: 'duplicateSlides', indexes: [1] }, { cmd: 'duplicateSlides', indexes: [1] })
+  await run(a.page, { cmd: 'duplicateSlides', indexes: [1] }, { cmd: 'duplicateSlides', indexes: [1] })
   await run(a.page, ...[1, 2, 3, 4, 5].map((n) => ({ cmd: 'notes', index: n - 1, text: `s${n}` })))
   await a.page.getByRole('button', { name: 'Share on your network' }).click()
   await a.page.getByRole('dialog', { name: 'Share on your network' }).getByRole('button', { name: /^(Save and )?Share$/ }).click()
