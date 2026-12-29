@@ -23,6 +23,20 @@ use office_core::formats::xlsx::{dates::DateSystem, numfmt};
 /// EMUs in a pixel at 96 dpi.
 const EMU_PX: f64 = 9525.0;
 
+/// What a link finds a chart by.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct KnownChart {
+    pub title: Option<String>,
+    /// Its own, which it keeps. Only some files have them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Its shape's number in the drawing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
+    /// The first cell each series plots.
+    pub cells: String,
+}
+
 /// A chart as the app draws it.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -839,6 +853,17 @@ impl SheetsView {
         own.or_else(|| self.doc.package.as_ref()?.content_type(part))
     }
 
+    /// What links find each of a sheet's charts by.
+    pub fn known_charts(&self, sheet: usize) -> Vec<KnownChart> {
+        let charts = self.sheets().get(sheet).map_or(&[][..], |s| &s.charts);
+        let known = office_core::formats::xlsx::chart::known_by(charts, self.doc.package.as_ref());
+        let of = |(c, (id, number)): (&Chart, _)| {
+            let cells: Vec<_> = c.series.iter().map(|s| s.values.split(':').next().unwrap_or_default()).collect();
+            KnownChart { title: c.title.clone(), id, number, cells: cells.join(",") }
+        };
+        charts.iter().zip(known).map(of).collect()
+    }
+
     /// A sheet's charts as the app draws them.
     pub fn charts(&mut self, sheet: usize) -> Vec<ChartView> {
         self.grid(sheet);
@@ -1223,16 +1248,17 @@ impl SheetsView {
     /// Makes a chart of the cells in `range` (or, for one cell, the block of filled cells around
     /// it), beside them. Returns its index, or none if there's nothing to plot, or not what it takes.
     pub fn add_chart(&mut self, sheet: usize, range: Range, kind: ChartKind) -> Option<usize> {
-        self.add_chart_as(sheet, range, kind, false)
+        self.add_chart_as(sheet, range, kind, false, None)
     }
 
-    /// [`SheetsView::add_chart`], or with `combine` a combination chart, with the last series as a line.
-    pub fn add_chart_as(&mut self, sheet: usize, range: Range, kind: ChartKind, combine: bool) -> Option<usize> {
+    /// [`SheetsView::add_chart`], or with `combine` a combination chart, with the last series as a line. `id` is its
+    /// [`Chart::id`].
+    pub fn add_chart_as(&mut self, sheet: usize, range: Range, kind: ChartKind, combine: bool, id: Option<String>) -> Option<usize> {
         let s = self.sheets().get(sheet)?;
         let range = if range.start == range.end { current_region(s, range.start) } else { range };
         let (series, title) = self.series_for(sheet, range, kind)?;
         let legend = (series.len() > 1 || !kind.has_axes()).then_some(LegendPosition::Bottom);
-        let chart = Chart { title, legend, series, ..Default::default() };
+        let chart = Chart { title, legend, series, id, ..Default::default() };
         let chart = plotted(chart, &ChartPatch { kind: (!combine).then_some(kind), combine, ..Default::default() })?;
         Some(self.put_chart_at(sheet, chart, CellRef::new(range.start.row, range.end.col.saturating_add(1))))
     }

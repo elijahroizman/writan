@@ -231,6 +231,7 @@ enum Cmd {
         kind: ChartKind,
         #[serde(default)]
         combine: bool,
+        id: Option<String>,
     },
     SetChart {
         sheet: usize,
@@ -890,6 +891,12 @@ impl SheetsDoc {
         self.view.paste_as(sheet, cells(r0, c0, r1, c1), text, clipboard, kind)
     }
 
+    /// What links find each of a sheet's charts by.
+    #[wasm_bindgen(js_name = knownCharts)]
+    pub fn known_charts(&self, sheet: usize) -> String {
+        json(&self.view.known_charts(sheet))
+    }
+
     /// Evaluated display text and styling for a range (e.g. `A1:C5`) on `sheet`, for linked tables.
     #[wasm_bindgen(js_name = rangeSnapshot)]
     pub fn range_snapshot(&self, sheet: usize, range_a1: &str) -> String {
@@ -1003,7 +1010,9 @@ impl SheetsDoc {
                     v.replace(&[m], &self.found.query, &text);
                 }
             }
-            Cmd::AddChart { sheet, range, kind, combine } => out = serde_json::json!(v.add_chart_as(sheet, range.range(), kind, combine)),
+            Cmd::AddChart { sheet, range, kind, combine, id } => {
+                out = serde_json::json!(v.add_chart_as(sheet, range.range(), kind, combine, id))
+            }
             Cmd::SetChart { sheet, index, patch } => out = serde_json::json!(v.set_chart(sheet, index, &patch)),
             Cmd::MoveChart { sheet, index, x, y, w, h } => v.move_chart(sheet, index, x, y, w, h),
             Cmd::DeleteChart { sheet, index } => v.delete_chart(sheet, index),

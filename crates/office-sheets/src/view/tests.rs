@@ -1936,6 +1936,50 @@ fn a_charts_alt_text_leaves_its_part_alone() {
 }
 
 #[test]
+fn a_new_chart_keeps_its_id_in_the_file() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    for (i, text) in ["Sales", "1", "2"].iter().enumerate() {
+        v.set_input(0, CellRef::new(i as u32, 0), text);
+    }
+    let id = "{1E5C0A6B-0A0B-4C0D-8E0F-101112131415}";
+    let column = office_core::model::ChartKind::Column;
+    v.add_chart_as(0, Range::parse("A1:A3").unwrap(), column, false, Some(id.into())).unwrap();
+    v.set_chart(0, 0, &crate::view::ChartPatch { alt: Some(office_core::drawing::AltText::new(None, true)), ..Default::default() });
+    let mut read = SheetsView::open(&v.save().unwrap(), "book.xlsx").unwrap();
+    read.set_chart(0, 0, &crate::view::ChartPatch { title: Some("Revenue".into()), ..Default::default() });
+    // Logs for crash recovery from before there were ids check charts by their whole content.
+    assert!(!serde_json::to_string(&read.sheets()[0].charts).unwrap().contains(id));
+    let read = SheetsView::open(&read.save().unwrap(), "book.xlsx").unwrap();
+    let known = &read.known_charts(0)[0];
+    assert_eq!((known.id.as_deref(), known.title.as_deref()), (Some(id), Some("Revenue")));
+    assert!(known.number.is_some() && known.cells == "Sheet1!$A$2" && read.sheets()[0].charts[0].alt.decorative, "{known:?}");
+
+    // Two frames that share a chart are told apart, until one goes.
+    let bytes = v.save().unwrap();
+    let drawing = sheet_xml(&bytes, "xl/drawings/drawing1.xml");
+    let (from, to) = (drawing.find("<xdr:twoCellAnchor").unwrap(), drawing.rfind("</xdr:wsDr>").unwrap());
+    let other = drawing[from..to].replace(id, "{2}").replace(r#"id="1""#, r#"id="7""#);
+    let mut pkg = Package::read(&bytes).unwrap();
+    pkg.replace("xl/drawings/drawing1.xml", format!("{}{other}</xdr:wsDr>", &drawing[..to]).into_bytes()).unwrap();
+    let mut both = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
+    let ids = |v: &SheetsView| v.known_charts(0).into_iter().map(|c| (c.id, c.number)).collect::<Vec<_>>();
+    assert_eq!(ids(&both), [(Some(id.into()), Some(1)), (Some("{2}".into()), Some(7))]);
+    both.delete_chart(0, 0);
+    assert_eq!(ids(&both), [(None, None)]);
+}
+
+#[test]
+fn a_linked_range_says_when_its_cut() {
+    let v = SheetsView::blank(Kind::Sheets);
+    let of = |range: &str| {
+        let s = v.range_snapshot(0, Range::parse(range).unwrap()).unwrap();
+        (s.rows.len(), s.rows[0].len(), s.range, s.cut)
+    };
+    assert_eq!(of("B2:BL201"), (200, 63, "B2:BL201".into(), None));
+    assert_eq!(of("B2:BM301"), (200, 63, "B2:BM301".into(), Some([300, 64])));
+}
+
+#[test]
 fn a_cell_formatted_as_text_keeps_whats_typed() {
     let mut v = SheetsView::blank(Kind::Sheets);
     let at = |a: &str| CellRef::parse(a).unwrap();

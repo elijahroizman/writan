@@ -1,17 +1,12 @@
 import { ExternalLink, FileSpreadsheet, Link2, RefreshCw, Unlink } from 'lucide-react'
 import type { ExcelLink, ExcelLinksController } from './excelLinks'
-import { findOpenWorkbook } from './excelLinks'
+import { cutNote, findOpenWorkbook, linkLabel } from './excelLinks'
 
 interface LinkedExcelSectionProps {
   controller: ExcelLinksController
   activeTag?: string | null
   onOpenInsert: () => void
   onOpenSource?: (link: ExcelLink) => void
-}
-
-function linkLabel(link: ExcelLink): string {
-  if (link.kind === 'range') return `${link.sheet}!${link.range ?? 'A1'}`
-  return link.chartTitle || `Chart ${(link.chartIndex ?? 0) + 1}`
 }
 
 const smallBtnStyle: React.CSSProperties = {
@@ -81,6 +76,7 @@ export function LinkedExcelSection({ controller, activeTag, onOpenInsert, onOpen
           >
             {active.workbookName} · {linkLabel(active)}
           </div>
+          {active.cut && <div style={{ fontSize: 11, color: 'var(--fg-muted)' }}>{cutNote(active.cut)}</div>}
           <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--fg-muted)', cursor: 'pointer' }}>
             <input
               type="checkbox"
@@ -192,6 +188,7 @@ export function LinkedExcelSection({ controller, activeTag, onOpenInsert, onOpen
                   <div style={{ fontSize: 10, color: 'var(--fg-muted)' }}>
                     {link.kind === 'range' ? 'Range' : 'Chart'} · {live ? 'Live' : link.workbookPath ? 'On disk' : 'Offline'}
                   </div>
+                  {link.cut && <div style={{ fontSize: 10, color: 'var(--fg-muted)' }}>{cutNote(link.cut)}</div>}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
                   <button
