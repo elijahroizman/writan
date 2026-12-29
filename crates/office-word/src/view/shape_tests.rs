@@ -838,3 +838,64 @@ fn a_picture_in_a_header_takes_an_edited_one_and_a_flipped_one_isnt_cropped() {
     let was = |bytes: &[u8]| office_core::opc::Package::read(bytes).unwrap().part("word/header1.xml").unwrap().to_vec();
     assert_eq!(was(&v.save().unwrap()), was(&before), "one undo takes back both");
 }
+
+/// The bytes of the picture a paragraph's first `a:blip` shows in the saved file, and all of the document's markup.
+fn saved_picture(v: &mut WordView) -> (Vec<u8>, String) {
+    let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let id = xml.split("r:embed=\"").nth(1).unwrap().split('"').next().unwrap();
+    let part = pkg.target("word/document.xml", pkg.rels("word/document.xml").unwrap().get(id).unwrap()).unwrap();
+    (pkg.part(&part).unwrap().to_vec(), xml)
+}
+
+#[test]
+fn a_linked_chart_stays_linked_with_text_around_it() {
+    let tag = format!("{EXCEL_LINK_PREFIX}chart-1");
+    let chart = |n: u8| [PNG, &[n]].concat();
+    let (mut v, mut host) = open(&para("Some text before"));
+    v.insert_linked_image(&tag, chart(1), "image/png", 80.0, 40.0, "Sales");
+    let at = |o| Pos::new(Path::top(0), o);
+    v.set_selection(Selection { anchor: at(0), focus: at(3) });
+    assert!(act(&mut v, wrap("square")));
+    assert_eq!((v.linked_tags(), v.state().link_tag), (vec![tag.clone()], Some(tag.clone())));
+    let size = |v: &mut WordView| frame(v).map(|b| (b.3, b.4));
+    let was = size(&mut v);
+    assert!(v.update_linked_image(&tag, chart(2), "image/png"));
+    assert_eq!((saved_picture(&mut v).0, size(&mut v)), (chart(2), was));
+    v.undo();
+    assert_eq!(saved_picture(&mut v).0, chart(1), "one undo takes it back");
+    v.redo();
+
+    // Opened again, it can still be updated, go back in the text, and be let go.
+    let mut v = WordView::open(&v.save().unwrap()).unwrap();
+    v.layout(&mut host);
+    assert_eq!(v.linked_tags(), vec![tag.clone()]);
+    assert!(v.update_linked_image(&tag, chart(3), "image/png"));
+    assert_eq!(saved_picture(&mut v).0, chart(3));
+    v.set_selection(Selection { anchor: at(0), focus: at(3) });
+    v.pick_anchored(0);
+    assert!(act(&mut v, wrap("inline")));
+    assert_eq!((v.linked_tags(), v.state().link_tag), (vec![tag.clone()], Some(tag.clone())));
+    assert!(act(&mut v, wrap("behind")));
+    assert!(v.clear_link_tag(&tag));
+    assert!(v.linked_tags().is_empty() && !saved_picture(&mut v).1.contains(EXCEL_LINK_PREFIX));
+    assert!(!v.update_linked_image(&tag, chart(4), "image/png"));
+}
+
+#[test]
+fn a_linked_range_keeps_the_place_word_gave_it() {
+    let tag = format!("{EXCEL_LINK_PREFIX}range-1");
+    let cell = |t: &str| vec![vec![LinkedCell { text: t.into(), ..Default::default() }]];
+    let (mut v, _) = open(&(para("Before") + &para("After")));
+    v.insert_linked_table(&tag, &cell("100"));
+    let place = r#"<w:tblpPr w:leftFromText="180" w:horzAnchor="page" w:tblpX="3000" w:tblpY="200"/><w:tblOverlap w:val="never"/>"#;
+    let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    assert!(xml.contains("<w:tblPr>"));
+    pkg.replace("word/document.xml", xml.replace("<w:tblPr>", &format!("<w:tblPr>{place}")).into_bytes()).unwrap();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    assert!(v.update_linked_table(&tag, &cell("250")));
+    let xml = body(&mut v);
+    assert!(xml.contains(place) && xml.contains("250") && !xml.contains(">100<"), "{xml}");
+    assert_eq!(v.linked_tags(), vec![tag]);
+}

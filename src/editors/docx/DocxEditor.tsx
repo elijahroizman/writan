@@ -311,7 +311,12 @@ function DocxWorkbench({
             insertLinkedTable: (tag, rows) => editor.insertLinkedTable(tag, rows),
             updateLinkedTable: (tag, rows) => editor.updateLinkedTable(tag, rows),
             insertLinkedImage: (tag, bytes, contentType, width, height, name) => editor.insertLinkedImage(tag, bytes, contentType, width, height, name),
-            updateLinkedImage: (tag, bytes, contentType) => editor.updateLinkedImage(tag, bytes, contentType),
+            updateLinkedImage: async (tag, bytes, contentType) => {
+              if (editor.updateLinkedImage(tag, bytes, contentType)) return true
+              // With text around it, that takes code that comes with the first use.
+              await editor.loadCommands()
+              return !editor.disposed && editor.updateLinkedImage(tag, bytes, contentType)
+            },
             clearLinkTag: (tag) => editor.clearLinkTag(tag),
             linkedTags: () => editor.linkedTags(),
             subscribe: editor.subscribe,

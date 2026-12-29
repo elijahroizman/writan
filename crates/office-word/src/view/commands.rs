@@ -3112,8 +3112,11 @@ impl WordView {
         let mut splices = Vec::with_capacity(matches.len());
         let mut sel_after = None;
         for (path, width) in matches {
-            let table = build_linked_table(tag, rows, width);
+            let mut table = build_linked_table(tag, rows, width);
             let root = self.blocks_mut(StoryId::Body);
+            if let Some(Block::Table(was)) = pos::blocks_at(root, path.container()).and_then(|b| b.get(path.block() as usize)) {
+                keep_place(&mut table, was);
+            }
             splices.push(edit::replace(root, path.container(), path.block(), 1, vec![Block::Table(table)]));
             if self.sel.focus.path.0.starts_with(&path.0) {
                 let mut c = path.0.clone();
@@ -3142,10 +3145,12 @@ impl WordView {
         self.insert_picture(bytes, content_type, width, height, name, Some(tag.into()));
     }
 
-    /// Replaces the image bytes of every inline picture carrying `tag` in place, keeping its display size.
+    /// Replaces the image bytes of every picture carrying `tag` in place, keeping its display size. For one that text goes
+    /// around, it needs the code that loads on demand, and does nothing until that's here.
     pub fn update_linked_image(&mut self, tag: &str, bytes: impl Into<std::sync::Arc<[u8]>>, content_type: &str) -> bool {
         let matches = find_all_linked_images(self.blocks(StoryId::Body), tag);
-        if matches.is_empty() {
+        let beside = self.linked_beside(tag);
+        if matches.is_empty() && beside.is_empty() || !beside.is_empty() && !super::on_demand::is_here() {
             return false;
         }
         let media = self.add_media(content_type, bytes);
@@ -3160,14 +3165,17 @@ impl WordView {
                 splices.push(s);
             }
         }
-        if splices.is_empty() {
-            return false;
+        let mut done = !splices.is_empty();
+        self.begin_group();
+        if done {
+            let prev_story = self.story;
+            self.story = StoryId::Body;
+            self.record(splices, None, None);
+            self.story = prev_story;
         }
-        let prev_story = self.story;
-        self.story = StoryId::Body;
-        self.record(splices, None, None);
-        self.story = prev_story;
-        true
+        done |= !beside.is_empty() && super::on_demand::swap_beside(self, &beside, &media, None).is_some();
+        self.end_group();
+        done
     }
 
     /// Removes `tag` from every table or image carrying it so the objects stay in the document as normal content.
@@ -3192,6 +3200,9 @@ impl WordView {
             }) {
                 splices.push(s);
             }
+        }
+        for (_, id) in self.linked_beside(tag) {
+            splices.extend(self.describe_drawing(StoryId::Body, &id, None, false));
         }
         if splices.is_empty() {
             return false;
@@ -3730,6 +3741,17 @@ fn build_linked_table(tag: &str, rows: &[Vec<LinkedCell>], width: Emu) -> Table 
     }
 }
 
+/// Puts a table where another floats, if that one does: text goes on around it.
+fn keep_place(table: &mut Table, was: &Table) {
+    let place = was.origin.get().and_then(|o| o.child(ns::W, "tblPr"));
+    let place = place.into_iter().flat_map(Element::elements).filter(|e| e.is(ns::W, "tblpPr") || e.is(ns::W, "tblOverlap")).cloned();
+    let place: Vec<_> = place.map(office_core::xml::Node::Element).collect();
+    let Some(mut tbl) = table.origin.get().cloned().filter(|_| !place.is_empty()) else { return };
+    // (They come first, as Word wants them: a linked table has no style.)
+    tbl.child_or_insert(ns::W, "tblPr").children.splice(0..0, place);
+    table.origin = Origin::new(tbl);
+}
+
 fn strip_link_tag_in_table(table: &mut Table, tag: &str) {
     if table_link_tag(table).as_deref() == Some(tag) {
         describe_table(table, None);
@@ -3827,10 +3849,12 @@ fn collect_linked_tags(blocks: &[Block], out: &mut Vec<String>) {
         match b {
             Block::Paragraph(p) => {
                 for inline in &p.content {
-                    if let Inline::Image(img) = inline {
-                        if let Some(tag) = img.description.as_deref().filter(|t| t.starts_with(EXCEL_LINK_PREFIX)) {
-                            out.push(tag.to_string());
+                    match inline {
+                        Inline::Image(img) => {
+                            out.extend(img.description.as_deref().filter(|t| t.starts_with(EXCEL_LINK_PREFIX)).map(str::to_string))
                         }
+                        Inline::Raw { xml } => out.extend(super::drawing_edit::linked_in(xml).into_iter().map(|(_, tag)| tag)),
+                        _ => {}
                     }
                 }
             }

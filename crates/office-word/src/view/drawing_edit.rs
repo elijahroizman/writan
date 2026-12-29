@@ -155,6 +155,20 @@ fn shown(alt: AltText) -> Option<AltText> {
     (!own).then_some(alt)
 }
 
+/// The pictures in some markup that show a linked Excel chart: which of its drawings each is, and its tag.
+pub(super) fn linked_in(xml: &Element) -> Vec<(usize, String)> {
+    let tag = |place: Place| {
+        let drawing = at(xml, &place.at).filter(|d| drawings::content(d).is_some_and(|c| c.is(ns::PIC, "pic")))?;
+        Some(link_tag(drawing)?.to_string())
+    };
+    places_in(xml).into_iter().enumerate().filter_map(|(nth, place)| Some((nth, tag(place)?))).collect()
+}
+
+/// The tag of the linked Excel chart a drawing shows, which is its description.
+pub(super) fn link_tag(drawing: &Element) -> Option<&str> {
+    drawing.child(ns::WP, "docPr")?.attr("descr").filter(|d| d.starts_with(super::EXCEL_LINK_PREFIX))
+}
+
 /// What to change about a drawing: how far it is from what it's placed from, across and down, and its
 /// size, in pixels, and how it's turned.
 #[derive(Copy, Clone, Default)]
@@ -690,6 +704,17 @@ impl WordView {
         Some((drawing, drawings::content(drawing).filter(|c| c.is(ns::PIC, "pic"))?))
     }
 
+    /// The pictures beside the body's text that show the linked chart `tag`.
+    pub(super) fn linked_beside(&self, tag: &str) -> Vec<(StoryId, DrawingId)> {
+        let raw = super::commands::find_inlines(self.body(), &|i| matches!(i, Inline::Raw { .. }));
+        let of = |(path, inline): (Path, usize)| {
+            let Some(Inline::Raw { xml }) = pos::para(self.body(), &path).and_then(|p| p.content.get(inline)) else { return Vec::new() };
+            let found = linked_in(xml).into_iter().filter(|(_, t)| t == tag);
+            found.map(|(nth, _)| (StoryId::Body, DrawingId { path: path.clone(), inline, nth })).collect()
+        };
+        raw.into_iter().flat_map(of).collect()
+    }
+
     /// The part a `pic:pic` in the part `part` shows.
     pub(super) fn picture_media(&self, part: &str, pic: &Element) -> Option<String> {
         let pkg = self.doc.package.as_ref()?;
@@ -831,21 +856,30 @@ impl WordView {
             super::commands::describe_table(&mut t, description.as_deref());
             return self.replace_table(path, t, (row as usize, col as usize), true);
         };
-        let root = self.blocks_mut(self.story);
-        let splice = edit::change_para(root, &id.path, |p| {
+        if let Some(s) = self.describe_drawing(self.story, &id, description, alt.decorative) {
+            self.record(vec![s], None, None);
+        }
+    }
+
+    pub(super) fn describe_drawing(
+        &mut self,
+        story: StoryId,
+        id: &DrawingId,
+        description: Option<String>,
+        decorative: bool,
+    ) -> Option<Splice> {
+        let root = self.blocks_mut(story);
+        edit::change_para(root, &id.path, |p| {
             let Some(Inline::Raw { xml }) = p.content.get_mut(id.inline) else { return };
             let Some(place) = places_in(xml).into_iter().nth(id.nth) else { return };
             for path in [Some(place.at), place.twin].into_iter().flatten() {
                 match at_mut(xml, &path) {
-                    Some(el) if el.in_ns(ns::WP) => alt::patch_drawing(el, description.as_deref(), alt.decorative),
+                    Some(el) if el.in_ns(ns::WP) => alt::patch_drawing(el, description.as_deref(), decorative),
                     Some(el) => set_opt(el, "alt", description.clone()),
                     None => {}
                 }
             }
-        });
-        if let Some(s) = splice {
-            self.record(vec![s], None, None);
-        }
+        })
     }
 
     /// Makes a drawing taller or shorter.
