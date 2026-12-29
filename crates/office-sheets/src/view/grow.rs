@@ -1,14 +1,18 @@
 //! Tables that grow as someone types, as in Excel: something right under a table's last row or right beside its last column
 //! becomes part of it, and a formula typed in an empty column fills it. Each is a change of its own after the typing, so
-//! undo takes it back first. While sharing it's never lost, as what was typed after it would be too: where someone else
-//! changed the table or its cells first, it does what still can be done ([`growth`]).
+//! undo takes it back first.
+//!
+//! While sharing it can't be lost, as what its author typed next would be lost with it. So a copy that takes such a change
+//! goes by what it's for ([`Growth`]) and makes it anew from the workbook as it is by then ([`SheetsView::planned`]), which
+//! may leave nothing of it. Its author's copy does too.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use office_core::formats::xlsx::escape;
-use office_core::model::{CellRef, Kind, Range, Value};
+use office_core::model::{CellRef, Kind, Range, SheetCell, Value};
 use office_core::xml::{ns, Element, XmlDoc};
 use office_engine::collab;
+use serde::{Deserialize, Serialize};
 
 use super::commands::{rewrite_formula, CellChange};
 use super::follow::Place;
@@ -22,6 +26,62 @@ use crate::tables;
 /// A formula as it would be typed, and the cell it's for.
 type Typed = (String, CellRef);
 
+/// What a change that has a table grow, or fills columns with a formula, is for. It's a step of its own before those that do
+/// it ([`CStep::Grow`]): the table's part, its cells, and the rules on them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Growth {
+    /// The table's part.
+    pub(super) part: String,
+    pub(super) rows: u32,
+    pub(super) cols: u32,
+    /// The ids of the columns that get a formula.
+    pub(super) fills: Vec<String>,
+    /// Those steps take it back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) undone: bool,
+}
+
+/// What a table should become.
+pub(super) struct Wanted {
+    pub to: Range,
+    /// The columns to fill with the one formula in them.
+    pub fills: Vec<u32>,
+    /// What its new columns are called where their headers have formulas, which can come to something else on each copy.
+    pub names: Vec<String>,
+}
+
+/// What goes in the cells of a table that grows.
+#[derive(Default)]
+pub(super) struct Put {
+    /// Headers.
+    names: HashMap<CellRef, String>,
+    /// By their columns.
+    formulas: HashMap<u32, Typed>,
+    /// The rows that cells of each column look like.
+    like: HashMap<u32, u32>,
+    /// The cells that get those: a formula only where they're empty.
+    cells: Vec<CellRef>,
+}
+
+/// Where a copy is in taking a change that has a table grow.
+pub(super) enum Growing {
+    Part(Growth),
+    /// Whether the table has all the new rows, for the rules on them.
+    Cells(String, Option<Put>, bool),
+    Rules(bool),
+}
+
+impl Growing {
+    /// The kind of step it goes on with.
+    pub fn next(&self) -> &'static str {
+        match self {
+            Growing::Part(_) => "part",
+            Growing::Cells(..) => "cells",
+            Growing::Rules(_) => "follow",
+        }
+    }
+}
+
 /// The cells a step puts something in that had nothing.
 pub(super) fn filled(step: &CStep, on: usize) -> Vec<CellRef> {
     let CStep::Cells { sheet, cells } = step else { return Vec::new() };
@@ -29,8 +89,9 @@ pub(super) fn filled(step: &CStep, on: usize) -> Vec<CellRef> {
     cells.iter().filter(|(_, old, new)| *sheet == on && blank(old) && !blank(new)).map(|c| c.0).collect()
 }
 
-fn is_blank(c: &office_core::model::SheetCell) -> bool {
-    c.value.is_empty() && !crate::cell_has_formula(c)
+/// What an array fills a cell with isn't its own, and other copies may not have it yet.
+fn is_blank(c: &SheetCell) -> bool {
+    (c.value.is_empty() || c.spilled.yes()) && !crate::cell_has_formula(c)
 }
 
 /// What a table's range becomes with the cells of `with`, which are right under it or right beside it.
@@ -40,6 +101,17 @@ fn reach(table: Range, with: Range) -> Option<Range> {
     let beside = with.start.col == col + 1 && with.start.row >= table.start.row && with.end.row <= row;
     let end = if under { CellRef::new(with.end.row, col) } else { CellRef::new(row, with.end.col) };
     (under || beside).then_some(Range { end, ..table })
+}
+
+/// What a table's range becomes with the cells of `new`: [`reach`] for those that aren't in it.
+fn with_cells(table: Range, new: &[CellRef]) -> Option<Range> {
+    let mut outside = new.iter().filter(|at| !table.contains(**at));
+    let Some(first) = outside.next() else { return Some(table) };
+    let all = outside.fold(Range { start: *first, end: *first }, |r, at| Range {
+        start: CellRef::new(r.start.row.min(at.row), r.start.col.min(at.col)),
+        end: CellRef::new(r.end.row.max(at.row), r.end.col.max(at.col)),
+    });
+    reach(table, all)
 }
 
 /// The rows of a table between its headers and its totals.
@@ -52,115 +124,183 @@ impl SheetsView {
     /// Has the table that `new`, cells just filled in, are right under or beside take them in. `typed`, a formula in an empty
     /// column of a table fills that.
     pub(super) fn grow_tables(&mut self, sheet: usize, new: &[CellRef], typed: bool) {
-        if new.is_empty() || self.kind == Kind::Csv || self.protection(sheet).is_some() {
+        if new.is_empty() || self.kind == Kind::Csv {
             return;
         }
         let (Some(s), Some(pkg)) = (self.sheets().get(sheet), &self.doc.package) else { return };
+        let formula = match new {
+            [at] if typed && s.cell(*at).is_some_and(crate::cell_has_formula) => Some(*at),
+            _ => None,
+        };
         for (_, part) in tables::parts(pkg, s) {
             let Ok(xml) = pkg.xml_shared(&part) else { continue };
             let Some(range) = tables::range(&xml.root).filter(|_| xml.root.is(ns::X, "table")) else { continue };
-            let mut grown = None;
-            let mut outside = new.iter().filter(|at| !range.contains(**at));
-            let steps = match outside.next() {
-                None => match new {
-                    [at] if typed && s.cell(*at).is_some_and(crate::cell_has_formula) => {
-                        self.column_filled(sheet, &part, (*xml).clone(), range, *at)
-                    }
-                    _ => None,
-                },
-                Some(first) => {
-                    let one = Range { start: *first, end: *first };
-                    let all = outside.fold(one, |r, at| Range {
-                        start: CellRef::new(r.start.row.min(at.row), r.start.col.min(at.col)),
-                        end: CellRef::new(r.end.row.max(at.row), r.end.col.max(at.col)),
-                    });
-                    let Some(to) = reach(range, all) else { continue };
-                    grown = Some((data_rows(&xml.root, range), to));
-                    self.table_grown(sheet, &part, (*xml).clone(), (range, to), new, typed)
-                }
-            };
-            if let Some(steps) = steps {
-                self.changed(None);
-                // Apart from what was typed, and from what's typed next.
-                collab::stage(self);
-                self.begin_group();
-                self.record(steps, self.sel);
-                if let Some((rows, to)) = grown.filter(|(rows, to)| !rows.is_empty() && *rows.end() < to.end.row) {
-                    self.lengthen_rules(sheet, rows, to);
-                }
-                self.end_group();
-                collab::stage(self);
+            let Some(to) = with_cells(range, new) else { continue };
+            let but = new.iter().copied().collect();
+            if new.iter().any(|at| self.spills(sheet, *at)) || strips(range, to).any(|r| !self.room(sheet, r, &but)) {
+                return;
             }
+            let last = *data_rows(&xml.root, range).end();
+            // Not a formula in a new row, whose column has others.
+            let rows = data_rows(&xml.root, to);
+            let empty = |at: &CellRef| {
+                let mut others = rows.clone().filter(|r| *r != at.row).peekable();
+                others.peek().is_some()
+                    && others.all(|r| s.cell(CellRef::new(r, at.col)).is_none_or(|c| c.value.is_empty() && !crate::cell_has_formula(c)))
+            };
+            let fills = formula.filter(|at| to.end.row == range.end.row && rows.contains(&at.row) && empty(at));
+            let wanted = Wanted { to, fills: fills.map(|at| at.col).into_iter().collect(), names: Vec::new() };
+            let id = |at: CellRef, xml: &XmlDoc| {
+                columns(&xml.root).nth((at.col - range.start.col) as usize).and_then(|c| c.attr("id")).map(str::to_string)
+            };
+            let Some((xml, put)) = self.planned(sheet, (*xml).clone(), wanted) else { return };
+            let fills = fills.and_then(|at| id(at, &xml)).into_iter().collect();
+            let (rows, cols) = (to.rows() - range.rows(), to.cols() - range.cols());
+            let growth = Growth { part: part.clone(), rows, cols, fills, undone: false };
+            let steps = vec![CStep::Grow(growth), self.put_table(&part, &xml.to_bytes()), self.put_cells(sheet, put)];
+            self.changed(None);
+            // Apart from what was typed, and from what's typed next.
+            collab::stage(self);
+            self.begin_group();
+            self.record(steps, self.sel);
+            if to.end.row > range.end.row {
+                self.lengthen_rules(sheet, last, to);
+            }
+            self.end_group();
+            collab::stage(self);
             return;
         }
     }
 
-    /// The steps, just done, that take a table from one range to another, which is longer or wider. `None` when something is
-    /// in the way.
-    fn table_grown(
-        &mut self,
-        sheet: usize,
-        part: &str,
-        mut xml: XmlDoc,
-        (from, to): (Range, Range),
-        new: &[CellRef],
-        typed: bool,
-    ) -> Option<Vec<CStep>> {
-        let wider = to.end.col > from.end.col;
-        let start = if wider { CellRef::new(from.start.row, from.end.col + 1) } else { CellRef::new(from.end.row + 1, from.start.col) };
-        let more = Range { start, ..to };
-        let only = if let ([at], true) = (new, typed) { Some(*at) } else { None };
-        let new: HashSet<CellRef> = new.iter().copied().collect();
+    /// Has formulas in `new`, cells just filled in by `step`, say which table they mean: outside it, `[@Amount]` doesn't, and
+    /// wouldn't follow the column's name before the table takes them in.
+    pub(super) fn say_table(&mut self, sheet: usize, new: &[CellRef], step: &mut CStep) {
+        let CStep::Cells { cells, .. } = step else { return };
+        let bare = |c: &SheetCell| c.formula.as_deref().is_some_and(|f| leaves_out_table(f));
+        if !cells.iter().any(|c| c.2.as_ref().is_some_and(bare)) {
+            return;
+        }
+        let (Some(s), Some(pkg)) = (self.sheets().get(sheet), &self.doc.package) else { return };
+        let found = tables::parts(pkg, s).into_iter().find_map(|(_, part)| {
+            let xml = pkg.xml_shared(&part).ok().filter(|x| x.root.is(ns::X, "table"))?;
+            let range = tables::range(&xml.root)?;
+            with_cells(range, new)?;
+            Some((range, xml.root.attr("displayName")?.to_string()))
+        });
+        let Some((range, called)) = found else { return };
+        for (at, _, cell) in cells.iter_mut().filter(|c| !range.contains(c.0)) {
+            let Some(cell) = cell.as_mut().filter(|c| bare(c)) else { continue };
+            let f = with_tables(cell.formula.as_deref().map_or("", |f| f), Some(&called));
+            rewrite_formula(cell, f);
+            *self.sheets_mut()[sheet].cell_mut(*at) = cell.clone();
+        }
+    }
+
+    /// A table as `wanted`, and what goes in its cells. `None` when it can't be, or is so already. It goes only by what every
+    /// copy of a shared workbook has.
+    pub(super) fn planned(&self, sheet: usize, mut xml: XmlDoc, wanted: Wanted) -> Option<(XmlDoc, Put)> {
+        let table = &mut xml.root;
+        let (from, to) = (tables::range(table)?, wanted.to);
+        let (longer, wider) = (to.end.row > from.end.row, to.end.col > from.end.col);
         // A query's columns are listed with the query too.
-        let queried = xml.root.attr("tableType").is_some_and(|t| t != "worksheet");
-        if count(&xml.root, "totalsRowCount", 0) > 0
+        let queried = table.attr("tableType").is_some_and(|t| t != "worksheet");
+        if from.start != to.start
+            || !to.contains(from.end)
+            || self.protection(sheet).is_some()
+            || (longer || wider) && count(table, "totalsRowCount", 0) > 0
             || wider && queried
-            || new.iter().any(|at| self.spills(sheet, *at))
-            || !self.room(sheet, more, &new)
+            || strips(from, to).any(|r| !self.free_of_others(sheet, r))
             || !self.filtered_out(sheet, from.start.row..=from.end.row).is_empty()
         {
             return None;
         }
-        set_range(&mut xml.root, to);
-        xml.root.remove_attr("", "insertRow");
-        let called = xml.root.attr("displayName").unwrap_or_default().to_string();
+        let called = table.attr("displayName").unwrap_or_default().to_string();
         let mut put = Put::default();
-        if wider {
-            let header = header_row(&xml.root, to);
-            self.add_columns(sheet, &mut xml.root, (from, to), header, &mut put.names);
-            if let Some(at) = only {
-                self.plan_column(sheet, &mut xml.root, to, at, &mut put);
-            }
-            put.cells.extend(&new);
-        } else {
-            let rows = data_rows(&xml.root, from);
-            for (col, column) in (from.start.col..).zip(columns_mut(&mut xml.root)) {
+        if longer {
+            let rows = data_rows(table, from);
+            for (col, column) in (from.start.col..=from.end.col).zip(columns_mut(table)) {
                 if let Some(f) = self.column_formula(sheet, column, &called, col, &rows) {
                     self.note_formula(sheet, column, &called, CellRef::new(*rows.start(), col), &f);
                     put.formulas.insert(col, f);
                 }
+                if !rows.is_empty() {
+                    put.like.insert(col, *rows.end());
+                }
+                put.cells.extend((from.end.row + 1..=to.end.row).map(|row| CellRef::new(row, col)));
             }
-            put.like = (!rows.is_empty()).then_some(*rows.end());
-            put.cells =
-                (more.start.row..=more.end.row).flat_map(|r| (more.start.col..=more.end.col).map(move |c| CellRef::new(r, c))).collect();
         }
-        put.called = called;
-        self.put_table(sheet, part, xml, put)
+        set_range(table, to);
+        table.remove_attr("", "insertRow");
+        if wider {
+            let header = header_row(table, to);
+            self.add_columns(sheet, table, (from, to), header, &wanted.names, &mut put.names);
+        }
+        let rows = data_rows(table, to);
+        for col in wanted.fills {
+            let all = rows.clone().map(|row| CellRef::new(row, col));
+            let mut formulas = all.clone().filter_map(|at| Some((crate::formula(&self.doc, sheet, at)?, at)));
+            // Someone else's can be there too.
+            let (Some((f, at)), None) = (formulas.next(), formulas.next()) else { continue };
+            let f = (self.typed_formula(sheet, at, with_tables(&f, Some(&called))), at);
+            if let Some(column) = columns_mut(table).nth((col - to.start.col) as usize) {
+                self.note_formula(sheet, column, &called, CellRef::new(*rows.start(), col), &f);
+            }
+            put.formulas.insert(col, f);
+            put.like.insert(col, at.row);
+            put.cells.extend(all);
+        }
+        if !longer && !wider && put.formulas.is_empty() {
+            return None;
+        }
+        put.cells.extend(put.names.keys());
+        put.cells.sort_unstable();
+        put.cells.dedup();
+        Some((xml, put))
     }
 
-    /// Has the rules that are on the last of a table's `rows`, and on the one over it, go on to the end of `to`.
-    fn lengthen_rules(&mut self, sheet: usize, rows: std::ops::RangeInclusive<u32>, to: Range) {
+    /// Puts a table's new markup in. The step for that.
+    pub(super) fn put_table(&mut self, part: &str, after: &[u8]) -> CStep {
+        // What formulas say of the table is worked out anew.
+        self.calc = None;
+        let mut before = Vec::new();
+        if let Some(pkg) = self.doc.package.as_mut() {
+            before = pkg.part(part).map(<[u8]>::to_vec).unwrap_or_default();
+            put_part(pkg, part, after);
+        }
+        CStep::Part { name: part.to_string(), before, after: after.to_vec() }
+    }
+
+    /// The step for what goes in a table's cells, just done.
+    pub(super) fn put_cells(&mut self, sheet: usize, put: Put) -> CStep {
+        let mut looks = HashMap::new();
+        let change = self.cell_changes(sheet, &put.cells, |v, at| {
+            if let Some(name) = put.names.get(&at) {
+                return v.put_text(sheet, at, Value::Text(name.as_str().into()));
+            }
+            let blank = v.sheets()[sheet].cell(at).is_none_or(is_blank);
+            if let Some((text, from)) = put.formulas.get(&at.col).filter(|_| blank) {
+                let f = shift(text, i64::from(at.row) - i64::from(from.row), 0).unwrap_or_else(|_| text.clone());
+                v.put_text(sheet, at, Value::Empty);
+                v.put_formula(sheet, at, &f);
+            }
+            if let Some(row) = put.like.get(&at.col) {
+                v.look_like(sheet, CellRef::new(*row, at.col), at, &mut looks);
+            }
+        });
+        change.unwrap_or(CStep::Cells { sheet, cells: Vec::new() })
+    }
+
+    /// Has the rules on the last of a table's `rows` go on to the end of `to`.
+    fn lengthen_rules(&mut self, sheet: usize, last: u32, to: Range) {
         const RULES: [Place; 4] = [Place::Format, Place::Validation, Place::ExtFormat, Place::ExtValidation];
         let origin = self.sheets()[sheet].origin.clone();
         let Some(root) = origin.get() else { return };
-        let last = *rows.end();
-        let over = last.saturating_sub(1).max(*rows.start());
         let mut put = Vec::new();
         for place in RULES {
             for e in place.all(root) {
                 let area = place.area(e);
-                let on = area.iter().filter(|r| r.start.row <= over && r.end.row == last);
-                let on = on.filter(|r| r.start.col <= to.end.col && r.end.col >= to.start.col).map(|r| Range {
+                let on = area.iter().filter(|r| r.end.row == last && r.start.col <= to.end.col && r.end.col >= to.start.col);
+                let on = on.map(|r| Range {
                     start: CellRef::new(last + 1, r.start.col.max(to.start.col)),
                     end: CellRef::new(to.end.row, r.end.col.min(to.end.col)),
                 });
@@ -173,39 +313,6 @@ impl SheetsView {
         if !put.is_empty() {
             self.carry(sheet, &[], &RULES, &put);
         }
-    }
-
-    /// The steps, just done, that fill the column of a table with the formula at `at`, if it has nothing else in it.
-    fn column_filled(&mut self, sheet: usize, part: &str, mut xml: XmlDoc, range: Range, at: CellRef) -> Option<Vec<CStep>> {
-        let rows = data_rows(&xml.root, range);
-        if !rows.contains(&at.row) || rows.start() == rows.end() || !self.filtered_out(sheet, rows).is_empty() {
-            return None;
-        }
-        let mut put = Put::default();
-        self.plan_column(sheet, &mut xml.root, range, at, &mut put);
-        if put.cells.is_empty() {
-            return None;
-        }
-        self.put_table(sheet, part, xml, put)
-    }
-
-    /// Notes what fills the column of a table with the formula at `at`: nothing, if that isn't one or the column isn't empty.
-    fn plan_column(&self, sheet: usize, table: &mut Element, range: Range, at: CellRef, put: &mut Put) {
-        let rows = data_rows(table, range);
-        let Some(text) = crate::formula(&self.doc, sheet, at).filter(|_| rows.contains(&at.row) && !self.spills(sheet, at)) else { return };
-        let others: Vec<CellRef> = rows.clone().filter(|r| *r != at.row).map(|r| CellRef::new(r, at.col)).collect();
-        let s = &self.sheets()[sheet];
-        if others.iter().any(|at| s.cell(*at).is_some_and(|c| !is_blank(c))) {
-            return;
-        }
-        let called = table.attr("displayName").unwrap_or_default().to_string();
-        let f = (self.typed_formula(sheet, at, with_tables(&text, Some(&called))), at);
-        if let Some(column) = columns_mut(table).nth((at.col - range.start.col) as usize) {
-            self.note_formula(sheet, column, &called, CellRef::new(*rows.start(), at.col), &f);
-        }
-        put.formulas.insert(at.col, f);
-        put.like = Some(at.row);
-        put.cells = others;
     }
 
     /// Whether the formula in a cell fills others too. Excel has no room for those in a table.
@@ -247,24 +354,32 @@ impl SheetsView {
         column.place(el, TABLE_COLUMN);
     }
 
-    /// Gives a table that got wider its new columns, called what their headers say. `names` gets the headers that have to
-    /// say something else than they do.
+    /// Gives a table that got wider its new columns, called what their headers say, or as in `names` where that depends on
+    /// the copy. `put` gets the headers that have to say something else than they do.
     fn add_columns(
         &self,
         sheet: usize,
         table: &mut Element,
         (from, to): (Range, Range),
         header: Option<u32>,
-        names: &mut HashMap<CellRef, String>,
+        names: &[String],
+        put: &mut HashMap<CellRef, String>,
     ) {
         let mut all: BTreeMap<u32, String> = (0..).zip(columns(table).map(named)).collect();
         let mut id = columns(table).filter_map(|c| c.attr("id")?.parse::<u32>().ok()).max().unwrap_or(0);
         let Some(list) = table.child_mut(ns::X, "tableColumns") else { return };
-        for col in from.end.col + 1..=to.end.col {
+        for (i, col) in (from.end.col + 1..=to.end.col).enumerate() {
             let at = header.map(|row| CellRef::new(row, col));
-            let name = free(&at.map_or_else(String::new, |at| self.header_text(sheet, at)), &all);
-            if let Some(at) = at.filter(|at| !self.says_header(sheet, *at, &name)) {
-                names.insert(at, name.clone());
+            let cell = at.and_then(|at| self.sheets()[sheet].cell(at));
+            let varies = cell.is_some_and(|c| c.spilled.yes() || crate::cell_has_formula(c));
+            let says = match (names.get(i).filter(|_| varies), at) {
+                (Some(name), _) => name.clone(),
+                (None, Some(at)) => self.header_text(sheet, at),
+                (None, None) => String::new(),
+            };
+            let name = free(&says, &all);
+            if let Some(at) = at.filter(|at| varies || !self.says_header(sheet, *at, &name)) {
+                put.insert(at, name.clone());
             }
             id += 1;
             let said = escape(&name).replace('\n', "_x000a_");
@@ -272,42 +387,6 @@ impl SheetsView {
             all.insert(col - to.start.col, name);
         }
         list.set_attr("", "count", all.len().to_string());
-    }
-
-    /// Puts a table's new markup in, and what goes in its cells. The steps for that.
-    fn put_table(&mut self, sheet: usize, part: &str, xml: XmlDoc, put: Put) -> Option<Vec<CStep>> {
-        let pkg = self.doc.package.as_mut()?;
-        let (before, after) = (pkg.part(part).ok()?.to_vec(), xml.to_bytes());
-        put_part(pkg, part, &after);
-        // What formulas say of the table is worked out anew.
-        self.calc = None;
-        let mut steps = vec![CStep::Part { name: part.to_string(), before, after }];
-        let mut cells: Vec<CellRef> = put.names.keys().copied().chain(put.cells).collect();
-        cells.sort_unstable();
-        cells.dedup();
-        let mut looks = HashMap::new();
-        let change = self.cell_changes(sheet, &cells, |v, at| {
-            if let Some(name) = put.names.get(&at) {
-                return v.put_text(sheet, at, Value::Text(name.as_str().into()));
-            }
-            let cell = v.sheets()[sheet].cell(at);
-            let blank = cell.is_none_or(is_blank);
-            // `[@Amount]` typed outside a table doesn't say which one it means.
-            if let Some(f) = cell.and_then(|c| c.formula.as_deref()).filter(|f| leaves_out_table(f)) {
-                let f = with_tables(f, Some(&put.called));
-                rewrite_formula(v.sheets_mut()[sheet].cell_mut(at), f);
-            }
-            if let Some((text, from)) = put.formulas.get(&at.col).filter(|_| blank) {
-                let f = shift(text, i64::from(at.row) - i64::from(from.row), 0).unwrap_or_else(|_| text.clone());
-                v.put_formula(sheet, at, &f);
-            }
-            if let Some(row) = put.like {
-                v.look_like(sheet, CellRef::new(row, at.col), at, &mut looks);
-            }
-        });
-        // Even with nothing to change: on another copy a new column's header may have to ([`Self::say_names`]).
-        steps.push(change.unwrap_or(CStep::Cells { sheet, cells: Vec::new() }));
-        Some(steps)
     }
 
     /// Gives a cell the format of another, unless it has one of its own. A number that came with a format keeps that where
@@ -333,54 +412,7 @@ impl SheetsView {
             self.sheets_mut()[sheet].cell_mut(at).style = (look != 0).then_some(look);
         }
     }
-}
 
-/// What goes in the cells of a table that grows.
-#[derive(Default)]
-struct Put {
-    /// Headers.
-    names: HashMap<CellRef, String>,
-    /// By their columns.
-    formulas: HashMap<u32, Typed>,
-    /// The cells that get those where they're empty, and look like the one in the row `like`.
-    cells: Vec<CellRef>,
-    like: Option<u32>,
-    /// What formulas in them call the table.
-    called: String,
-}
-
-/// Has a table without a total row, and its filter, reach over `to`.
-pub(super) fn set_range(table: &mut Element, to: Range) {
-    table.set_attr("", "ref", to.to_string());
-    if let Some(filter) = table.child_mut(ns::X, "autoFilter") {
-        filter.set_attr("", "ref", to.to_string());
-    }
-}
-
-/// How many rows and columns a table gets by a change to its part that only has it grow or fills a column with a formula.
-pub(super) fn growth(before: &[u8], after: &[u8]) -> Option<(u32, u32)> {
-    let table = |part| Some(office_core::xml::parse(part).ok()?.root).filter(|t| t.is(ns::X, "table"));
-    let (was, is) = (table(before)?, table(after)?);
-    let (from, to) = (tables::range(&was)?, tables::range(&is)?);
-    if from.start != to.start || !to.contains(from.end) {
-        return None;
-    }
-    // What's left of either without that.
-    let rest = |mut t: Element| {
-        set_range(&mut t, from);
-        t.remove_attr("", "insertRow");
-        if let Some(list) = t.child_mut(ns::X, "tableColumns") {
-            list.children.truncate(from.cols() as usize);
-            list.remove_attr("", "count");
-        }
-        columns_mut(&mut t).for_each(|c| _ = c.remove_children(ns::X, "calculatedColumnFormula"));
-        t.to_xml_string()
-    };
-    let grows = count(&was, "totalsRowCount", 0) == count(&is, "totalsRowCount", 0) && rest(was) == rest(is);
-    grows.then(|| (to.rows() - from.rows(), to.cols() - from.cols()))
-}
-
-impl SheetsView {
     /// Has the headers of the last `n` columns of the table in `part` say what those are called, as part of `cells`, a change
     /// just made on its sheet.
     pub(super) fn say_names(&mut self, sheet: usize, part: &str, n: u32, cells: &mut Vec<CellChange>) {
@@ -402,42 +434,21 @@ impl SheetsView {
         }
         cells.sort_unstable_by_key(|c| c.0);
     }
+}
 
-    /// The table in the part `live` with the rows and columns that `made`, the same table with `more` of them, got at the same
-    /// time as someone changed it: as many as still go there.
-    pub(super) fn grown_beside(&self, sheet: usize, live: &[u8], made: &Element, more: (u32, u32)) -> Option<Vec<u8>> {
-        let mut table = office_core::xml::parse(live).ok()?.root;
-        let (from, to) = (tables::range(&table)?, tables::range(made)?);
-        if from.start != to.start || count(&table, "totalsRowCount", 0) > 0 {
-            return None;
-        }
-        let mut end = from.end;
-        if more.0 > 0 {
-            end.row = end.row.max(to.end.row);
-        }
-        if more.1 > 0 && from.cols() + more.1 == to.cols() {
-            end.col = to.end.col;
-        }
-        let to = Range { end, ..from };
-        let new = [
-            Range { start: CellRef::new(from.end.row + 1, from.start.col), end },
-            Range { start: CellRef::new(from.start.row, from.end.col + 1), end },
-        ];
-        if to == from || new.iter().any(|r| r.start.row <= r.end.row && r.start.col <= r.end.col && !self.free_of_others(sheet, *r)) {
-            return None;
-        }
-        if end.col > from.end.col {
-            // Someone else can have typed a header since.
-            let header = header_row(&table, to);
-            self.add_columns(sheet, &mut table, (from, to), header, &mut HashMap::new());
-            let formulas = columns(made).skip(from.cols() as usize).map(|c| c.child(ns::X, "calculatedColumnFormula").cloned());
-            for (column, formula) in columns_mut(&mut table).skip(from.cols() as usize).zip(formulas) {
-                column.children.extend(formula.map(office_core::xml::Node::Element));
-            }
-        }
-        set_range(&mut table, to);
-        Some(XmlDoc::new(table).to_bytes())
+/// Has a table without a total row, and its filter, reach over `to`.
+pub(super) fn set_range(table: &mut Element, to: Range) {
+    table.set_attr("", "ref", to.to_string());
+    if let Some(filter) = table.child_mut(ns::X, "autoFilter") {
+        filter.set_attr("", "ref", to.to_string());
     }
+}
+
+/// The cells a table gets under it and beside it.
+pub(super) fn strips(from: Range, to: Range) -> impl Iterator<Item = Range> {
+    let under = Range { start: CellRef::new(from.end.row + 1, from.start.col), end: to.end };
+    let beside = Range { start: CellRef::new(from.start.row, from.end.col + 1), end: CellRef::new(from.end.row, to.end.col) };
+    [under, beside].into_iter().filter(|r| r.start.row <= r.end.row && r.start.col <= r.end.col)
 }
 
 #[cfg(test)]
@@ -521,7 +532,7 @@ pub(super) mod tests {
         v.paste(0, Range::parse("B5").unwrap(), "6\n8", None);
         assert_eq!(
             (was, ranges(&v)),
-            (["C1:C9", "D4", "B3:B4"].map(String::from).to_vec(), ["C1:C9", "D4", "B3:B6"].map(String::from).to_vec())
+            (["C1:C9", "D4", "B3:B4"].map(String::from).to_vec(), ["C1:C9", "D4:D6", "B3:B6"].map(String::from).to_vec())
         );
         assert!(crate::validation::at(&v.doc, 0, at("B6")).is_some());
         v.undo();

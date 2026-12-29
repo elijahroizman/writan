@@ -57,7 +57,7 @@ Before it's checked, a step moves past the changes its sender hadn't seen, and p
 ### Excel
 
 - A cell has one value, so two changes to that never merge. A change to only its format merges with one to its value, and what someone types replaces a formula that came with a table's new row.
-- **A table that grows is never lost** (`take_growth`), since what its author typed next would be lost with it. Where someone else changed the table or its cells first, the change does what still fits, or nothing.
+- **A table that grows is never lost,** since what its author typed next would be lost with it. Its change says what it's for (`CStep::Grow`), and every copy makes it anew from what's there (`take_growth`), which can come to nothing.
 - **Every step that changes a whole sheet or the workbook has to say which rows and columns it inserted and deleted, in order:** in `shift` when that's all it did, else in `moved`. Nothing is worked out from what the sheet looks like. A step that doesn't say makes the place of everything on that sheet unknown, and others' simultaneous changes there are lost.
 - When `shift` is the whole change, only that is sent, and every copy makes it anew (`take_shift`). Deleting rows never takes along something others put there meanwhile. The deletion is dropped instead.
 - A formula follows what it refers to. If that's gone, the change that wrote the formula is dropped, so it never turns into `#REF!` without anyone hearing.
