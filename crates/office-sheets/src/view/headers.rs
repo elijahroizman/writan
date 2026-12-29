@@ -36,9 +36,7 @@ pub(super) struct Renamed {
 impl Renamed {
     /// What the change from `before` to `after`, a table's part each, renames.
     pub fn of(before: &[u8], after: &[u8]) -> Option<Renamed> {
-        // Other parts, such as what a PivotTable has of its data, can be big.
-        let has = |part: &[u8]| std::str::from_utf8(part).is_ok_and(|text| text.contains("tableColumns"));
-        if !has(before) || !has(after) {
+        if !has_columns(before) || !has_columns(after) {
             return None;
         }
         Renamed::between(&table(before)?, &table(after)?)
@@ -173,6 +171,11 @@ impl Renamed {
     }
 }
 
+/// Whether a part may be a table's. Others, such as what a PivotTable has of its data, can be big to read.
+fn has_columns(part: &[u8]) -> bool {
+    std::str::from_utf8(part).is_ok_and(|text| text.contains("tableColumns"))
+}
+
 fn table(part: &[u8]) -> Option<Element> {
     office_core::xml::parse(part).ok().map(|x| x.root).filter(|root| root.is(ns::X, "table"))
 }
@@ -206,6 +209,23 @@ fn columns_mut(table: &mut Element) -> impl Iterator<Item = &mut Element> {
 
 fn named(column: &Element) -> String {
     unescape(column.attr("name").unwrap_or(""))
+}
+
+/// The header cells of the columns that `steps`, which insert some, put in tables, with what those are called.
+fn new_headers<'s>(steps: impl IntoIterator<Item = &'s CStep>) -> Vec<(CellRef, String)> {
+    let mut out = Vec::new();
+    for step in steps {
+        let CStep::Part { before, after, .. } = step else { continue };
+        if !has_columns(before) || !has_columns(after) {
+            continue;
+        }
+        let Some((was, is)) = table(before).zip(table(after)) else { continue };
+        let Some((range, row)) = tables::range(&is).and_then(|r| Some((r, header_row(&is, r)?))) else { continue };
+        let old: Vec<_> = columns(&was).map(|c| c.attr("id")).collect();
+        let new = (range.start.col..).zip(columns(&is)).filter(|(_, c)| !old.contains(&c.attr("id")));
+        out.extend(new.map(|(col, c)| (CellRef::new(row, col), named(c))));
+    }
+    out
 }
 
 /// The row a table's headers are in.
@@ -334,6 +354,21 @@ impl SheetsView {
             let renamed = Renamed { table: called(&xml.root), id, range, far: None, columns: renamed };
             self.rename_columns(sheet, &part, xml, &renamed, steps);
         }
+    }
+
+    /// Has the header cells of columns just inserted on a sheet, with `steps`, say what their tables call them. The step for
+    /// that goes last of those: undo takes it back before the columns, and others make it anew with them.
+    pub(super) fn head_columns(&mut self, sheet: usize, steps: &mut Vec<CStep>) {
+        let new = new_headers(steps.iter());
+        let Some(s) = self.sheets_mut().get_mut(sheet).filter(|_| !new.is_empty()) else { return };
+        let mut cells = Vec::new();
+        for (at, name) in new {
+            let before = s.cell(at).cloned();
+            let cell = new_cell(s, at);
+            cell.value = Value::Text(name.into());
+            cells.push((at, before, Some(cell.clone())));
+        }
+        steps.push(CStep::Cells { sheet, cells });
     }
 
     /// What a header cell says. One with a formula says what that comes to.
@@ -513,14 +548,15 @@ mod tests {
         let pkg = Package::read(&bytes).unwrap();
         let names = columns(&table(pkg.part("xl/tables/table1.xml").unwrap()).unwrap()).map(named).collect();
         let back = SheetsView::open(&bytes, "Book.xlsx").unwrap();
-        let cells = ["A1", "B1", "C1"].map(|a| match back.sheets()[0].value(at(a)) {
+        let names: Vec<String> = names;
+        let cells = (0..names.len() as u32).map(|col| match back.sheets()[0].value(CellRef::new(0, col)) {
             v @ (Value::Text(_) | Value::Rich(_)) => v.display(),
             v => format!("not text: {v:?}"),
         });
-        (names, cells.into())
+        (names, cells.collect())
     }
 
-    fn same(v: &mut SheetsView, names: [&str; 3]) {
+    fn same<const N: usize>(v: &mut SheetsView, names: [&str; N]) {
         let (part, cells) = saved(v);
         assert_eq!(part, names);
         assert_eq!(cells, names);
@@ -594,6 +630,23 @@ mod tests {
         assert_eq!(v.replace(&[(0, at("B1"))], "amo", "Disc"), 1);
         same(&mut v, ["Name", "Discunt", "Twice"]);
         assert_eq!(v.cell_info(1, at("A2")).display, "7");
+    }
+
+    #[test]
+    fn an_inserted_columns_header_says_its_name() {
+        let mut v = sales();
+        v.shift_cols(0, 1, 1);
+        same(&mut v, ["Name", "Column1", "Amount", "Twice"]);
+        v.undo();
+        assert_eq!(v.sheets()[0].cell(at("D1")).map(|c| c.value.display()), None);
+        same(&mut v, ["Name", "Amount", "Twice"]);
+        v.redo();
+        same(&mut v, ["Name", "Column1", "Amount", "Twice"]);
+        v.shift_cols(0, 2, 1);
+        same(&mut v, ["Name", "Column1", "Column2", "Amount", "Twice"]);
+        // Before the table there's no new column in it.
+        v.shift_cols(0, 0, 1);
+        assert!(v.sheets()[0].value(at("A1")).is_empty());
     }
 
     #[test]
