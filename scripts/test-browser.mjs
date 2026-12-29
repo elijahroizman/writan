@@ -112,6 +112,7 @@ const all = [
   ['tests/stress/ui/sheets-print-options.mjs', 3],
   ['tests/stress/ui/sheets-headers.mjs', 3],
   ['tests/stress/ui/sheets-hide.mjs', 2],
+  ['tests/stress/ui/sheets-merge.mjs', 2],
   ['tests/stress/ui/sheets-group.mjs', 2],
   ['tests/stress/ui/image-formats.mjs', 3],
   ['tests/stress/ui/css-fonts.mjs', 3],

@@ -87,7 +87,7 @@ export const SHEETS_TOOLS: Tool[] = [
         border_color: { type: 'string', description: 'For the borders added, or for those there are.' },
         border_style: { type: 'string', enum: BORDER_STYLES, description: 'The same.' },
         link: { type: 'string', description: 'A web or email address, or a place like "#Sheet2!A1". "" for none.' },
-        merge: { type: 'boolean', description: 'true merges, keeping the top-left value; false unmerges.' },
+        merge: { type: 'boolean', description: 'true merges, keeping only the top-left cell’s content (the answer says what it dropped); false unmerges.' },
       },
       required: ['document', 'range'],
     },
@@ -890,6 +890,7 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
       const from = like ? rangeOf(like) : null
       // A block goes on whole, so one that doesn't fit would go past the range.
       if (from && ((r.r1 - r.r0 + 1) % (from.r1 - from.r0 + 1) || (r.c1 - r.c0 + 1) % (from.c1 - from.c0 + 1))) throw new ToolError('range has to hold a whole number of the blocks in like. Give one cell in like for all of range, or a range as big as like.')
+      let dropped = ''
       grouped(e, () => {
         if (from) {
           const look = e.run<string | null>({ cmd: 'copyFormat', sheet: s, range: from, exact: true })
@@ -904,14 +905,19 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
           let touches = false
           for (let row = r.r0; row <= r.r1 && !touches; row++) for (let c = r.c0; c <= r.c1 && !touches; c++) touches = cellOf(e, s, row, c).merged === true
           if (touches) e.run({ cmd: 'merge', sheet: s, range: r })
-          if (merge && (r.r1 > r.r0 || r.c1 > r.c0)) e.run({ cmd: 'merge', sheet: s, range: r })
+          if (merge && (r.r1 > r.r0 || r.c1 > r.c0)) {
+            const drops = e.mergeDrops(s, r)
+            const had = drops.slice(0, 40).map(([row, c]) => cellText(e, s, row, c) ?? refName(row, c))
+            if (had.length) dropped = ` Merging kept only ${refName(r.r0, r.c0)} and dropped what the other cells had: ${had.join(' | ')}${drops.length > 40 ? ` (and ${drops.length - 40} more)` : ''}`
+            e.run({ cmd: 'merge', sheet: s, range: r })
+          }
         }
       })
       selectRange(e, s, r)
       // A number format changes what cells show, so the answer shows them.
       const refs: [number, number][] = []
       if (nf !== undefined) for (let row = r.r0; row <= r.r1 && refs.length < 41; row++) for (let c = r.c0; c <= r.c1 && refs.length < 41; c++) if (cellOf(e, s, row, c).input) refs.push([row, c])
-      return { text: `Formatted ${refName(r.r0, r.c0)}${r.r1 > r.r0 || r.c1 > r.c0 ? `:${refName(r.r1, r.c1)}` : ''}.`, after: refs.length ? afterCells(e, s, refs) : undefined }
+      return { text: `Formatted ${refName(r.r0, r.c0)}${r.r1 > r.r0 || r.c1 > r.c0 ? `:${refName(r.r1, r.c1)}` : ''}.${dropped}`, after: refs.length ? afterCells(e, s, refs) : undefined }
     }
     case 'resize_rows_columns': {
       const cols = str(args, 'columns')
