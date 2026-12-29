@@ -1996,6 +1996,27 @@ mod tests {
         assert_eq!(room.agree(), ["One!", "Mine", "Two and a half", "Three"]);
     }
 
+    /// The agent's empty paragraph goes and the person's comes back in its place, which nobody can see.
+    #[test]
+    fn undoing_an_agents_changes_that_leave_the_text_as_it_is_is_no_change() {
+        let mut room = with_agent(&["One"]);
+        caret(&mut room.views[1], 0, 3);
+        room.views[1].enter();
+        room.sync();
+        caret(&mut room.views[0], 1, 0);
+        room.views[0].enter();
+        room.sync();
+        room.views[1].delete_blocks(&[], 2, 2).unwrap();
+        room.sync();
+        caret(&mut room.views[0], 0, 0);
+        room.views[0].insert_text("Mine ");
+        room.sync();
+        assert_eq!(room.agree(), ["Mine One", ""]);
+        // Undoing it as a change would take "Mine" along.
+        assert_eq!(undo_agent(&mut room), (0, 0));
+        assert_eq!(room.agree(), ["Mine One", ""]);
+    }
+
     #[test]
     fn an_agents_cells_go_and_the_persons_stay() {
         let mut room = with_agent(&["Before"]);
