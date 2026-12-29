@@ -1,5 +1,5 @@
 // Links to a workbook that changed while it was closed: a cut range says so, a renamed chart is found, links from
-// older Writans work, and “Update now” says why when it can't.
+// older Writans work, and “Update now” says why when it can't. A link that updates by itself says why beside it.
 import JSZip from 'jszip'
 import { launch, start, check, done, open, shot, settled } from './harness.mjs'
 
@@ -28,6 +28,7 @@ try {
   const ids = await page.evaluate(() => [window.__made, window.__sheets].map((e) => e.knownCharts(0).map((c) => c.id).join()))
   check('new charts have ids of their own, which the file keeps', ids[0] === ids[1] && new Set(ids[0].split(',')).size === 2 && ids[0].startsWith('{'), ids.join(' | '))
 
+  await page.evaluate(() => void (window.__opened = window.__sheets))
   const view = page.locator('.view[data-active="true"]')
   const modal = page.getByRole('dialog', { name: 'Link from Excel' })
   const dialog = page.locator('.dialog')
@@ -63,6 +64,19 @@ try {
     await modal.locator('[data-testid="excel-link-insert-btn"]').click()
     await modal.waitFor({ state: 'detached' })
     check(`${name}: and so does its link, which keeps the whole range`, (await section.textContent()).includes('Shows only the first 200 of 300 rows.') && (await linksOf(app))[0].range === 'A1:C300', JSON.stringify(await linksOf(app)))
+
+    await page.evaluate(() => window.__opened.run({ cmd: 'renameSheet', sheet: 0, name: 'Figures' }))
+    const why = section.getByRole('status')
+    await why.first().waitFor()
+    const reasons = await why.allTextContents()
+    check(`${name}: a link that can’t update by itself says why, without a dialog`, reasons.length === 1 && /“Book” has no sheet called “Sheet1” anymore/.test(reasons[0]) && !(await dialog.count()), reasons.join(' | '))
+    if (shots) for (const scheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme: scheme })
+      await shot(page, `${shots}/${kind}-problem-${scheme}.png`, section)
+    }
+    await page.evaluate(() => window.__opened.run({ cmd: 'undo' }))
+    await why.first().waitFor({ state: 'detached' })
+    check(`${name}: and stops once it can`, !(await why.count()) && !(await dialog.count()))
   }
 
   // What an older Writan saved: no id, number or cells.

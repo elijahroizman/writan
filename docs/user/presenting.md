@@ -24,7 +24,7 @@ Hidden slides are skipped. If you start from one, the show begins at the next sl
 | Turn presenter view on or off | S |
 | End the show | Esc |
 
-A click on an object with a [link](powerpoint.md#link-an-object) follows the link, and a click on a [video or sound](powerpoint-animations.md#add-a-video-or-sound-file) plays or pauses it. While an online video plays, the first Esc closes the video.
+A click on words or an object with a [link](powerpoint.md#link-an-object) follows the link, and a click on a [video or sound](powerpoint-animations.md#add-a-video-or-sound-file) plays or pauses it. While an online video plays, the first Esc closes the video.
 
 A click on the last slide ends the show, once its animations have played. Going to another tab ends it too.
 

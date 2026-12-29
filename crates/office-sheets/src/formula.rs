@@ -507,7 +507,7 @@ fn operand_start(tokens: &Tokens, end: usize) -> usize {
             }
             i -= 1;
         }
-        if i > 0 && matches!(tokens[i - 1].0, Tok::Ident(_)) {
+        if i > 0 && matches!(tokens[i - 1].0, Tok::Ident(_) | Tok::SheetName(..)) {
             i -= 1;
         }
     }
@@ -520,7 +520,7 @@ fn operand_end(tokens: &Tokens, start: usize) -> usize {
     let Some((tok, span)) = tokens.get(i) else { return tokens.last().map_or(0, |t| t.1.end) };
     let opens = match tok {
         Tok::Open => Some(i),
-        Tok::Ident(_) if tokens.get(i + 1).is_some_and(|t| t.0 == Tok::Open) => Some(i + 1),
+        Tok::Ident(_) | Tok::SheetName(..) if tokens.get(i + 1).is_some_and(|t| t.0 == Tok::Open) => Some(i + 1),
         _ => None,
     };
     let mut end = span.end;
@@ -787,9 +787,12 @@ fn lex(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, String> {
         let c = src[i..].chars().next().unwrap();
         let tok = match c {
             '[' => {
-                let (r, len) = table_reference(&src[i..], None)?;
+                let (tok, len) = match other_workbook(src, i) {
+                    Some(found) => found?,
+                    None => table_reference(&src[i..], None).map(|(r, len)| (Tok::Table(Box::new(r)), len))?,
+                };
                 i += len;
-                Tok::Table(Box::new(r))
+                tok
             }
             ' ' | '\t' | '\n' | '\r' => {
                 while b.get(i).is_some_and(u8::is_ascii_whitespace) {
@@ -1064,6 +1067,33 @@ fn word_end(src: &str, i: usize) -> usize {
         }
     }
     j
+}
+
+/// What's in another workbook at `at` (`[1]Rates!$B$2`, `[1]!Rate`, `[1]!Sales[Amount]`), and how many bytes it takes. `None`
+/// when the brackets there aren't a workbook's. Its sheet is `[1]Rates`, as in the quoted `'[1]Rates'!$B$2`.
+fn other_workbook(src: &str, at: usize) -> Option<Result<(Tok, usize), String>> {
+    let b = src.as_bytes();
+    let book = bracket_end(b, at)?;
+    let mut end = word_end(src, book);
+    // `[1]Jan:Mar!A1`
+    if end > book && b.get(end) == Some(&b':') {
+        end = word_end(src, end + 1);
+    }
+    if b.get(end) != Some(&b'!') {
+        return None;
+    }
+    let (sheet, inside) = (src[at..end].to_string(), end + 1);
+    if src[inside..].starts_with("#REF!") {
+        return Some(Ok((Tok::Error("#REF!".into()), inside + "#REF!".len() - at)));
+    }
+    let name = word_end(src, inside);
+    let end = match b.get(name) {
+        Some(b'[') if name > inside => bracket_end(b, name)?,
+        // A function of that workbook's.
+        Some(b'(') if name > inside => name,
+        _ => return Some(on_sheet(src, inside, sheet).map(|(tok, len)| (tok, inside + len - at))),
+    };
+    Some(Ok((Tok::SheetName(sheet, src[inside..end].to_string()), end - at)))
 }
 
 /// What follows `sheet` and its `!` at `at`, cells or a name, and how many bytes it takes.
@@ -1616,7 +1646,7 @@ impl MovedRange<'_> {
 
 /// The formula with table `old` called `new`: `Sales[Amount]` and a bare `Sales` both follow.
 /// `None` when the formula doesn't name the table. A scan of the text rather than the parser,
-/// so a formula the evaluator can't read (an external reference, say) still follows. Names
+/// so a formula the evaluator can't read still follows. Names
 /// compare without case, as tables are found.
 pub fn rename_table(src: &str, old: &str, new: &str) -> Option<String> {
     rename_word(src, old, new, |sheet, after| sheet.is_none() && after != Some(b'('))
@@ -1895,6 +1925,8 @@ pub fn shift(src: &str, rows: i64, cols: i64) -> Result<String, String> {
                 if let Some(sheet) = &r.sheet {
                     if src[span.start..].starts_with('\'') {
                         out.push_str(&format!("'{}'!", sheet.replace('\'', "''")));
+                    } else if sheet.starts_with('[') {
+                        out.push_str(&format!("{sheet}!"));
                     } else {
                         out.push_str(&write_sheet(sheet));
                     }
@@ -1924,7 +1956,7 @@ mod tests {
     #[test]
     fn renaming_a_table_reaches_every_reference_to_it() {
         assert_eq!(rename_table("SUM(Sales[Amount])+COUNT(sales)", "Sales", "Stock").as_deref(), Some("SUM(Stock[Amount])+COUNT(Stock)"));
-        // Next to an external reference, which the parser can't read.
+        // Next to an external reference.
         assert_eq!(rename_table("RefTable[Item]&[1]Summary!$B$2", "RefTable", "Items").as_deref(), Some("Items[Item]&[1]Summary!$B$2"));
         assert_eq!(rename_table("SUM(VENTESÉTÉ)", "VentesÉté", "Ventes").as_deref(), Some("SUM(Ventes)"));
         // Not text, sheets, functions, columns or other names.
@@ -1998,6 +2030,27 @@ mod tests {
         assert_eq!(display_text("_xlfn.unknown(A1)"), "unknown(A1)");
         // Preserve unsupported syntax and markers rather than reconstructing a formula.
         assert_eq!(file_text("Table1[Amount]"), "Table1[Amount]");
+    }
+
+    #[test]
+    fn a_reference_to_another_workbook_leaves_the_rest_to_be_saved_right() {
+        for (typed, stored) in [
+            ("[@Amount]*[1]Rates!$B$2", "Sales[[#This Row],[Amount]]*[1]Rates!$B$2"),
+            ("[@Amount]*[1]!Rate", "Sales[[#This Row],[Amount]]*[1]!Rate"),
+            ("[Amount]+SUM([Book 2.xlsx]Rates!A:A)", "Sales[Amount]+SUM([Book 2.xlsx]Rates!A:A)"),
+            (
+                "IFNA([1]Rates!B2,XLOOKUP([@Id],[1]Rates!A1:A9,[1]!Items[Price]))",
+                "_xlfn.IFNA([1]Rates!B2,_xlfn.XLOOKUP(Sales[[#This Row],[Id]],[1]Rates!A1:A9,[1]!Items[Price]))",
+            ),
+        ] {
+            assert_eq!(with_tables(&file_text(typed), Some("Sales")), stored);
+            assert_eq!(with_at(&display_text(stored), |t| t == "Sales"), typed.replace("[Amount]+SUM", "Sales[Amount]+SUM"));
+        }
+        assert_eq!(file_text("@[1]!Convert(B2)+[1]Jan:Mar!A1#"), "_xlfn.SINGLE([1]!Convert(B2))+_xlfn.ANCHORARRAY([1]Jan:Mar!A1)");
+        // It reads like the quoted one, and a copied formula's cells there move along too.
+        assert_eq!(parse("[1]Rates!$B$2").unwrap(), parse("'[1]Rates'!$B$2").unwrap());
+        assert_eq!(shift("A2*[1]Rates!B2+[1]Rates!$B$2", 1, 0).unwrap(), "A3*[1]Rates!B3+[1]Rates!$B$2");
+        assert_eq!(parse("[1]Rates!#REF!").unwrap(), Expr::Error("#REF!".into()));
     }
 
     #[test]
