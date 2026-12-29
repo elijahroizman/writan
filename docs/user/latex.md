@@ -1,6 +1,6 @@
 # LaTeX
 
-Write LaTeX with the PDF beside it. Writan makes the PDF with TeX, a separate program on your computer, and can install it for you.
+Write LaTeX with the PDF beside it. Writan makes the PDF with TeX, a separate program on your computer, and on most systems it can install it for you.
 
 ## Turn on LaTeX
 
@@ -12,7 +12,9 @@ Turn on **Write LaTeX** in **Settings › General**. If your computer has no TeX
 | Windows | MiKTeX (140 MB), for your user account only |
 | Debian, Ubuntu | TeX Live (about 1 GB) or its basics (about 400 MB) |
 
-On other Linux systems, install TeX Live with your package manager. You can hide the window while it installs. **Settings › General** has **Show progress**.
+On Arch, Fedora and openSUSE, Writan shows a command to run in a terminal instead. On other Linux systems, install TeX Live with your package manager. Writan notices when you come back to it.
+
+You can hide the window while Writan installs TeX. **Settings › General** has **Show progress**.
 
 Turning **Write LaTeX** off closes your LaTeX tabs, and asks about unsaved changes. If Writan can remove TeX as well, it offers to, but only does it if you tick the box.
 

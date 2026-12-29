@@ -1,7 +1,7 @@
 // The system's TeX, for LaTeX documents: checking whether it's installed, compiling, and
 // installing it (src-tauri/src/tex.rs). Writan doesn't ship TeX; it offers to install it (MacTeX,
-// MiKTeX or TeX Live, through Homebrew, winget or apt where those are there) when LaTeX is
-// turned on and there's none, and to remove it again when LaTeX is turned off. What's showing
+// MiKTeX or TeX Live, through Homebrew, winget or apt where those are there), or says how to, when
+// LaTeX is turned on and there's none, and to remove it again when LaTeX is turned off. What's showing
 // is in src/state/tex.ts, which the app needs at startup; this loads when TeX is needed.
 
 import type { TexProject, TexResult, TexService, TexStatus } from '../editors/latex/types'
@@ -128,7 +128,7 @@ export async function answerTexTurnOff(proceed: boolean, remove: boolean): Promi
   }
 }
 
-/** What the install offer suggests on this system. */
+/** What the install offer suggests on this system, unless `TexStatus.canInstall` says Writan can't install it. */
 export const INSTALL_CHOICES: { variant: InstallVariant; name: string; size: string; hint: string }[] = isMac
   ? [
       { variant: 'mactex', name: 'MacTeX', size: '6.9 GB', hint: 'All of TeX Live. Any document compiles.' },

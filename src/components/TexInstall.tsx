@@ -2,9 +2,9 @@ import './tex-install.css'
 // Offered when LaTeX is on and the system has none.
 
 import { useEffect, useState } from 'react'
-import { answerTexTurnOff, closeTexOffer, INSTALL_CHOICES, installTex } from '../lib/tex'
+import { answerTexTurnOff, closeTexOffer, INSTALL_CHOICES, installTex, refreshTex } from '../lib/tex'
 import { useTex } from '../state/tex'
-import { Button, Checkbox, Modal, Spinner } from './ui'
+import { Button, Checkbox, CopyButton, Modal, Spinner } from './ui'
 
 /** An installer runs to gigabytes, in the units its site gives. */
 const formatSize = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`)
@@ -12,6 +12,9 @@ const formatSize = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1
 export function TexInstall() {
   const installing = useTex((s) => s.installing)
   const error = useTex((s) => s.error)
+  const manual = useTex((s) => s.status?.canInstall === false)
+  const command = useTex((s) => s.status?.installCommand)
+  const choices = manual ? [] : INSTALL_CHOICES
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -23,6 +26,14 @@ export function TexInstall() {
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [])
+
+  // Installed in a terminal: coming back to Writan notices.
+  useEffect(() => {
+    if (!manual) return
+    const check = () => void refreshTex().then((status) => status.installed && closeTexOffer())
+    window.addEventListener('focus', check)
+    return () => window.removeEventListener('focus', check)
+  }, [manual])
 
   const stage =
     installing?.stage === 'download'
@@ -42,10 +53,11 @@ export function TexInstall() {
         <p className="muted">
           Writan compiles LaTeX with the TeX on your computer, and it doesn’t have one yet. You can install it now, or later from Settings › General.
         </p>
-        {INSTALL_CHOICES.length === 0 && <p className="muted">Install TeX Live with your system’s package manager, then reopen the document.</p>}
-        {!installing && (
+        {choices.length === 0 && <p className="muted">{command ? 'Run this in a terminal, then come back here:' : 'Install TeX Live with your system’s package manager, then come back here.'}</p>}
+        {manual && command && <code className="tex-install-command settings-code">{command}</code>}
+        {!installing && choices.length > 0 && (
           <div className="tex-install-choices">
-            {INSTALL_CHOICES.map((c, i) => (
+            {choices.map((c, i) => (
               <button key={c.variant} type="button" className={`tex-install-choice ${i === 0 ? 'primary' : ''}`} onClick={() => void installTex(c.variant)}>
                 <span className="settings-label">
                   {c.name} <span className="faint">· {c.size}</span>
@@ -68,6 +80,7 @@ export function TexInstall() {
         )}
         {error && <p className="tex-error">{error}</p>}
         <div className="tex-install-actions">
+          {manual && command && <CopyButton text={command} label="Copy command" />}
           <Button onClick={closeTexOffer}>{installing ? 'Hide' : error ? 'Close' : 'Not now'}</Button>
         </div>
       </div>
