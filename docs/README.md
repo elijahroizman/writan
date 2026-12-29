@@ -2,25 +2,39 @@
 
 ## Using Writan
 
-- [What each editor can do](user/features.md), including sharing, AI agents and files on your other computers
-- [Keyboard shortcuts](user/keyboard-shortcuts.md)
-- [LaTeX](user/latex.md)
-- [Updating, and the Linux repositories](user/updating.md)
-- [What it doesn't do yet](user/limitations.md)
-- [Privacy and usage data](../PRIVACY.md)
+The [user guide](user/README.md) has a short start and a page for everything Writan does. New here? [Install it](user/install.md), or read the [FAQ](user/faq.md).
 
 ## Working on Writan
 
-- [Contributing rules](../CONTRIBUTING.md), and [notes for AI agents](../AGENTS.md)
-- [Development: setup, building, running and testing](internals/development.md)
-- [Releases and signing](internals/releasing.md)
-- [The office compiler](internals/office-compiler.md) and [the office engine](internals/office-engine.md)
-- [PDF export and offline OCR](internals/pdf-and-ocr.md)
-- [Editing together: how sharing works](internals/collaboration.md)
-- [Editing together: limits and what's left](internals/collaboration-todo.md)
-- [The web build: editing a shared document in a browser](internals/web.md)
-- [Files on a server, over SSH](internals/servers.md)
-- [Files on other computers: pairing and serving](internals/remote-files.md)
+Start with [CONTRIBUTING.md](../CONTRIBUTING.md) and [development](internals/development.md). AI agents follow [AGENTS.md](../AGENTS.md), which says which of these to read before changing what.
+
+These pages hold decisions, constraints and traps the code can't show. They don't describe features or retell the code, and most changes don't need one: see [the rules for docs](../AGENTS.md#documentation).
+
+- [Architecture](internals/architecture.md): the parts, the rules that hold everywhere, and the words used in the code
+- [Development](internals/development.md): setup, building, and trying a branch as an app
+- [Testing](internals/testing.md): what to run for which change, and measuring performance
+- [Releasing](internals/releasing.md): stable releases, nightlies and signing
+
+### Office files
+
+- [The office compiler](internals/office-compiler.md): reading and saving files without losing anything
+- [The office engine](internals/office-engine.md): layout, drawing and editing that every format shares
+- [Word](internals/word-engine.md), [PowerPoint](internals/slides-engine.md) and [Excel](internals/sheets-engine.md): what's particular to each
+
+### PDF
+
+- [PDFs and text recognition](internals/pdf-and-ocr.md)
+- [PDF to Word](internals/pdf-to-word.md)
+
+### Sharing, agents and other computers
+
+- [How copies stay the same](internals/collaboration.md)
+- [Codes and connections](internals/collaboration-connections.md)
+- [The browser version](internals/web.md)
+- [Files on a server](internals/servers.md) and [on other computers](internals/remote-files.md)
+
+### Services and system parts
+
 - [Usage analytics](internals/analytics.md) and [rendering reports](internals/render-reports.md)
-- [The layout check, screenshots, and `writan check` and `writan render`](internals/layout-check.md)
-- [Right-click menus in Finder, File Explorer and Linux file managers](internals/file-manager-menus.md)
+- [The layout check](internals/layout-check.md)
+- [Right-click menus in file managers](internals/file-manager-menus.md)

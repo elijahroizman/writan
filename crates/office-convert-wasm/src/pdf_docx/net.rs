@@ -1,5 +1,5 @@
 //! Finds the tables on a page, and the cell each of their words is in, with a small network that
-//! sees only where the words and drawn lines are. `docs/internals/pdf-and-ocr.md` describes it.
+//! sees only where the words and drawn lines are. `docs/internals/pdf-to-word.md` describes it.
 use super::grid::Place;
 use super::{median, BBox, Piece, Rule};
 
