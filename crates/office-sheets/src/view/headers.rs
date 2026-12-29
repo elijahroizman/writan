@@ -575,7 +575,7 @@ mod tests {
         v.set_input(0, at("B1"), "Unit price #1");
         assert_eq!(shows(&v), was);
         assert_eq!(input(&v, 0, "C2"), "=[@[Unit price '#1]]*2");
-        assert_eq!(input(&v, 0, "C3"), "=Table1[[#This Row],[Unit price '#1]]*2");
+        assert_eq!(input(&v, 0, "C3"), "=[@[Unit price '#1]]*2");
         assert_eq!(input(&v, 0, "E1"), r#"=SUM(Table1[Unit price '#1])&"Table1[Amount]""#);
         assert_eq!(input(&v, 1, "A1"), "=SUM(Table1[[Unit price '#1]:[Twice]])");
         assert_eq!(v.names_shown()[0].refers, "Table1[Unit price '#1]");
@@ -592,6 +592,57 @@ mod tests {
         v.set_input(0, at("D1"), "Beside");
         v.set_input(0, at("B2"), "5");
         assert_eq!(v.doc.package.as_ref().unwrap().part("xl/tables/table1.xml").unwrap(), revision);
+    }
+
+    /// What the formulas in the first sheet's column C are in the file.
+    fn in_file(bytes: &[u8]) -> Vec<String> {
+        let pkg = Package::read(bytes).unwrap();
+        let sheet = pkg.xml("xl/worksheets/sheet1.xml").unwrap().root;
+        let rows = sheet.child(ns::X, "sheetData").unwrap().elements().cloned().collect::<Vec<_>>();
+        let cells = rows.iter().flat_map(Element::elements).filter(|c| c.attr("r").is_some_and(|r| r.starts_with('C')));
+        cells.filter_map(|c| Some(c.child(ns::X, "f")?.text())).collect()
+    }
+
+    #[test]
+    fn a_file_names_the_table_and_the_row_a_formula_means() {
+        let mut v = sales();
+        v.set_input(0, at("C3"), "=SUM([Amount])+Table1[@Amount]");
+        v.set_input(0, at("E2"), "=[@Amount]");
+        let bytes = v.save().unwrap();
+        let whole = ["Table1[[#This Row],[Amount]]*2", "SUM(Table1[Amount])+Table1[[#This Row],[Amount]]"];
+        assert_eq!(in_file(&bytes), whole);
+        // It's still as it was typed here, and shows the short way once it's opened, as in Excel.
+        assert_eq!(input(&v, 0, "C2"), "=[@Amount]*2");
+        let back = SheetsView::open(&bytes, "Book.xlsx").unwrap();
+        assert_eq!([input(&back, 0, "C2"), input(&back, 0, "C3")], ["=[@Amount]*2", "=SUM(Table1[Amount])+[@Amount]"]);
+        assert_eq!(back.cell_info(0, at("C3")).display, "11");
+
+        // A file Writan saved the way it was typed is right again once it's saved.
+        let mut pkg = Package::read(&bytes).unwrap();
+        let sheet = String::from_utf8(pkg.part("xl/worksheets/sheet1.xml").unwrap().to_vec()).unwrap();
+        let typed = sheet.replace(whole[0], "[@Amount]*2");
+        assert_ne!(sheet, typed);
+        pkg.put("xl/worksheets/sheet1.xml", typed.into_bytes(), office_core::opc::content_types::types::XLSX_SHEET);
+        let mut old = SheetsView::open(&pkg.to_bytes().unwrap(), "Book.xlsx").unwrap();
+        assert_eq!(old.cell_info(0, at("C2")).display, "6");
+        assert_eq!(in_file(&old.save().unwrap()), whole);
+    }
+
+    #[test]
+    fn edits_after_a_save_come_back_over_formulas_the_file_says_another_way() {
+        for typed in ["=CONCAT(A2,B2)", "=[@Amount]*2", "=SUM(@B2:B3)"] {
+            let mut v = sales();
+            v.set_input(0, at("C2"), typed);
+            let bytes = v.save().unwrap();
+            v.recovery_start();
+            v.set_input(0, at("C2"), "=B2*3");
+            v.set_input(0, at("C2"), typed);
+            v.set_input(0, at("C3"), "9");
+            let office_engine::collab::JournalTake::Delta(op) = v.recovery_take() else { panic!("{typed}: no edits kept") };
+            let mut back = SheetsView::open(&bytes, "Book.xlsx").unwrap();
+            assert!(back.recovery_apply(&op), "{typed}");
+            assert_eq!((input(&back, 0, "C2").as_str(), input(&back, 0, "C3").as_str()), (typed, "9"));
+        }
     }
 
     #[test]

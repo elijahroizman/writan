@@ -4,7 +4,7 @@
 use office_core::formats::xlsx::frames::{self, Frame, Holds, Moves};
 use office_core::model::ChartAnchor;
 use office_core::opc::Package;
-use office_core::xml::{ns, Element};
+use office_core::xml::{ns, Element, Node};
 
 use super::ask::{iso, Of};
 use super::edit::{bytes_of, X14, X15};
@@ -111,7 +111,37 @@ impl Listed {
         list.push(entry);
         ext.push(list);
         exts.push(ext);
+        let order = if IN_SHEET_ORDER.contains(&self.uri) { IN_SHEET_ORDER } else { IN_BOOK_ORDER };
+        in_order(exts, &order);
     }
+}
+
+/// The order Excel has them in. With a table's slicers listed in the workbook before a PivotTable's, it repairs the file and takes
+/// the table's out.
+const IN_SHEET_ORDER: [&str; 3] = [IN_SHEET[0].uri, IN_SHEET[1].uri, IN_SHEET[2].uri];
+const IN_BOOK_ORDER: [&str; 3] = [IN_BOOK[0].uri, IN_BOOK[2].uri, IN_BOOK[1].uri];
+
+/// Puts the extensions with these `uris` in their order, in the places they have among the others. Whether that changed anything.
+fn in_order(exts: &mut Element, uris: &[&str]) -> bool {
+    let rank = |n: &Node| match n {
+        Node::Element(e) => uris.iter().position(|u| e.attr("uri").is_some_and(|uri| uri.eq_ignore_ascii_case(u))),
+        _ => None,
+    };
+    let places: Vec<usize> = (0..exts.children.len()).filter(|&i| rank(&exts.children[i]).is_some()).collect();
+    if places.is_sorted_by_key(|&i| rank(&exts.children[i])) {
+        return false;
+    }
+    let mut own: Vec<Node> = places.iter().map(|&i| exts.children[i].clone()).collect();
+    own.sort_by_key(rank);
+    for (i, ext) in places.into_iter().zip(own) {
+        exts.children[i] = ext;
+    }
+    true
+}
+
+/// Puts the workbook's lists of slicers and timelines in Excel's order.
+pub(crate) fn order_in_book(workbook: &mut Element) -> bool {
+    workbook.child_mut(ns::X, "extLst").is_some_and(|exts| in_order(exts, &IN_BOOK_ORDER))
 }
 
 /// `name`, or with the first number that makes it one nothing has.

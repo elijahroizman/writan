@@ -40,7 +40,7 @@ mod rich;
 mod rules;
 pub mod shape_edit;
 mod shape_steps;
-mod slicers;
+pub(crate) mod slicers;
 pub(crate) mod sort;
 pub mod spark_edit;
 mod sparks;
@@ -2257,7 +2257,7 @@ impl SheetsView {
         let formula_hidden = f.hidden && formula.is_some() && self.hides_formula(sheet, at);
         let input = match formula {
             Some(_) if formula_hidden => String::new(),
-            Some(fm) => format!("={}", crate::formula::display_text(&self.typed_formula(sheet, at, fm))),
+            Some(fm) => format!("={}", self.with_at(sheet, at, crate::formula::display_text(&self.typed_formula(sheet, at, fm)))),
             None => match &value {
                 Value::Number(n) if crate::numfmt::is_date_format(&f.number_format) => crate::display(&self.doc, sheet, at),
                 Value::Number(n) => office_core::model::format_number(*n),
@@ -2354,6 +2354,16 @@ impl SheetsView {
             return text;
         }
         crate::formula::arrays::explicit(&text, &|name| self.named(sheet, name))
+    }
+
+    /// A formula with `@` for its own row of a table, as Excel shows it.
+    fn with_at(&self, sheet: usize, at: CellRef, text: String) -> String {
+        if !text.as_bytes().windows(9).any(|w| w.eq_ignore_ascii_case(b"#This Row")) {
+            return text;
+        }
+        let tables = self.doc.package.as_ref().map(|pkg| crate::tables::Table::read(pkg, self.sheets())).unwrap_or_default();
+        let home = crate::tables::Table::find(&tables, None, Some((sheet, at)));
+        crate::formula::with_at(&text, |name| home.is_some_and(|t| t.is_called(name)))
     }
 
     /// Puts a formula in a cell as if it had been typed.

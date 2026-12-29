@@ -339,6 +339,11 @@ fn hex(doc: &Document, c: &Color) -> String {
     c.resolve(&|n| theme?.scheme_color(n)).rgb.hex()
 }
 
+/// A rule's formula as people write it.
+fn shown(el: &Element) -> String {
+    crate::formula::display_text(&el.text())
+}
+
 fn color_of(hex: &str) -> Option<Color> {
     Rgb::parse(hex.trim_start_matches('#')).map(Color::rgb)
 }
@@ -347,7 +352,7 @@ fn color_of(hex: &str) -> Option<Color> {
 fn spec_of(doc: &Document, el: &Element, range: &str) -> RuleSpec {
     let attr = |k: &str| el.attr(k).unwrap_or_default().to_string();
     let on = |k: &str| el.attr(k).is_some_and(|v| v == "1" || v == "true");
-    let formulas: Vec<String> = el.elements().filter(|e| e.local == "formula" || e.local == "f").map(Element::text).collect();
+    let formulas: Vec<String> = el.elements().filter(|e| e.local == "formula" || e.local == "f").map(shown).collect();
     let kind = attr("type");
     let dxf = match el.attr("dxfId").and_then(|v| v.parse::<usize>().ok()) {
         Some(i) => crate::excel(doc).and_then(|x| x.styles.dxf(i)).cloned(),
@@ -453,7 +458,7 @@ fn x(local: &str) -> Element {
 }
 
 fn formula(text: &str) -> Element {
-    x("formula").with_text(text)
+    x("formula").with_text(crate::formula::file_text(text))
 }
 
 fn scale_color(hex: &str) -> Option<Element> {
@@ -906,7 +911,7 @@ impl crate::validation::Validation {
     /// The rule as the inspector shows it.
     pub fn spec(&self, system: DateSystem) -> ValidationSpec {
         let value = |f: &Option<String>| {
-            let Some(f) = f.as_deref() else { return String::new() };
+            let Some(f) = f.as_deref().map(crate::formula::display_text) else { return String::new() };
             match self.kind.as_str() {
                 "list" => match f.trim().strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
                     Some(items) => items.split(',').map(str::trim).collect::<Vec<_>>().join(", "),
@@ -917,7 +922,7 @@ impl crate::validation::Validation {
                     Some(d) => format!("{:04}-{:02}-{:02}", d.year, d.month, d.day),
                     None => format!("={}", f.trim()),
                 },
-                _ => formula_value(f),
+                _ => formula_value(&f),
             }
         };
         ValidationSpec {
@@ -1030,10 +1035,10 @@ pub fn set_validation(root: &mut Element, range: Range, spec: &ValidationSpec, s
     }
     el.set_attr("", "sqref", range.to_string());
     if let Some(f) = f1 {
-        el.push(x("formula1").with_text(f));
+        el.push(x("formula1").with_text(crate::formula::file_text(&f)));
     }
     if let Some(f) = f2 {
-        el.push(x("formula2").with_text(f));
+        el.push(x("formula2").with_text(crate::formula::file_text(&f)));
     }
     clear_validation(root, range);
     match root.child_mut(ns::X, "dataValidations") {

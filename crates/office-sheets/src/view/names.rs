@@ -110,7 +110,7 @@ fn change_markup(origin: &mut Origin, of: &DefinedName, to: Option<&DefinedName>
         Some(to) => {
             for e in list.elements_mut().filter(|e| is(e)) {
                 e.set_attr("", "name", &to.name);
-                e.children = vec![Node::Text(to.formula.clone())];
+                e.children = vec![Node::Text(formula::file_text(&to.formula))];
             }
         }
         None => list.children.retain(|n| !matches!(n, Node::Element(e) if is(e))),
@@ -124,6 +124,17 @@ fn change_markup(origin: &mut Origin, of: &DefinedName, to: Option<&DefinedName>
 /// Puts the names made here in the workbook as it's saved. `places` is where each sheet is there, among chart sheets too.
 pub(crate) fn write(doc: &Document, workbook: &mut Element, places: &[usize]) -> bool {
     let mut changed = false;
+    // Writan used to save a name's newer functions without Excel's markers, which gives #NAME? there.
+    for e in workbook.child_mut(ns::X, "definedNames").into_iter().flat_map(Element::elements_mut) {
+        let text = e.text();
+        if formula::may_need_file_text(&text) {
+            let marked = formula::file_text(&text);
+            if marked != text {
+                e.children = vec![Node::Text(marked)];
+                changed = true;
+            }
+        }
+    }
     for n in crate::names(doc).iter().filter(|n| !is_built_in(&n.name)) {
         let scope = match n.sheet {
             None => None,
@@ -145,7 +156,7 @@ pub(crate) fn write(doc: &Document, workbook: &mut Element, places: &[usize]) ->
         if let Some(scope) = scope {
             el.set_attr("", "localSheetId", scope);
         }
-        list.push(el.with_text(&n.formula));
+        list.push(el.with_text(formula::file_text(&n.formula)));
         workbook.place(list, crate::WORKBOOK_ORDER);
         changed = true;
     }
@@ -160,7 +171,11 @@ impl SheetsView {
         let mut out: Vec<Name> = shown
             .filter_map(|n| {
                 let sheet = n.sheet.map(|place| sheet_now(&places, place));
-                (sheet != Some(None)).then(|| Name { name: n.name.clone(), sheet: sheet.flatten(), refers: n.formula.clone() })
+                (sheet != Some(None)).then(|| Name {
+                    name: n.name.clone(),
+                    sheet: sheet.flatten(),
+                    refers: formula::display_text(&n.formula),
+                })
             })
             .collect();
         out.sort_by_key(|n| (n.name.to_lowercase(), n.sheet));
@@ -218,7 +233,7 @@ impl SheetsView {
                 if !itself && (taken || table) {
                     return Err("Another name or table is called that".into());
                 }
-                let kept = old.as_ref().filter(|o| o.formula == to.refers).map(|o| o.formula.clone());
+                let kept = old.as_ref().filter(|o| formula::display_text(&o.formula) == to.refers).map(|o| o.formula.clone());
                 let formula = kept.map_or_else(|| self.name_refers(&to.refers, on), Ok)?;
                 Some(DefinedName { name, sheet, formula, hidden: false })
             }
@@ -347,6 +362,30 @@ mod tests {
         v.set_name(Some(&name("Sales", None, "")), None, 0).unwrap();
         assert_eq!(v.cell_info(0, at("B1")).display, "#NAME?");
         assert!(!saved(&mut v).1.contains("definedName"));
+    }
+
+    #[test]
+    fn a_names_newer_functions_are_marked_in_the_file() {
+        let mut v = sales();
+        v.set_name(None, Some(name("MARGIN", None, "=LAMBDA(price,cost,(price-cost)/price)")), 0).unwrap();
+        v.set_input(0, at("C1"), "=MARGIN(4,3)");
+        let marked = "_xlfn.LAMBDA(_xlpm.price,_xlpm.cost,(_xlpm.price-_xlpm.cost)/_xlpm.price)";
+        let (mut back, xml) = saved(&mut v);
+        assert!(xml.contains(marked), "{xml}");
+        let shown = name("MARGIN", None, "LAMBDA(price,cost,(price-cost)/price)");
+        assert_eq!((back.names_shown()[0].clone(), back.cell_info(0, at("C1")).display.as_str()), (shown.clone(), "0.25"));
+        // Changed to the same, it stays as the file has it, and changed to something else it's marked too.
+        back.set_name(Some(&shown), Some(shown.clone()), 0).unwrap();
+        assert!(!back.is_dirty());
+        back.set_name(Some(&shown), Some(name("MARGIN", None, "LAMBDA(a,b,a-b)")), 0).unwrap();
+        assert!(saved(&mut back).1.contains("_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a-_xlpm.b)"));
+
+        // A file Writan saved without them gets them.
+        let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        let types = pkg.content_type("xl/workbook.xml").unwrap().to_string();
+        pkg.put("xl/workbook.xml", xml.replace("_xlfn.", "").replace("_xlpm.", "").into_bytes(), &types);
+        let mut old = SheetsView::open(&pkg.to_bytes().unwrap(), "Book.xlsx").unwrap();
+        assert!(saved(&mut old).1.contains(marked));
     }
 
     #[test]
