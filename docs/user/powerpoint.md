@@ -27,6 +27,8 @@ Right-click the heading to rename or remove the section. **Remove section** keep
 
 **Insert › Text box** adds a text box. Double-click text to change it, and press Esc when you're done. If you select a box and start typing, what you type replaces all its text. In a table, Tab goes to the next cell.
 
+Text you paste on a slide gets a text box of its own. If a shape or text box is selected, it goes at the end of the text there instead.
+
 **Text** in the inspector formats the selected words, or all the text of the selected objects. **Spacing and columns** below it has line spacing, space between paragraphs, and columns for a text box.
 
 You can also use the [format painter](format-painter.md), [insert equations](equations.md), and [find and replace](find-and-replace.md) text on all slides.

@@ -2540,6 +2540,44 @@ impl SlidesView {
         self.edit_text(if typing { Some("typing") } else { None }, |blocks, sel| type_over(blocks, sel, &s, props.as_ref()));
     }
 
+    /// Pastes text where the caret is. With no text being edited it goes at the end of the one shape that's selected,
+    /// as in PowerPoint, or else in a new text box in the middle of the slide, as tall as the text.
+    pub fn paste_text(&mut self, host: &mut dyn Measurer, s: &str) {
+        if self.sel.editing.is_some() {
+            return self.insert_text(s);
+        }
+        let holds_text = |f: &&Frame| matches!(f.content, FrameContent::Shape { connector: false, .. }) && frame_math_tag(f).is_none();
+        let into = if let [id] = self.sel.frames[..] { self.frame(id).filter(holds_text).map(|f| f.id) } else { None };
+        self.begin_group();
+        let id = into.unwrap_or_else(|| self.insert_text_box());
+        let active = self.sel.active;
+        if into.is_none() {
+            let fits = Element::new(ns::A, "bodyPr").with_attr("", "wrap", "square").with_child(Element::new(ns::A, "spAutoFit"));
+            let body = Element::new(ns::P, "txBody").with_child(fits).with_child(Element::new(ns::A, "lstStyle"));
+            self.change_slide(active, None, |s| {
+                if let Some(FrameContent::Shape { text: Some(text), .. }) = find_frame_mut(&mut s.frames, id).map(|f| &mut f.content) {
+                    text.origin = Origin::new(body);
+                }
+            });
+        }
+        let end = self.frame(id).and_then(|f| pos::story_end(&frame_blocks(f))).unwrap_or(Pos::start());
+        self.pending = None;
+        self.sel.editing = Some(Editing { frame: id, cell: None, sel: Selection::caret(end) });
+        self.insert_text(s);
+        if into.is_none() {
+            self.fit_text(host);
+            let height = px_emu(self.size().1).0;
+            self.change_slide(active, None, |s| {
+                if let Some(x) = find_frame_mut(&mut s.frames, id).and_then(|f| f.shape.xfrm.as_mut()) {
+                    x.y = Emu(((height - x.height.0) / 2).max(0));
+                }
+            });
+        }
+        self.end_edit();
+        self.history.group_goes_to(self.sel.clone());
+        self.end_group();
+    }
+
     pub fn backspace(&mut self, word: bool) {
         self.delete_dir(false, word);
     }
