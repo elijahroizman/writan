@@ -520,7 +520,10 @@ function DocxWorkbench({
     const media = editorRef.current?.state.image?.media
     const bytes = media && editorRef.current?.doc.media(media)
     if (!media || !bytes) return
-    void editPicture(tab.id, { key: media, bytes, name: media }, (key, edited, type, reshape) => editorRef.current?.replaceMedia(key, edited, type, reshape) ?? null)
+    // Putting it back beside the text takes code that comes with the first use.
+    void withCommands(editorRef.current, 'Writan couldn’t open the picture', () => {
+      void editPicture(tab.id, { key: media, bytes, name: media }, (key, edited, type, reshape) => editorRef.current?.replaceMedia(key, edited, type, reshape) ?? null)
+    })
   }
   const endCrop = (frame?: Rect, image?: Rect) => {
     const ed = editorRef.current
@@ -1387,7 +1390,7 @@ function ImageSection({ onCrop, onEdit }: { onCrop: () => void; onEdit: () => vo
         />
         <Button
           disabled={!image.canCrop || !!image.rotationDegrees}
-          title={image.rotationDegrees ? 'A rotated picture can’t be cropped here' : 'Crop'}
+          title={image.rotationDegrees ? 'A rotated picture can’t be cropped here' : image.canCrop ? 'Crop' : 'A flipped picture can’t be cropped here'}
           onMouseDown={(e) => e.preventDefault()}
           onClick={onCrop}
         >
@@ -1480,7 +1483,7 @@ interface PictureCrop {
 
 function pictureCrop(editor: WordEngine | null): PictureCrop | null {
   const picture = editor?.state.image
-  const box = editor?.overlay.image
+  const box = editor?.overlay.image ?? editor?.overlay.drawing
   if (!editor || !picture?.canCrop || picture.rotationDegrees || !box || !editor.toClient) return null
   const tl = editor.toClient(box[0], box[1], box[2])
   const br = editor.toClient(box[0], box[1] + box[3], box[2] + box[4])
@@ -1505,7 +1508,15 @@ function applyCrop(editor: WordEngine, start: PictureCrop, frame: Rect, image: R
   }
   const sides = ['left', 'top', 'right', 'bottom'] as const
   if (sides.every((side) => Math.abs(crop[side] - start.crop[side]) < 0.01)) return
-  editor.run({ cmd: 'cropImage', ...crop, widthEmu: Math.round(frame.width * start.scale.x), heightEmu: Math.round(frame.height * start.scale.y) })
+  editor.run({
+    cmd: 'cropImage',
+    ...crop,
+    widthEmu: Math.round(frame.width * start.scale.x),
+    heightEmu: Math.round(frame.height * start.scale.y),
+    // Beside the text, what's left of the picture stays where it is on the page.
+    dx: Math.round((frame.x - start.frame.x) * start.scale.x),
+    dy: Math.round((frame.y - start.frame.y) * start.scale.y),
+  })
 }
 
 /** While ⌘ (Ctrl on Windows) is down, links in the document show a pointing hand: a click opens them. */

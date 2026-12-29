@@ -15,8 +15,10 @@ use office_engine::pos::{self, Path, Pos, Press, Selection};
 use office_engine::text;
 use serde::{Deserialize, Serialize};
 
+use super::drawing_edit::Change;
 use super::resolve::emu_px;
 use super::section_edit::{ends_section, set_section_end};
+use super::state::ImageState;
 use super::{StoryId, WStep, WordView};
 use crate::{word, word_mut, ListKind, StoryKind};
 
@@ -2963,6 +2965,9 @@ impl WordView {
 
     pub fn set_image_size(&mut self, width_emu: i64, height_emu: i64) {
         let (w, h) = (Emu(width_emu.max(9525)), Emu(height_emu.max(9525)));
+        if let Some(id) = self.selected_picture().and_then(|_| self.selected_drawing()) {
+            return self.change_selected(&id, Change { size: Some((emu_px(w), emu_px(h))), ..Change::default() }, None);
+        }
         self.change_image(&move |img| {
             img.width = w;
             img.height = h;
@@ -2991,8 +2996,10 @@ impl WordView {
 
     /// Back to the picture's own size in pixels (at 96 per inch), shrunk to fit the text width.
     pub fn reset_image_size(&mut self) {
-        let Some((_, _, img)) = self.selected_image() else { return };
-        let Ok(bytes) = self.doc.media_bytes(&img.media) else { return };
+        let Some(ImageState { media, .. }) = self.state().image else { return };
+        // (One beside the text can be a part the model hasn't read.)
+        let part = || self.doc.package.as_ref()?.part_arc(&media).ok();
+        let Some(bytes) = self.doc.media_bytes(&media).ok().or_else(part) else { return };
         let Some((w, h)) = image_size(&bytes) else { return };
         let max_w = self.sections.first().map(|s| emu_px(s.section.text_width())).unwrap_or(600.0);
         let k = if w as f64 > max_w { max_w / w as f64 } else { 1.0 };
@@ -3021,12 +3028,14 @@ impl WordView {
             .map(|story| (story, find_all_images(self.blocks(story), &|img| img.media == media)))
             .filter(|(_, found)| !found.is_empty())
             .collect();
-        if found.is_empty() {
+        let beside = super::on_demand::pictures_beside(self, media);
+        if found.is_empty() && beside.is_empty() {
             return None;
         }
         let reshaped = reshape.filter(|r| r.is_finite() && *r > 0.0);
-        let id = self.add_media(content_type, bytes);
-        let grouped = found.len() > 1;
+        let mut id = self.add_media(content_type, bytes);
+        let grouped = found.len() + beside.len() > 1;
+        let in_text = !found.is_empty();
         if grouped {
             self.begin_group();
         }
@@ -3055,6 +3064,9 @@ impl WordView {
             self.record(splices, None, None);
         }
         self.story = prev_story;
+        if let Some(part) = super::on_demand::swap_beside(self, &beside, &id, reshaped).filter(|_| !in_text) {
+            id = part;
+        }
         if grouped {
             self.end_group();
         }
@@ -3775,17 +3787,19 @@ fn find_all_linked_images(blocks: &[Block], tag: &str) -> Vec<(Path, usize)> {
 
 /// Every picture in the text, its paragraph's path and place in it, that `matches` picks.
 fn find_all_images(blocks: &[Block], matches: &dyn Fn(&Image) -> bool) -> Vec<(Path, usize)> {
-    fn walk(blocks: &[Block], prefix: &mut Vec<u32>, matches: &dyn Fn(&Image) -> bool, out: &mut Vec<(Path, usize)>) {
+    find_inlines(blocks, &|inline| matches!(inline, Inline::Image(img) if matches(img)))
+}
+
+pub(super) fn find_inlines(blocks: &[Block], matches: &dyn Fn(&Inline) -> bool) -> Vec<(Path, usize)> {
+    fn walk(blocks: &[Block], prefix: &mut Vec<u32>, matches: &dyn Fn(&Inline) -> bool, out: &mut Vec<(Path, usize)>) {
         for (i, b) in blocks.iter().enumerate() {
             match b {
                 Block::Paragraph(p) => {
                     for (ii, inline) in p.content.iter().enumerate() {
-                        if let Inline::Image(img) = inline {
-                            if matches(img) {
-                                let mut path = prefix.clone();
-                                path.push(i as u32);
-                                out.push((Path(path), ii));
-                            }
+                        if matches(inline) {
+                            let mut path = prefix.clone();
+                            path.push(i as u32);
+                            out.push((Path(path), ii));
                         }
                     }
                 }
