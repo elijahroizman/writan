@@ -44,6 +44,8 @@ pub struct Metrics {
     pub ascent: f64,
     pub descent: f64,
     pub gap: f64,
+    /// The ascent the page draws the font with, which it rounds.
+    pub drawn: f64,
 }
 
 impl Metrics {
@@ -250,7 +252,7 @@ impl Measurer for FixedMeasurer {
     }
 
     fn metrics(&mut self, font: &Font) -> Metrics {
-        Metrics { ascent: self.ascent * font.px(), descent: self.descent * font.px(), gap: 0.0 }
+        Metrics { ascent: self.ascent * font.px(), descent: self.descent * font.px(), gap: 0.0, drawn: self.ascent * font.px() }
     }
 
     fn monotonic_ascii(&self) -> bool {
