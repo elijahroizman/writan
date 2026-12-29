@@ -600,7 +600,7 @@ pub(super) fn table_run(extras: &Extras, story: &[Block], path: &Path) -> Option
 }
 
 /// What the style of the table around `path` sets for its paragraphs, if anything.
-fn table_para(extras: &Extras, story: &[Block], path: &Path) -> Option<ParaProps> {
+pub(super) fn table_para(extras: &Extras, story: &[Block], path: &Path) -> Option<ParaProps> {
     let (table_path, row, col) = path.cell()?;
     let Block::Table(t) = blocks_at(story, table_path.container())?.get(table_path.block() as usize)? else { return None };
     let look = extras.table_styles.get(t.style.as_deref().or(extras.default_table.as_deref())?)?;

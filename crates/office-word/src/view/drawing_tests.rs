@@ -343,6 +343,10 @@ fn what_loads_on_demand_is_known_of_on_opening_and_moves_no_text() {
         "</pic:pic>",
         r#"<pic:spPr><a:prstGeom prst="rect"/><a:ln w="9525"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></pic:spPr></pic:pic>"#,
     );
+    let dashed_bordered = PICTURE.replace(
+        "</pic:pic>",
+        r#"<pic:spPr><a:prstGeom prst="rect"/><a:ln w="9525"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:prstDash val="dash"/></a:ln></pic:spPr></pic:pic>"#,
+    );
     let chart = r#"<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="none"/></a:graphicData>"#;
     let vml = r##"<w:p><w:r><w:pict><v:rect xmlns:v="urn:schemas-microsoft-com:vml" style="width:90pt;height:30pt" fillcolor="#ff0000"/></w:pict></w:r></w:p>"##;
     let math =
@@ -352,7 +356,8 @@ fn what_loads_on_demand_is_known_of_on_opening_and_moves_no_text() {
     let cases = [
         ("text", after.to_string(), String::new(), false),
         ("a floating picture", over(PICTURE), String::new(), false),
-        ("a picture with a border", over(&bordered), String::new(), true),
+        ("a picture with a plain border", over(&bordered), String::new(), false),
+        ("a picture with a dashed border", over(&dashed_bordered), String::new(), true),
         ("a box", over(&boxed_shape), String::new(), true),
         ("a box in the text", over(&boxed_shape).replace("wp:anchor", "wp:inline"), String::new(), true),
         ("a box in a header", String::new(), over(&boxed_shape), true),
@@ -386,6 +391,28 @@ fn what_loads_on_demand_is_known_of_on_opening_and_moves_no_text() {
         }
         assert_eq!(v.save().unwrap(), saved, "{name}");
     }
+}
+
+#[test]
+fn plain_solid_bordered_picture_renders_without_on_demand_and_fancy_ones_trigger_it() {
+    let mut host = FixedMeasurer::default();
+    let plain = PICTURE.replace(
+        "</pic:pic>",
+        r#"<pic:spPr><a:prstGeom prst="rect"/><a:ln w="12700"><a:solidFill><a:srgbClr val="336699"/></a:solidFill></a:ln></pic:spPr></pic:pic>"#,
+    );
+    let bytes = doc(&anchored(OVER, &at(("column", 10), ("paragraph", 5)), (120, 60), &plain), "<w:p/>");
+    let mut v = WordView::open(&bytes).unwrap();
+    assert!(!on_demand::needed(&v.doc));
+    on_demand::set_here(false);
+    let json = serde_json::to_string(&v.paint(&mut host, 0).items).unwrap().to_lowercase();
+    assert!(!on_demand::wanted(), "plain solid bordered picture must not request on_demand");
+    assert!(json.contains("#336699"), "plain solid border color must be painted directly: {json}");
+    on_demand::set_here(true);
+
+    let oval = PICTURE.replace("</pic:pic>", r#"<pic:spPr><a:prstGeom prst="ellipse"/></pic:spPr></pic:pic>"#);
+    let oval_bytes = doc(&anchored(OVER, &at(("column", 10), ("paragraph", 5)), (120, 60), &oval), "<w:p/>");
+    let oval_view = WordView::open(&oval_bytes).unwrap();
+    assert!(on_demand::needed(&oval_view.doc));
 }
 
 /// Someone sharing the document may not have the code for equations yet: replacing one has to do
