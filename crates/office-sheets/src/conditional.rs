@@ -1223,10 +1223,13 @@ type StoredEqAggCache = FxHashMap<crate::EqAggKey, FxHashMap<LookupKey, (u64, f6
 
 /// The workbook as last calculated: rules read stored results rather than working formulas out again.
 pub(crate) struct Stored<'a> {
+    doc: &'a Document,
     sheets: &'a [Sheet],
     sheet_names: FxHashMap<String, usize>,
     names: &'a [DefinedName],
     parsed_names: Vec<OnceCell<Option<Expr>>>,
+    /// Which sheet of the file as it was opened each is, once a name needs it.
+    places: OnceCell<Vec<Option<usize>>>,
     extents: Vec<OnceCell<Option<(u32, u32)>>>,
     lookup_caches: StoredLookupCache,
     lookup_seen: FxHashSet<StoredLookupKey>,
@@ -1253,10 +1256,12 @@ impl<'a> Stored<'a> {
         }
         let names = x.map(|x| x.names.as_slice()).unwrap_or(&[]);
         Stored {
+            doc,
             sheets: sheet_list,
             sheet_names,
             names,
             parsed_names: vec![OnceCell::new(); names.len()],
+            places: OnceCell::new(),
             extents: vec![OnceCell::new(); sheet_list.len()],
             lookup_caches: FxHashMap::default(),
             lookup_seen: FxHashSet::default(),
@@ -1298,7 +1303,8 @@ impl Book for Stored<'_> {
     }
     fn name(&self, sheet: Option<&str>, name: &str) -> Option<formula::Expr> {
         let Some(home) = self.index(sheet) else { return Some(formula::Expr::Error("#REF!".into())) };
-        let idx = crate::find_name(self.names, Some(home), name)?;
+        let place = |home: usize| self.places.get_or_init(|| crate::view::names::places(self.doc)).get(home).copied().flatten();
+        let idx = crate::find_name(self.names, Some(home), name, place)?;
         self.parsed_names.get(idx)?.get_or_init(|| Some(crate::parse_formula(&self.names[idx].formula))).clone()
     }
     fn table(&self, reference: &formula::TableReference) -> Option<Result<Vec<formula::Reference>, &'static str>> {

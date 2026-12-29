@@ -221,7 +221,7 @@ impl SheetsView {
             Expr::Name(on, name) => {
                 let home = on.as_deref().map_or(Some(sheet), named)?;
                 let names = crate::names(&self.doc);
-                match &formula::parse(&names[crate::find_name(names, Some(home), name)?].formula).ok()? {
+                match &formula::parse(&names[crate::name_on(&self.doc, home, name)?].formula).ok()? {
                     Expr::Ref(r) => cells(r, home),
                     _ => None,
                 }
