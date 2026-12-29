@@ -188,6 +188,7 @@ pub fn write(doc: &Document) -> Result<Package> {
             && layout_unchanged
             && removed_jumps.is_empty()
             && !any_replaced_media
+            && in_order(slide)
             && slide.untouched();
         if !untouched {
             write_slide(slide, &part, &mut out, &removed_jumps)?;
@@ -347,6 +348,14 @@ fn names(el: &Element, id: &str) -> bool {
     el.attrs.iter().any(|a| a.value == id && a.ns.as_deref().is_some_and(|n| ns::same(n, ns::R))) || el.elements().any(|e| names(e, id))
 }
 
+/// The children of `p:sld`, in schema order. A transition with something newer in it is in an `mc:AlternateContent`.
+pub const SLIDE_ORDER: &[&[&str]] = &[&["cSld"], &["clrMapOvr"], &["transition", "AlternateContent"], &["timing"], &["extLst"]];
+
+/// Whether what's in a slide is in the order PowerPoint takes it in. Files Writan saved can have one that isn't.
+fn in_order(slide: &Slide) -> bool {
+    slide.origin.get().is_none_or(|root| !root.is(ns::P, "sld") || root.children_in_order(SLIDE_ORDER))
+}
+
 fn write_slide(slide: &Slide, part: &str, out: &mut Out, removed_jumps: &std::collections::HashSet<String>) -> Result<()> {
     let mut ctx = PartCtx::load(&out.pkg, part)?;
     let kinds = ["sld", "sldLayout", "sldMaster"];
@@ -401,6 +410,11 @@ fn write_slide(slide: &Slide, part: &str, out: &mut Out, removed_jumps: &std::co
     }
     if let Some(timing) = root.child_mut(ns::P, "timing") {
         ctx.sounds(out, timing)?;
+    }
+    // A slide made here had its transition and animations before it had content, and PowerPoint repairs a
+    // file with them in that order. So did files Writan saved.
+    if root.is(ns::P, "sld") && !root.children_in_order(SLIDE_ORDER) {
+        root.sort_children(SLIDE_ORDER);
     }
     if out.by_bytes {
         let said: Vec<_> = root.attrs.iter().filter(|a| a.is_ns_decl()).cloned().collect();

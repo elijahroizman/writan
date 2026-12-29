@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use office_core::formats::pptx::SLIDE_ORDER;
 use office_core::model::{Frame, FrameContent, Slide};
 use office_core::xml::{
     ns::{self, A, R},
@@ -1377,13 +1378,11 @@ fn graphic_build(frame: u32, by: bool, group: Option<&str>, parts: &HashMap<u32,
 
 // ---- on a slide ----
 
-const SLIDE: &[&[&str]] = &[&["cSld"], &["clrMapOvr"], &["transition", "AlternateContent"], &["timing"], &["extLst"]];
-
 pub fn put(slide: &mut Slide, timing: Option<Element>) {
     let mut root = slide.origin.get().cloned().unwrap_or_else(|| p("sld"));
     root.remove_children(P, "timing");
     if let Some(timing) = timing {
-        root.place(timing, SLIDE);
+        root.place(timing, SLIDE_ORDER);
     }
     slide.origin = office_core::model::Origin::new(root);
 }
