@@ -319,6 +319,8 @@ export interface LinkedDocumentTarget {
   updateLinkedImage(tag: string, bytes: Uint8Array, contentType: string): boolean
   clearLinkTag(tag: string): boolean
   linkedTags(): string[]
+  /** Hears about every change to the document. */
+  subscribe(f: () => void): () => void
 }
 
 export interface ExcelLinksController {
@@ -424,6 +426,20 @@ export function useExcelLinks(
     return merged
   }, [])
 
+  // Undo can bring back what a link was on without selecting it, and the list has to show it again.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const stop = target?.subscribe(() => {
+      if (!unlinkedHistoryRef.current.size) return
+      clearTimeout(timer)
+      timer = setTimeout(syncRestoredLinks, 120)
+    })
+    return () => {
+      stop?.()
+      clearTimeout(timer)
+    }
+  }, [target, syncRestoredLinks])
+
   const updateAll = useCallback(async (): Promise<number> => {
     const currentLinks = syncRestoredLinks()
     if (!targetRef.current || !currentLinks.length) return 0
@@ -437,12 +453,11 @@ export function useExcelLinks(
         if ('problem' in out) problems.push(`${linkLabel(link)}: ${out.problem}`)
         else updates.set(link.id, out.now)
       }
-      if (updates.size > 0 || currentLinks.some((l) => !presentTags.has(linkTagFor(l.id)))) {
-        setLinks((prev) =>
-          prev
-            .filter((l) => presentTags.has(linkTagFor(l.id)))
-            .map((l) => ({ ...l, ...updates.get(l.id) })),
-        )
+      const gone = new Map(currentLinks.filter((l) => !presentTags.has(linkTagFor(l.id))).map((l) => [l.id, l]))
+      // Undo can still bring back what they were on.
+      for (const [id, link] of gone) unlinkedHistoryRef.current.set(id, link)
+      if (updates.size > 0 || gone.size > 0) {
+        setLinks((prev) => prev.filter((l) => !gone.has(l.id)).map((l) => ({ ...l, ...updates.get(l.id) })))
         if (updates.size > 0) onMutatedRef.current?.()
       }
       if (problems.length) void showMessage(problems.join('\n'), problems.length > 1 ? 'Can’t update these links' : 'Can’t update this link')

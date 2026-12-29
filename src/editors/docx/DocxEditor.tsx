@@ -314,6 +314,7 @@ function DocxWorkbench({
             updateLinkedImage: (tag, bytes, contentType) => editor.updateLinkedImage(tag, bytes, contentType),
             clearLinkTag: (tag) => editor.clearLinkTag(tag),
             linkedTags: () => editor.linkedTags(),
+            subscribe: editor.subscribe,
           }
         : null,
     [editor],
