@@ -1755,6 +1755,43 @@ try {
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, appMs, ...rest, mainThread: phases ? summarizeMainThread(phases) : null, errors: logs, failures }, null, 2))
+  } else if (type === 'xlsx-table-rows') {
+    // Typing in a 1,000-row table with a column of formulas, and then rows under it, each of which the table takes in.
+    await open(page, target ?? `${root}generated/normal-sheet.xlsx`)
+    await page.waitForFunction(() => window.__sheets)
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      const probe = window.__perfProbe
+      const at = e.sheets.length
+      e.run({ cmd: 'addSheet' })
+      const rows = ['Item\tPrice\tCount\tTotal', ...Array.from({ length: 1000 }, (_, r) => `Item ${r}\t${(r * 7) % 90}\t${r % 9}\t=B${r + 2}*C${r + 2}`)]
+      e.run({ cmd: 'paste', sheet: at, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, text: rows.join('\n') })
+      e.run({ cmd: 'createTable', sheet: at, range: { r0: 0, c0: 0, r1: 1000, c1: 3 } })
+      const table = JSON.parse(e.doc.tables(at))[0]
+      e.run({ cmd: 'input', sheet: at, row: 0, col: 6, text: `=SUM(${table.name}[Total])` })
+      e.run({ cmd: 'select', sheet: at, anchor: [990, 0], focus: [990, 0] })
+      const frame = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done)))
+      const times = { edit: [], grow: [] }
+      const phases = {}
+      const time = async (name, row, col, text) => {
+        // Without the frame it's drawn in, which takes longer.
+        let took = 0
+        const t = await probe.measure(async () => { const from = performance.now(); e.run({ cmd: 'input', sheet: at, row, col, text }); took = performance.now() - from; await frame() })
+        phases[`${name}${times[name].length}`] = t.mainThread
+        times[name].push(took)
+      }
+      await frame()
+      for (let i = 0; i < 20; i++) {
+        await time('edit', 980 + (i % 10), 1, String(i))
+        await time('grow', 1001 + i, 0, `More ${i}`)
+      }
+      const middle = (t) => t.sort((a, b) => a - b)[Math.floor(t.length / 2)]
+      // A build from before tables grew leaves it as it was.
+      const grew = JSON.parse(e.doc.tables(at))[0].range === 'A1:D1021'
+      return { tableEditMs: middle(times.edit), growMs: grew ? middle(times.grow) : null, phases }
+    })
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }, null, 2))
   } else if (type === 'xlsx-slicers') {
     // Typing beside the slicers of a 5,000-row table, which are drawn again after each edit, and filtering it.
     await open(page, target ?? `${root}generated/slicers-sheet.xlsx`)

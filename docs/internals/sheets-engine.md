@@ -51,6 +51,8 @@ One made here counts from `NEW_SHEET` and follows its sheet. Whatever puts in, m
 
 Excel repairs a file where a column's name and its header cell disagree. `record_as` renames the column with every change to a header cell, whatever made it, along with the formulas, names and slicers that use it (`headers.rs`). Record changes to cells that way.
 
+**A table grows in a change of its own,** right after the one that typed under it (`grow.rs`). So undo takes the growing back first, and a paste or typed text never depends on it.
+
 Table styles are only drawn, never written into cells. Excel names its built-in ones without saying what they look like, so `table_look.rs` does.
 
 ## PivotTables and slicers
