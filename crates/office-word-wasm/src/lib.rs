@@ -182,6 +182,9 @@ commands! {
         text: String,
         json: Option<String>,
     },
+    PasteRich {
+        rich: Vec<office_engine::rich::RichPara>,
+    },
     Cut,
     Copy,
     SetLink {
@@ -444,6 +447,12 @@ impl WordDoc {
         let mut m = JsMeasurer(&self.host);
         self.view.layout(&mut m);
         self.view.pagination_version() as f64
+    }
+
+    /// The selected text with how it looks, for other documents and apps (src/lib/richText.ts), or `[]`.
+    #[wasm_bindgen(js_name = copyRich)]
+    pub fn copy_rich(&self) -> String {
+        json(&self.view.copy_rich())
     }
 
     /// Every page's size as `[[w, h], …]` without re-running layout.
@@ -1165,6 +1174,7 @@ impl WordDoc {
             Cmd::BeginGroup => v.begin_group(),
             Cmd::EndGroup => v.end_group(),
             Cmd::Paste { text, json: j } => v.paste(&text, j.as_deref()),
+            Cmd::PasteRich { rich } => v.paste_rich(&rich),
             Cmd::Cut => {
                 let (text, j) = v.cut();
                 out = serde_json::json!({ "text": text, "json": j });

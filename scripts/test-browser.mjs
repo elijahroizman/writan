@@ -156,6 +156,7 @@ const all = [
   ['tests/stress/ui/csv-encoding.mjs', 2],
   ['tests/stress/ui/tracked-changes.mjs', 2],
   ['tests/stress/ui/slides-clipboard.mjs', 2],
+  ['tests/stress/ui/slides-formatted-text.mjs', 5],
   ['tests/stress/ui/new-presentation.mjs', 2],
   ['tests/stress/ui/sheets-kept-results.mjs', 2],
   ['tests/stress/ui/sheets-viewport.mjs', 2],
