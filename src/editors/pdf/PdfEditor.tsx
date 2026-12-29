@@ -1573,7 +1573,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       if (selectionRef.current && !selectionRef.current.empty) {
         setTool('select')
         // (Pages without text can be selected too.)
-        void takeHighlights().then((marks) => (marks.length ? startComment(marks) : setTool('comment')))
+        void takeHighlights().then((marks) => (marks.length ? startComment(marks) : setTool((now) => (now === 'select' ? 'comment' : now))))
         return
       }
     }
