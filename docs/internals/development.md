@@ -104,7 +104,7 @@ See `scripts/test-browser.mjs` for ports, concurrency, and test list, and [the s
 
 ## Native code
 
-Mac and Windows build on case-insensitive file systems: never add two paths that differ only in case.
+Mac and Windows build on case-insensitive file systems: never add two paths that differ only in case. A `.ts` beside a `.tsx` counts too (`Shapes.tsx` and `shapes.ts`), because imports leave the extension out.
 
 ## Where things are
 
