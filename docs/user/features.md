@@ -33,7 +33,7 @@ Opening one only shows it: nothing is written. Edit it and Writan saves a new fi
 
 ### Files with a password
 
-**File › Password…** gives a Word, PowerPoint or Excel file a password, or changes or removes the one it has. That saves the file, encrypted the way Office does it, and Office asks for the same password. If you forget it, nobody can open the file. When a file gets its first password, Writan offers to delete the versions it kept from before, which don't have one.
+**Password…** in the command palette (⌘K) gives a Word, PowerPoint or Excel file a password, or changes or removes the one it has. That saves the file, encrypted the way Office does it, and Office asks for the same password. If you forget it, nobody can open the file. When a file gets its first password, Writan offers to delete the versions it kept from before, which don't have one.
 
 A `.docx`, `.pptx` or `.xlsx` protected with a password asks for it when it opens, and so do the macro-enabled files, templates and slide shows of the same apps. Saving keeps the password, also with **Save As** and autosave. The copies in its version history are protected with it too, and so is what crash recovery keeps of your unsaved changes: after a crash, type the password and they're back.
 
@@ -214,7 +214,7 @@ A PDF's text shows even when the PDF doesn't include its font: Writan uses its o
 
 ## Editing a PDF as a Word document
 
-To change a PDF's text, click **Edit as Word document** at the top of its inspector, or choose **File › Edit PDF as Word Document**. As in Word, Writan rebuilds the PDF as a Word document in a new tab: the text in its fonts, sizes, colours and links, joined back into paragraphs; headings, bulleted and numbered lists, tables, equations, form fields, pictures and charts; and the PDF's page size and margins. Text in columns stays in columns, and lines and pages end where the PDF's do as far as possible. Equations in PDFs made with LaTeX become Word equations you can edit, read by a small AI model on your computer. Text typed on the PDF, stamps, signatures and drawings on top of it come along, where they were. Page numbers and headers repeated on every page are left out. Scanned pages are read with the offline text recognition below.
+To change a PDF's text, click **Edit as Word document** at the top of its inspector, or choose **Edit PDF as Word document** in the command palette. As in Word, Writan rebuilds the PDF as a Word document in a new tab: the text in its fonts, sizes, colours and links, joined back into paragraphs; headings, bulleted and numbered lists, tables, equations, form fields, pictures and charts; and the PDF's page size and margins. Text in columns stays in columns, and lines and pages end where the PDF's do as far as possible. Equations in PDFs made with LaTeX become Word equations you can edit, read by a small AI model on your computer. Text typed on the PDF, stamps, signatures and drawings on top of it come along, where they were. Page numbers and headers repeated on every page are left out. Scanned pages are read with the offline text recognition below.
 
 The PDF stays open and isn't changed. Save the Word copy where you like; **Export as PDF** turns it back into a PDF. It's meant for editing, so it may not look exactly like the PDF: fonts that don't come with Word are replaced with similar ones, and a long equation can come out wrong, so check those that matter.
 
@@ -406,7 +406,7 @@ The **Excel** button in a Word document's or presentation's inspector puts in a 
 
 ## Converting and exporting
 
-**File › Convert File…** turns the open document into a format made for what it holds. Open the result in a new tab or save it.
+**Convert file…**, in a tab's right-click menu and the command palette, turns the open document into a format made for what it holds. Open the result in a new tab or save it.
 
 | From | To |
 |---|---|
@@ -458,11 +458,11 @@ A Markdown note goes through Word first, for **Export as PDF** and for **Convert
 
 Scanned PDFs work like any other PDF. When a page is a picture of text, Writan reads it in the background, on your computer, starting with the page you're on. Then **Find** (⌘F, or Ctrl+F on Windows and Linux) finds its words, and you can select, copy and highlight them. While it reads, the bottom of the page list says how far it has got. The file isn't changed. A scan with a line or two of real text, like a page number or a "downloaded from" footer, is still read.
 
-To find and select a scan's text in other apps too, click **Save searchable copy…** in the inspector, or choose **File › Recognize Text (OCR)…** (`⌥⌘O` on a Mac, `Ctrl+Alt+O` on Windows and Linux). The copy looks the same and has the text Writan read, invisible over the picture. Your changes are in it, and the PDF you have open stays as it is. The copy of a password-protected PDF keeps its password. A PDF with a certificate signature asks first, because the copy can't keep the signature.
+To find and select a scan's text in other apps too, click **Save searchable copy…** in the inspector, or choose **Recognize text (OCR)…** in the command palette (`⌥⌘O` on a Mac, `Ctrl+Alt+O` on Windows and Linux). The copy looks the same and has the text Writan read, invisible over the picture. Your changes are in it, and the PDF you have open stays as it is. The copy of a password-protected PDF keeps its password. A PDF with a certificate signature asks first, because the copy can't keep the signature.
 
 English is built in. If your scans are in other languages, choose them in **Settings › Scanned PDFs**. Each one downloads once, from a pinned release checked with SHA-256, the first time you choose it. Your documents are never sent anywhere.
 
-**Edit as Word document** (above) and **Convert file…** read a scanned PDF's text into a Word document. Pictures open in the Images viewer ([Images](#images) lists the kinds), where **Find** (⌘F, or Ctrl+F on Windows and Linux) finds the words in the picture and highlights them. Writan reads its text, on your computer, the first time you search it, and the bottom of the window says "Reading the text…" meanwhile. Drawing on the picture keeps the matches; cropping or turning it reads it again. **Show Recognized Text** in the **⋯** menu, or **File › Recognize Text (OCR)…**, shows the text to copy, and **Save as Searchable PDF** saves the picture as a PDF whose text can be found and selected.
+**Edit as Word document** (above) and **Convert file…** read a scanned PDF's text into a Word document. Pictures open in the Images viewer ([Images](#images) lists the kinds), where **Find** (⌘F, or Ctrl+F on Windows and Linux) finds the words in the picture and highlights them. Writan reads its text, on your computer, the first time you search it, and the bottom of the window says "Reading the text…" meanwhile. Drawing on the picture keeps the matches; cropping or turning it reads it again. **Show Recognized Text** in the **⋯** menu, or **Recognize text (OCR)…** in the command palette, shows the text to copy, and **Save as Searchable PDF** saves the picture as a PDF whose text can be found and selected.
 
 ## Tabs
 
@@ -476,7 +476,7 @@ Writan's layout follows the window's size on every system, down to its smallest,
 
 ## Command palette
 
-⌘K opens a search box for everything: commands (with their shortcuts), open tabs and recent files. Type a few letters of what you want (“dark”, “new markdown”, “zoom”) and press return. Commands that need a document, such as Find or Zoom in, are greyed out on Home. Start with `>` to search commands only. Commands for the document in front of you, such as Word's Add comment or PowerPoint's Play from start, are listed while that tab is active. It's also in the View menu.
+⌘K opens a search box for everything: commands (with their shortcuts), open tabs and recent files. The menus have only the most used commands; the rest are here. Type a few letters of what you want (“dark”, “new markdown”, “zoom”) and press return. Commands that need a document, such as Find or Zoom in, are greyed out on Home. Start with `>` to search commands only. Commands for the document in front of you, such as Word's Add comment or PowerPoint's Play from start, are listed while that tab is active. It's also in the View menu.
 
 ## Focus mode and typewriter scrolling
 
@@ -500,7 +500,7 @@ Writan opens files on a Linux computer you reach with `ssh` as if they were on t
 
 **Open from another computer** then shows its documents. There's nothing to install or type on the server: Writan puts a small helper of its own in `~/.local/share/writan-server` there, which runs only while you're connected. The server can't open anything on your computer.
 
-**Open from another computer**, on Home, in the **File** menu and in the command palette, is how you get back to it. You add a server once: Writan connects to it each time it starts, and again when you come back to the window or the network does. The name of one that can't be reached is dimmed. If a server needs a password, Writan asks when you pick it there, not before.
+**Open from another computer**, on Home and in the command palette, is how you get back to it. You add a server once: Writan connects to it each time it starts, and again when you come back to the window or the network does. The name of one that can't be reached is dimmed. If a server needs a password, Writan asks when you pick it there, not before.
 
 It lists what changed lately, and the folders that have documents. Folders of software, such as a cloned repository, a build or a toolchain, wait behind **Show all folders** with the hidden ones, and search leaves them out until you go into them. Type to find a document or one of the folders you're looking at. Click a document to open it in a tab, or go into a folder and click **Open this folder** to have it in the sidebar. The computers themselves and their home folders never go in the sidebar.
 
@@ -541,7 +541,7 @@ Agents on the computer with the files use its MCP server as usual. With **Run MC
 
 ## Split view
 
-**View › Split View** (⇧⌘\) shows two Word documents or PDFs side by side. It asks what goes beside the one in front: another open tab, a recent file, a file from the open folder, **Choose a file…**, or a second copy of the same document, so you can keep a textbook's questions on one side and its answers on the other. Right-click a tab and pick **Open to the side…** to put it beside the document you were looking at. Markdown and LaTeX have their own source-and-preview split instead (⌥⌘2), which ⇧⌘\ switches to.
+**Split view** (⇧⌘\), in the command palette, shows two Word documents or PDFs side by side. It asks what goes beside the one in front: another open tab, a recent file, a file from the open folder, **Choose a file…**, or a second copy of the same document, so you can keep a textbook's questions on one side and its answers on the other. Right-click a tab and pick **Open to the side…** to put it beside the document you were looking at. Markdown and LaTeX have their own source-and-preview split instead (⌥⌘2), which ⇧⌘\ switches to.
 
 Click in a pane to work in it: a blue line along its top shows which one, and Save, Find, Zoom and the other commands go to it. Clicking another Word or PDF tab in the tab bar puts it in that pane; any other tab goes back to one pane. Drag the line between the panes to resize them (double-click it for half and half). Each pane starts without its sidebar and inspector, to leave room for both documents; the buttons at its top corners show them in that pane. ⇧⌘\ again, or closing either tab, goes back to one pane, with the sidebars as they were. Split view comes back when Writan starts again.
 
@@ -570,7 +570,7 @@ If the file was moved or deleted, Writan asks before putting it back.
 
 ## Version history
 
-Each time a file is saved, by you or by autosave, Writan keeps a copy of that version. **File › Version History…** (or right-click a tab and pick **Version history…**) shows a version as the document itself, with a timeline of every version along the bottom. Drag along the timeline, click it, or press ← and → to scrub through them. Word documents show their pages, presentations their slides, workbooks their sheets (switch sheets along the bottom; you can select and copy cells but not change them), PDFs their pages, Markdown as it reads, and text and LaTeX files as they are. Pictures show as they did, whatever their kind.
+Each time a file is saved, by you or by autosave, Writan keeps a copy of that version. Right-click a tab and pick **Version history…**, or find it in the command palette, to see a version as the document itself, with a timeline of every version along the bottom. Drag along the timeline, click it, or press ← and → to scrub through them. Word documents show their pages, presentations their slides, workbooks their sheets (switch sheets along the bottom; you can select and copy cells but not change them), PDFs their pages, Markdown as it reads, and text and LaTeX files as they are. Pictures show as they did, whatever their kind.
 
 - **Restore** puts that version back. What the document was before is kept in the history too, so restoring can be undone.
 - Click a version's name to name it. Named versions are always kept, and show as darker dots on the timeline.
@@ -744,7 +744,7 @@ writan --default-frontend   # start with Writan's own interface, not a changed o
 
 `writan mcp` runs the server in your terminal even with **Run MCP in the background** off. It needs **Settings › AI agents › Let agents into your documents** on, and it stops at once if the server is already running. To open a file or folder named `mcp`, `status`, `check` or `render`, write `writan ./mcp`.
 
-On a Mac, install it from **Settings › General › Command line** or **Writan › Install Command Line Tool…**. It goes in `/usr/local/bin`, which usually asks for your password. It runs the app it was installed from, and finds Writan by its app ID if you moved the app. A command installed by Writan 1.1 or older only opens files. Settings offers to update it. On Debian and Ubuntu the .deb puts `writan` on the PATH already. `/usr/bin/workspace` is a wrapper that runs `writan`, so an update started by the old command can restart the app. On Windows the installer adds `writan` to your PATH. Open a new terminal after installing. On Windows and Linux, running it while Writan is open hands the files to the open window instead of starting a second copy.
+On a Mac, install it from **Settings › General › Command line**, or with **Install the writan command in PATH** in the command palette. It goes in `/usr/local/bin`, which usually asks for your password. It runs the app it was installed from, and finds Writan by its app ID if you moved the app. A command installed by Writan 1.1 or older only opens files. Settings offers to update it. On Debian and Ubuntu the .deb puts `writan` on the PATH already. `/usr/bin/workspace` is a wrapper that runs `writan`, so an update started by the old command can restart the app. On Windows the installer adds `writan` to your PATH. Open a new terminal after installing. On Windows and Linux, running it while Writan is open hands the files to the open window instead of starting a second copy.
 
 ## Right-click a file or folder
 

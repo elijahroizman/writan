@@ -1,10 +1,10 @@
 // The one keydown listener for shortcuts, in the app and in the web build: ⌘1–⌘9, app shortcuts
-// (which the Mac menu bar runs itself in the app), and editor shortcuts (see state/shortcuts.ts,
-// which Settings can change). It listens in the capture phase, so an editor that swallows keys
-// can't eat Save or Close Tab. TanStack Hotkeys matches the keys (`pressed` in state/shortcuts.ts),
+// (in the app on a Mac, the menu bar runs the ones it has items for), and editor shortcuts (see
+// state/shortcuts.ts, which Settings can change). It listens in the capture phase, so an editor that
+// swallows keys can't eat Save or Close Tab. TanStack Hotkeys matches the keys (`pressed` in state/shortcuts.ts),
 // and it never matches a key an input method is composing.
 
-import { engineRuns, keysFor, mayBeShortcut, movedBuiltIn, playsWhileTyping, pressed, pressedShortcut, scopeOf, shortcutFor } from './shortcuts'
+import { NOT_IN_MENU, engineRuns, keysFor, mayBeShortcut, movedBuiltIn, playsWhileTyping, pressed, pressedShortcut, scopeOf, shortcutFor } from './shortcuts'
 import { parseHotkey } from '@tanstack/react-hotkeys'
 import { KEY_PLATFORM } from '../lib/keys'
 import { getEditor, useWorkspace } from './workspace'
@@ -20,7 +20,7 @@ export interface ShortcutListener {
   paletteOpen?: () => boolean
   /** ⌘1–⌘9 go to the tab in that place (0 to 8). */
   goToTab?: (index: number) => void
-  /** The Mac menu bar runs app shortcuts. */
+  /** The Mac menu bar runs app shortcuts, except those in NOT_IN_MENU. */
   menuOwnsApp?: boolean
 }
 
@@ -48,7 +48,7 @@ export function listenForShortcuts(o: ShortcutListener): () => void {
       e.stopPropagation()
     }
     if (def?.scope === 'app') {
-      if (o.menuOwnsApp && !controlWithoutCommand(keysFor(def.id))) {
+      if (o.menuOwnsApp && !NOT_IN_MENU.has(def.id) && !controlWithoutCommand(keysFor(def.id))) {
         // The Mac menu runs it. If an engine has its own use for these keys (⌘K, a link in Word), keep them from it.
         if (movedBuiltIn(e, scope)) e.stopPropagation()
         return
