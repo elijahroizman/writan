@@ -91,7 +91,7 @@ import { useFieldSpelling } from '../../lib/fieldSpelling'
 import { usePinchZoom } from '../../lib/pinch'
 import { addressFor } from '../../lib/linkAddress'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
-import { dirname, isMac, pickImages } from '../../lib/platform'
+import { confirmDialog, dirname, isMac, pickImages } from '../../lib/platform'
 import { commentAt, CommentsSection, useCellPeek, type CommentActions, type DraftComment } from './CommentsPanel'
 import { FillFields } from '../shapes/LookFields'
 import { FONTS } from './fonts'
@@ -1505,6 +1505,24 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     focusCells()
   }
 
+  /** Merges the selected cells or unmerges them, asking first when merging drops what some of them have. */
+  const mergeCells = async () => {
+    flushDraft()
+    let agreed = ''
+    for (;;) {
+      const { range, state: { sheet } } = engine
+      const drops = engine.mergeDrops(sheet, range)
+      // Someone else can have merged or emptied them meanwhile, and merging again would unmerge them.
+      if (agreed && !drops.length) return
+      const asks = drops.length ? JSON.stringify([sheet, range, drops]) : ''
+      if (asks === agreed) return run({ cmd: 'merge', sheet, range })
+      const what = drops.length === 1 ? `what’s in ${a1([drops[0][0], drops[0][1]], [drops[0][0], drops[0][1]])}` : `what’s in the ${drops.length} other cells that aren’t empty`
+      if (!(await confirmDialog(`Only the top-left cell keeps its content. Merging deletes ${what}.`, { title: 'Merge these cells?', okLabel: 'Merge' })) || engine.disposed) return
+      // What someone else puts in them meanwhile is asked about too.
+      agreed = asks
+    }
+  }
+
   /** Putting rows or columns in a group, and taking them out of theirs. */
   const groupItems = (rows: boolean, from: number, to: number): MenuEntry[] => {
     const sheet = engine.state.sheet
@@ -1575,7 +1593,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         { label: 'Delete rows', icon: <Minus size={14} />, separatorBefore: true, onSelect: () => run({ cmd: 'deleteVisibleRows', sheet, from: range.r0, to: range.r1 }) },
         { label: 'Delete columns', icon: <Minus size={14} />, onSelect: () => run({ cmd: 'shiftCols', sheet, at: range.c0, n: -(range.c1 - range.c0 + 1) }) },
         ...lineItems(),
-        { label: cell?.merged ? 'Unmerge' : 'Merge cells', icon: <Merge size={14} />, separatorBefore: true, onSelect: () => run({ cmd: 'merge', sheet, range }) },
+        { label: cell?.merged ? 'Unmerge' : 'Merge cells', icon: <Merge size={14} />, separatorBefore: true, onSelect: () => void mergeCells() },
         ...(engine.state.csv ? [] : [isFrozen() ? { label: 'Unfreeze panes', icon: <Snowflake size={14} />, onSelect: () => freeze(0, 0) } : { ...freezeItem(), icon: <Snowflake size={14} /> }]),
         ...(engine.state.csv ? [] : [{ label: 'Insert chart…', icon: <ChartColumn size={14} />, separatorBefore: true, onSelect: () => setTimeout(() => chartTypeMenu(x, y)) }]),
         ...(engine.state.csv ? [] : [...commentItems(), ...linkItems()]),
@@ -1598,6 +1616,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     edit,
     commit,
     cellMenu,
+    mergeCells,
     canPoint,
     onPoint,
     editorHooks,
@@ -1643,6 +1662,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     edit,
     commit,
     cellMenu,
+    mergeCells,
     canPoint,
     onPoint,
     editorHooks,
@@ -1754,6 +1774,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       onGroupMenu: (x: number, y: number) => actionsRef.current.groupMenu(x, y),
       onBreaksMenu: (x: number, y: number) => actionsRef.current.breaksMenu(x, y),
       onHeaders: () => setHeaders(engine.pageSetup(engine.state.sheet)),
+      onMerge: () => void actionsRef.current.mergeCells(),
       onOpenBordersMenu: (x: number, y: number) => {
         const { diagonalUp, diagonalDown, borderColor, borderStyle } = engine.cell ?? {}
         // New ones go with those the cell has. Black is what they are anyway.
@@ -1885,6 +1906,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
               onHeaders={stableInspector.onHeaders}
               sortFilter={stableInspector.sortFilter}
               pivots={stablePivots}
+              onMerge={stableInspector.onMerge}
               onOpenBordersMenu={stableInspector.onOpenBordersMenu}
               letterLook={letterLook}
               draftComment={draftComment}
@@ -2367,6 +2389,7 @@ const SheetInspector = memo(function SheetInspector({
   onHeaders,
   sortFilter,
   pivots,
+  onMerge,
   onOpenBordersMenu,
   letterLook,
   draftComment,
@@ -2393,6 +2416,7 @@ const SheetInspector = memo(function SheetInspector({
   onHeaders: () => void
   sortFilter: SortFilterActions
   pivots: PivotActions
+  onMerge: () => void
   onOpenBordersMenu: (x: number, y: number) => void
   /** How the letters selected in the cell being typed in look. */
   letterLook: TextLook | null
@@ -2416,7 +2440,7 @@ const SheetInspector = memo(function SheetInspector({
             <CellTextSection engine={engine} letters={letterLook} onFormat={onFormat} />
           </CellNumberFormatSection>
         ),
-        alignment: <CellAlignSection engine={engine} onFormat={onFormat} onRun={onRun} onOpenBordersMenu={onOpenBordersMenu} />,
+        alignment: <CellAlignSection engine={engine} onFormat={onFormat} onMerge={onMerge} onOpenBordersMenu={onOpenBordersMenu} />,
         comments: !csv && <CommentsSection engine={engine} draft={draftComment} editing={noteAsked} actions={comments} />,
         link: !csv && <LinkSection engine={engine} asked={linkAsked} onOpen={links.open} onSet={links.set} />,
         'sort-filter': <SortFilterSection engine={engine} actions={sortFilter} />,
@@ -2616,12 +2640,12 @@ const BORDER_LINES = [
 const CellAlignSection = memo(function CellAlignSection({
   engine,
   onFormat,
-  onRun,
+  onMerge,
   onOpenBordersMenu,
 }: {
   engine: SheetsEngine
   onFormat: (patch: Record<string, unknown>) => void
-  onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
+  onMerge: () => void
   onOpenBordersMenu: (x: number, y: number) => void
 }) {
   const { align, valign, wrap, shrink, merged, borderColor, borderStyle, csv } = useEngineSelector(
@@ -2665,7 +2689,7 @@ const CellAlignSection = memo(function CellAlignSection({
         ))}
       </Tools>
       <ActGrid>
-        <Act icon={<Merge size={15} />} label={merged ? 'Unmerge' : 'Merge'} title={merged ? 'Unmerge cells' : 'Merge cells'} onClick={() => onRun({ cmd: 'merge', sheet: engine.state.sheet, range: engine.range })} />
+        <Act icon={<Merge size={15} />} label={merged ? 'Unmerge' : 'Merge'} title={merged ? 'Unmerge cells' : 'Merge cells'} onClick={onMerge} />
         <Act icon={<WrapText size={15} />} label="Wrap" title="Wrap text" active={wrap} onClick={() => onFormat({ wrap: !wrap })} />
         <Act icon={<Shrink size={15} />} label="Shrink" title="Shrink text to fit its cell" active={shrink} onClick={() => onFormat({ shrink: !shrink })} />
         <Act

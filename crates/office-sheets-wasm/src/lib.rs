@@ -795,6 +795,14 @@ impl SheetsDoc {
         self.view.pivot_in(sheet, cells(r0, c0, r1, c1))
     }
 
+    /// The cells whose content merging a range would drop: each one's row and column, and what it holds.
+    #[wasm_bindgen(js_name = mergeDrops)]
+    pub fn merge_drops(&self, sheet: usize, r0: u32, c0: u32, r1: u32, c1: u32) -> String {
+        let drops = self.view.merge_drops(sheet, cells(r0, c0, r1, c1));
+        let held = self.view.stored(sheet, &drops);
+        json(&drops.iter().zip(held).map(|(at, held)| (at.row, at.col, held)).collect::<Vec<_>>())
+    }
+
     /// The outline of each preset shape in a box `w` by `h` pixels, `{ name: [[path, filled, drawn]] }`, for
     /// choosing one.
     #[wasm_bindgen(js_name = shapeOutlines)]
