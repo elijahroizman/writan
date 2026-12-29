@@ -205,7 +205,7 @@ impl SlidesView {
                 title: self.is_title(s),
                 footers: super::footers::shown(s),
                 transition: crate::transition(s).filter(|t| !t.kind.is_empty() || !t.on_click || t.after_ms.is_some()),
-                animated: crate::timing::has(s) && super::on_demand::read_timing_animates(s),
+                animated: crate::timing::has(s) && crate::timing::animates(s),
                 comments: if super::comments::has_any(s) { super::on_demand::read_comment_views(s) } else { Vec::new() },
                 revision: self.revisions.get(i).copied().unwrap_or(0),
             })

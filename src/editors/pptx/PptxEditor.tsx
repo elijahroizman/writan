@@ -935,14 +935,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         getRevision: () => engine.editRevision,
         // WordArt changed a moment ago is bent once its new letters are read.
         slidesPdfSnapshot: () => {
-          const snapshot = async () => {
-            let snap = await engine.withFonts(() => slidesPdfSnapshot(engine))
-            if (engine.waitsForCode && !(await engine.drewWhole())) {
-              await engine.outlined()
-              snap = await engine.withFonts(() => slidesPdfSnapshot(engine))
-            }
-            return snap
-          }
+          const snapshot = () => engine.drawWhole(() => slidesPdfSnapshot(engine), { outlines: true })
           return engine.outlined()?.then(snapshot) ?? snapshot()
         },
         getBytes: async () => excelLinksRef.current.writeToBytes(engine.save()),
@@ -1442,16 +1435,10 @@ async function printSlides(engine: SlidesEngine) {
   if (engine.disposed) return
   // Snapshot every visible slide once, preload media for that exact snapshot, and render the
   // preloaded snapshot directly (caching back into `engine` only for unchanged slides).
-  let painted = await engine.withFonts(() =>
-    engine.slides.flatMap((s, i) => (s.hidden ? [] : [{ id: s.id, revision: s.revision, items: engine.paintItems(i) }])),
+  const painted = await engine.drawWhole(
+    () => engine.slides.flatMap((s, i) => (s.hidden ? [] : [{ id: s.id, revision: s.revision, items: engine.paintItems(i) }])),
+    { outlines: true },
   )
-  if (engine.waitsForCode && !(await engine.drewWhole())) {
-    if (engine.disposed) return
-    await engine.outlined()
-    painted = await engine.withFonts(() =>
-      engine.slides.flatMap((s, i) => (s.hidden ? [] : [{ id: s.id, revision: s.revision, items: engine.paintItems(i) }])),
-    )
-  }
   // Keep all printed slides' media URLs pinned across the whole print batch so earlier slides aren't evicted before print mounts them.
   const pages = await engine.media.withPinnedAsync(async () => {
     for (const { items } of painted) {

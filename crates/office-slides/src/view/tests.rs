@@ -3183,3 +3183,156 @@ fn an_edited_picture_loses_its_drawing_in_svg() {
     v.undo();
     assert_eq!(svgs(&mut v), 2, "undo brings them back");
 }
+
+struct OnDemandReset;
+impl Drop for OnDemandReset {
+    fn drop(&mut self) {
+        on_demand::set_here(true);
+    }
+}
+
+fn simple_fade_markup() -> String {
+    let ns = r#"xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#;
+    let tgt = "<p:tgtEl><p:spTgt/></p:tgtEl>";
+    format!(
+        r#"<p:cTn {ns} presetID="10" presetClass="entr" presetSubtype="0" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:animEffect transition="in" filter="fade"><p:cBhvr><p:cTn dur="500"/>{tgt}</p:cBhvr></p:animEffect></p:childTnLst></p:cTn>"#
+    )
+}
+
+#[test]
+fn notes_on_duplicated_slide_survive_subsequent_edits() {
+    let mut v = SlidesView::open(&deck(&[&["Original"]])).unwrap();
+    v.duplicate_slides(&[0]);
+    v.set_active(1);
+    v.insert_shape("rect", true, [false; 2]);
+    v.set_notes(1, "Keep these speaker notes");
+    v.insert_shape("rect", true, [false; 2]);
+    let saved = v.save().unwrap();
+    let reopened = SlidesView::open(&saved).unwrap();
+    assert_eq!(reopened.slide_infos()[1].notes, "Keep these speaker notes");
+}
+
+#[test]
+fn collab_animation_and_move_merge_without_on_demand() {
+    let bytes = deck(&[&["One"], &["Two"]]);
+    let base_view = SlidesView::open(&bytes).unwrap();
+    let mut anim_view = SlidesView::open(&bytes).unwrap();
+    let mut move_view = SlidesView::open(&bytes).unwrap();
+    let mut host = FixedMeasurer::default();
+    let op = crate::timing::Op::Add {
+        frame: 2,
+        paragraphs: false,
+        markup: simple_fade_markup(),
+        start: crate::timing::Start::Click,
+        trigger: None,
+        at: None,
+    };
+    anim_view.animate(0, &op).unwrap();
+    move_view.move_frames(&mut host, &[2], 60.0, 40.0);
+
+    let _reset = OnDemandReset;
+    on_demand::set_here(false);
+    let merged = collab::merge_slide(&base_view.slides()[0], &move_view.slides()[0], &anim_view.slides()[0], true)
+        .expect("merge must succeed without on-demand loaded");
+    assert_eq!(merged.frames[0].shape.xfrm, move_view.slides()[0].frames[0].shape.xfrm);
+    assert!(crate::timing::has(&merged));
+}
+
+#[test]
+fn connectors_and_animations_preserved_when_editing_without_on_demand() {
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&deck(&[&["Title"]])).unwrap();
+    let a = v.insert_shape("rect", true, [false; 2]);
+    v.set_box(&mut host, a, Boxed { x: 100.0, y: 100.0, w: 100.0, h: 100.0, ..Default::default() });
+    let b = v.insert_shape("rect", true, [false; 2]);
+    v.set_box(&mut host, b, Boxed { x: 400.0, y: 300.0, w: 100.0, h: 100.0, ..Default::default() });
+    let line = v.insert_shape("bentConnector3", false, [false, true]);
+    assert!(v.set_end(line, 0, [0.0; 2], Some((a, 3))) && v.set_end(line, 1, [0.0; 2], Some((b, 1))));
+    let op = crate::timing::Op::Add {
+        frame: a,
+        paragraphs: false,
+        markup: simple_fade_markup(),
+        start: crate::timing::Start::Click,
+        trigger: None,
+        at: None,
+    };
+    v.animate(0, &op).unwrap();
+    let line_before = v.frame(line).unwrap().shape.xfrm.clone();
+
+    {
+        let _reset = OnDemandReset;
+        on_demand::set_here(false);
+        v.move_frames(&mut host, &[b], 80.0, 50.0);
+        assert_ne!(v.frame(line).unwrap().shape.xfrm, line_before, "connector must follow moved shape");
+        v.select_frames(vec![a]);
+        v.duplicate_frames();
+    }
+
+    let reopened = SlidesView::open(&v.save().unwrap()).unwrap();
+    assert_ne!(reopened.frame(line).unwrap().shape.xfrm, line_before);
+    assert_eq!(reopened.animations(0)[0].effects.len(), 2, "duplicated shape must keep its animation");
+}
+
+#[test]
+fn chart_placeholder_not_cached_and_replaced_on_demand_arrived() {
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&chart_deck(&format!("<c:barChart>{CHART_SERIES}</c:barChart>"), false)).unwrap();
+    {
+        let _reset = OnDemandReset;
+        on_demand::set_here(false);
+        let placeholder_paint = v.paint(&mut host, 0);
+        assert!(on_demand::wanted());
+        assert!(!texts(&placeholder_paint.items).iter().any(|t| t.contains("April")));
+        on_demand::arrived();
+        v.on_demand_arrived();
+        let real_paint = v.paint(&mut host, 0);
+        assert!(texts(&real_paint.items).iter().any(|t| t.contains("April")), "real chart must render after arrival");
+    }
+}
+
+#[test]
+fn autofit_updates_attached_connector_in_elements_cache() {
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&deck(&[&["Title"]])).unwrap();
+    let box_id = v.insert_text_box();
+    v.set_box(&mut host, box_id, Boxed { x: 100.0, y: 100.0, w: 120.0, h: 30.0, ..Default::default() });
+    if let FrameContent::Shape { text: Some(body), .. } = &mut find_frame_mut(&mut v.slides_mut()[0].frames, box_id).unwrap().content {
+        let pr = r#"<p:txBody xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:bodyPr><a:spAutoFit/></a:bodyPr></p:txBody>"#;
+        body.origin = office_core::model::Origin::new(office_core::xml::parse_element(pr).unwrap());
+    }
+    let target = v.insert_shape("rect", true, [false; 2]);
+    v.set_box(&mut host, target, Boxed { x: 400.0, y: 100.0, w: 100.0, h: 100.0, ..Default::default() });
+    let line = v.insert_shape("straightConnector1", false, [false, true]);
+    assert!(v.set_end(line, 0, [0.0; 2], Some((box_id, 2))) && v.set_end(line, 1, [0.0; 2], Some((target, 1))));
+    let before_els = v.elements(&mut host, 0);
+    let line_id = line.to_string();
+    let before_h = before_els.iter().find(|e| e.id == line_id).unwrap().height;
+
+    v.begin_edit(&mut host, box_id, None);
+    for _ in 0..8 {
+        v.insert_text("Line of text");
+        v.enter();
+    }
+    v.fit_text(&mut host);
+
+    let after_els = v.elements(&mut host, 0);
+    let cached_line = after_els.iter().find(|e| e.id == line_id).unwrap();
+    let actual_box = Boxed::of(v.frame(line).unwrap().shape.xfrm.as_ref().unwrap());
+    assert!(actual_box.h > before_h + 10.0, "expected connector height to grow after autofit ({} -> {})", before_h, actual_box.h);
+    assert!((cached_line.height - actual_box.h).abs() < 0.5, "cached height {} != actual {}", cached_line.height, actual_box.h);
+    assert!((cached_line.y - actual_box.y).abs() < 0.5, "cached y {} != actual {}", cached_line.y, actual_box.y);
+}
+
+#[test]
+fn editing_footer_text_bumps_slides_meta_version() {
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&deck(&[&["Title"]])).unwrap();
+    let footers: Footers = serde_json::from_value(serde_json::json!({ "footer": "Old footer" })).unwrap();
+    v.set_footers(&[0], &footers);
+    let footer_id = v.slides()[0].frames.iter().find(|f| footers::kind_of(f) == Some("ftr")).unwrap().id;
+    let meta_before = v.versions()[2];
+    v.begin_edit(&mut host, footer_id, None);
+    v.insert_text(" v2");
+    assert!(v.versions()[2] > meta_before, "editing footer text must bump slides_meta_ver");
+    assert!(v.slide_infos()[0].footers.footer.as_deref().is_some_and(|t| t.contains("v2")));
+}

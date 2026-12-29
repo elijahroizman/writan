@@ -49,6 +49,12 @@ impl Graphics {
         Graphics { looks: super::letters::Looks::of_deck(), ..Default::default() }
     }
 
+    pub(super) fn clear_drawn(&mut self) {
+        self.kinds.clear();
+        self.charts.clear();
+        self.diagrams.clear();
+    }
+
     pub(super) fn is_chart(&mut self, doc: &Document, part: Option<&str>, content: &FrameContent) -> bool {
         let FrameContent::Raw { xml, chart_part, edits } = content else { return false };
         let Some(pkg) = doc.package.as_ref() else { return false };
@@ -93,8 +99,9 @@ impl Graphics {
         if let Some((_, item)) = self.charts.iter().find(|(k, _)| *k == id) {
             return Some(item.clone());
         }
+        let had_code = super::on_demand::is_here();
         let item = draw()?;
-        if item_bytes(&item) <= MAX_ENTRY_BYTES {
+        if had_code && item_bytes(&item) <= MAX_ENTRY_BYTES {
             remember(&mut self.charts, id, item.clone());
         }
         Some(item)

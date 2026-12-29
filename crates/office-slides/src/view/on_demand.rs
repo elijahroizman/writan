@@ -7,14 +7,12 @@
 //! `scripts/engine.mjs` splits everything reached only through `split::*` into
 //! `office_slides_on_demand.wasm`, along with the static geometry and math `.dat` tables.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use office_core::drawing::look::FillLook;
 use office_core::drawing::{Color, Rgba};
-use office_core::formats::common::{from_media_ref, media_ref};
 use office_core::formats::diagram;
 use office_core::formats::pptx;
 use office_core::model::{ChartEdit, ChartGrouping, ChartKind, Document, Frame, FrameContent, Slide};
@@ -34,7 +32,7 @@ pub use office_engine::on_demand::{arrived, is_here, wanted};
 use super::art::{Art, ArtSet};
 use super::clips::{self, Clip, NewClip};
 use super::comments::{self, CommentOp, CommentView};
-use super::connect::{self, GivenPlaces, LinePreview};
+use super::connect;
 use super::design::Design;
 use super::draw::{Boxed, Drawer, SlideCtx};
 use super::effects::Drawn;
@@ -45,8 +43,8 @@ use super::solid::Solid;
 use super::table_cells::Border;
 use super::text::{Paint, TextFlow};
 use super::wordart::{Bent, Outlines, Warp};
-use super::{SStep, SlidesView};
-use crate::timing::{self, Build, Op as TimingOp, Playing, Start};
+use super::SlidesView;
+use crate::timing::{self, Build, Op as TimingOp, Playing};
 
 /// A quiet box where something is that hasn't loaded yet.
 pub(super) fn placeholder(w: f64, h: f64) -> Item {
@@ -306,46 +304,6 @@ on_demand! {
         view.adjustments(id, preset)
     }
 
-    fn read_line_sites(view: &SlidesView) -> Vec<(String, Boxed, Vec<[f64; 2]>)>, else Vec::new();
-    {
-        view.sites()
-    }
-
-    fn read_line_dragged(view: &SlidesView, id: u32, side: usize, at: [f64; 2], to: Option<(u32, usize)>) -> Option<LinePreview>, else None;
-    {
-        view.end_dragged(id, side, at, to)
-    }
-
-    fn edit_line_end(view: &mut SlidesView, id: u32, side: usize, at: [f64; 2], to: Option<(u32, usize)>) -> bool, else false;
-    {
-        view.set_end(id, side, at, to)
-    }
-
-    fn read_lines_following(view: &SlidesView, ids: &[u32], dx: f64, dy: f64) -> Vec<LinePreview>, else Vec::new();
-    {
-        view.following(ids, dx, dy)
-    }
-
-    fn run_follow_lines(view: &SlidesView, before: &Slide, after: &mut Slide) -> (), else ();
-    {
-        view.follow_lines_inner(before, after);
-    }
-
-    fn run_follow_given(view: &mut SlidesView, given: Vec<GivenPlaces>) -> Vec<SStep>, else Vec::new();
-    {
-        view.follow_given_inner(given)
-    }
-
-    fn run_before_following(base: &[Frame], side: Vec<Frame>) -> Vec<Frame>, else side;
-    {
-        connect::before_following_inner(base, side)
-    }
-
-    fn run_connect_follow(base: &[Frame], frames: &mut [Frame]) -> (), else ();
-    {
-        connect::follow(base, frames, [&|f| f.shape.xfrm.clone(), &|f| f.shape.xfrm.clone()]);
-    }
-
     // ---- 3-D shapes ----
 
     fn solid_parse(paint: &Paint, scene: Option<&Element>, look: Option<&Element>, with: Option<&Color>) -> Option<Solid>, else None;
@@ -571,16 +529,6 @@ on_demand! {
         view.set_poster(id, media)
     }
 
-    fn read_clips_playing(slide: &Slide, copies: &[Frame], given: &[(u32, u32)]) -> Vec<(u32, Playing)>, else Vec::new();
-    {
-        clips::playing_in_inner(slide, copies, given)
-    }
-
-    fn edit_clips_add(slide: &mut Slide, clips_list: &[(u32, Playing)]) -> (), else ();
-    {
-        clips::add_to_inner(slide, clips_list);
-    }
-
     // ---- Themes, layouts, masters, starter templates & slide resize ----
 
     fn edit_apply_theme(view: &mut SlidesView, name: &str) -> Result<bool, String>, else Ok(false);
@@ -696,77 +644,6 @@ on_demand! {
         serde_json::to_string(&view.animations(index)).ok()
     }
 
-    fn run_timing_follow(was: &Slide, now: &mut Slide) -> (), else ();
-    {
-        timing::follow(was, now);
-    }
-
-    fn read_timing_built(slide: &Slide) -> HashMap<u32, Build>, else HashMap::new();
-    {
-        timing::built(slide)
-    }
-
-    fn read_timing_animates(slide: &Slide) -> bool, else true;
-    {
-        timing::animates(slide)
-    }
-
-    fn read_timing_sounds_named(slide: &Slide) -> Vec<String>, else Vec::new();
-    {
-        timing::sounds_named(slide)
-    }
-
-    fn run_timing_merge(
-        base: &Slide,
-        ours: &Slide,
-        theirs: &Slide,
-        frames: &[Frame],
-        prefer: bool,
-    ) -> Option<Option<Element>>, else None;
-    {
-        timing::merged(base, ours, theirs, frames, prefer)
-    }
-
-    fn run_timing_put(slide: &mut Slide, timing_el: Option<Element>) -> (), else ();
-    {
-        timing::put(slide, timing_el);
-    }
-
-    fn copy_timing_same(slide: &Slide, ids: &[u32]) -> Vec<(usize, Start, String)>, else Vec::new();
-    {
-        timing::copied(slide, ids, &mut |id| Some(id.to_string()))
-    }
-
-    fn copy_timing_media(view: &SlidesView, slide: &Slide, ids: &[u32], media_ids: &mut BTreeSet<String>) -> Vec<(usize, Start, String)>, else Vec::new();
-    {
-        timing::copied(slide, ids, &mut |id| {
-            let media = crate::view::draw::related(view.doc.package.as_ref()?, slide.relationship_part().unwrap_or_default(), id)?;
-            view.media(&media)?;
-            view.media_type(&media)?;
-            media_ids.insert(media.clone());
-            Some(media_ref(&media))
-        })
-    }
-
-    fn paste_timing_same(slide: &mut Slide, effects: &[(usize, Start, String)], ids: &[u32]) -> (), else ();
-    {
-        timing::paste(slide, effects, ids, &mut |id| Some(id.to_string()));
-    }
-
-    fn paste_timing_remap(slide: &mut Slide, effects: &[(usize, Start, String)], ids: &[u32], remap: &BTreeMap<String, String>) -> (), else ();
-    {
-        timing::paste(slide, effects, ids, &mut |id| Some(media_ref(remap.get(from_media_ref(id)?)?)));
-    }
-
-    fn collect_timing_sounds(effects: &[(usize, Start, String)], media_ids: &mut BTreeSet<String>) -> (), else ();
-    {
-        let mut heard = |id: &str| {
-            media_ids.extend(from_media_ref(id).map(str::to_string));
-            Some(id.to_string())
-        };
-        effects.iter().for_each(|(.., markup)| timing::sounds_in(markup, &mut heard));
-    }
-
     fn edit_comment(view: &mut SlidesView, index: usize, op: &Value) -> Result<(), String>, else Err("loading".into());
     {
         let op: CommentOp = serde_json::from_value(op.clone()).map_err(|e| e.to_string())?;
@@ -786,11 +663,6 @@ on_demand! {
     fn read_comment_views(slide: &Slide) -> Vec<CommentView>, else Vec::new();
     {
         comments::views(slide)
-    }
-
-    fn run_follow_cells(was: &Slide, now: &mut Slide) -> (), else ();
-    {
-        comments::follow_cells(was, now);
     }
 }
 
@@ -814,22 +686,6 @@ pub fn adjust(view: &mut SlidesView, id: u32, values: &[(String, f64)]) -> bool 
 
 pub fn adjustments(view: &SlidesView, id: u32, preset: Option<&str>) -> Vec<(String, f64)> {
     read_adjustments(view, id, preset)
-}
-
-pub fn line_sites(view: &SlidesView) -> Vec<(String, Boxed, Vec<[f64; 2]>)> {
-    read_line_sites(view)
-}
-
-pub fn line_dragged(view: &SlidesView, id: u32, side: usize, at: [f64; 2], to: Option<(u32, usize)>) -> Option<LinePreview> {
-    read_line_dragged(view, id, side, at, to)
-}
-
-pub fn set_end(view: &mut SlidesView, id: u32, side: usize, at: [f64; 2], to: Option<(u32, usize)>) -> bool {
-    edit_line_end(view, id, side, at, to)
-}
-
-pub fn lines_following(view: &SlidesView, ids: &[u32], dx: f64, dy: f64) -> Vec<LinePreview> {
-    read_lines_following(view, ids, dx, dy)
 }
 
 pub fn chart_info(view: &SlidesView, slide: usize, id: u32) -> Option<String> {

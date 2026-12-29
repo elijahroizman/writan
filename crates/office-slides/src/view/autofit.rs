@@ -238,13 +238,14 @@ impl SlidesView {
                         }
                     }
                 }
-                if super::connect::any_attached(&self.slides()[index].frames) {
+                let has_attached = super::connect::any_attached(&self.slides()[index].frames);
+                if has_attached {
                     let mut after = self.slides()[index].clone();
                     self.follow_lines(&before, &mut after);
                     self.slides_mut_keeping_cache()[index] = after;
                 }
                 let after = std::sync::Arc::new(self.slides()[index].clone());
-                if path.len() == 1 {
+                if path.len() == 1 && !has_attached {
                     self.touch_frame(index, path[0]);
                 } else {
                     self.touch(index);

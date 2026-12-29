@@ -220,7 +220,7 @@ impl<'a> SlideCtx<'a> {
         let (art_layout, art_master) = art.chain(slide.layout.as_deref());
         let paint = Paint::with_templates(doc, slide, tpl_layout, tpl_master);
         let animated_text = crate::animated_text_frames(slide);
-        let built = if crate::timing::has(slide) { super::on_demand::read_timing_built(slide) } else { HashMap::new() };
+        let built = if crate::timing::has(slide) { crate::timing::built(slide) } else { HashMap::new() };
         Self { paint, art_layout, art_master, tpl_layout, tpl_master, animated_text, built }
     }
 }

@@ -837,6 +837,16 @@ impl SlidesView {
         self.touch_all();
     }
 
+    /// Clears caches that may hold fallback drawings or metadata from before
+    /// `office_slides_on_demand.wasm` arrived, and bumps slide/element versions so the UI redraws.
+    pub fn on_demand_arrived(&mut self) {
+        self.graphics.clear_drawn();
+        self.cache.clear();
+        self.elements_cache = None;
+        self.touch_all();
+        self.slides_meta_ver += 1;
+    }
+
     /// A picture's bytes: from the presentation's media, or a part in the package (pictures on
     /// layouts, masters and backgrounds).
     pub fn media(&self, id: &str) -> Option<std::sync::Arc<[u8]>> {
