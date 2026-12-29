@@ -228,6 +228,9 @@ commands! {
         bottom: f64,
         width_emu: i64,
         height_emu: i64,
+        /// How far the corner of a picture beside the text moves.
+        dx: Option<i64>,
+        dy: Option<i64>,
     },
     ResetImageSize,
     /// The selected picture's or drawing's alt text.
@@ -1242,8 +1245,8 @@ impl WordDoc {
                 v.table_op(op);
             }
             Cmd::ImageSize { width_emu, height_emu } => v.set_image_size(width_emu, height_emu),
-            Cmd::CropImage { left, top, right, bottom, width_emu, height_emu } => {
-                v.crop_image([left, top, right, bottom], width_emu, height_emu)
+            Cmd::CropImage { left, top, right, bottom, width_emu, height_emu, dx, dy } => {
+                v.crop_picture(&mut m, [left, top, right, bottom], (width_emu, height_emu), (dx.unwrap_or(0), dy.unwrap_or(0)))
             }
             Cmd::AltText { alt } => v.set_alt_text(&alt),
             Cmd::ResetImageSize => v.reset_image_size(),

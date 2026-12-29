@@ -25,6 +25,7 @@ Pick a tool under **Annotate** in the inspector:
 | Tool | What to do |
 | --- | --- |
 | **Highlight** | Select text. If some is already selected, it's highlighted at once. |
+| **Add comment** | See [below](#comment-on-a-pdf). |
 | **Text** | Click where the text goes, then type. |
 | **Draw** | Draw freehand. Strokes you make without a pause become one drawing. |
 | **Image** | Choose a picture. It lands in the middle of the page, ready to drag. |
@@ -33,6 +34,13 @@ With **Select**, click a drawing, text box or picture to drag it, resize it from
 
 To put your signature or today's date on a page, see [Sign and fill in PDFs](pdf-sign-and-fill.md).
 
+## Comment on a PDF
+
+- **On text:** select it and press ⌥⌘A (Ctrl+Alt+M on Windows and Linux). The text is highlighted, with your comment on it.
+- **On a place on the page:** press the same keys with nothing selected, or pick **Add comment**, and click where the note goes.
+
+Write it and press ⌘↩. Clicking elsewhere keeps it too, and Escape drops it. Writan asks for the name to sign it with the first time. Other PDF apps, such as Acrobat and Preview, can show your comment and answer it.
+
 ## Read and answer comments
 
 Click a note, highlight or other mark to read its comment and the replies. From the keyboard, press Tab to reach a mark with a comment and Return to open it.
@@ -40,8 +48,6 @@ Click a note, highlight or other mark to read its comment and the replies. From 
 - The pencil changes what a comment says.
 - **Reply** answers it, signed with your name. ⌘↩ keeps what you wrote, and Escape drops it.
 - The bin deletes it. Deleting the first comment deletes its replies too. A note then disappears from the page, but a highlight or drawing stays.
-
-Writan can't start a new comment on a PDF. Use the **Text** tool to write on the page instead.
 
 ## Rearrange pages
 
@@ -69,7 +75,8 @@ The switches change what you see and print, not the file, and reset when you clo
 ## Limits
 
 - Saving changes to a PDF with a certificate signature makes that signature invalid. Writan asks before the first save that would, and can save your changes as a copy instead. It doesn't autosave until you've answered.
-- Comments that the PDF locks can only be read.
+- Comments that the PDF locks can only be read. Some PDFs don't allow new ones either.
+- A comment on text that runs over several pages is on its first page. The others are only highlighted.
 - On an unusual layout, such as boxes of text scattered over a page, text can be selected in a different order than you'd read it.
 - When a PDF leaves out the font for some of its text, Writan uses one of its own or one from your computer. If none has the letters, it tells you, and that text doesn't show.
 - Pictures that are part of a PDF's page can't be edited.

@@ -27,13 +27,15 @@ Right-click the heading to rename or remove the section. **Remove section** keep
 
 **Insert › Text box** adds a text box. Double-click text to change it, and press Esc when you're done. If you select a box and start typing, what you type replaces all its text. In a table, Tab goes to the next cell.
 
+In a list, Tab at the start of an item moves it a level in, and ⇧Tab a level out. **Increase indent** and **Decrease indent** in the inspector do the same from anywhere in it.
+
 Text you paste on a slide gets a text box of its own. If a shape or text box is selected, it goes at the end of the text there instead.
 
 It keeps its formatting, from another slide, a Word document, a web page or another app: bold, italic, underline, color, size, font, lists and links. Between slides, whatever wasn't set on the text itself follows the box you paste in. Press ⇧⌘V (Ctrl+Shift+V) to paste only the words.
 
 **Text** in the inspector formats the selected words, or all the text of the selected objects. **Spacing and columns** below it has line spacing, space between paragraphs, and columns for a text box.
 
-You can also use the [format painter](format-painter.md), [insert equations](equations.md), and [find and replace](find-and-replace.md) text on all slides.
+You can also use the [format painter](format-painter.md), [insert equations](equations.md), and [find and replace](find-and-replace.md) text on all slides and in their notes.
 
 ## Speaker notes
 
@@ -62,7 +64,6 @@ Tables, charts and groups can only open a web address. For ready-made buttons, u
 - Slides can't be copied to another presentation. Copy what's on them instead: press ⌘A on the slide, copy, and paste in the other presentation. The layout and background don't come along.
 - A table pasted from a web page or another app becomes text with tabs between the cells. Pictures in the text are left out.
 - Text in a group can't be edited until you ungroup it.
-- Tab types a tab in a text box. There's no control for the level of a bullet.
 - Only whole objects can be given a link. Links on words from PowerPoint are kept and work in the slideshow, but can't be added or changed.
 - Reactions and assigned tasks from PowerPoint show on comments, but can't be added or changed.
 - PowerPoint shows a comment on a table cell as one on the whole table.

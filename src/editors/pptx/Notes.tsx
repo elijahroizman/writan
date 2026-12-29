@@ -5,9 +5,9 @@ import type { SlideInfo } from './types'
 /**
  * Speaker notes for the slide on screen, under the canvas as in PowerPoint. Typing is saved
  * shortly after it pauses (one undo step per pause), when the box loses focus, and when `finish`
- * is called.
+ * is called. `found` is what Find looks for when it's in these notes: they scroll to it.
  */
-export function NotesPane({ slide, onChange, finish }: { slide: Pick<SlideInfo, 'id' | 'notes'>; onChange: (notes: string) => void; finish?: MutableRefObject<() => void> }) {
+export function NotesPane({ slide, onChange, finish, found }: { slide: Pick<SlideInfo, 'id' | 'notes'>; onChange: (notes: string) => void; finish?: MutableRefObject<() => void>; found?: { query: string } | null }) {
   const [text, setText] = useState(slide.notes ?? '')
   const pending = useRef<string | null>(null)
   const timer = useRef(0)
@@ -40,8 +40,22 @@ export function NotesPane({ slide, onChange, finish }: { slide: Pick<SlideInfo, 
   // Save before switching slides; the pending text belongs to this one.
   useEffect(() => () => flush(), [slide.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Without focusing the notes, which would take the keyboard from the find box. A copy with the text up to there is
+  // as tall as where it ends.
+  useEffect(() => {
+    const el = box.current
+    const at = el && found ? el.value.toLowerCase().indexOf(found.query.toLowerCase()) : -1
+    if (!el || !found || at < 0) return
+    const copy = el.cloneNode() as HTMLTextAreaElement
+    copy.value = el.value.slice(0, at + found.query.length)
+    copy.style.cssText = `position: absolute; visibility: hidden; height: 0; width: ${el.offsetWidth}px`
+    el.after(copy)
+    el.scrollTop = copy.scrollHeight - el.clientHeight
+    copy.remove()
+  }, [found])
+
   return (
-    <div className="notes-pane">
+    <div className="notes-pane" data-found={found ? '' : undefined}>
       <div className="notes-head" aria-hidden>
         Notes
       </div>
