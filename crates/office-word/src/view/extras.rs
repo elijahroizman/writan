@@ -234,7 +234,7 @@ impl ParaExtras {
         let borders = ppr.child(ns::W, "pBdr");
         let border = |local: &str| {
             let el = borders?.child(ns::W, local)?;
-            let space = el.attr_ns(ns::W, "space").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0).clamp(0.0, 31.0);
+            let space = border_number(el, "space").unwrap_or(0.0).clamp(0.0, 31.0);
             Some(ParaBorder { line: Border::read(el), space: space * 96.0 / 72.0 })
         };
         ParaExtras {
@@ -315,9 +315,14 @@ pub fn is_line(name: &str) -> bool {
         || matches!(name, "nil" | "none" | "single" | "double" | "triple" | "wave" | "doubleWave" | "outset" | "inset")
 }
 
+/// A number a border has, such as its distance from the text in points. A malformed file can say `NaN`, which parses.
+pub fn border_number(el: &Element, name: &str) -> Option<f64> {
+    el.attr_ns(ns::W, name)?.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
 /// How wide the pictures of a page's border are, in pixels: the file has it in points, not in eighths of one.
 pub fn art_size(el: &Element) -> f64 {
-    el.attr_ns(ns::W, "sz").and_then(|v| v.parse::<f64>().ok()).unwrap_or(12.0).clamp(4.0, 31.0) * 96.0 / 72.0
+    border_number(el, "sz").unwrap_or(12.0).clamp(4.0, 31.0) * 96.0 / 72.0
 }
 
 /// The relationships of the document's own pictures along a side of the page's border: the side's, and those
@@ -361,7 +366,7 @@ impl Border {
             name => LINES.into_iter().find(|l| *l == name).or(Some("solid")),
         };
         // Eighths of a point.
-        let size = el.attr_ns(ns::W, "sz").and_then(|v| v.parse::<f64>().ok()).unwrap_or(4.0);
+        let size = border_number(el, "sz").unwrap_or(4.0);
         let color = el.attr_ns(ns::W, "color").filter(|c| *c != "auto").map(str::to_string);
         Border { style, width: (size / 8.0 * 96.0 / 72.0).max(0.75), color }
     }

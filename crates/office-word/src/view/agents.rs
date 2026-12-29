@@ -670,6 +670,9 @@ impl WordView {
                 });
             }
         }
+        // One paragraph in place of another that says the same is no change: undo would pass over it, to
+        // whatever the person did before.
+        out.retain(|s| !same(&s.removed[..], &s.inserted[..]));
         out.into_iter().map(|s| WStep::Text(story.id, s)).collect()
     }
 }
