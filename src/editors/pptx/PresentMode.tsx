@@ -266,12 +266,27 @@ export function PresentMode({
     return () => window.clearTimeout(timer)
   }, [advanceAfter, video, waiting, pos, order.length, go, build.done, steps.length, settling])
 
+  const escape = () => (video ? setVideo(null) : finish())
+  const escapeRef = useRef(escape)
+  escapeRef.current = escape
+
   // With the slides on another screen, Writan's window stays the size it is.
   const fills = !audience
   useEffect(() => {
     if (!fills) return
-    void platform.setFullscreen(true)
+    // A browser keeps the Escape that leaves its full screen to itself, so leaving counts as that key.
+    // A link opened in another tab leaves it too, but then the show stays.
+    const isFull = () => document.fullscreenElement === document.documentElement
+    let full = false
+    const onChange = () => {
+      const left = full && !document.fullscreenElement
+      full = isFull()
+      if (left && document.hasFocus()) escapeRef.current()
+    }
+    document.addEventListener('fullscreenchange', onChange)
+    void platform.setFullscreen(true).then(() => (full = isFull()))
     return () => {
+      document.removeEventListener('fullscreenchange', onChange)
       void platform.setFullscreen(false)
     }
   }, [fills])
@@ -310,7 +325,7 @@ export function PresentMode({
       else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace', 'p'].includes(e.key)) go(-1)
       else if (e.key === 'Home') jump(0)
       else if (e.key === 'End') jump(order.length - 1)
-      else if (e.key === 'Escape') (video ? setVideo(null) : finish())
+      else if (e.key === 'Escape') escapeRef.current()
       else return
       e.preventDefault()
       e.stopImmediatePropagation()
@@ -321,7 +336,7 @@ export function PresentMode({
     return () => {
       for (const w of windows) w.removeEventListener('keydown', onKey, true)
     }
-  }, [go, jump, finish, order.length, video, togglePresenter, audience, reloads])
+  }, [go, jump, order.length, togglePresenter, audience, reloads])
 
   const scale = Math.min(box.width / engine.width, box.height / engine.height)
   scaleRef.current = scale
