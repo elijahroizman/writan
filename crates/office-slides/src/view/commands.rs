@@ -2659,7 +2659,7 @@ impl SlidesView {
         });
     }
 
-    /// Tab: the next table cell, or a tab character.
+    /// Tab: the next table cell, a list's next level, or a tab character.
     pub fn tab(&mut self, shift: bool) {
         let Some(e) = self.sel.editing.clone() else { return };
         if let Some((_, r, c)) = e.sel.focus.path.cell() {
@@ -2684,7 +2684,7 @@ impl SlidesView {
             }
             return;
         }
-        if !shift {
+        if !self.tab_level(shift) && !shift {
             self.insert_text("\t");
         }
     }
@@ -3426,7 +3426,7 @@ pub(super) fn for_each_picture(f: &mut Frame, cb: &mut dyn FnMut(&mut Image)) {
 }
 
 /// Every paragraph in a frame: a shape's text, a table's cells, a group's frames.
-fn for_each_paragraph(f: &mut Frame, cb: &mut dyn FnMut(&mut Paragraph)) {
+pub(super) fn for_each_paragraph(f: &mut Frame, cb: &mut dyn FnMut(&mut Paragraph)) {
     match &mut f.content {
         FrameContent::Shape { text: Some(body), .. } => body.paragraphs.iter_mut().for_each(cb),
         FrameContent::Table { table } => {
