@@ -567,9 +567,15 @@ fn spaced(ppr: &str, text: &str) -> String {
 #[test]
 fn a_content_control_leaves_the_space_between_paragraphs_as_it_is() {
     let p = |before: u32, after: u32| spaced(&format!(r#"<w:spacing w:before="{before}" w:after="{after}"/>"#), "Text");
-    let control = |inside: String| format!("<w:sdt><w:sdtContent>{inside}</w:sdtContent></w:sdt>");
+    // (One that's kept in one piece, as a table of contents is.)
+    let control = |inside: String| {
+        let kind = r#"<w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/></w:docPartObj></w:sdtPr>"#;
+        format!("<w:sdt>{kind}<w:sdtContent>{inside}</w:sdtContent></w:sdt>")
+    };
     let tops = |body: String| {
         let (mut v, mut host) = laid_out(&markup(&body, Some(LETTER)));
+        let kept = v.sections[0].flow.blocks.iter().any(|b| matches!(b, BlockBox::Preview { .. }));
+        assert_eq!(kept, body.contains("<w:sdt>"));
         body_lines(&mut v, &mut host, "Text").iter().map(|l| (l.3 * 100.0).round() as i64).collect::<Vec<_>>()
     };
     for (outer, inner) in [((160, 160), (240, 100)), ((0, 300), (100, 0)), ((100, 0), (0, 300))] {
@@ -581,6 +587,10 @@ fn a_content_control_leaves_the_space_between_paragraphs_as_it_is() {
         let cap = r#"<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="2" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/></w:pPr><w:r><w:t>T</w:t></w:r></w:p>"#;
         assert_eq!(tops(format!("{a}{}", control(format!("{cap}{b}")))), tops(format!("{a}{cap}{b}")), "{outer:?} {inner:?}");
     }
+    // A table that floats beside the space above it, and ends there, isn't in its way.
+    let table = floating(r#"w:vertAnchor="text" w:horzAnchor="margin" w:tblpX="0" w:tblpY="400""#, 9000, 1, "x");
+    let (a, b) = (p(0, 0), p(1200, 0));
+    assert_eq!(tops(format!("{table}{a}{}", control(b.clone()))), tops(format!("{table}{a}{b}")));
 }
 
 #[test]
