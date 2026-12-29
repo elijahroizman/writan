@@ -45,7 +45,7 @@ codex mcp add writan -- ~/.local/share/writan-server/mcp                 # Codex
 
 Start a new session in the agent afterwards. You do this once per server.
 
-The agent sees only Word, PowerPoint and Excel files from that server, never your computer's. While you have a file from the server open, it can also open and save others there. This works even when **Let agents into your documents** is off, because that switch is for [agents that connect to your computer](ai-agents.md#who-can-reach-your-documents).
+The agent sees only Word, PowerPoint and Excel files from that server, never your computer's. While you have a file from the server open, it can also open and save others there. To keep it out, turn off **Let agents into your documents** in **Settings › AI agents** on your computer.
 
 ## Remove a server
 

@@ -55,7 +55,7 @@ Agents can reach Writan only while it's open. Turn on **Run MCP in the backgroun
 
 ## Use an agent on another device
 
-With [Tailscale](https://tailscale.com) on both devices, click **Share on Tailscale** in **Settings › AI agents** and add the address it shows to the agent. Tailscale keeps sharing it, also after a restart, until you click **Turn off**.
+With [Tailscale](https://tailscale.com) on both devices, click **Share on Tailscale** in **Settings › AI agents** and add the address it shows to the agent. Tailscale keeps sharing it, also after a restart, until you click **Turn off** or stop letting agents in.
 
 For an agent on a server whose files you open in Writan, see [files on a server](files-on-servers.md#let-an-agent-on-the-server-help).
 
@@ -75,7 +75,7 @@ After **Share on Tailscale**, any device that can reach this computer on your ta
 
 Web pages and the public internet can't reach the address. What an agent sends to the company behind it is up to that agent.
 
-**Let agents into your documents** turns off both. It doesn't cover an agent on a server or another computer you open files from: that one can still work in the documents you have open from there.
+**Let agents into your documents** turns all of it off, also for an agent on [a server](files-on-servers.md#let-an-agent-on-the-server-help) or [another computer](files-on-other-computers.md#let-an-agent-help) you open files from. It stops sharing on Tailscale too, so click **Share on Tailscale** again if you want that after turning agents back on.
 
 ## Limits
 
