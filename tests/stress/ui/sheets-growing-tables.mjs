@@ -13,6 +13,7 @@ try {
   const table = () => page.evaluate(() => JSON.parse(window.__sheets.doc.tables(0))[0].range)
   const shows = (r, c) => page.evaluate(([r, c]) => JSON.parse(window.__sheets.doc.cell(0, r, c)).display, [r, c])
   await run({ cmd: 'paste', range: { r0: 0, c0: 0, r1: 0, c1: 0 }, text: 'Item\tPrice\tWith tax\nPen\t2\t\nInk\t4\t' })
+  await page.evaluate(() => window.__sheets.loadCommands())
   await run({ cmd: 'createTable', range: { r0: 0, c0: 0, r1: 2, c1: 2 } })
   await run({ cmd: 'format', range: { r0: 1, c0: 1, r1: 2, c1: 2 }, patch: { numberFormat: '0.00' } })
 
