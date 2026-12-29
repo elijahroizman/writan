@@ -190,6 +190,15 @@ pub(super) fn cell_back(was: Option<&SheetCell>, now: Option<&SheetCell>, to: Op
     Some((crate::cell_has_formula(&cell) || !cell.value.is_empty() || cell.style.is_some()).then_some(cell))
 }
 
+/// What two changes at once make of a cell that was `was`: `live` by the one that counts first, and `made`. `None` when both
+/// put something in it. One that puts something in where the other only formats it keeps the format it came with, if any.
+pub(super) fn cell_beside(was: Option<&SheetCell>, live: Option<&SheetCell>, made: Option<&SheetCell>) -> Option<Option<SheetCell>> {
+    if let Some(both) = cell_back(was, live, made) {
+        return Some(both);
+    }
+    (same_content(live, was) && !same_content(made, was)).then(|| made.cloned())
+}
+
 /// Undoing rows or columns deleted from a sheet, which left `base` of `to`, when it's `now`: `to`
 /// with what differs now from `base`, moved to where it was. `None` when more than cells, row
 /// heights, column widths and merges differ, or when both can't be kept. `lines` put the rows or

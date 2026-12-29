@@ -1,6 +1,8 @@
 //! How a table looks and which parts it has, as people change them: its style, its bands and end columns, and its header and
 //! total rows. A row goes in where the sheet is empty, and nothing else on it moves.
 
+use std::collections::HashSet;
+
 use office_core::formats::xlsx::unescape;
 use office_core::model::{CellRef, Range, Value};
 use office_core::xml::{ns, Element, Node, XmlDoc};
@@ -14,6 +16,9 @@ use crate::tables;
 
 /// The children of `table`, in schema order.
 const TABLE: &[&[&str]] = &[&["autoFilter"], &["sortState"], &["tableColumns"], &["tableStyleInfo"], &["extLst"]];
+
+/// The children of `tableColumn`, in schema order.
+pub(super) const TABLE_COLUMN: &[&[&str]] = &[&["calculatedColumnFormula"], &["totalsRowFormula"], &["xmlColumnPr"], &["extLst"]];
 
 /// What changes about a table.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -50,7 +55,7 @@ pub fn answer(v: &mut SheetsView, ask: Ask) -> Result<Json, String> {
     }
 }
 
-fn count(table: &Element, k: &str, or: u32) -> u32 {
+pub(super) fn count(table: &Element, k: &str, or: u32) -> u32 {
     table.attr(k).and_then(|n| n.parse().ok()).unwrap_or(or)
 }
 
@@ -111,18 +116,24 @@ impl SheetsView {
         Ok(())
     }
 
-    /// Whether every cell of a range is empty and in no other table.
-    fn room(&self, sheet: usize, range: Range) -> bool {
+    /// Whether every cell of a range, `but` for some, is empty and in no other table.
+    pub(super) fn room(&self, sheet: usize, range: Range, but: &HashSet<CellRef>) -> bool {
         let s = &self.sheets()[sheet];
         let empty = super::commands::existing_cells(Some(s), range)
             .into_iter()
-            .all(|at| s.cell(at).is_none_or(|c| c.value.is_empty() && !crate::cell_has_formula(c)));
+            .all(|at| but.contains(&at) || s.cell(at).is_none_or(|c| c.value.is_empty() && !crate::cell_has_formula(c)));
+        empty && self.free_of_others(sheet, range)
+    }
+
+    /// Whether no other table, no merged cell and no PivotTable is on any cell of a range.
+    pub(super) fn free_of_others(&self, sheet: usize, range: Range) -> bool {
+        let s = &self.sheets()[sheet];
         let pkg = self.doc.package.as_ref();
         let other = pkg.is_some_and(|pkg| {
             let ranges = tables::parts(pkg, s).into_iter().filter_map(|(_, part)| tables::range(&pkg.xml_shared(&part).ok()?.root));
             ranges.into_iter().any(|r| super::commands::overlaps(&r, &range))
         });
-        empty && !other && !s.merges.iter().any(|m| super::commands::overlaps(m, &range)) && self.pivot_in(sheet, range) == 0
+        !other && !s.merges.iter().any(|m| super::commands::overlaps(m, &range)) && self.pivot_in(sheet, range) == 0
     }
 
     /// Puts a table's header row in over it, or takes it out.
@@ -134,7 +145,7 @@ impl SheetsView {
         let columns = table.child(ns::X, "tableColumns").into_iter().flat_map(|l| l.children_named(ns::X, "tableColumn"));
         let names: Vec<String> = columns.map(|c| unescape(c.attr("name").unwrap_or(""))).collect();
         if on {
-            if !self.room(sheet, line) {
+            if !self.room(sheet, line, &HashSet::new()) {
                 return Err("The row over the table has to be empty for its headers".into());
             }
             range.start.row = row;
@@ -174,7 +185,7 @@ impl SheetsView {
         let line = Range { start: CellRef::new(row, range.start.col), end: CellRef::new(row, range.end.col) };
         let called = table.attr("displayName").unwrap_or_default().to_string();
         if on {
-            if row >= crate::MAX_ROWS || !self.room(sheet, line) {
+            if row >= crate::MAX_ROWS || !self.room(sheet, line, &HashSet::new()) {
                 return Err("The row under the table has to be empty for its totals".into());
             }
             table.set_attr("", "totalsRowCount", "1");
@@ -229,7 +240,7 @@ impl SheetsView {
             column.set_attr("", "totalsRowFunction", "custom");
             let el =
                 Element::new(ns::X, "totalsRowFormula").with_text(crate::formula::with_tables(&crate::formula::file_text(&f), Some(table)));
-            column.place(el, &[&["calculatedColumnFormula"], &["totalsRowFormula"], &["xmlColumnPr"], &["extLst"]]);
+            column.place(el, TABLE_COLUMN);
         };
         let name = unescape(column.attr("name").unwrap_or(""));
         if let Some(f) = crate::formula(&self.doc, sheet, at) {
@@ -251,7 +262,7 @@ impl SheetsView {
         }
     }
 
-    fn put_text(&mut self, sheet: usize, at: CellRef, value: Value) {
+    pub(super) fn put_text(&mut self, sheet: usize, at: CellRef, value: Value) {
         let Some(s) = self.sheets_mut().get_mut(sheet) else { return };
         let cell = super::commands::new_cell(s, at);
         cell.value = value;

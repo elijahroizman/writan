@@ -24,7 +24,6 @@ The limits most likely to matter before you rely on Writan for something. Each p
 ## Excel
 
 - Formulas can't read other workbooks, and 17 functions keep the result Excel last saved. See [formulas](excel-formulas.md#functions-writan-doesnt-calculate).
-- Tables don't grow when you type below them. See [tables](excel-data.md#limits).
 - PivotTables from a data model or OLAP cube, and form controls, show but can't be used. See [PivotTables](excel-pivottables.md#limits).
 
 ## PDF and pictures

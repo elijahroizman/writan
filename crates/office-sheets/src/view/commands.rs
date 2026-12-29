@@ -16,6 +16,7 @@ use super::charts::RefMove;
 use super::collab::Moved;
 use super::fills::picked;
 use super::follow::{within, Place, PLACES};
+use super::grow::filled;
 use super::{CStep, SheetSel, SheetsView};
 use crate::formula::{MovedRange, RefPart, Reference};
 use crate::{format_of, set_format, DateSystem, DefinedName};
@@ -422,13 +423,15 @@ impl SheetsView {
         }
     }
 
-    /// Changes cells through `f`, recording each cell's before and after.
-    pub(super) fn change_cells(&mut self, sheet: usize, cells: &[CellRef], mut f: impl FnMut(&mut SheetsView, CellRef)) {
+    /// Changes cells through `f`, recording each cell's before and after. Gives those that had nothing in them and do now,
+    /// on a sheet with tables ([`Self::grow_tables`]).
+    pub(super) fn change_cells(&mut self, sheet: usize, cells: &[CellRef], mut f: impl FnMut(&mut SheetsView, CellRef)) -> Vec<CellRef> {
         let before = self.sel;
-        if let Some(step) = self.cell_changes(sheet, cells, &mut f) {
-            self.cells_changed(sheet, cells);
-            self.record(vec![step], before);
-        }
+        let Some(step) = self.cell_changes(sheet, cells, &mut f) else { return Vec::new() };
+        let new = if table_parts(&self.sheets()[sheet]).is_some() { filled(&step, sheet) } else { Vec::new() };
+        self.cells_changed(sheet, cells);
+        self.record(vec![step], before);
+        new
     }
 
     pub(super) fn cell_changes(&mut self, sheet: usize, cells: &[CellRef], mut f: impl FnMut(&mut SheetsView, CellRef)) -> Option<CStep> {
@@ -948,7 +951,8 @@ impl SheetsView {
         if self.fills(sheet, at, &input) {
             return;
         }
-        self.change_cells(sheet, &[at], |v, at| v.put_input(sheet, at, &input));
+        let new = self.change_cells(sheet, &[at], |v, at| v.put_input(sheet, at, &input));
+        self.grow_tables(sheet, &new, true);
     }
 
     /// Puts in what a cell's text was changed to in place, where a footnote's mark left in it stays one
@@ -958,7 +962,8 @@ impl SheetsView {
         if self.fills(sheet, at, &input) {
             return;
         }
-        self.change_cells(sheet, &[at], |v, at| v.put_typed(sheet, at, &input, true));
+        let new = self.change_cells(sheet, &[at], |v, at| v.put_typed(sheet, at, &input, true));
+        self.grow_tables(sheet, &new, true);
     }
 
     /// Puts in text whose parts can look different, which stays text even if it looks like a number.
@@ -966,7 +971,7 @@ impl SheetsView {
         let input: String = runs.iter().map(|r| r.text.as_str()).collect();
         let csv = self.kind == office_core::model::Kind::Csv;
         let value = super::rich::value(runs).filter(|_| !csv && !input.starts_with('=') && !input.trim().is_empty());
-        self.change_cells(sheet, &[at], |v, at| {
+        let new = self.change_cells(sheet, &[at], |v, at| {
             let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
             let cell = new_cell(s, at);
             match &value {
@@ -983,6 +988,7 @@ impl SheetsView {
                 }
             }
         });
+        self.grow_tables(sheet, &new, true);
     }
 
     /// How a cell's text looks, for changing it.
@@ -1871,13 +1877,14 @@ impl SheetsView {
                 .flat_map(|(r, row)| (0..row.len()).map(move |c| CellRef::new(at.start.row + r as u32, at.start.col + c as u32)))
                 .collect()
         };
-        self.change_cells(sheet, &cells, |v, dest| {
+        let new = self.change_cells(sheet, &cells, |v, dest| {
             let (r, c) = if single { (0, 0) } else { (dest.row - at.start.row, dest.col - at.start.col) };
             v.put_input(sheet, dest, rows[r as usize][c as usize]);
         });
         if kind == PasteKind::All && self.takes_links(sheet) {
             self.link_typed(sheet, &cells);
         }
+        self.grow_tables(sheet, &new, false);
         None
     }
 
@@ -2070,7 +2077,7 @@ impl SheetsView {
                 self.changed(Some(sheet));
                 self.record_step(step, before);
             }
-            self.change_cells(sheet, &cells, paste);
+            let new = self.change_cells(sheet, &cells, paste);
             let mut came = false;
             if styled {
                 self.take_pictures(&clipboard.pictures, &mut carried);
@@ -2112,6 +2119,7 @@ impl SheetsView {
                 }
             }
             self.end_group();
+            self.grow_tables(sheet, &new, false);
             return clipboard.move_id.filter(|_| came);
         };
         self.pending_cut = None;
@@ -2147,8 +2155,10 @@ impl SheetsView {
             steps.push(step);
         }
         if !steps.is_empty() {
+            let new: Vec<CellRef> = steps.iter().flat_map(|step| filled(step, sheet)).collect();
             self.changed(None);
             self.record(steps, before);
+            self.grow_tables(sheet, &new, false);
         }
         None
     }
