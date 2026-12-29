@@ -27,6 +27,8 @@ pub(super) struct Renamed {
     table: Vec<String>,
     id: Option<String>,
     range: Range,
+    /// Where the table is on the other side of the history's entry being gone past, when that says.
+    pub far: Option<Range>,
     /// From what to what.
     pub columns: Vec<(String, String)>,
 }
@@ -46,7 +48,8 @@ impl Renamed {
         let was: HashMap<String, String> = columns(before).filter_map(|c| Some((c.attr("id")?.to_string(), named(c)))).collect();
         let columns =
             columns(after).filter_map(|c| Some((was.get(c.attr("id")?)?.clone(), named(c)))).filter(|(old, new)| old != new).collect();
-        let out = Renamed { table: called(before), id: before.attr("id").map(str::to_string), range: tables::range(after)?, columns };
+        let out =
+            Renamed { table: called(before), id: before.attr("id").map(str::to_string), range: tables::range(after)?, far: None, columns };
         (!out.columns.is_empty()).then_some(out)
     }
 
@@ -95,6 +98,24 @@ impl Renamed {
     /// The same, for the table where it is now.
     pub fn at(self, range: Range) -> Renamed {
         Renamed { range, ..self }
+    }
+
+    /// The same, without what the entry it went past said once `used`.
+    pub fn left(self, used: bool) -> Renamed {
+        Renamed { far: self.far.filter(|_| !used), ..self }
+    }
+
+    /// With where an entry of the history that moves rows or columns says the table is on its other side: before it, when
+    /// it's `done`. Moving the range alone doesn't bring back a first or last row that was deleted.
+    pub fn past(self, steps: &[CStep], done: bool) -> Renamed {
+        let far = steps.iter().find_map(|step| match step {
+            CStep::Part { name, before, after } if !name.is_empty() => {
+                let table = table(if done { before } else { after })?;
+                tables::range(&table).filter(|_| table.attr("id") == self.id.as_deref())
+            }
+            _ => None,
+        });
+        Renamed { far, ..self }
     }
 
     pub fn range(&self) -> Range {
@@ -310,7 +331,7 @@ impl SheetsView {
                 }
             }
             let id = xml.root.attr("id").map(str::to_string);
-            let renamed = Renamed { table: called(&xml.root), id, range, columns: renamed };
+            let renamed = Renamed { table: called(&xml.root), id, range, far: None, columns: renamed };
             self.rename_columns(sheet, &part, xml, &renamed, steps);
         }
     }

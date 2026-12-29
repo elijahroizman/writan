@@ -801,6 +801,15 @@ impl SheetsView {
             let on = self.table_sheet(&part);
             done.extend(self.follow_columns(on, &part, &renamed));
         }
+        // Nor does a slicer come back with what its column was called.
+        let slicer = |s: &CStep| matches!(s, CStep::Part { name, after, .. } if name.starts_with(headers::SLICERS) && !after.is_empty());
+        if done.iter().any(slicer) {
+            let pkg = self.doc.package.as_ref();
+            let tables = pkg.into_iter().flat_map(|pkg| self.sheets().iter().flat_map(|s| crate::tables::parts(pkg, s)));
+            for (_, part) in tables.collect::<Vec<_>>() {
+                done.extend(self.name_slicers(&part));
+            }
+        }
         if stays {
             self.undo_stays = self.undo_stays.max(if done.is_empty() { Stays::All } else { Stays::Some });
         }
@@ -2555,8 +2564,12 @@ fn columns_past(on: Option<usize>, renamed: &Renamed, step: &mut CStep, done: bo
     let range = renamed.range();
     let place = |at: CellRef| by.iter().fold((on.unwrap_or(usize::MAX), Some(at)), place_past);
     let ((sheet, start), (_, end)) = (place(range.start), place(range.end));
-    let range = start.zip(end).map_or(range, |(start, end)| Range { start, end });
-    let (far_on, far) = (Some(sheet).filter(|i| *i != usize::MAX), renamed.clone().at(range));
+    let moved = start.zip(end).map_or(range, |(start, end)| Range { start, end });
+    let structural = matches!(step, CStep::Sheet { .. } | CStep::Book { .. });
+    let range = renamed.far.filter(|_| structural).unwrap_or(moved);
+    let far_on = Some(sheet).filter(|i| *i != usize::MAX);
+    // What the entry says is for the step that moves things.
+    let far = renamed.clone().at(range).left(structural);
     let follow = |i: usize, near: &mut Sheet, back: &mut Sheet| {
         renamed.follow(i, on, near);
         far.follow(i, far_on, back);
@@ -3983,7 +3996,10 @@ impl Shared for SheetsView {
             self.history.entries_past(by, |steps, by, done| past_tables(steps, by, done, &tables));
         }
         for (on, renamed) in self.renames(&since) {
-            self.history.entries_past(Moved::Columns(on, Arc::new(renamed)), |steps, by, done| by.past_entry(steps, done));
+            self.history.entries_past(Moved::Columns(on, Arc::new(renamed)), |steps, by, done| match by {
+                Moved::Columns(on, r) => Moved::Columns(on, Arc::new((*r).clone().past(steps, done))).past_entry(steps, done),
+                by => by.past_entry(steps, done),
+            });
         }
         // Undoing one of those deletions brings back what's in it now, which others may have changed.
         for (i, deletion) in again.into_iter().enumerate() {
@@ -7759,6 +7775,15 @@ mod tests {
         room.sync();
         room.agree();
         assert_eq!(room.views[0].cell_info(0, at("D5")).input, "=[@newer]");
+        // Its last one, too, which the table is shorter without.
+        set(&mut room, 1, "D9", "=[@newer]");
+        room.views[1].shift_rows(0, 8, -1);
+        room.sync();
+        set(&mut room, 0, "C4", "newest");
+        assert!(room.views[1].undo());
+        room.sync();
+        room.agree();
+        assert_eq!(room.views[0].cell_info(0, at("D9")).input, "=[@newest]");
     }
 
     #[test]
@@ -7787,6 +7812,16 @@ mod tests {
                 "{first}"
             );
         }
+        // One that's put back once its column has another name.
+        let mut room = with_table(2);
+        slicer(&mut room.views[0], "head0");
+        room.sync();
+        assert!(room.views[0].undo());
+        room.sync();
+        set(&mut room, 1, "C3", "new");
+        assert!(room.views[0].redo());
+        room.sync();
+        assert_eq!([said(&room.views[0]), said(&room.views[1])], [["new"], ["new"]]);
         let mut room = with_table(2);
         room.views[0].collab_watch("c1");
         set(&mut room, 1, "C3", "agent");
