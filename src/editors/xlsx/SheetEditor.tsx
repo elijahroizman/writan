@@ -2453,7 +2453,8 @@ const SheetInspector = memo(function SheetInspector({
         validation: !csv && <ValidationSection engine={engine} onRun={onRun} />,
         'rows-columns': <SheetGridSizeSection engine={engine} onRun={onRun} onOpenFreezeMenu={onOpenFreezeMenu} onGroupMenu={onGroupMenu} />,
         'page-setup': !csv && <PageSetupSection engine={engine} setPage={setPage} onBreaksMenu={onBreaksMenu} onHeaders={onHeaders} />,
-        sheet: csv ? <EncodingSection engine={engine} onRun={onRun} /> : <SheetMetaSection engine={engine} onRun={onRun} />,
+        sheet: !csv && <SheetMetaSection engine={engine} onRun={onRun} />,
+        encoding: csv && <EncodingSection engine={engine} onRun={onRun} />,
         check: <CheckSection doc={{ kind: 'xlsx', engine }} />,
         file: (
           <Section title="File" collapsible defaultOpen={false}>

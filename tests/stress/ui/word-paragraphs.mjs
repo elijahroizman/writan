@@ -12,7 +12,7 @@ const { browser, page, logs } = await launch({ timezoneId: 'America/New_York', l
 const run = (cmd) => page.evaluate((c) => window.__docxEditor.run(c), cmd)
 const select = (from, to = from) => run({ cmd: 'select', anchor: [[from], 0], focus: [[to], 1] })
 const shot = (name) => shots && page.screenshot({ path: join(shots, `${name}.png`) })
-const section = page.locator('section.section:visible', { has: page.locator('.section-title', { hasText: /^Paragraph$/ }) })
+const section = page.locator('section.section:visible', { has: page.locator('.section-title', { hasText: /^Indents and spacing$/ }) })
 const button = (name) => section.getByRole('button', { name, exact: true })
 
 async function savedBytes() {

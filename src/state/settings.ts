@@ -18,6 +18,8 @@ export interface InspectorBlockDef {
   label: string
   /** Plain-word condition for blocks that only appear when a matching selection or feature is active. */
   when?: string
+  /** Hidden until someone shows it: the rest fill a laptop's screen without scrolling. */
+  extra?: true
 }
 
 export interface SidebarConfig {
@@ -41,6 +43,7 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
   docx: [
     { id: 'text', label: 'Text' },
     { id: 'paragraph', label: 'Paragraph' },
+    { id: 'spacing', label: 'Indents and spacing', extra: true },
     { id: 'insert', label: 'Insert' },
     { id: 'references', label: 'References' },
     { id: 'header-footer', label: 'Header & footer', when: 'In a header or footer' },
@@ -48,10 +51,10 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'image', label: 'Image and shape', when: 'With an image or shape selected' },
     { id: 'table', label: 'Table', when: 'In a table' },
     { id: 'comments', label: 'Comments' },
-    { id: 'linked-excel', label: 'Linked Excel' },
-    { id: 'page', label: 'Page' },
-    { id: 'check', label: 'Check' },
-    { id: 'file', label: 'File' },
+    { id: 'linked-excel', label: 'Linked Excel', when: 'With a link to a workbook' },
+    { id: 'page', label: 'Page', extra: true },
+    { id: 'check', label: 'Check', extra: true },
+    { id: 'file', label: 'File', extra: true },
   ],
   pptx: [
     { id: 'insert', label: 'Insert' },
@@ -66,12 +69,12 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'animations', label: 'Animations', when: 'With an object selected, or on an animated slide' },
     { id: 'slide', label: 'Slide', when: 'With nothing selected' },
     { id: 'transition', label: 'Transition', when: 'With nothing selected' },
-    { id: 'footers', label: 'Footers', when: 'With nothing selected' },
+    { id: 'footers', label: 'Footers', when: 'With nothing selected', extra: true },
     { id: 'design', label: 'Design' },
-    { id: 'size', label: 'Slide size', when: 'With nothing selected' },
-    { id: 'linked-excel', label: 'Linked Excel' },
-    { id: 'present', label: 'Present' },
-    { id: 'check', label: 'Check' },
+    { id: 'size', label: 'Slide size', when: 'With nothing selected', extra: true },
+    { id: 'linked-excel', label: 'Linked Excel', when: 'With a link to a workbook' },
+    { id: 'present', label: 'Present', extra: true },
+    { id: 'check', label: 'Check', extra: true },
   ],
   xlsx: [
     { id: 'pivot', label: 'PivotTable', when: 'With a PivotTable selected' },
@@ -85,13 +88,14 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'chart-axes', label: 'Axis titles', when: 'With a chart selected' },
     { id: 'chart-series', label: 'Series', when: 'With a chart selected' },
     { id: 'table', label: 'Table' },
-    { id: 'conditional', label: 'Conditional formatting' },
-    { id: 'validation', label: 'Data validation' },
-    { id: 'rows-columns', label: 'Rows and columns' },
-    { id: 'page-setup', label: 'Page setup' },
-    { id: 'sheet', label: 'Sheet' },
-    { id: 'check', label: 'Check' },
-    { id: 'file', label: 'File' },
+    { id: 'conditional', label: 'Conditional formatting', extra: true },
+    { id: 'validation', label: 'Data validation', extra: true },
+    { id: 'rows-columns', label: 'Rows and columns', extra: true },
+    { id: 'page-setup', label: 'Page setup', extra: true },
+    { id: 'sheet', label: 'Sheet', extra: true },
+    { id: 'encoding', label: 'Text encoding', when: 'In a CSV file' },
+    { id: 'check', label: 'Check', extra: true },
+    { id: 'file', label: 'File', extra: true },
   ],
   pdf: [
     { id: 'annotate', label: 'Annotate' },
@@ -108,8 +112,18 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
   ],
 }
 
+/** The type whose sidebar settings a document uses, or null for one with no inspector to change. */
+export function sidebarKind(docKind: string | undefined): SidebarKind | null {
+  if (docKind === 'csv') return 'xlsx'
+  return SIDEBAR_KINDS.find((k) => k === docKind) ?? null
+}
+
+export function isDefaultSidebar(kind: SidebarKind, config: SidebarConfig): boolean {
+  return INSPECTOR_BLOCKS[kind].every((b, i) => b.id === config.order[i] && !!b.extra === config.hidden.includes(b.id))
+}
+
 export function defaultSidebar(kind: SidebarKind): SidebarConfig {
-  return { order: INSPECTOR_BLOCKS[kind].map((b) => b.id), hidden: [] }
+  return { order: INSPECTOR_BLOCKS[kind].map((b) => b.id), hidden: INSPECTOR_BLOCKS[kind].filter((b) => b.extra).map((b) => b.id) }
 }
 
 export function defaultSidebars(): SidebarsSettings {
@@ -124,7 +138,7 @@ export function defaultSidebars(): SidebarsSettings {
 
 export function validateSidebar(kind: SidebarKind, raw: unknown): SidebarConfig {
   const defaults = INSPECTOR_BLOCKS[kind].map((b) => b.id)
-  if (!isRecord(raw)) return { order: defaults, hidden: [] }
+  if (!isRecord(raw)) return defaultSidebar(kind)
   const known = new Set(defaults)
   const seen = new Set<string>()
   const order: string[] = []
@@ -162,6 +176,22 @@ export function validateSidebars(raw: unknown): SidebarsSettings {
   return out
 }
 
+/**
+ * Every block showed by default before version 4, and settings were stored whole, so a sidebar with
+ * nothing hidden or moved was almost always that default and takes the new one. A block split
+ * from one that was hidden is hidden too.
+ */
+function upgradeSidebars(sidebars: SidebarsSettings): SidebarsSettings {
+  const out = { ...sidebars }
+  for (const kind of SIDEBAR_KINDS) {
+    const { order, hidden } = out[kind]
+    if (!hidden.length && INSPECTOR_BLOCKS[kind].every((b, i) => b.id === order[i])) out[kind] = defaultSidebar(kind)
+  }
+  if (sidebars.docx.hidden.includes('paragraph')) out.docx = { ...out.docx, hidden: [...out.docx.hidden, 'spacing'] }
+  if (sidebars.xlsx.hidden.includes('sheet')) out.xlsx = { ...out.xlsx, hidden: [...out.xlsx.hidden, 'encoding'] }
+  return out
+}
+
 export interface Settings {
   appIcon: AppIcon
   autosave: AutosaveSettings
@@ -195,8 +225,9 @@ const KEY = 'workspace.settings'
  * Stored with the settings. Before 2, PDFs started with autosave off, so a stored `pdf: false`
  * was almost always that default rather than a choice; version 1 settings drop it. Before 3, recent
  * files were kept for 3 days by default, so version 2 settings drop a stored 3 the same way.
+ * Before 4, sidebars showed every block (upgradeSidebars).
  */
-const VERSION = 3
+const VERSION = 4
 
 /** The delays Settings offers. Anything else in storage is ignored. */
 const DELAYS = [1, 3, 10, 30]
@@ -217,7 +248,8 @@ function load(): Settings {
     const version = typeof parsed.version === 'number' ? parsed.version : 1
     const oldDefault = version < 3 && parsed.recentDays === 3
     const recentDays = typeof parsed.recentDays === 'number' && RECENT_DAYS.includes(parsed.recentDays) && !oldDefault ? parsed.recentDays : DEFAULT_SETTINGS.recentDays
-    const sidebars = validateSidebars(parsed.sidebars)
+    const stored = validateSidebars(parsed.sidebars)
+    const sidebars = version < 4 ? upgradeSidebars(stored) : stored
     const labs = { pdfTables: isRecord(parsed.labs) && parsed.labs.pdfTables === true }
     if (!isRecord(parsed.autosave)) return { ...DEFAULT_SETTINGS, appIcon, previewDelay, history, recentDays, sidebars, labs }
     const old = parsed.autosave
@@ -255,6 +287,7 @@ interface SettingsState extends Settings {
   setRecentDays(days: number): void
   setAppIcon(icon: AppIcon): void
   setSidebar(kind: SidebarKind, config: SidebarConfig): void
+  showBlock(kind: SidebarKind, id: string, shown: boolean): void
   resetSidebar(kind: SidebarKind): void
   resetSidebars(): void
   setLabs(patch: Partial<LabsSettings>): void
@@ -295,6 +328,11 @@ export const useSettings = create<SettingsState>((set, get) => ({
   setSidebar: (kind, config) => {
     set({ sidebars: { ...get().sidebars, [kind]: validateSidebar(kind, config) } })
     persist()
+  },
+  showBlock: (kind, id, shown) => {
+    const { order, hidden } = get().sidebars[kind]
+    const others = hidden.filter((h) => h !== id)
+    get().setSidebar(kind, { order, hidden: shown ? others : [...others, id] })
   },
   resetSidebar: (kind) => {
     set({ sidebars: { ...get().sidebars, [kind]: defaultSidebar(kind) } })
