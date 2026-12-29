@@ -13,7 +13,7 @@ import { isMac, isTauri, revealLabel } from '../lib/platform'
  */
 
 /** Where a shortcut works: everywhere, in one kind of editor, in both documents and presentations, or in those and workbooks. */
-export type Scope = 'app' | 'docx' | 'pptx' | 'xlsx' | 'text' | 'office'
+export type Scope = 'app' | 'docx' | 'pptx' | 'xlsx' | 'pdf' | 'text' | 'office'
 
 export interface ShortcutDef {
   id: string
@@ -172,6 +172,9 @@ const DEFAULTS: ShortcutDef[] = [
   // PowerPoint's key.
   { id: 'pptx.presenter', label: 'Presenter view', group: 'Presentation', scope: 'pptx', keys: 'Alt+F5', objectKeys: true, startsShow: true },
   { id: 'pptx.math', label: 'Insert LaTeX math', group: 'Presentation', scope: 'pptx', keys: 'Alt+=' },
+
+  // ── PDFs
+  { id: 'pdf.comment', label: 'Add comment', group: 'PDF', scope: 'pdf', keys: isMac ? 'Mod+Alt+A' : 'Mod+Alt+M' },
 ].filter((s) => !s.platform || (s.platform === 'mac') === isMac) as ShortcutDef[]
 
 export const SHORTCUTS: ShortcutDef[] = DEFAULTS.map((s) => ({ ...s, keys: normal(s.keys), engineKeys: s.engineKeys && normal(s.engineKeys), alternates: s.alternates?.map(normal) }))
@@ -185,16 +188,17 @@ export function scopesOverlap(a: Scope, b: Scope) {
 
 /** The kinds of document a scope is for. */
 const KINDS: Record<Scope, string[]> = {
-  app: ['docx', 'pptx', 'xlsx'],
+  app: ['docx', 'pptx', 'xlsx', 'pdf'],
   office: ['docx', 'pptx', 'xlsx'],
   text: ['docx', 'pptx'],
   docx: ['docx'],
   pptx: ['pptx'],
   xlsx: ['xlsx'],
+  pdf: ['pdf'],
 }
 
 /** The scope of the document in a tab of this kind, if it has shortcuts of its own. */
-export const scopeOf = (kind: string | undefined): Scope | null => (kind === 'docx' || kind === 'pptx' || kind === 'xlsx' ? kind : null)
+export const scopeOf = (kind: string | undefined): Scope | null => (kind === 'docx' || kind === 'pptx' || kind === 'xlsx' || kind === 'pdf' ? kind : null)
 
 // ── Saved changes
 

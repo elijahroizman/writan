@@ -426,6 +426,23 @@ impl WordView {
                 rotation_degrees: rot,
                 media: img.media.clone(),
             });
+        } else if let Some((drawing, pic)) = self.selected_picture() {
+            let part = super::drawings::story_part(&self.doc, self.story);
+            if let Some(media) = part.and_then(|part| self.picture_media(&part, pic)) {
+                let (width, height) = super::drawings::extent(drawing);
+                let crop = office_core::formats::dml::read_src_rect(pic).unwrap_or([0.0; 4]).map(|v| v * 100.0);
+                let (rotation_degrees, flips) = super::drawings::turned(pic.child(office_core::xml::ns::PIC, "spPr"));
+                st.image = Some(ImageState {
+                    width_emu: width.0,
+                    height_emu: height.0,
+                    crop: CropState { left: crop[0], top: crop[1], right: crop[2], bottom: crop[3] },
+                    // (The page shows the picture the way round it is in its file while it's cropped.)
+                    can_crop: flips == (false, false),
+                    can_resize: true,
+                    rotation_degrees,
+                    media,
+                });
+            }
         }
         st
     }

@@ -18,6 +18,8 @@ import {
   FlipVertical2,
   Group,
   Highlighter,
+  IndentDecrease,
+  IndentIncrease,
   Image as ImageIcon,
   LayoutTemplate,
   List,
@@ -798,6 +800,12 @@ const TextSection = memo(function TextSection({ engine, count }: { engine: Slide
               </IconButton>
               <IconButton label="Numbered list" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'numbered' })}>
                 <ListOrdered size={15} />
+              </IconButton>
+              <IconButton label="Decrease indent" disabled={style.level === 0} onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'listLevel', by: -1 })}>
+                <IndentDecrease size={15} />
+              </IconButton>
+              <IconButton label="Increase indent" disabled={style.level === 8} onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'listLevel', by: 1 })}>
+                <IndentIncrease size={15} />
               </IconButton>
             </>
           }

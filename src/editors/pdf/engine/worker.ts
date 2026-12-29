@@ -3834,8 +3834,12 @@ function unturn(annot: number): number[] | undefined {
 /** Marks written with the way their drawing is turned kept. A callout's line would turn with its text. */
 const turnable = (annot: PdfAnnotationObject) => annot.type === PdfAnnotationSubtype.STAMP || (annot.type === PdfAnnotationSubtype.FREETEXT && !annot.calloutLine)
 
+/** The engine turns the box it writes with the page, also for a mark that stays upright: that one's, turned back first. */
+const upright = (p: PdfPageObject, annot: PdfAnnotationObject): PdfAnnotationObject => (annot.flags?.includes('noRotate') ? { ...annot, rect: toRect(shownBox(p, toBox(annot.rect), false)) } : annot)
+
 async function createAnnotation(key: number, annot: PdfAnnotationObject, image: ArrayBuffer | null) {
   const p = page(key)
+  annot = upright(p, annot)
   forgetPage(key)
   if (image) picturesAdded = true
   const write = (p: PdfPageObject, a: PdfAnnotationObject) => task(engine.createPageAnnotation(doc!, p, printable(clean(a, p.index)), (image ? { data: image } : undefined) as never))
@@ -4089,8 +4093,7 @@ function drawText(drawings: TextDrawing[]) {
 async function updateAnnotation(key: number, annot: PdfAnnotationObject, was?: PdfAnnotationObject) {
   if (was) annot = await asNamed(key, annot, was)
   const p = page(key)
-  // The engine turns the box it writes with the page, also for a mark that stays upright.
-  if (annot.flags?.includes('noRotate')) annot = { ...annot, rect: toRect(shownBox(p, toBox(annot.rect), false)) }
+  annot = upright(p, annot)
   forgetPage(key)
   // The engine writes the whole mark as the editor last read it. Its comment may have changed since.
   const words = annot.type === PdfAnnotationSubtype.FREETEXT ? null : markWords(key, annot.id)
@@ -4356,6 +4359,55 @@ const POPUP_SIZE = { w: 180, h: 120 }
 /** Prints, and keeps its size and stays upright however the page is zoomed and turned: what other readers give notes. */
 const NOTE_FLAGS = 4 | 8 | 16
 
+function setSides(annot: number, sides: number[]) {
+  const rect = scratch(16)
+  sides.forEach((v, i) => mod.pdfium.setValue(rect + i * 4, v, 'float'))
+  mod.FPDFAnnot_SetRect(annot, rect)
+  free(rect)
+}
+
+/** Who wrote a comment, when, and what it says. */
+function writeNote(annot: number, note: NewReply) {
+  setAnnotString(annot, 'T', note.author)
+  setAnnotString(annot, 'Contents', note.contents)
+  setAnnotString(annot, 'CreationDate', note.date)
+  setAnnotString(annot, 'M', note.date)
+}
+
+/** The window other readers open a comment in: beside the page, level with its mark, where they put them too. */
+function addPopup(pagePtr: number, annot: number) {
+  const popup = mod.EPDFPage_CreateAnnot(pagePtr, PdfAnnotationSubtype.POPUP)
+  if (!popup) return
+  const rect = scratch(16)
+  try {
+    mod.EPDFAnnot_SetLinkedAnnot(popup, 'Parent', annot)
+    mod.EPDFAnnot_SetLinkedAnnot(annot, 'Popup', popup)
+    mod.FPDFAnnot_SetFlags(popup, NOTE_FLAGS)
+    mod.FPDFAnnot_GetRect(annot, rect)
+    const [left, top] = [getF(rect), getF(rect + 4)]
+    const right = mod.FPDF_GetPageBoundingBox(pagePtr, rect) ? getF(rect + 8) : left + REPLY_SIZE
+    setSides(popup, [right, top, right + POPUP_SIZE.w, top - POPUP_SIZE.h])
+  } finally {
+    free(rect)
+    mod.FPDFPage_CloseAnnot(popup)
+  }
+}
+
+async function addComment(key: number, annot: PdfAnnotationObject, note: NewReply): Promise<MarkRef> {
+  await createAnnotation(key, { ...annot, id: note.id }, null)
+  return withMarks(key, (marks, pagePtr) => {
+    const { annot: mark, num } = findMark(marks, { id: note.id })
+    try {
+      writeNote(mark, note)
+      if (note.contents) addPopup(pagePtr, mark)
+    } catch (err) {
+      mod.FPDFPage_RemoveAnnot(pagePtr, mod.FPDFPage_GetAnnotIndex(pagePtr, mark))
+      throw err
+    }
+    return { id: note.id, num }
+  })
+}
+
 /**
  * Add a reply the way other readers write one: a note that names the mark it replies to, with a
  * popup. Its drawing is empty, so no second icon covers the mark in readers that draw replies.
@@ -4365,45 +4417,28 @@ function addReply(key: number, to: MarkRef, reply: NewReply): MarkRef {
     const parent = findMark(marks, to)
     const annot = mod.EPDFPage_CreateAnnot(pagePtr, PdfAnnotationSubtype.TEXT)
     if (!annot) throw new Error('Couldn’t add the reply.')
-    let popup = 0
     const rect = scratch(16)
-    const setRect = (a: number, sides: number[]) => {
-      sides.forEach((v, i) => mod.pdfium.setValue(rect + i * 4, v, 'float'))
-      mod.FPDFAnnot_SetRect(a, rect)
-    }
     try {
       setAnnotString(annot, 'NM', reply.id)
       if (!mod.EPDFAnnot_SetLinkedAnnot(annot, 'IRT', parent.annot)) throw new Error('Couldn’t add the reply.')
       mod.EPDFAnnot_SetReplyType(annot, PdfAnnotationReplyType.Reply)
-      setAnnotString(annot, 'T', reply.author)
-      setAnnotString(annot, 'Contents', reply.contents)
-      setAnnotString(annot, 'CreationDate', reply.date)
-      setAnnotString(annot, 'M', reply.date)
+      writeNote(annot, reply)
       mod.EPDFAnnot_SetName(annot, PdfAnnotationName.Comment)
       mod.FPDFAnnot_SetFlags(annot, NOTE_FLAGS)
       // The yellow other readers list notes in. It has to go before the drawing.
       mod.FPDFAnnot_SetColor(annot, 0, 255, 209, 0, 255)
       mod.FPDFAnnot_GetRect(parent.annot, rect)
       const [left, top] = [getF(rect), getF(rect + 4)]
-      setRect(annot, [left, top, left + REPLY_SIZE, top - REPLY_SIZE])
+      setSides(annot, [left, top, left + REPLY_SIZE, top - REPLY_SIZE])
       mod.pdfium.setValue(rect, 0, 'i16')
       mod.FPDFAnnot_SetAP(annot, AppearanceMode.Normal, rect)
-      popup = mod.EPDFPage_CreateAnnot(pagePtr, PdfAnnotationSubtype.POPUP)
-      if (popup) {
-        mod.EPDFAnnot_SetLinkedAnnot(popup, 'Parent', annot)
-        mod.EPDFAnnot_SetLinkedAnnot(annot, 'Popup', popup)
-        mod.FPDFAnnot_SetFlags(popup, NOTE_FLAGS)
-        // Beside the page, as other readers put them.
-        const right = mod.FPDF_GetPageBoundingBox(pagePtr, rect) ? getF(rect + 8) : left + REPLY_SIZE
-        setRect(popup, [right, top, right + POPUP_SIZE.w, top - POPUP_SIZE.h])
-      }
+      addPopup(pagePtr, annot)
       return { id: reply.id, num: mod.EPDFAnnot_GetObjectNumber(annot) }
     } catch (err) {
       mod.FPDFPage_RemoveAnnot(pagePtr, mod.FPDFPage_GetAnnotIndex(pagePtr, annot))
       throw err
     } finally {
       free(rect)
-      if (popup) mod.FPDFPage_CloseAnnot(popup)
       mod.FPDFPage_CloseAnnot(annot)
     }
   })
@@ -5780,6 +5815,7 @@ const api: { [M in Method]: (...args: never[]) => unknown } = {
   restoreAnnotation,
   setNote,
   addReply,
+  addComment,
   removeMarks,
   restoreMarks,
   setField,
@@ -5808,7 +5844,7 @@ const api: { [M in Method]: (...args: never[]) => unknown } = {
 } satisfies { [M in Method]: (...args: Parameters<Api[M]>) => ReturnType<Api[M]> | Promise<ReturnType<Api[M]>> }
 
 /** What changes the open document, so a copy of it made before is out of date (switchedView). */
-const CHANGES = new Set<Method>(['createAnnotation', 'updateAnnotation', 'removeAnnotation', 'restoreAnnotation', 'setNote', 'addReply', 'removeMarks', 'restoreMarks', 'setField', 'drawField', 'drawText', 'rotate', 'move', 'duplicate', 'insertBlank', 'insertPdf', 'insertPdfs', 'deletePages', 'restorePages'])
+const CHANGES = new Set<Method>(['createAnnotation', 'updateAnnotation', 'removeAnnotation', 'restoreAnnotation', 'setNote', 'addReply', 'addComment', 'removeMarks', 'restoreMarks', 'setField', 'drawField', 'drawText', 'rotate', 'move', 'duplicate', 'insertBlank', 'insertPdf', 'insertPdfs', 'deletePages', 'restorePages'])
 
 /** What's told which marks by the names they have on a page, so that has to have named them: it can be the first thing asked once the file is open again. */
 const BY_NAME = new Set<Method>(['updateAnnotation', 'removeAnnotation', 'setNote', 'addReply', 'removeMarks', 'restoreMarks', 'setField', 'drawField'])
