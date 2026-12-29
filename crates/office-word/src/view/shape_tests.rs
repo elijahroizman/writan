@@ -883,16 +883,42 @@ fn a_linked_chart_stays_linked_with_text_around_it() {
 }
 
 #[test]
+fn a_file_has_only_the_linked_chart_it_shows() {
+    let tag = format!("{EXCEL_LINK_PREFIX}chart-1");
+    let chart = |n: u8| [PNG, &[n]].concat();
+    let (mut v, _) = open(&para("Some text before"));
+    v.insert_linked_image(&tag, chart(0), "image/png", 80.0, 40.0, "Sales");
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+    assert!(act(&mut v, wrap("square")));
+    for n in 1..4 {
+        assert!(v.update_linked_image(&tag, chart(n), "image/png"));
+    }
+    let charts = |bytes: &[u8]| {
+        let pkg = office_core::opc::Package::read(bytes).unwrap();
+        let parts = pkg.part_names().filter(|p| pkg.part(p).unwrap().starts_with(PNG)).count();
+        (parts, pkg.rels("word/document.xml").unwrap().0.iter().filter(|r| r.target.contains("media/picture")).count())
+    };
+    let saved = v.save().unwrap();
+    assert_eq!(charts(&saved), (1, 1));
+    // Undo still has the others. Crash recovery goes on from a file that hasn't, so it starts over.
+    v.recovery_start();
+    v.undo();
+    assert_eq!(saved_picture(&mut v).0, chart(2));
+    assert!(matches!(v.recovery_take(), office_engine::collab::JournalTake::Invalidated));
+}
+
+#[test]
 fn a_linked_range_keeps_the_place_word_gave_it() {
     let tag = format!("{EXCEL_LINK_PREFIX}range-1");
     let cell = |t: &str| vec![vec![LinkedCell { text: t.into(), ..Default::default() }]];
     let (mut v, _) = open(&(para("Before") + &para("After")));
     v.insert_linked_table(&tag, &cell("100"));
-    let place = r#"<w:tblpPr w:leftFromText="180" w:horzAnchor="page" w:tblpX="3000" w:tblpY="200"/><w:tblOverlap w:val="never"/>"#;
+    let place = r#"<w:tblpPr w:leftFromText="180" w:horzAnchor="page" w:tblpXSpec="center" w:tblpY="200"/><w:tblOverlap w:val="never"/><w:tblW w:w="1250" w:type="pct"/>"#;
     let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
     let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
     assert!(xml.contains("<w:tblPr>"));
-    pkg.replace("word/document.xml", xml.replace("<w:tblPr>", &format!("<w:tblPr>{place}")).into_bytes()).unwrap();
+    pkg.replace("word/document.xml", xml.replace(r#"<w:tblPr><w:tblW w:w="0" w:type="auto"/>"#, &format!("<w:tblPr>{place}")).into_bytes())
+        .unwrap();
     let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
     assert!(v.update_linked_table(&tag, &cell("250")));
     let xml = body(&mut v);

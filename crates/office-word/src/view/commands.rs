@@ -773,7 +773,7 @@ impl WordView {
                 self.note_step(step, false);
             }
             collab::undoing(self, e.undoes.clone(), |v| v.replayed_alone(&steps));
-            if steps.iter().any(|s| self.restores_note(s, false)) {
+            if steps.iter().any(|s| self.restores_note(s, false) || super::drawing_edit::restores_picture(s)) {
                 self.journal_invalidate();
             }
         }
@@ -3744,11 +3744,17 @@ fn build_linked_table(tag: &str, rows: &[Vec<LinkedCell>], width: Emu) -> Table 
 /// Puts a table where another floats, if that one does: text goes on around it.
 fn keep_place(table: &mut Table, was: &Table) {
     let place = was.origin.get().and_then(|o| o.child(ns::W, "tblPr"));
-    let place = place.into_iter().flat_map(Element::elements).filter(|e| e.is(ns::W, "tblpPr") || e.is(ns::W, "tblOverlap")).cloned();
+    let place = place
+        .into_iter()
+        .flat_map(Element::elements)
+        .filter(|e| e.in_ns(ns::W) && matches!(e.local.as_str(), "tblpPr" | "tblOverlap" | "tblW"))
+        .cloned();
     let place: Vec<_> = place.map(office_core::xml::Node::Element).collect();
     let Some(mut tbl) = table.origin.get().cloned().filter(|_| !place.is_empty()) else { return };
+    let props = tbl.child_or_insert(ns::W, "tblPr");
+    props.clear(ns::W, &["tblW"]);
     // (They come first, as Word wants them: a linked table has no style.)
-    tbl.child_or_insert(ns::W, "tblPr").children.splice(0..0, place);
+    props.children.splice(0..0, place);
     table.origin = Origin::new(tbl);
 }
 
