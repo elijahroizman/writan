@@ -45,6 +45,19 @@ try {
   check('selecting across them shows the columns', (await heads('col')) === 'ABCDEF', await heads('col'))
   for (let i = 0; i < 2; i++) await page.evaluate(() => window.__sheets.run({ cmd: 'undo' }))
   check('each is one step to undo', (await heads('col')) === 'ADEFGH' && (await heads('row')) === '126789', `${await heads('col')} ${await heads('row')}`)
+
+  // B and C, and 3 to 5, are hidden.
+  await page.evaluate(() => {
+    window.__sheets.run({ cmd: 'protect', sheet: 0, draft: { on: true, allows: [], password: null } })
+    window.__sheets.run({ cmd: 'select', sheet: 0, anchor: [0, 0], focus: [6, 6] })
+  })
+  const dialog = page.locator('.dialog')
+  for (const what of ['Hide rows', 'Hide columns', 'Show rows', 'Show columns']) {
+    await view.getByRole('button', { name: what, exact: true }).click()
+    const title = await dialog.locator('h2').textContent()
+    check(`“${what}” that’s refused says what was refused`, title === `Can’t ${what.toLowerCase().replace(' ', ' these ')}`, title)
+    await dialog.getByRole('button', { name: 'OK', exact: true }).click()
+  }
 } finally {
   await done(browser, logs)
 }
