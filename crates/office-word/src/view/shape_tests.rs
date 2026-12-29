@@ -1032,7 +1032,7 @@ fn an_edited_picture_loses_its_drawing_in_svg() {
 fn a_picture_in_a_text_box_is_framed_and_cropped() {
     let text = |turn: &str| shape(&format!("{turn}{BOX}"), &boxed(&(para("Words") + "<w:p/>")), "");
     let open_box = |turn: &str| {
-        let (mut v, mut host) = open(&anchored(OVER, &at(("column", 60), ("paragraph", 80)), (300, 200), &text(turn)));
+        let (mut v, host) = open(&anchored(OVER, &at(("column", 60), ("paragraph", 80)), (300, 200), &text(turn)));
         v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
         v.pick_anchored(0);
         assert!(act(&mut v, json!({ "do": "text" })) && v.editing_box());
