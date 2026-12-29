@@ -341,13 +341,16 @@ function colors() {
   }
 }
 
+/** The CSS that counts. */
+const READ = new Set(['display', 'visibility', 'white-space', 'text-align', 'font-weight', 'font-style', 'font-size', 'font-family', 'text-decoration', 'text-decoration-line', 'vertical-align', 'color', 'background', 'background-color'])
+
 function declarations(css: string): Record<string, string> {
   const out: Record<string, string> = {}
   for (const part of css.split(';')) {
     const at = part.indexOf(':')
     if (at <= 0) continue
     const [name, value] = [part.slice(0, at).trim().toLowerCase(), part.slice(at + 1).replace('!important', '').trim()]
-    out[name] = name === 'font-family' ? value : value.toLowerCase()
+    if (READ.has(name)) out[name] = name === 'font-family' ? value : value.toLowerCase()
   }
   return out
 }
@@ -365,7 +368,10 @@ function classRules(sheets: string[]): (el: Element) => Record<string, string> {
       const body = declarations(rule.slice(open + 1))
       for (const selector of rule.slice(rule.lastIndexOf(';', open) + 1, open).split(',')) {
         const name = selector.trim().toLowerCase()
-        if (/^[a-z0-9]*(\.[\w-]+)?$/.test(name) && name) said.set(name, { ...said.get(name), ...body })
+        if (!name || !/^[a-z0-9]*(\.[\w-]+)?$/.test(name)) continue
+        const known = said.get(name)
+        if (known) Object.assign(known, body)
+        else said.set(name, { ...body })
       }
     }
   }

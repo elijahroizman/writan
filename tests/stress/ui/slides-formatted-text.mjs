@@ -72,7 +72,7 @@ try {
   await run({ cmd: 'undo' })
   // HTML made to be slow to read.
   const began = Date.now()
-  for (const css of ['a'.repeat(2e6), '/*'.repeat(1e6), '@'.repeat(2e6), 'a{'.repeat(1e6)]) {
+  for (const css of ['a'.repeat(2e6), '/*'.repeat(1e6), '@'.repeat(2e6), 'a{'.repeat(1e6), Array.from({ length: 1e5 }, (_, i) => `p{--p${i}:1}`).join('')]) {
     await pasted(html(`${'<br>'.repeat(2e4)}x${' '.repeat(1e5)}y`, `<style>${css}</style>`))
     await run({ cmd: 'undo' })
   }
