@@ -264,7 +264,7 @@ export function Inspector({
             </>
           ),
           size: count === 0 && !el && !design ? <SizeSection engine={engine} width={engine.width} height={engine.height} /> : null,
-          'linked-excel': (
+          'linked-excel': (excelLinks.links.length > 0 || !!el?.linkTag) && (
             <LinkedExcelInspectorSection
               excelLinks={excelLinks}
               activeTag={el?.linkTag}
@@ -642,7 +642,7 @@ const LinkedExcelInspectorSection = memo(function LinkedExcelInspectorSection({
   onOpenExcelSource: (link: ExcelLink) => void
 }) {
   return (
-    <Section title="Linked Excel" collapsible defaultOpen={excelLinks.links.length > 0 || !!activeTag}>
+    <Section title="Linked Excel" collapsible>
       <LinkedExcelSection
         controller={excelLinks}
         activeTag={activeTag}
