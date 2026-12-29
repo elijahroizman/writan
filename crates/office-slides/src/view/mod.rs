@@ -35,6 +35,7 @@ mod painter;
 mod pattern;
 mod placeholder;
 mod resize;
+mod rich;
 mod sections;
 mod selected_text;
 mod shapes;

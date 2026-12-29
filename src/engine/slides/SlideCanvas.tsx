@@ -11,6 +11,7 @@ import type { MenuEntry } from '../../components/ui'
 import { PopoverMenu } from '../../components/ui'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { isMac } from '../../lib/platform'
+import { putRich, richIn, type RichPara } from '../../lib/richText'
 import { spellingMenu } from '../../lib/spelling'
 import { isPainting, paintSelection, usePainter, usePainting } from '../painter'
 import { useEngineSelector } from '../selector'
@@ -28,6 +29,9 @@ import { slideWordAt, watchSlideSpelling } from './spelling'
 import './slides.css'
 
 export { SLIDES_CLIPBOARD }
+
+/** What copied text is on the clipboard as for another slide, whose boxes it follows where it says nothing itself. */
+const SLIDE_TEXT_CLIPBOARD = 'application/x-writan-slide-text'
 
 interface Props {
   engine: SlidesEngine
@@ -80,6 +84,8 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
   const dragRef = useRef<Drag | null>(null)
   dragRef.current = drag
   const composing = useRef(false)
+  /** Set by the shortcut for pasting plain text, for the paste event that follows it. */
+  const pastePlain = useRef(false)
   const [spelling, setSpelling] = useState<SlideSpelling | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
 
@@ -396,6 +402,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (composing.current || e.nativeEvent.isComposing) return
     const mod = isMac ? e.metaKey : e.ctrlKey
+    pastePlain.current = mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'v'
     if (st.editing) {
       const does = textKey(e)
       if (does) run(does)
@@ -496,11 +503,19 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
   }
 
   const onCopy = (e: React.ClipboardEvent, cut: boolean) => {
+    /** Puts the text on it with its formatting too. */
+    const rich = () => {
+      const copied = JSON.parse(engine.doc.copyRich() || 'null') as { rich: RichPara[]; text: unknown } | null
+      if (!copied) return
+      putRich(e.clipboardData, copied.rich)
+      e.clipboardData.setData(SLIDE_TEXT_CLIPBOARD, JSON.stringify(copied.text))
+    }
     if (st.editing) {
       const text = engine.doc.copyText()
       if (!text) return
       e.preventDefault()
       e.clipboardData.setData('text/plain', text)
+      rich()
       if (cut) run({ cmd: 'backspace', word: false })
       return
     }
@@ -510,6 +525,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     if (frames === '[]') return
     e.clipboardData.setData(SLIDES_CLIPBOARD, frames)
     e.clipboardData.setData('text/plain', engine.elements.filter((x) => st.frames.includes(x.id)).map((x) => x.text).join('\n'))
+    rich()
     if (cut) run({ cmd: 'delete' })
   }
 
@@ -518,6 +534,15 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     if (frames && !st.editing) {
       e.preventDefault()
       void engine.pasteFrames(frames)
+      return
+    }
+    const plain = pastePlain.current
+    pastePlain.current = false
+    const rich = plain ? null : richIn(e.clipboardData)
+    if (rich) {
+      e.preventDefault()
+      const own = e.clipboardData.getData(SLIDE_TEXT_CLIPBOARD)
+      run({ cmd: 'pasteRich', rich, text: own ? JSON.parse(own) : null })
       return
     }
     const text = e.clipboardData.getData('text/plain')

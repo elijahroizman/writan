@@ -126,6 +126,7 @@ mod tests {
             json!({ "cmd": "beginGroup" }),
             json!({ "cmd": "endGroup" }),
             json!({ "cmd": "paste", "text": "a", "json": "[]" }),
+            json!({ "cmd": "pasteRich", "rich": [{ "runs": [{ "text": "a", "bold": true }], "align": "center", "list": { "numbered": true, "level": 1 } }] }),
             json!({ "cmd": "cut" }),
             json!({ "cmd": "copy" }),
             json!({ "cmd": "setLink", "url": "https://example.com" }),

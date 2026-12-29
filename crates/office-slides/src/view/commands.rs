@@ -2513,13 +2513,13 @@ impl SlidesView {
     }
 
     /// The editing frame's text as blocks (a copy).
-    fn editing_blocks(&self) -> Vec<Block> {
+    pub(super) fn editing_blocks(&self) -> Vec<Block> {
         let Some(e) = &self.sel.editing else { return Vec::new() };
         self.shown().and_then(|s| s.frames.iter().find(|f| f.id == e.frame)).map(frame_blocks).unwrap_or_default()
     }
 
     /// Runs a text edit on the editing frame's blocks, as an undo step (joining a run of typing).
-    fn edit_text(&mut self, kind: Option<&'static str>, f: impl FnOnce(&mut Vec<Block>, &Selection) -> Edit) {
+    pub(super) fn edit_text(&mut self, kind: Option<&'static str>, f: impl FnOnce(&mut Vec<Block>, &Selection) -> Edit) {
         let Some(e) = self.sel.editing.clone() else { return };
         let active = self.sel.active;
         let mut new_sel = None;
@@ -2551,8 +2551,13 @@ impl SlidesView {
     /// Pastes text where the caret is. With no text being edited it goes at the end of the one shape that's selected,
     /// as in PowerPoint, or else in a new text box in the middle of the slide, as tall as the text.
     pub fn paste_text(&mut self, host: &mut dyn Measurer, s: &str) {
+        self.paste_with(host, &mut |v, _| v.insert_text(s));
+    }
+
+    /// [`Self::paste_text`] with `put`, which puts it at the caret and hears whether the text box is a new one.
+    pub(super) fn paste_with(&mut self, host: &mut dyn Measurer, put: &mut dyn FnMut(&mut Self, bool)) {
         if self.sel.editing.is_some() {
-            return self.insert_text(s);
+            return put(self, false);
         }
         // Not in an equation's box, which `begin_edit` doesn't open either.
         let is_math = |f: &Frame| f.description.as_deref().is_some_and(|d| d.starts_with(LATEX_MATH_PREFIX));
@@ -2566,7 +2571,7 @@ impl SlidesView {
         let end = self.frame(id).and_then(|f| pos::story_end(&frame_blocks(f))).unwrap_or(Pos::start());
         self.pending = None;
         self.sel.editing = Some(Editing { frame: id, cell: None, sel: Selection::caret(end) });
-        self.insert_text(s);
+        put(self, into.is_none());
         if into.is_none() {
             self.fit_text(host);
             let height = px_emu(self.size().1).0;
@@ -3209,7 +3214,7 @@ fn visit_clipboard_charts(frames: &mut [Frame], visit: &mut impl FnMut(&mut Elem
 
 /// Keeps the typing style on the paragraph mark when a deletion leaves no text runs. Between cells of a table, it empties
 /// each of them.
-fn delete_text(blocks: &mut Vec<Block>, sel: &Selection) -> Edit {
+pub(super) fn delete_text(blocks: &mut Vec<Block>, sel: &Selection) -> Edit {
     if let Some([a, _]) = pos::cells_between(blocks, &sel.anchor.path, &sel.focus.path) {
         let mut paths = pos::paras_between(blocks, &sel.start().path, &sel.ordered().1.path);
         // From the last one, so that those before it stay where they are.
@@ -3426,7 +3431,7 @@ pub(super) fn for_each_picture(f: &mut Frame, cb: &mut dyn FnMut(&mut Image)) {
 }
 
 /// Every paragraph in a frame: a shape's text, a table's cells, a group's frames.
-fn for_each_paragraph(f: &mut Frame, cb: &mut dyn FnMut(&mut Paragraph)) {
+pub(super) fn for_each_paragraph(f: &mut Frame, cb: &mut dyn FnMut(&mut Paragraph)) {
     match &mut f.content {
         FrameContent::Shape { text: Some(body), .. } => body.paragraphs.iter_mut().for_each(cb),
         FrameContent::Table { table } => {
