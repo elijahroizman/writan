@@ -132,7 +132,7 @@ export async function launch({ scale = Number(process.env.SCALE) || 2, viewport 
     if (init) await page.addInitScript(init, initArg)
   } else {
     // One script, since separate ones run in no promised order and a test's own settings come first.
-    await page.addInitScript({ content: `${init ? `(${init})(${JSON.stringify(initArg)});` : ''}(${showEveryBlock})()` })
+    await page.addInitScript({ content: `${typeof init === 'function' ? `(${init})(${JSON.stringify(initArg)})` : (init ?? '')};(${showEveryBlock})()` })
   }
   return { browser, context, page, logs }
 }
