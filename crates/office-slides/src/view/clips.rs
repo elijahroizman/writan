@@ -69,8 +69,18 @@ pub(super) fn is_video(f: &Frame) -> Option<bool> {
     })
 }
 
+/// Whether a frame or anything inside a group is a video or sound.
+pub(super) fn has_clip(f: &Frame) -> bool {
+    is_video(f).is_some() || matches!(&f.content, FrameContent::Group { frames } if frames.iter().any(has_clip))
+}
+
 /// The media its files are, as its markup names them: by relationships of `part`, or itself.
-pub(super) fn clip_of(pkg: Option<&Package>, part: Option<&str>, slide: &Slide, f: &Frame) -> Option<Clip> {
+pub(super) fn clip_of(doc: &office_core::model::Document, part: Option<&str>, slide: &Slide, f: &Frame) -> Option<Clip> {
+    is_video(f)?;
+    super::on_demand::read_clip(doc, part, slide, f)
+}
+
+pub(super) fn clip_of_inner(pkg: Option<&Package>, part: Option<&str>, slide: &Slide, f: &Frame) -> Option<Clip> {
     let video = is_video(f)?;
     let ids: Vec<&str> = files(f).filter_map(|e| rel_attr(e, clip_attr(e)?.1)).collect();
     let related = |id: &&str| match office_core::formats::common::from_media_ref(id) {
@@ -87,7 +97,7 @@ pub(super) fn clip_of(pkg: Option<&Package>, part: Option<&str>, slide: &Slide, 
     Some(Clip { video, media, link, trim, playing: timing::playing(slide, f.id) })
 }
 
-fn each<'a>(frames: &'a [Frame], f: &mut dyn FnMut(&'a Frame)) {
+fn each<'a, F: FnMut(&'a Frame)>(frames: &'a [Frame], f: &mut F) {
     for frame in frames {
         f(frame);
         if let FrameContent::Group { frames } = &frame.content {
@@ -109,6 +119,9 @@ pub(super) fn media_in(f: &Frame) -> Vec<String> {
 /// How the videos and sounds of `copies` of a slide's frames play there, by the ids the copies have. `given` has the
 /// ones they had, when those are others.
 pub(super) fn playing_in(slide: &Slide, copies: &[Frame], given: &[(u32, u32)]) -> Vec<(u32, Playing)> {
+    if !copies.iter().any(has_clip) {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     each(copies, &mut |f| {
         if is_video(f).is_some() {

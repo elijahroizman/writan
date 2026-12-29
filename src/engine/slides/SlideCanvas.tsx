@@ -220,11 +220,13 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     const target = e.target as HTMLElement
     const adjust = target.closest<HTMLElement>('[data-adjust]')?.dataset.adjust
     if (adjust && st.boxes.length === 1) {
+      if (!engine.commandsHere) void engine.loadCommands().catch(() => {})
       setDrag({ kind: 'adjust', id: st.boxes[0].id, handle: Number(adjust), next: null })
       return
     }
     const end = target.closest<HTMLElement>('[data-end]')?.dataset.end
     if (end && st.boxes.length === 1) {
+      if (!engine.commandsHere) void engine.loadCommands().catch(() => {})
       setDrag({ kind: 'end', id: st.boxes[0].id, side: end === '1' ? 1 : 0, shapes: engine.lineSites(), over: null, at: null, next: null })
       return
     }

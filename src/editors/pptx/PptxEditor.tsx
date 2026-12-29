@@ -56,6 +56,10 @@ import type { ExcelLink, LinkedDocumentTarget } from '../../links/excelLinks'
 import { findOpenWorkbook, useExcelLinks } from '../../links/excelLinks'
 const AnimationsOverlay = lazy(() => import('./animations/AnimationsOverlay').then((m) => ({ default: m.AnimationsOverlay })))
 const LatexMathModal = lazy(() => import('../../math/LatexMathModal').then((m) => ({ default: m.LatexMathModal })))
+const PresentMode = lazy(() => import('./PresentMode').then((m) => ({ default: m.PresentMode })))
+const DesignStrip = lazy(() => import('./DesignStrip').then((m) => ({ default: m.DesignStrip })))
+const VideoFrame = lazy(() => import('./VideoFrame').then((m) => ({ default: m.VideoFrame })))
+const ClipPlayer = lazy(() => import('./ClipPlayer').then((m) => ({ default: m.ClipPlayer })))
 
 import type { LatexMathSpec } from '../../math/latexTag'
 import { encodeLatexTag, parseLatexTag } from '../../math/latexTag'
@@ -64,22 +68,18 @@ import { keepTyped, MAX_CHANGE, useCollab } from '../../collab/state'
 import type { Restack } from './arrange'
 import { NOT_ANIMATING, type Animating } from './animations/rows'
 import type { CommentActions, DraftComment } from './CommentsPanel'
-import { DesignStrip } from './DesignStrip'
+import type { DesignStrip as DesignStripType } from './DesignStrip'
 import { addMaster, canGroup, Inspector, masterCount, placeOfLayout, placeOfMaster } from './Inspector'
 import { loadImage } from './loadImage'
 import { NotesPane } from './Notes'
 import type { Audience } from './audience'
 import { openAudience } from './audience'
-import { PresentMode } from './PresentMode'
 import { follow } from './follow'
 import type { PickMode } from './SlideStrip'
 import { SlideStrip } from './SlideStrip'
 import { NEW_SLIDE_TEMPLATES, templateLabel } from './templates'
 import type { Deck } from './types'
 import { parseVideoLink, videoPoster } from './video'
-import { VideoFrame } from './VideoFrame'
-import { ClipPlayer } from './ClipPlayer'
-import { CLIP_TYPES, MOST, readClip } from './clips'
 import './pptx.css'
 import { showPartHistory } from '../../state/partHistory'
 import { useShared } from '../../collab/useShared'
@@ -473,6 +473,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   }
 
   const insertClip = async () => {
+    const { CLIP_TYPES, MOST, readClip } = await import('./clips')
     const file = await platform.pickFile('Videos and sounds', CLIP_TYPES)
     if (!file) return false
     if (file.size > MOST) {
@@ -484,7 +485,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       await platform.showError(`While a document is shared, a video or sound added to it can be at most ${Math.floor((MAX_CHANGE * 0.95 * 0.75) / 1e6)} MB. Add this one before you share.`, 'That’s too big to share')
       return false
     }
-    const read = await readClip(file).catch(() => null)
+    const [read] = await Promise.all([readClip(file).catch(() => null), engine.loadCommands().catch(() => {})])
     if (engine.disposed) return false
     if (!read) {
       await platform.showError(`Pick an ${CLIP_TYPES.slice(0, -1).join(', ')} or ${CLIP_TYPES.at(-1)} file.`, 'Writan can’t add that file')
@@ -500,7 +501,15 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const newSlideMenu = (anchor: { x: number; y: number }, after = () => [engine.state.active]) => {
     const add = (cmd: { cmd: string; template?: string; layout?: string }) => after().forEach((at) => engine.run({ ...cmd, after: at }))
     const themed = engine.layouts.length > 1 && engine.layouts.some((layout) => layout.path.startsWith('ppt/writan-design/') && !layout.path.startsWith('ppt/writan-design/default/'))
-    const items: MenuEntry[] = themed ? [] : NEW_SLIDE_TEMPLATES.map((template) => ({ label: templateLabel(template), onSelect: () => add({ cmd: 'addTemplate', template }) }))
+    const items: MenuEntry[] = themed
+      ? []
+      : NEW_SLIDE_TEMPLATES.map((template) => ({
+          label: templateLabel(template),
+          onSelect: () => {
+            if (engine.commandsHere) add({ cmd: 'addTemplate', template })
+            else void engine.loadCommands().then(() => !engine.disposed && add({ cmd: 'addTemplate', template }))
+          },
+        }))
     if (engine.layouts.length > 1) {
       const layouts = engine.layouts.filter((l) => !l.path.startsWith('ppt/writan-design/default/'))
       layouts.forEach((l, i) => items.push({ label: l.name, separatorBefore: !themed && i === 0, onSelect: () => add({ cmd: 'addSlide', layout: l.path }) }))
@@ -567,7 +576,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const lastSlide = useRef(0)
   const editLayouts = () => {
     lastSlide.current = engine.state.active
-    engine.run({ cmd: 'editDesigns' })
+    if (engine.commandsHere) engine.run({ cmd: 'editDesigns' })
+    else void engine.loadCommands().then(() => !engine.disposed && engine.run({ cmd: 'editDesigns' }))
   }
   const leaveLayouts = () => go(Math.min(lastSlide.current, engine.slides.length - 1))
   const designMenu = (index: number, x: number, y: number) => {
@@ -701,11 +711,15 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   }
   const comments: CommentActions = {
     add: () => {
-      const slide = engine.slides[engine.state.active]
-      if (!slide) return
-      showInspector()
-      setPickedComment(null)
-      setDraftComment({ slide: slide.id, target: engine.commentTarget() })
+      const openDraft = () => {
+        const slide = engine.slides[engine.state.active]
+        if (!slide || engine.disposed) return
+        showInspector()
+        setPickedComment(null)
+        setDraftComment({ slide: slide.id, target: engine.commentTarget() })
+      }
+      if (engine.commandsHere) openDraft()
+      else void engine.loadCommands().then(openDraft)
     },
     pick: (id) => {
       setPickedComment(id)
@@ -713,14 +727,22 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       // Only a shape of its own can be selected, not one in a group.
       if (on && !engine.state.editing && engine.elements.some((el) => el.id === on)) engine.run({ cmd: 'selectFrames', ids: [Number(on)] })
     },
-    run: (op) => commentFailed(engine.comment(engine.state.active, op)),
+    run: (op) => {
+      if (engine.commandsHere) commentFailed(engine.comment(engine.state.active, op))
+      else void engine.loadCommands().then(() => !engine.disposed && commentFailed(engine.comment(engine.state.active, op)))
+    },
     post: (text, author) => {
-      const at = draftComment ? engine.slides.findIndex((s) => s.id === draftComment.slide) : -1
+      const target = draftComment
       setDraftComment(null)
-      if (at < 0 || !draftComment) return keepTyped(tab.id, text)
-      const before = new Set(engine.slides[at].comments?.map((c) => c.id))
-      commentFailed(engine.comment(at, { do: 'add', target: draftComment.target, author, text }))
-      setPickedComment(engine.slides[at]?.comments?.find((c) => !before.has(c.id))?.id ?? null)
+      const send = () => {
+        const at = target ? engine.slides.findIndex((s) => s.id === target.slide) : -1
+        if (at < 0 || !target || engine.disposed) return keepTyped(tab.id, text)
+        const before = new Set(engine.slides[at].comments?.map((c) => c.id))
+        commentFailed(engine.comment(at, { do: 'add', target: target.target, author, text }))
+        setPickedComment(engine.slides[at]?.comments?.find((c) => !before.has(c.id))?.id ?? null)
+      }
+      if (engine.commandsHere) send()
+      else void engine.loadCommands().then(send)
     },
     cancel: () => setDraftComment(null),
   }
@@ -913,7 +935,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         getRevision: () => engine.editRevision,
         // WordArt changed a moment ago is bent once its new letters are read.
         slidesPdfSnapshot: () => {
-          const snapshot = () => engine.withFonts(() => slidesPdfSnapshot(engine))
+          const snapshot = () => engine.drawWhole(() => slidesPdfSnapshot(engine), { outlines: true })
           return engine.outlined()?.then(snapshot) ?? snapshot()
         },
         getBytes: async () => excelLinksRef.current.writeToBytes(engine.save()),
@@ -1006,7 +1028,16 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     () => {
       if (!shownVideo) return null
       const player = shownClip && <ClipPlayer engine={engine} clip={shownClip} playing controls />
-      return { id: shownVideo.id, node: <VideoFrame embed={shownVideo.embed} style={{}} onClose={() => setPlaying(null)}>{player}</VideoFrame> }
+      return {
+        id: shownVideo.id,
+        node: (
+          <Suspense fallback={null}>
+            <VideoFrame embed={shownVideo.embed} style={{}} onClose={() => setPlaying(null)}>
+              {player}
+            </VideoFrame>
+          </Suspense>
+        ),
+      }
     },
     [shownVideo, shownClip, engine],
   )
@@ -1161,16 +1192,18 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         </Suspense>
       )}
       {presenting !== null && (
-        <PresentMode
-          engine={engine}
-          startIndex={presenting.from}
-          presenter={presenting.presenter}
-          audience={presenting.audience}
-          onExit={(last) => {
-            setPresenting(null)
-            go(last)
-          }}
-        />
+        <Suspense fallback={null}>
+          <PresentMode
+            engine={engine}
+            startIndex={presenting.from}
+            presenter={presenting.presenter}
+            audience={presenting.audience}
+            onExit={(last) => {
+              setPresenting(null)
+              go(last)
+            }}
+          />
+        </Suspense>
       )}
     </Workbench>
   )
@@ -1192,9 +1225,13 @@ const DeckSidebar = memo(function DeckSidebar({
   return <SlideStrip engine={engine} slides={snap.slides} sections={snap.sections} activeIndex={snap.activeIndex} selected={selectedSlides} renaming={renaming} {...callbacks} />
 })
 
-const LayoutSidebar = memo(function LayoutSidebar({ engine, ...callbacks }: Pick<ComponentProps<typeof DesignStrip>, 'engine' | 'onSelect' | 'onMenu'>) {
+const LayoutSidebar = memo(function LayoutSidebar({ engine, ...callbacks }: Pick<ComponentProps<typeof DesignStripType>, 'engine' | 'onSelect' | 'onMenu'>) {
   const snap = useEngineSelector(engine, (e) => ({ designs: e.designs, activeIndex: e.state.active }), null)!
-  return <DesignStrip engine={engine} {...snap} {...callbacks} />
+  return (
+    <Suspense fallback={null}>
+      <DesignStrip engine={engine} {...snap} {...callbacks} />
+    </Suspense>
+  )
 })
 
 const DeckFooterCount = memo(function DeckFooterCount({ engine }: { engine: SlidesEngine }) {
@@ -1398,8 +1435,9 @@ async function printSlides(engine: SlidesEngine) {
   if (engine.disposed) return
   // Snapshot every visible slide once, preload media for that exact snapshot, and render the
   // preloaded snapshot directly (caching back into `engine` only for unchanged slides).
-  const painted = await engine.withFonts(() =>
-    engine.slides.flatMap((s, i) => (s.hidden ? [] : [{ id: s.id, revision: s.revision, items: engine.paintItems(i) }])),
+  const painted = await engine.drawWhole(
+    () => engine.slides.flatMap((s, i) => (s.hidden ? [] : [{ id: s.id, revision: s.revision, items: engine.paintItems(i) }])),
+    { outlines: true },
   )
   // Keep all printed slides' media URLs pinned across the whole print batch so earlier slides aren't evicted before print mounts them.
   const pages = await engine.media.withPinnedAsync(async () => {

@@ -33,6 +33,7 @@ mod levels;
 mod looks;
 mod masters;
 pub(crate) mod math;
+pub mod on_demand;
 mod outline;
 mod painter;
 mod pattern;
@@ -106,8 +107,8 @@ pub enum SStep {
     /// A slide's content changed.
     Slide {
         index: usize,
-        before: Box<Slide>,
-        after: Box<Slide>,
+        before: Arc<Slide>,
+        after: Arc<Slide>,
     },
     /// Slides were inserted starting at `at`.
     InsertSlides {
@@ -172,8 +173,8 @@ pub enum SStep {
     },
     /// What's on a layout or master changed.
     Template {
-        before: Box<Slide>,
-        after: Box<Slide>,
+        before: Arc<Slide>,
+        after: Arc<Slide>,
     },
     /// A layout was added, moved or deleted.
     Layout {
@@ -240,16 +241,25 @@ pub(super) fn approx_slide_bytes(slide: &Slide) -> usize {
 
 /// The one frame that differs between two slides, when nothing else does.
 fn changed_frame(was: &Slide, now: &Slide) -> Option<usize> {
-    if was.frames.len() != now.frames.len() {
+    if was.frames.len() != now.frames.len()
+        || was.part != now.part
+        || was.hidden != now.hidden
+        || was.name != now.name
+        || was.layout != now.layout
+        || was.relationship_source != now.relationship_source
+    {
         return None;
     }
     let i = was.frames.iter().zip(&now.frames).position(|(a, b)| a != b)?;
-    let mut rest = now.clone();
-    rest.frames[i] = was.frames[i].clone();
-    if rest.origin.id() != was.origin.id() && comments::only_followed(was, now) {
-        rest.origin = was.origin.clone();
+    if was.frames[i].id != now.frames[i].id
+        || was.frames[i + 1..] != now.frames[i + 1..]
+        || !commands::same_origins(&was.frames[..i], &now.frames[..i])
+        || !commands::same_origins(&was.frames[i + 1..], &now.frames[i + 1..])
+    {
+        return None;
     }
-    (was.frames[i].id == now.frames[i].id && rest.fingerprint() == was.fingerprint()).then_some(i)
+    let same_origin = was.origin.id() == now.origin.id() || comments::only_followed(was, now);
+    same_origin.then_some(i)
 }
 
 /// Whether the change from `mid` to `after` is more typing in the one frame that the change from
@@ -298,12 +308,16 @@ fn notes_carry_on(base: &[Paragraph], mid: &[Paragraph], after: &[Paragraph]) ->
 impl Step for SStep {
     fn absorb(&mut self, next: &Self) -> bool {
         match (self, next) {
-            (SStep::Slide { index, after, .. }, SStep::Slide { index: i2, before: b2, after: a2 }) if index == i2 && **after == **b2 => {
-                *after = a2.clone();
+            (SStep::Slide { index, after, .. }, SStep::Slide { index: i2, before: b2, after: a2 })
+                if index == i2 && (Arc::ptr_eq(after, b2) || **after == **b2) =>
+            {
+                *after = Arc::clone(a2);
                 true
             }
-            (SStep::Template { after, .. }, SStep::Template { before: b2, after: a2 }) if after.part == b2.part && **after == **b2 => {
-                *after = a2.clone();
+            (SStep::Template { after, .. }, SStep::Template { before: b2, after: a2 })
+                if after.part == b2.part && (Arc::ptr_eq(after, b2) || **after == **b2) =>
+            {
+                *after = Arc::clone(a2);
                 true
             }
             _ => false,
@@ -313,9 +327,9 @@ impl Step for SStep {
     fn follow(&mut self, next: &Self) -> bool {
         match (self, next) {
             (SStep::Slide { index, before, after }, SStep::Slide { index: i2, before: b2, after: a2 })
-                if index == i2 && **after == **b2 && carries_on(before, after, a2) =>
+                if index == i2 && (Arc::ptr_eq(after, b2) || **after == **b2) && carries_on(before, after, a2) =>
             {
-                *after = a2.clone();
+                *after = Arc::clone(a2);
                 true
             }
             (
@@ -419,6 +433,14 @@ pub struct SlidesView {
     pub(crate) design_revisions: Vec<u64>,
     /// Layouts' new places for footers, to go with the change being made.
     pub(crate) placed: Vec<SStep>,
+    /// Last snapshot of an edited slide `(index, revision, slide)` so consecutive text edits
+    /// reuse `before` without re-cloning the entire slide and hit `Arc::ptr_eq` in `absorb`.
+    pub(crate) last_slide_arc: Option<(usize, u64, Arc<Slide>)>,
+    /// Cached per-frame `Element`s for the active slide so single-frame text edits only
+    /// recompute and re-serialize the changed frame.
+    pub(crate) elements_cache: Option<elements::ElementsCache>,
+    /// Whether this view's `FlowCache` cached an unloaded inline equation before on-demand arrived.
+    cached_math_fallback: bool,
 }
 
 /// A slide drawn.
@@ -492,7 +514,15 @@ impl SlidesView {
             design_revisions: Vec::new(),
             placed: Vec::new(),
             to_fit: Vec::new(),
+            last_slide_arc: None,
+            elements_cache: None,
+            cached_math_fallback: false,
         }
+    }
+
+    /// Whether opening this deck needs `office_slides_on_demand.wasm` before first paint.
+    pub fn needs_on_demand(&self) -> bool {
+        on_demand::needed(&self.doc, &self.art)
     }
 
     pub fn save(&mut self) -> office_core::Result<Vec<u8>> {
@@ -528,18 +558,39 @@ impl SlidesView {
         slides_of(&self.doc)
     }
 
-    /// Whether a slide has a LaTeX equation, so the app can send the math font before drawing.
+    /// Whether a slide has a LaTeX or native Office Math equation, so the app can send the math
+    /// font before drawing.
     pub fn has_math(&self) -> bool {
+        fn has_inline_math(p: &Paragraph) -> bool {
+            p.content.iter().any(|i| matches!(i, office_core::model::Inline::Raw { xml } if math::equation(xml).is_some()))
+        }
         fn any(frames: &[Frame]) -> bool {
-            frames.iter().any(|f| match &f.content {
-                FrameContent::Group { frames } => any(frames),
-                _ => commands::frame_math_tag(f).is_some(),
+            frames.iter().any(|f| {
+                if f.description.as_deref().is_some_and(|d| d.starts_with(commands::LATEX_MATH_PREFIX)) {
+                    return true;
+                }
+                match &f.content {
+                    FrameContent::Group { frames } => any(frames),
+                    FrameContent::Shape { text: Some(body), .. } => body.paragraphs.iter().any(has_inline_math),
+                    FrameContent::Table { table } => table
+                        .rows
+                        .iter()
+                        .flat_map(|r| &r.cells)
+                        .any(|c| c.blocks.iter().any(|b| matches!(b, Block::Paragraph(p) if has_inline_math(p)))),
+                    _ => false,
+                }
             })
         }
         self.slides().iter().any(|s| any(&s.frames))
     }
 
     pub(crate) fn slides_mut(&mut self) -> &mut Vec<Slide> {
+        self.last_slide_arc = None;
+        self.elements_cache = None;
+        self.slides_mut_keeping_cache()
+    }
+
+    pub(super) fn slides_mut_keeping_cache(&mut self) -> &mut Vec<Slide> {
         match &mut self.doc.body {
             Body::Slides { slides, .. } => slides,
             _ => panic!("a slides view holds slides"),
@@ -575,6 +626,33 @@ impl SlidesView {
         }
         self.slides_rev_ver += 1;
         self.elements_ver += 1;
+        if self.elements_cache.as_ref().is_some_and(|c| c.index == index) {
+            self.elements_cache = None;
+        }
+        if self.slides().get(index).is_some_and(|s| s.part.is_none()) {
+            self.slides_meta_ver += 1;
+        }
+    }
+
+    /// Touches slide `index` when only top-level frame `frame_id` changed, keeping cached
+    /// `Element`s for all other frames on the slide.
+    pub(crate) fn touch_frame(&mut self, index: usize, frame_id: u32) {
+        if let Some(at) = index.checked_sub(DESIGNS) {
+            return self.redraw_design(at);
+        }
+        if let Some(r) = self.revisions.get_mut(index) {
+            *r = self.next_revision;
+            self.next_revision += 1;
+        }
+        self.slides_rev_ver += 1;
+        self.elements_ver += 1;
+        if let Some(cache) = &mut self.elements_cache {
+            if cache.index == index {
+                cache.dirty_frames.push(frame_id);
+            } else {
+                self.elements_cache = None;
+            }
+        }
         if self.slides().get(index).is_some_and(|s| s.part.is_none()) {
             self.slides_meta_ver += 1;
         }
@@ -593,6 +671,8 @@ impl SlidesView {
         self.slides_meta_ver += 1;
         self.slides_rev_ver += 1;
         self.elements_ver += 1;
+        self.last_slide_arc = None;
+        self.elements_cache = None;
     }
 
     /// Whether the layout or master puts the slide's number on it.
@@ -629,15 +709,34 @@ impl SlidesView {
     }
 
     fn is_word_art(&self, slide: usize, id: u32) -> bool {
-        let found = self.slide(slide).and_then(|s| Some((s, find_frame(&s.frames, id)?)));
-        found.is_some_and(|(s, f)| wordart::of(&text::cascade(&self.doc, &self.art, s, f).bodies).is_some())
+        let Some(s) = self.slide(slide) else { return false };
+        let Some(f) = find_frame(&s.frames, id) else { return false };
+        let (layout, master) = self.art.chain(s.layout.as_deref());
+        if !art::frame_has_warp(f) && !layout.is_some_and(|l| l.has_wordart) && !master.is_some_and(|m| m.has_wordart) {
+            return false;
+        }
+        wordart::of(&text::cascade_with(&self.doc, layout, master, f).bodies).is_some()
     }
 
     /// How a shape looks in three dimensions, if it isn't flat.
     fn solid(&self, slide: usize, id: u32) -> Option<solid::Solid> {
         let s = self.slide(slide)?;
         let f = find_frame(&s.frames, id)?;
-        draw::solid_of(&text::Paint::new(&self.doc, s), f, &text::cascade(&self.doc, &self.art, s, f))
+        let (layout, master) = self.art.chain(s.layout.as_deref());
+        let own_sp = f.origin.get().and_then(|o| o.child(office_core::xml::ns::P, "spPr"));
+        let own_style = f
+            .origin
+            .get()
+            .and_then(|o| o.child(office_core::xml::ns::P, "style"))
+            .and_then(|st| st.child(office_core::xml::ns::A, "effectRef"));
+        if !own_sp.is_some_and(art::sp_pr_has_solid)
+            && !layout.is_some_and(|l| l.has_solid)
+            && !master.is_some_and(|m| m.has_solid)
+            && own_style.is_none_or(|e| e.attr("idx").is_none_or(|i| i == "0"))
+        {
+            return None;
+        }
+        draw::solid_of(&text::Paint::new(&self.doc, s), f, &text::cascade_with(&self.doc, layout, master, f))
     }
 
     /// The texts whose outlines the slides drawn so far still need, for the host to give.
@@ -653,18 +752,32 @@ impl SlidesView {
 
     /// Asks for the outlines of all the deck's WordArt, by drawing the slides that have any.
     pub fn want_outlines(&mut self, host: &mut dyn Measurer) {
-        fn any(frames: &[Frame], bent: &dyn Fn(&Frame) -> bool) -> bool {
-            frames.iter().any(|f| match &f.content {
-                FrameContent::Group { frames } => any(frames, bent),
-                _ => bent(f),
-            })
-        }
+        let any_art_warp = self.art.parts.values().any(|a| a.has_wordart);
         for i in 0..self.slides().len() {
-            let slide = &self.slides()[i];
-            let (layout, master) = self.art.chain(slide.layout.as_deref());
-            let bent = |f: &Frame| wordart::of(&text::cascade_with(&self.doc, layout, master, f).bodies).is_some();
-            let art = [layout, master].into_iter().flatten().any(|a| any(&a.frames, &bent));
-            if art || any(&slide.frames, &bent) {
+            let has_warp = {
+                let slide = &self.slides()[i];
+                if art::frames_have_warp(&slide.frames) {
+                    true
+                } else if any_art_warp {
+                    let (layout, master) = self.art.chain(slide.layout.as_deref());
+                    if !layout.is_some_and(|l| l.has_wordart) && !master.is_some_and(|m| m.has_wordart) {
+                        false
+                    } else {
+                        fn any(frames: &[Frame], bent: &dyn Fn(&Frame) -> bool) -> bool {
+                            frames.iter().any(|f| match &f.content {
+                                FrameContent::Group { frames } => any(frames, bent),
+                                _ => bent(f),
+                            })
+                        }
+                        let bent = |f: &Frame| wordart::of(&text::cascade_with(&self.doc, layout, master, f).bodies).is_some();
+                        let art = [layout, master].into_iter().flatten().any(|a| any(&a.frames, &bent));
+                        art || any(&slide.frames, &bent)
+                    }
+                } else {
+                    false
+                }
+            };
+            if has_warp {
                 self.paint_standalone(host, i);
             }
         }
@@ -711,12 +824,15 @@ impl SlidesView {
 
     fn paint_with_caret(&mut self, host: &mut dyn Measurer, index: usize, caret: Option<(u32, u32)>) -> SlidePaint {
         let (w, h) = self.size();
-        let SlidesView { doc, art, tables, measure, styles, cache, graphics, .. } = self;
+        let SlidesView { doc, art, tables, measure, styles, cache, graphics, cached_math_fallback, .. } = self;
         let Some(slide) = designs::slide_in(doc, index) else { return SlidePaint { width: w, height: h, items: Vec::new() } };
         let mut items = Vec::new();
         let mut ctx = Ctx { host, measure, styles };
         let mut d = draw::Drawer { doc, art, tables, ctx: &mut ctx, cache, graphics, caret };
         d.slide(slide, &mut items, w, h);
+        if on_demand::take_math_fallback() {
+            *cached_math_fallback = true;
+        }
         SlidePaint { width: display::r(w), height: display::r(h), items }
     }
 
@@ -739,7 +855,25 @@ impl SlidesView {
     pub fn fonts_changed(&mut self) {
         self.measure.clear();
         self.cache.clear();
+        self.cached_math_fallback = false;
         self.touch_all();
+    }
+
+    /// Clears caches that may hold fallback drawings or metadata from before
+    /// `office_slides_on_demand.wasm` arrived, and bumps slide/element versions so the UI redraws.
+    pub fn on_demand_arrived(&mut self) {
+        self.graphics.clear_drawn();
+        self.cache.clear();
+        self.cached_math_fallback = false;
+        self.elements_cache = None;
+        self.touch_all();
+        self.slides_meta_ver += 1;
+    }
+
+    /// Whether drawing since `on_demand::reset_draw_fallback` used a fallback, or this document's
+    /// flow cache still holds an unloaded inline equation.
+    pub fn had_draw_fallback(&self) -> bool {
+        on_demand::had_draw_fallback() || (!on_demand::is_here() && self.cached_math_fallback)
     }
 
     /// A picture's bytes: from the presentation's media, or a part in the package (pictures on

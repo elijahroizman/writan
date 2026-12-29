@@ -163,9 +163,9 @@ impl SlidesView {
             each_run(&mut eq, &mut |r| r.clear(ns::A, &["solidFill"]));
         }
         let color = whole.or_else(|| there.color.map(|c| format!("#{}", paint.color(&c).rgb.hex()))).unwrap_or_else(|| "#000000".into());
-        let math = office_math::omml::read(&eq)?;
+        let (latex, display) = super::on_demand::equation_tex(&eq)?;
         let spec = json!({
-            "v": 1, "latex": office_math::omml::to_tex(&math), "display": math.display, "fontSizePt": size.points(), "color": color,
+            "v": 1, "latex": latex, "display": display, "fontSizePt": size.points(), "color": color,
         });
         Some(format!("{LATEX_MATH_PREFIX}{spec}"))
     }

@@ -3,7 +3,7 @@
 
 use office_core::drawing::look::{fill_in, said, spelled_out, EffectsLook, FillLook, LineLook, Reader};
 use office_core::drawing::shape::SP_PR;
-use office_core::drawing::{Color, Rgb, ShapeProps, Theme};
+use office_core::drawing::{Color, Rgb, Theme};
 use office_core::formats::common::{media_ref, name_pictures};
 use office_core::model::{Frame, FrameContent, Origin, Slide};
 use office_core::xml::{ns, Element};
@@ -245,10 +245,4 @@ impl SlidesView {
         }
         self.set_looks(&LooksPatch { line: Some(patch.into()), ..Default::default() });
     }
-}
-
-/// What a group's children with its fill (`a:grpFill`) are filled with, if any are.
-pub(super) fn group_fill(group: &Frame, child: &Frame) -> Option<Frame> {
-    let is = |fill: &Option<office_core::drawing::Fill>| matches!(fill, Some(office_core::drawing::Fill::Other { xml }) if xml.local.as_str() == "grpFill");
-    is(&child.shape.fill).then(|| Frame { shape: ShapeProps { fill: group.shape.fill.clone(), ..child.shape.clone() }, ..child.clone() })
 }

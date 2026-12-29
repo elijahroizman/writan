@@ -5,6 +5,6 @@ import type { ThemeColors } from '../../lib/themeColors'
 
 /** The theme's colors to pick from, as the slide, layout or master shown has them. */
 export function useThemeColors(engine: SlidesEngine): ThemeColors {
-  const json = useEngineSelector(engine, (e) => e.doc.themeColors(e.state.active), '[]')
+  const json = useEngineSelector(engine, (e) => e.themeColorsJson(e.state.active), '[]')
   return useMemo(() => JSON.parse(json) as ThemeColors, [json])
 }

@@ -10,7 +10,7 @@ use office_core::opc::Package;
 use office_core::xml::{ns, Element};
 use office_engine::display::{self, r, Item, Layer, NoObjects, Objects, Sink};
 use office_engine::flow::{self, CellBox, Keep, Resolver, TableLook};
-use office_engine::geometry::{self, PathFill};
+use office_engine::geometry::PathFill;
 use office_engine::para::{Ctx, ParaSpec, StyleId};
 use office_engine::pos::Path;
 
@@ -196,7 +196,10 @@ pub(super) fn solid_of(paint: &Paint, f: &Frame, c: &Cascade) -> Option<Solid> {
             (scene, look, with) = (e.child(ns::A, "scene3d"), e.child(ns::A, "sp3d"), reference.and_then(Color::in_drawingml));
         }
     }
-    Solid::parse(paint, scene, look, with.as_ref())
+    if scene.is_none() && look.is_none() {
+        return None;
+    }
+    super::on_demand::solid_parse(paint, scene, look, with.as_ref())
 }
 
 /// Per-slide resolved context shared across every frame drawn on that slide.
@@ -217,7 +220,8 @@ impl<'a> SlideCtx<'a> {
         let (art_layout, art_master) = art.chain(slide.layout.as_deref());
         let paint = Paint::with_templates(doc, slide, tpl_layout, tpl_master);
         let animated_text = crate::animated_text_frames(slide);
-        Self { paint, art_layout, art_master, tpl_layout, tpl_master, animated_text, built: crate::timing::built(slide) }
+        let built = if crate::timing::has(slide) { crate::timing::built(slide) } else { HashMap::new() };
+        Self { paint, art_layout, art_master, tpl_layout, tpl_master, animated_text, built }
     }
 }
 
@@ -389,7 +393,10 @@ impl Drawer<'_, '_, '_> {
                 // The children are placed in slide coordinates; the group item only rotates.
                 let mut kids = Vec::new();
                 for c in frames {
-                    let filled = super::looks::group_fill(f, c);
+                    let filled = matches!(&c.shape.fill, Some(Fill::Other { xml }) if xml.local.as_str() == "grpFill").then(|| Frame {
+                        shape: office_core::drawing::ShapeProps { fill: f.shape.fill.clone(), ..c.shape.clone() },
+                        ..c.clone()
+                    });
                     self.frame::<DIAGRAM>(sctx, part, filled.as_ref().unwrap_or(c), child, None, &mut kids);
                 }
                 for k in &mut kids {
@@ -403,7 +410,7 @@ impl Drawer<'_, '_, '_> {
                 let c = text::cascade_with(self.doc, sctx.art_layout, sctx.art_master, f);
                 let look = self.look_with(&sctx.paint, f, &c);
                 if let Some(tag) = super::commands::frame_math_tag(f) {
-                    items.extend(super::commands::paint_math(tag, b.w, b.h));
+                    items.extend(super::on_demand::paint_math(tag, b.w, b.h));
                     if let Some((color, w, dash)) = look.line.filter(|_| f.shape.line.is_some()) {
                         items.push(Item::Path {
                             x: 0.0,
@@ -428,8 +435,7 @@ impl Drawer<'_, '_, '_> {
                     let mut drawn = Drawn { shape, text: words, filled, builds };
                     // Flat while its text is edited, as in PowerPoint.
                     if let Some(solid) = look.solid.as_ref().filter(|_| !connector && self.caret.is_none_or(|(id, _)| id != f.id)) {
-                        let size = |s| self.ctx.styles.get(StyleId(s)).font.size as f64 / 100.0;
-                        drawn = solid.draw(drawn, look.color(), &b, &size);
+                        drawn = super::on_demand::solid_draw(solid, drawn, look.color(), &b, self.ctx.styles);
                     }
                     self.affected::<DIAGRAM>(&look.effects, drawn, &b, &mut items);
                 }
@@ -458,7 +464,7 @@ impl Drawer<'_, '_, '_> {
                 self.outline(f, &b, &look, false, Some(Found { media: image.media.clone(), size }), &mut shape);
                 let mut drawn = Drawn { shape, text: Vec::new(), filled: true, builds: false };
                 if let Some(solid) = &look.solid {
-                    drawn = solid.draw(drawn, None, &b, &|_| 0.0);
+                    drawn = super::on_demand::solid_draw(solid, drawn, None, &b, self.ctx.styles);
                 }
                 self.affected::<DIAGRAM>(&look.effects, drawn, &b, &mut items);
             }
@@ -471,10 +477,10 @@ impl Drawer<'_, '_, '_> {
                     let picture = xml.descendant(ns::A, "blip").is_some();
                     let build = sctx.built.get(&f.id).copied();
                     if build.is_some() {
-                        return super::chart::draw(self.ctx, self.doc, &sctx.paint, (&target, edits), picture, b, build);
+                        return super::on_demand::chart_draw(self.ctx, self.doc, &sctx.paint, (&target, edits), picture, b, build);
                     }
                     self.graphics.chart(sctx, &target, edits, picture, b, || {
-                        super::chart::draw(self.ctx, self.doc, &sctx.paint, (&target, edits), picture, b, None)
+                        super::on_demand::chart_draw(self.ctx, self.doc, &sctx.paint, (&target, edits), picture, b, None)
                     })
                 }) {
                     items.push(chart);
@@ -529,11 +535,7 @@ impl Drawer<'_, '_, '_> {
         out: &mut Vec<Item>,
     ) -> Option<(f64, f64, f64, f64)> {
         let own = super::shapes::geometry_of(f);
-        let g = match geometry::of(&own, b.w, b.h) {
-            // One Writan doesn't know shows as a box.
-            None if own.is(ns::A, "prstGeom") => geometry::preset("rect", b.w, b.h, &[]),
-            g => g,
-        }?;
+        let g = super::on_demand::geometry_of(&own, b.w, b.h)?;
         let fill = if connector { None } else { look.fill.clone() };
         let rich = look.rich_fill.as_ref().filter(|_| !connector);
         let headed = look.heads.any() && look.line.is_some();
@@ -611,7 +613,7 @@ impl Drawer<'_, '_, '_> {
 
     /// The text rectangle inside a shape, in its own coordinates: its geometry's, or the box.
     pub fn text_rect(&self, f: &Frame, b: &Boxed) -> (f64, f64, f64, f64) {
-        let g = geometry::of(&super::shapes::geometry_of(f), b.w, b.h);
+        let g = super::on_demand::geometry_of(&super::shapes::geometry_of(f), b.w, b.h);
         g.map(|g| g.text_rect).unwrap_or((0.0, 0.0, b.w, b.h))
     }
 
@@ -699,7 +701,7 @@ impl Drawer<'_, '_, '_> {
             None
         } else {
             super::wordart::of(&c.bodies)
-                .and_then(|w| super::wordart::draw(self.ctx, &flow, &w, space.w, space.h, &mut self.graphics.outlines))
+                .and_then(|w| super::on_demand::wordart_draw(self.ctx, &flow, &w, space.w, space.h, &mut self.graphics.outlines))
                 .filter(|_| self.caret.is_none_or(|(id, _)| id != f.id))
         };
         // Where the lines with gradients are, which SmartArt doesn't have.
@@ -707,7 +709,7 @@ impl Drawer<'_, '_, '_> {
         let mut lines = Lines::default();
         if let Some(bent) = bent {
             let animated = sctx.animated_text.contains(&f.id);
-            for (para, path) in self.dressed(bent, part, &space) {
+            for (para, path) in super::on_demand::wordart_dressed(self, bent, part, &space) {
                 if !animated {
                     items.push(path);
                     continue;
@@ -838,7 +840,7 @@ impl Drawer<'_, '_, '_> {
 
     /// Bent letters with their fills, outlines and effects, and the paragraph each is in.
     #[inline(never)]
-    fn dressed(&mut self, bent: super::wordart::Bent, part: Option<&str>, space: &Boxed) -> Vec<(usize, Item)> {
+    pub(super) fn dressed_inner(&mut self, bent: super::wordart::Bent, part: Option<&str>, space: &Boxed) -> Vec<(usize, Item)> {
         let mut out = Vec::new();
         for (para, item, look) in bent.items {
             // Out of the list while its picture is found, which needs all of this.
@@ -870,22 +872,10 @@ impl Drawer<'_, '_, '_> {
             return self.frame::<false>(sctx, part, &old, Map::IDENTITY, None, out);
         }
         let diagram = xml.path(ns::A, &["graphic", "graphicData"]).filter(|d| office_core::formats::diagram::is_diagram(d));
-        if let (Some(data), Some(pkg), Some(part)) = (diagram, self.doc.package.as_ref(), part) {
+        if let (Some(data), Some(part)) = (diagram, part) {
             let size = xml.child(ns::P, "xfrm").map(Xfrm::parse).map(|x| (x.width, x.height)).unwrap_or_default();
-            let frames = self.graphics.diagram(pkg, part, data, size);
-            if !frames.is_empty() {
-                let drawing = office_core::formats::diagram::drawing_part(pkg, part, data);
-                if !built {
-                    self.diagram(sctx, drawing.as_deref(), &frames, size, b, out);
-                    return;
-                }
-                // Each shape on its own, with its text.
-                let named = |f: &Frame| f.origin.get().and_then(|o| o.attr("modelId")).map(str::to_string);
-                for same in frames.chunk_by(|a, b| named(a).is_some() && named(a) == named(b)) {
-                    let mut items = Vec::new();
-                    self.diagram(sctx, drawing.as_deref(), same, size, b, &mut items);
-                    out.extend(super::chart::part(self.ctx, named(&same[0]).unwrap_or_default(), items, None));
-                }
+            if let Some(drawn) = super::on_demand::draw_diagram(self, sctx, part, data, size, b, built) {
+                out.extend(drawn);
                 return;
             }
         }
@@ -914,7 +904,7 @@ impl Drawer<'_, '_, '_> {
 impl Drawer<'_, '_, '_> {
     /// A diagram's frames, laid out in its `size` (EMUs), drawn inside the box `b`, in the box's
     /// own coordinates. `part` is the one with Office's drawing of it, which names its pictures.
-    fn diagram(
+    pub(super) fn diagram(
         &mut self,
         sctx: &SlideCtx<'_>,
         part: Option<&str>,
@@ -1082,7 +1072,9 @@ pub fn paint_chart(
     let (art, slide) = (ArtSet { parts: Default::default() }, Slide::default());
     let sctx = SlideCtx::new(doc, &art, &slide);
     let b = Boxed { w, h, ..Default::default() };
-    graphics.chart(&sctx, target, &[], has_picture, b, || super::chart::draw(ctx, doc, &sctx.paint, (target, &[]), has_picture, b, None))
+    graphics.chart(&sctx, target, &[], has_picture, b, || {
+        super::on_demand::chart_draw(ctx, doc, &sctx.paint, (target, &[]), has_picture, b, None)
+    })
 }
 
 /// A shape as [`paint_shape`] draws it, without its effects.
@@ -1106,7 +1098,7 @@ impl ShapeArt {
         let size = |s| ctx.styles.get(StyleId(s)).font.size as f64 / 100.0;
         let mut drawn = Drawn { shape: self.items, text, filled: self.filled, builds: false };
         if let Some((solid, fill)) = &self.solid {
-            drawn = solid.draw(drawn, *fill, &self.b, &size);
+            drawn = super::on_demand::solid_draw(solid, drawn, *fill, &self.b, ctx.styles);
         }
         if self.effects.none() {
             return drawn.shape.into_iter().chain(drawn.text).collect();

@@ -2,7 +2,9 @@
 //! as display lists (JSON), takes editing commands and saves. Only PowerPoint's reader and
 //! writer are linked.
 
-use office_slides::view::{Boxed, SlidesView, TextPatch};
+mod command;
+
+use office_slides::view::{on_demand, Boxed, SlidesView, TextPatch};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
@@ -19,17 +21,35 @@ pub struct SlidesDoc {
     query: String,
 }
 
-/// A command from the editor.
-#[derive(Deserialize)]
-#[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
-enum Cmd {
+/// The commands, and for the tests the same ones as serde reads them with a tag (see `command`).
+macro_rules! commands {
+    ($($commands:tt)*) => {
+        #[derive(Deserialize)]
+        #[cfg_attr(test, derive(Debug))]
+        #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+        enum Cmd { $($commands)* }
+
+        #[cfg(test)]
+        mod tagged {
+            use super::*;
+
+            #[derive(Debug, Deserialize)]
+            #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
+            #[allow(dead_code)]
+            pub enum Cmd { $($commands)* }
+        }
+    };
+}
+
+// A command from the editor: `{ "cmd": "find", "query": … }`.
+commands! {
     SetActive { index: usize },
     Press { x: f64, y: f64, additive: bool },
     SelectFrames { ids: Vec<u32> },
     SelectIn { x0: f64, y0: f64, x1: f64, y1: f64, additive: bool },
     MoveFrames { ids: Vec<u32>, dx: f64, dy: f64 },
-    Comment { index: usize, op: office_slides::view::CommentOp },
-    EditChart { id: u32, edit: office_core::model::ChartEdit },
+    Comment { index: usize, op: serde_json::Value },
+    EditChart { id: u32, edit: serde_json::Value },
     SetBox { id: u32, x: f64, y: f64, w: f64, h: f64, rot: f64 },
     Flip { horizontal: bool },
     Crop { id: u32, left: f64, top: f64, right: f64, bottom: f64, x: f64, y: f64, w: f64, h: f64 },
@@ -45,8 +65,8 @@ enum Cmd {
     TextColumns { count: Option<usize>, gap: Option<f64> },
     MergeCells,
     SplitCell { rows: usize, cols: usize },
-    CellFill { fill: office_core::drawing::look::FillLook },
-    CellBorders { sides: Vec<String>, line: Option<office_slides::view::Border> },
+    CellFill { fill: serde_json::Value },
+    CellBorders { sides: Vec<String>, #[serde(default)] line: serde_json::Value },
     CopyFormat,
     PaintFormat { look: String, elsewhere: bool },
     Link { id: u32, url: Option<String> },
@@ -54,19 +74,19 @@ enum Cmd {
     AltText { id: u32, alt: office_core::drawing::AltText },
     Bullets { kind: String },
     ListLevel { by: i8 },
-    InsertClip { clip: office_slides::view::NewClip },
-    PlayClip { id: u32, how: office_slides::timing::Playing },
+    InsertClip { clip: serde_json::Value },
+    PlayClip { id: u32, how: serde_json::Value },
     Poster { id: u32, media: String },
     Fill { hex: Option<String> },
     Line { hex: Option<String>, width: Option<f64> },
-    Looks { patch: office_slides::view::LooksPatch },
+    Looks { patch: serde_json::Value },
     InsertTextBox,
     InsertShape { preset: String, square: Option<bool>, ends: Option<[bool; 2]> },
     LineEnd { id: u32, side: usize, x: f64, y: f64, to: Option<(u32, usize)> },
     ChangeShape { preset: String },
     Adjust { id: u32, values: Vec<(String, f64)> },
     InsertTable { rows: u32, cols: u32 },
-    InsertChart { kind: office_core::model::ChartKind, grouping: Option<office_core::model::ChartGrouping> },
+    InsertChart { kind: serde_json::Value, #[serde(default)] grouping: serde_json::Value },
     Table { op: String, value: Option<String> },
     AddSlide { after: usize, layout: Option<String> },
     AddTemplate { after: usize, template: String },
@@ -93,14 +113,14 @@ enum Cmd {
     ThemeFont { index: usize, which: String, name: String },
     MoveLayout { index: usize, to: usize },
     DeleteLayout { index: usize },
-    Background { indexes: Vec<usize>, fill: Option<office_core::drawing::look::FillLook> },
+    Background { indexes: Vec<usize>, #[serde(default)] fill: serde_json::Value },
     MasterShapes { indexes: Vec<usize>, show: bool },
     Notes { index: usize, text: String },
     SlideSize { width: i64, height: i64, fill: bool },
     Footers { indexes: Vec<usize>, show: office_slides::view::Footers },
     FootersOnTitles { on: bool },
     FirstNumber { number: u32 },
-    Animate { index: usize, op: office_slides::timing::Op },
+    Animate { index: usize, op: serde_json::Value },
     Transition { indexes: Vec<usize>, transition: Option<office_slides::Transition> },
     BeginEdit { id: u32, x: Option<f64>, y: Option<f64> },
     EndEdit,
@@ -168,6 +188,12 @@ impl SlidesDoc {
         self.view.has_math()
     }
 
+    /// Whether opening this deck needs `office_slides_on_demand.wasm` before first paint.
+    #[wasm_bindgen(js_name = needsOnDemand)]
+    pub fn needs_on_demand(&self) -> bool {
+        self.view.needs_on_demand()
+    }
+
     pub fn theme(&self) -> String {
         self.theme_json(self.view.doc.theme.clone())
     }
@@ -201,13 +227,13 @@ impl SlidesDoc {
 
     #[wasm_bindgen(js_name = applyThemeBytes)]
     pub fn apply_theme_bytes(&mut self, name: &str, bytes: &js_sys::Uint8Array) -> Result<bool, JsError> {
-        self.view.apply_theme_arc(name, shared_bytes(bytes)).map_err(err)
+        on_demand::apply_theme_bytes(&mut self.view, name, shared_bytes(bytes)).map_err(err)
     }
 
     /// Adds the master of a built-in theme, with its layouts.
     #[wasm_bindgen(js_name = newMaster)]
     pub fn new_master(&mut self, bytes: &js_sys::Uint8Array) -> Result<bool, JsError> {
-        self.view.new_master(&bytes.to_vec()).map_err(err)
+        on_demand::new_master(&mut self.view, &bytes.to_vec()).map_err(err)
     }
 
     /// Adds a picture to fill something with, and gives its media id.
@@ -219,7 +245,7 @@ impl SlidesDoc {
     /// The fill, line and effects of what's selected, each `null` where that's not alike.
     #[wasm_bindgen(js_name = selectedLooks)]
     pub fn selected_looks(&self) -> String {
-        json(&self.view.selected_looks())
+        on_demand::selected_looks(&self.view).unwrap_or_else(|| "null".into())
     }
 
     /// Monotonic version counters: `[theme_ver, layouts_ver, slides_meta_ver, elements_ver, slides_rev_ver]`.
@@ -246,7 +272,7 @@ impl SlidesDoc {
 
     /// What a slide, layout or master shows behind everything, or `null`.
     pub fn background(&self, index: usize) -> String {
-        json(&self.view.background(index))
+        self.view.background_json(index)
     }
 
     /// Draws a slide: `{ width, height, items, styles }` (styles: paint styles not sent before).
@@ -311,29 +337,37 @@ impl SlidesDoc {
         json(&self.view.elements(&mut m, index))
     }
 
+    /// Incremental patch `[[indexInSlide, Element], ...]` when only a few frames changed on
+    /// `index`, or `undefined` when a full `elements(index)` fetch is needed.
+    #[wasm_bindgen(js_name = elementsPatch)]
+    pub fn elements_patch(&mut self, index: usize) -> Option<String> {
+        let mut m = JsMeasurer(&self.host);
+        self.view.elements_patch(&mut m, index).map(|patch| json(&patch))
+    }
+
     /// What a comment added now would be on, `{ frame, range, quote }`: the words selected, or else the shape
     /// picked, or the slide.
     #[wasm_bindgen(js_name = commentTarget)]
     pub fn comment_target(&self) -> String {
-        json(&self.view.comment_target())
+        on_demand::comment_target(&self.view).unwrap_or_else(|| "null".into())
     }
 
     /// Where the words with comments on the active slide are, as `textRanges` gives them: `range` is the
     /// comment's place in the slide's list.
     #[wasm_bindgen(js_name = commentedWords)]
     pub fn commented_words(&mut self) -> String {
-        json(&self.view.commented_words(&mut JsMeasurer(&self.host)))
+        on_demand::commented_words(&mut self.view, &mut JsMeasurer(&self.host))
     }
 
     /// A slide's animations in the order they play, `[{ trigger, effects }]`: the slide's own clicks' first,
     /// then what a click on each shape starts.
     pub fn animations(&self, index: usize) -> String {
-        json(&self.view.animations(index))
+        on_demand::animations(&self.view, index)
     }
 
     #[wasm_bindgen(js_name = chartInfo)]
     pub fn chart_info(&self, slide: usize, id: u32) -> String {
-        json(&self.view.chart_info(slide, id))
+        on_demand::chart_info(&self.view, slide, id).unwrap_or_else(|| "null".into())
     }
 
     /// `{ active, frames, editing, canUndo, canRedo, dirty, boxes, handles, text }`: what's selected, the
@@ -406,18 +440,18 @@ impl SlidesDoc {
     /// choosing one.
     #[wasm_bindgen(js_name = shapeOutlines)]
     pub fn shape_outlines(&self, w: f64, h: f64) -> String {
-        json(&office_engine::geometry::outlines(w, h))
+        on_demand::shape_outlines(w, h).unwrap_or_else(|| "{}".into())
     }
 
     /// The selected shape with one of its handles dragged to a point on the slide: `{ values, path, handles }`,
     /// or `null`.
     pub fn adjusting(&mut self, handle: usize, x: f64, y: f64) -> String {
-        json(&self.view.adjusting(&mut JsMeasurer(&self.host), handle, x, y))
+        json(&on_demand::adjusting(&mut self.view, &mut JsMeasurer(&self.host), handle, x, y))
     }
 
     /// A shape's adjustments, `[[name, value]]`, or what they'd be if it was the shape `preset`.
     pub fn adjustments(&self, id: u32, preset: Option<String>) -> String {
-        json(&self.view.adjustments(id, preset.as_deref()))
+        json(&on_demand::adjustments(&self.view, id, preset.as_deref()))
     }
 
     /// What lines can be attached to on the slide shown: `[id, box, [[x, y], …]]` for each shape.
@@ -441,7 +475,7 @@ impl SlidesDoc {
     /// The selected table's cells, or the ones selected in it: `{ canMerge, one, borders, fill }`, or `null`.
     #[wasm_bindgen(js_name = tableCells)]
     pub fn table_cells(&self) -> String {
-        json(&self.view.cells_look())
+        on_demand::table_cells(&self.view).unwrap_or_else(|| "null".into())
     }
 
     /// How the selected text looks, or all of it in the shapes picked: `null` where that's not alike, and as a
@@ -466,7 +500,7 @@ impl SlidesDoc {
     /// Puts copied slides after the one at `after`, and shows the first. Returns how many there are.
     #[wasm_bindgen(js_name = pasteSlides)]
     pub fn paste_slides(&mut self, copy: &js_sys::Uint8Array, after: usize) -> Option<usize> {
-        let count = self.view.paste_slides(shared_bytes(copy), after);
+        let count = on_demand::paste_slides(&mut self.view, shared_bytes(copy), after);
         self.view.sync_caret();
         count
     }
@@ -577,9 +611,61 @@ impl SlidesDoc {
         self.view.fonts_changed();
     }
 
+    /// Invalidates cached drawings and metadata that may hold fallbacks from before
+    /// `office_slides_on_demand.wasm` arrived.
+    #[wasm_bindgen(js_name = onDemandReady)]
+    pub fn on_demand_ready(&mut self) {
+        self.view.on_demand_arrived();
+    }
+
+    /// Whether drawing since `resetDrawFallback` used any on-demand placeholder/fallback for this deck.
+    #[wasm_bindgen(js_name = hadDrawFallback)]
+    pub fn had_draw_fallback(&self) -> bool {
+        self.view.had_draw_fallback()
+    }
+
+    /// Direct fast paths for hot typing and caret movement, bypassing JSON command serialization.
+    #[wasm_bindgen(js_name = insertText)]
+    pub fn insert_text(&mut self, text: &str) {
+        self.view.insert_text(text);
+        self.after_edit();
+    }
+
+    #[wasm_bindgen(js_name = moveCaret)]
+    pub fn move_caret(&mut self, to: &str, extend: bool) {
+        let mut m = JsMeasurer(&self.host);
+        self.view.move_caret(&mut m, to, extend);
+        self.view.sync_caret();
+    }
+
+    pub fn backspace(&mut self, word: bool) {
+        self.view.backspace(word);
+        self.after_edit();
+    }
+
+    #[wasm_bindgen(js_name = deleteText)]
+    pub fn delete_text(&mut self, word: bool) {
+        self.view.delete_forward(word);
+        self.after_edit();
+    }
+
+    fn after_edit(&mut self) {
+        let mut m = JsMeasurer(&self.host);
+        self.view.fit_text(&mut m);
+        self.view.sync_caret();
+    }
+
     /// Runs an editing command (JSON); returns its result as JSON.
     pub fn command(&mut self, cmd: &str) -> Result<String, JsError> {
-        let cmd: Cmd = serde_json::from_str(cmd).map_err(err)?;
+        let cmd: Cmd = command::read(cmd).map_err(err)?;
+        let out = self.dispatch_cmd(cmd)?;
+        let mut m = JsMeasurer(&self.host);
+        self.view.fit_text(&mut m);
+        self.view.sync_caret();
+        Ok(json(&out))
+    }
+
+    fn dispatch_cmd(&mut self, cmd: Cmd) -> Result<serde_json::Value, JsError> {
         let mut m = JsMeasurer(&self.host);
         let v = &mut self.view;
         let mut out = serde_json::Value::Null;
@@ -587,96 +673,8 @@ impl SlidesDoc {
             Cmd::SetActive { index } => v.set_active(index),
             Cmd::Press { x, y, additive } => out = serde_json::json!(v.press(&mut m, x, y, additive).map(|id| id.to_string())),
             Cmd::SelectFrames { ids } => v.select_frames(ids),
-            Cmd::SelectIn { x0, y0, x1, y1, additive } => v.select_in(&mut m, x0, y0, x1, y1, additive),
             Cmd::MoveFrames { ids, dx, dy } => v.move_frames(&mut m, &ids, dx, dy),
-            Cmd::Comment { index, op } => {
-                if let Err(error) = v.comment(index, &op) {
-                    out = serde_json::json!({ "error": error });
-                }
-            }
-            Cmd::EditChart { id, edit } => out = serde_json::json!(v.edit_chart(id, edit)),
             Cmd::SetBox { id, x, y, w, h, rot } => v.set_box(&mut m, id, Boxed { x, y, w, h, rot, ..Default::default() }),
-            Cmd::Crop { id, left, top, right, bottom, x, y, w, h } => {
-                v.crop_picture(id, [left, top, right, bottom], Boxed { x, y, w, h, ..Default::default() })
-            }
-            Cmd::Flip { horizontal } => v.flip(&mut m, horizontal),
-            Cmd::Delete => v.delete_frames(),
-            Cmd::Duplicate => v.duplicate_frames(),
-            Cmd::PasteFrames { json: j } => out = serde_json::json!(v.paste_frames(&j)),
-            Cmd::Restack { how } => v.restack(&how),
-            Cmd::Align { how, to_slide } => v.align_frames(&mut m, &how, to_slide == Some(true)),
-            Cmd::Distribute { horizontal } => v.distribute(&mut m, horizontal),
-            Cmd::Group => v.group(&mut m),
-            Cmd::Ungroup => v.ungroup(),
-            Cmd::TextStyle { patch } => v.text_style(&patch),
-            Cmd::TextColumns { count, gap } => v.set_columns(count, gap),
-            Cmd::MergeCells => out = serde_json::json!(v.merge_cells()),
-            Cmd::SplitCell { rows, cols } => out = serde_json::json!(v.split_cell(rows, cols)),
-            Cmd::CellFill { fill } => out = serde_json::json!(v.fill_cells(&fill)),
-            Cmd::CellBorders { sides, line } => out = serde_json::json!(v.set_borders(&sides, line.as_ref())),
-            Cmd::CopyFormat => out = serde_json::json!(v.copy_format()),
-            Cmd::PaintFormat { look, elsewhere } => out = serde_json::json!(v.paint_format(&look, elsewhere)),
-            Cmd::Link { id, url } => v.set_link(id, url.as_deref()),
-            Cmd::Jump { id, place, slide } => out = serde_json::json!(v.set_jump(id, place.as_deref(), slide)),
-            Cmd::AltText { id, alt } => v.set_alt_text(id, &alt),
-            Cmd::Bullets { kind } => v.toggle_bullets(&kind),
-            Cmd::InsertClip { clip } => out = serde_json::json!(v.insert_clip(&clip).map(|id| id.to_string())),
-            Cmd::PlayClip { id, how } => out = serde_json::json!(v.play_clip(id, how)),
-            Cmd::Poster { id, media } => out = serde_json::json!(v.set_poster(id, &media)),
-            Cmd::Fill { hex } => v.set_fill(hex.as_deref()),
-            Cmd::Line { hex, width } => v.set_line(hex.as_deref(), width),
-            Cmd::Looks { patch } => out = serde_json::json!(v.set_looks(&patch)),
-            Cmd::InsertTextBox => out = serde_json::json!(v.insert_text_box().to_string()),
-            Cmd::InsertShape { preset, square, ends } => {
-                out = serde_json::json!(v.insert_shape(&preset, square.unwrap_or(false), ends.unwrap_or_default()).to_string());
-            }
-            Cmd::LineEnd { id, side, x, y, to } => out = serde_json::json!(v.set_end(id, side, [x, y], to)),
-            Cmd::ChangeShape { preset } => v.change_shape(&preset),
-            Cmd::Adjust { id, values } => out = serde_json::json!(v.adjust(id, &values)),
-            Cmd::InsertTable { rows, cols } => out = serde_json::json!(v.insert_table(rows, cols).to_string()),
-            Cmd::InsertChart { kind, grouping } => {
-                out = serde_json::json!(v.insert_chart(kind, grouping.unwrap_or_default()).to_string());
-            }
-            Cmd::Table { op, value } => v.table_op(&op, value.as_deref()),
-            Cmd::AddSlide { after, layout } => v.add_slide(after, layout.as_deref()),
-            Cmd::AddTemplate { after, template } => v.add_template(after, &template),
-            Cmd::DuplicateSlides { indexes } => v.duplicate_slides(&indexes),
-            Cmd::DeleteSlides { indexes } => v.delete_slides(&indexes),
-            Cmd::MoveSlide { from, to, section } => v.move_slide_to(from, to, section.as_deref()),
-            Cmd::AddSection { index, name } => out = serde_json::json!(v.add_section(index, name.as_deref())),
-            Cmd::RenameSection { id, name } => v.rename_section(&id, &name),
-            Cmd::MoveSection { id, to } => v.move_section(&id, to),
-            Cmd::RemoveSection { id, slides } => v.remove_section(&id, slides),
-            Cmd::RemoveAllSections => v.remove_all_sections(),
-            Cmd::ToggleHidden { indexes } => v.toggle_hidden(&indexes),
-            Cmd::ApplyLayout { layout } => v.apply_layout(&layout),
-            Cmd::ApplyTheme { name } => out = serde_json::json!(v.apply_theme(&name).map_err(err)?),
-            Cmd::LoadDesigns => v.load_designs(),
-            Cmd::EditDesigns => out = serde_json::json!(v.edit_designs()),
-            Cmd::RenameDesign { index, name } => v.rename_design(index, &name),
-            Cmd::InsertPlaceholder { kind } => out = serde_json::json!(v.insert_placeholder(&kind).map(|id| id.to_string())),
-            Cmd::AddLayout { index, copy } => out = serde_json::json!(v.add_layout(index, copy)),
-            Cmd::CopyMaster { index } => out = serde_json::json!(v.copy_master(index)),
-            Cmd::MoveMaster { index, to } => out = serde_json::json!(v.move_master(index, to)),
-            Cmd::DeleteMaster { index } => out = serde_json::json!(v.delete_master(index)),
-            Cmd::ThemeColor { index, slot, hex } => out = serde_json::json!(v.set_theme_color(index, &slot, &hex)),
-            Cmd::ThemeFont { index, which, name } => out = serde_json::json!(v.set_theme_font(index, &which, &name)),
-            Cmd::MoveLayout { index, to } => v.move_layout(index, to),
-            Cmd::DeleteLayout { index } => out = serde_json::json!(v.delete_layout(index)),
-            Cmd::Background { indexes, fill } => v.set_background(&indexes, fill.as_ref()),
-            Cmd::MasterShapes { indexes, show } => v.show_master_shapes(&indexes, show),
-            Cmd::Notes { index, text } => v.set_notes(index, &text),
-            Cmd::SlideSize { width, height, fill } => out = serde_json::json!(v.set_size(width, height, fill)),
-            Cmd::Footers { indexes, show } => v.set_footers(&indexes, &show),
-            Cmd::FootersOnTitles { on } => v.set_title_footers(on),
-            Cmd::FirstNumber { number } => v.set_first_number(number),
-            Cmd::Animate { index, op } => {
-                out = match v.animate(index, &op) {
-                    Ok(places) => serde_json::json!({ "places": places }),
-                    Err(error) => serde_json::json!({ "error": error }),
-                };
-            }
-            Cmd::Transition { indexes, transition } => v.set_transition(&indexes, transition),
             Cmd::BeginEdit { id, x, y } => out = serde_json::json!(v.begin_edit(&mut m, id, x.zip(y))),
             Cmd::EndEdit => v.end_edit(),
             Cmd::TextClick { x, y, extend, count } => v.text_click(&mut m, x, y, extend, count),
@@ -699,6 +697,105 @@ impl SlidesDoc {
             Cmd::BeginGroup => v.begin_group(),
             Cmd::EndGroup => v.end_group(),
             Cmd::MarkSaved => v.mark_saved(),
+            other => return self.dispatch_other(other),
+        }
+        Ok(out)
+    }
+
+    #[inline(never)]
+    fn dispatch_other(&mut self, cmd: Cmd) -> Result<serde_json::Value, JsError> {
+        let mut m = JsMeasurer(&self.host);
+        let v = &mut self.view;
+        let mut out = serde_json::Value::Null;
+        match cmd {
+            Cmd::SelectIn { x0, y0, x1, y1, additive } => v.select_in(&mut m, x0, y0, x1, y1, additive),
+            Cmd::Comment { index, op } => {
+                if let Err(error) = on_demand::comment(v, index, &op) {
+                    out = serde_json::json!({ "error": error });
+                }
+            }
+            Cmd::EditChart { id, edit } => out = serde_json::json!(on_demand::edit_chart(v, id, &edit)),
+            Cmd::Crop { id, left, top, right, bottom, x, y, w, h } => {
+                v.crop_picture(id, [left, top, right, bottom], Boxed { x, y, w, h, ..Default::default() })
+            }
+            Cmd::Flip { horizontal } => v.flip(&mut m, horizontal),
+            Cmd::Delete => v.delete_frames(),
+            Cmd::Duplicate => v.duplicate_frames(),
+            Cmd::PasteFrames { json: j } => out = serde_json::json!(v.paste_frames(&j)),
+            Cmd::Restack { how } => v.restack(&how),
+            Cmd::Align { how, to_slide } => v.align_frames(&mut m, &how, to_slide == Some(true)),
+            Cmd::Distribute { horizontal } => v.distribute(&mut m, horizontal),
+            Cmd::Group => v.group(&mut m),
+            Cmd::Ungroup => v.ungroup(),
+            Cmd::TextStyle { patch } => v.text_style(&patch),
+            Cmd::TextColumns { count, gap } => v.set_columns(count, gap),
+            Cmd::MergeCells => out = serde_json::json!(on_demand::merge_cells(v)),
+            Cmd::SplitCell { rows, cols } => out = serde_json::json!(on_demand::split_cell(v, rows, cols)),
+            Cmd::CellFill { fill } => out = serde_json::json!(on_demand::fill_cells(v, &fill)),
+            Cmd::CellBorders { sides, line } => out = serde_json::json!(on_demand::set_borders(v, &sides, &line)),
+            Cmd::CopyFormat => out = serde_json::json!(on_demand::copy_format(v)),
+            Cmd::PaintFormat { look, elsewhere } => out = serde_json::json!(on_demand::paint_format(v, &look, elsewhere)),
+            Cmd::Link { id, url } => v.set_link(id, url.as_deref()),
+            Cmd::Jump { id, place, slide } => out = serde_json::json!(v.set_jump(id, place.as_deref(), slide)),
+            Cmd::AltText { id, alt } => v.set_alt_text(id, &alt),
+            Cmd::Bullets { kind } => v.toggle_bullets(&kind),
+            Cmd::InsertClip { clip } => out = serde_json::json!(on_demand::insert_clip(v, &clip)),
+            Cmd::PlayClip { id, how } => out = serde_json::json!(on_demand::play_clip(v, id, &how)),
+            Cmd::Poster { id, media } => out = serde_json::json!(on_demand::set_poster(v, id, &media)),
+            Cmd::Fill { hex } => on_demand::set_fill(v, hex.as_deref()),
+            Cmd::Line { hex, width } => on_demand::set_line(v, hex.as_deref(), width),
+            Cmd::Looks { patch } => out = serde_json::json!(on_demand::set_looks(v, &patch)),
+            Cmd::InsertTextBox => out = serde_json::json!(v.insert_text_box().to_string()),
+            Cmd::InsertShape { preset, square, ends } => {
+                out = serde_json::json!(v.insert_shape(&preset, square.unwrap_or(false), ends.unwrap_or_default()).to_string());
+            }
+            Cmd::LineEnd { id, side, x, y, to } => out = serde_json::json!(v.set_end(id, side, [x, y], to)),
+            Cmd::ChangeShape { preset } => on_demand::change_shape(v, &preset),
+            Cmd::Adjust { id, values } => out = serde_json::json!(on_demand::adjust(v, id, &values)),
+            Cmd::InsertTable { rows, cols } => out = serde_json::json!(v.insert_table(rows, cols).to_string()),
+            Cmd::InsertChart { kind, grouping } => {
+                out = serde_json::json!(on_demand::insert_chart(v, &kind, &grouping).unwrap_or_else(|| "0".into()));
+            }
+            Cmd::Table { op, value } => v.table_op(&op, value.as_deref()),
+            Cmd::AddSlide { after, layout } => v.add_slide(after, layout.as_deref()),
+            Cmd::AddTemplate { after, template } => on_demand::add_template(v, after, &template),
+            Cmd::DuplicateSlides { indexes } => v.duplicate_slides(&indexes),
+            Cmd::DeleteSlides { indexes } => v.delete_slides(&indexes),
+            Cmd::MoveSlide { from, to, section } => v.move_slide_to(from, to, section.as_deref()),
+            Cmd::AddSection { index, name } => out = serde_json::json!(v.add_section(index, name.as_deref())),
+            Cmd::RenameSection { id, name } => v.rename_section(&id, &name),
+            Cmd::MoveSection { id, to } => v.move_section(&id, to),
+            Cmd::RemoveSection { id, slides } => v.remove_section(&id, slides),
+            Cmd::RemoveAllSections => v.remove_all_sections(),
+            Cmd::ToggleHidden { indexes } => v.toggle_hidden(&indexes),
+            Cmd::ApplyLayout { layout } => v.apply_layout(&layout),
+            Cmd::ApplyTheme { name } => out = serde_json::json!(on_demand::apply_theme(v, &name).map_err(err)?),
+            Cmd::LoadDesigns => v.load_designs(),
+            Cmd::EditDesigns => out = serde_json::json!(on_demand::edit_designs(v)),
+            Cmd::RenameDesign { index, name } => on_demand::rename_design(v, index, &name),
+            Cmd::InsertPlaceholder { kind } => out = serde_json::json!(on_demand::insert_placeholder(v, &kind).map(|id| id.to_string())),
+            Cmd::AddLayout { index, copy } => out = serde_json::json!(on_demand::add_layout(v, index, copy)),
+            Cmd::CopyMaster { index } => out = serde_json::json!(on_demand::copy_master(v, index)),
+            Cmd::MoveMaster { index, to } => out = serde_json::json!(on_demand::move_master(v, index, to)),
+            Cmd::DeleteMaster { index } => out = serde_json::json!(on_demand::delete_master(v, index)),
+            Cmd::ThemeColor { index, slot, hex } => out = serde_json::json!(on_demand::set_theme_color(v, index, &slot, &hex)),
+            Cmd::ThemeFont { index, which, name } => out = serde_json::json!(on_demand::set_theme_font(v, index, &which, &name)),
+            Cmd::MoveLayout { index, to } => on_demand::move_layout(v, index, to),
+            Cmd::DeleteLayout { index } => out = serde_json::json!(on_demand::delete_layout(v, index)),
+            Cmd::Background { indexes, fill } => on_demand::set_background(v, &indexes, &fill),
+            Cmd::MasterShapes { indexes, show } => v.show_master_shapes(&indexes, show),
+            Cmd::Notes { index, text } => v.set_notes(index, &text),
+            Cmd::SlideSize { width, height, fill } => out = serde_json::json!(on_demand::set_size(v, width, height, fill)),
+            Cmd::Footers { indexes, show } => v.set_footers(&indexes, &show),
+            Cmd::FootersOnTitles { on } => v.set_title_footers(on),
+            Cmd::FirstNumber { number } => v.set_first_number(number),
+            Cmd::Animate { index, op } => {
+                out = match on_demand::animate(v, index, &op) {
+                    Ok(places) => serde_json::json!({ "places": places }),
+                    Err(error) => serde_json::json!({ "error": error }),
+                };
+            }
+            Cmd::Transition { indexes, transition } => v.set_transition(&indexes, transition),
             // Edits frame `id` with a range selected: (paragraph path, UTF-16 offset) at each
             // end, as `slideText` gives the paragraphs.
             Cmd::SelectText { id, anchor, focus } => {
@@ -729,10 +826,9 @@ impl SlidesDoc {
                 let all = v.find(&self.query);
                 out = serde_json::json!({ "matched": all.len(), "changed": v.replace(&all, &self.query, &text) });
             }
+            _ => {}
         }
-        v.fit_text(&mut m);
-        v.sync_caret();
-        Ok(json(&out))
+        Ok(out)
     }
 
     pub fn media(&self, id: &str) -> Option<js_sys::Uint8Array> {
@@ -929,14 +1025,15 @@ impl SlidesDoc {
 /// A closed document's equations leave the layout cache (an open one lays its out again).
 impl Drop for SlidesDoc {
     fn drop(&mut self) {
-        office_math::clear_cache();
+        on_demand::clear_math_cache();
     }
 }
 
-/// Takes the math font's bytes (`office_math`), for drawing LaTeX equations.
+/// Takes the math font's bytes (`office_math`), for drawing LaTeX equations. False if they aren't
+/// one, or the code for equations isn't here yet (`hasOnDemand`).
 #[wasm_bindgen(js_name = setMathFont)]
 pub fn set_math_font(bytes: Vec<u8>) -> bool {
-    office_math::set_font(bytes)
+    on_demand::set_math_font(bytes)
 }
 
 /// Whether the module has the math font.
@@ -950,4 +1047,30 @@ pub fn has_math_font() -> bool {
 #[wasm_bindgen(js_name = mathFontWanted)]
 pub fn math_font_wanted() -> bool {
     office_math::font_wanted()
+}
+
+/// Whether the module's second file is here (`office_slides::view::on_demand`).
+#[wasm_bindgen(js_name = hasOnDemand)]
+pub fn has_on_demand() -> bool {
+    on_demand::is_here()
+}
+
+/// Whether something was drawn before the second file arrived: the app then loads it and lays the
+/// document out again.
+#[wasm_bindgen(js_name = onDemandWanted)]
+pub fn on_demand_wanted() -> bool {
+    on_demand::wanted()
+}
+
+/// The app has started the second file. Only true once it has: calling into it would fail.
+#[wasm_bindgen(js_name = onDemandArrived)]
+pub fn on_demand_arrived() {
+    on_demand::arrived();
+    on_demand::clear_cached_fallbacks();
+}
+
+/// Resets the per-draw fallback tracker before capturing a slide or PDF snapshot.
+#[wasm_bindgen(js_name = resetDrawFallback)]
+pub fn reset_draw_fallback() {
+    on_demand::reset_draw_fallback();
 }

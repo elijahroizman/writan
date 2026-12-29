@@ -1005,7 +1005,9 @@ export async function exportSlidesToPdf(source: Uint8Array | SlidesPdfSnapshot, 
       }
       signal?.throwIfAborted()
       const live = engine
-      const rawItems = effects.replace('pages' in live ? live.pages[i] : await live.withFonts(() => live.paintItems(i)))
+      const rawItems = effects.replace(
+        'pages' in live ? live.pages[i] : await live.drawWhole(() => live.paintItems(i), { outlines: true }),
+      )
       const firstText = ctx.texts.length
       walkItems(rawItems, ctx)
       // Keep the original display list and nested groups unless this slide needs text masks.

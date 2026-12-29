@@ -433,8 +433,8 @@ impl SlidesView {
             for (index, (n, w)) in now.iter().zip(&without).enumerate() {
                 let w = Slide { section: n.section.clone(), ..w.clone() };
                 if !same(n, &w) {
-                    let before = Box::new(live.get(index)?.clone());
-                    out.push(SStep::Slide { index, before, after: Box::new(bare(w)) });
+                    let before = std::sync::Arc::new(live.get(index)?.clone());
+                    out.push(SStep::Slide { index, before, after: std::sync::Arc::new(bare(w)) });
                 }
             }
         } else {
@@ -593,7 +593,7 @@ impl SlidesView {
         match step {
             SStep::Template { before, .. } => {
                 if let Some(now) = before.part.as_deref().and_then(at).and_then(|at| self.slide(at)) {
-                    **before = now.clone();
+                    *before = std::sync::Arc::new(now.clone());
                 }
             }
             SStep::Layout { before: Some(before), after } => {
@@ -666,7 +666,7 @@ impl SlidesView {
         for t in view.templates().filter(|t| has(&now, &t.part)) {
             let of = |v: &SlidesView| v.design_index(&t.part).and_then(|i| v.slide(super::DESIGNS + i)).cloned();
             if let Some((a, b)) = of(self).zip(of(view)).filter(|(a, b)| !resized && !same(a, b)) {
-                change.push(SStep::Template { before: Box::new(a), after: Box::new(b) });
+                change.push(SStep::Template { before: std::sync::Arc::new(a), after: std::sync::Arc::new(b) });
             }
         }
         // Two masters can have one theme.

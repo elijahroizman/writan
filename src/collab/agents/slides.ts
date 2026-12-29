@@ -722,7 +722,7 @@ export async function viewSlide(e: SlidesEngine, args: Args, type: 'image/jpeg' 
   // A small shape close up is drawn at most three times its size, unless a width asks for more.
   const scale = Math.min(want / (view?.w ?? e.width), view && num(args, 'width') === undefined ? 3 : Infinity)
   await e.outlined()
-  const items = await whileOpen(e, e.withFonts(() => e.paintItems(i)))
+  const items = await whileOpen(e, e.drawWhole(() => e.paintItems(i), { outlines: true }))
   const canvas = await draw({ width: e.width, height: e.height, items, styles: e.styles, media: e.media }, scale, marks, view)
   const { width: w, height: h } = canvas
   const picture = await canvasPicture(canvas, type)
@@ -1274,6 +1274,7 @@ function editTheme(e: SlidesEngine, args: Args): Answer {
 /** Runs a PowerPoint tool; `local` says whether the agent is on this computer. */
 /** `other` gives this agent's copy of another open presentation. */
 export async function slidesTool(e: SlidesEngine, name: string, args: Args, local: boolean, author: string, other: (document: string) => Promise<SlidesEngine>): Promise<Answer> {
+  if (!e.commandsHere && e.loadCommands) await whileOpen(e, e.loadCommands())
   switch (name) {
     case 'set_shape_text': {
       const i = placeIndex(e, args.slide)

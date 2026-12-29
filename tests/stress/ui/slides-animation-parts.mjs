@@ -86,8 +86,9 @@ try {
     }, [String(id), part])
 
   // Afterwards, as a file can have it: the first turns red with the next click, and the second hides once it has played.
-  await page.evaluate(([star, box]) => {
+  await page.evaluate(async ([star, box]) => {
     const e = window.__slides
+    await e.loadCommands()
     const target = '<p:tgtEl><p:spTgt/></p:tgtEl>'
     const named = (name) => `<p:attrNameLst><p:attrName>${name}</p:attrName></p:attrNameLst>`
     const follow = (rel, starts = '') => `<p:cTn dur="1" fill="hold" display="0" masterRel="${rel}" afterEffect="1">${starts}</p:cTn>${target}`
