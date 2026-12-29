@@ -1,23 +1,29 @@
-# Native-side stress tests
+# Native tests and checks by hand
 
-Playwright scripts that fake the Tauri backend (`window.__TAURI_INTERNALS__`). `save-conflict.mjs`, `pdf-flatten.mjs`, and `pdf-page-select.mjs` run in `npm run test:browser` (see `scripts/test-browser.mjs`).
+These scripts run in a browser with a fake desktop backend. `scripts/test-browser.mjs` says which ones CI runs. The rest need a file we can't commit, or a real desktop.
 
-## Manual checks
+## Unchanged and signed PDFs
 
-- `pdf-unchanged.mjs`: verifies unchanged PDF saves keep original bytes/signatures, undo restores them, and edits persist. Fetch the signed GPO PDF from `../corpus/manifest.tsv`, serve it at `/dev-samples/us-budget-2025-appendix.pdf` on a `VITE_TEST_HOOKS=1` preview (`http://localhost:4173/`), and run:
+Checks that saving an unchanged PDF keeps its bytes and signature, that undo restores them, and that edits are kept. Do this after changing how PDFs are saved.
 
-```sh
-node tests/stress/native/pdf-unchanged.mjs http://localhost:4173/ chromium
-node tests/stress/native/pdf-unchanged.mjs http://localhost:4173/ webkit
-pdfsig /tmp/writan-pdf-chromium-unchanged.pdf
-```
+1. Download the signed budget PDF listed in `../corpus/manifest.tsv`.
+2. Serve it as `/dev-samples/us-budget-2025-appendix.pdf` from a `VITE_TEST_HOOKS=1` build at `http://localhost:4173/`.
+3. Run:
 
-- On Linux, `python3 tests/stress/native/desktop-open.py` checks `src-tauri/linux/main.desktop` multi-file argument forwarding via GIO without launching Writan.
+   ```sh
+   node tests/stress/native/pdf-unchanged.mjs http://localhost:4173/ chromium
+   node tests/stress/native/pdf-unchanged.mjs http://localhost:4173/ webkit
+   pdfsig /tmp/writan-pdf-chromium-unchanged.pdf
+   ```
 
-## macOS slide clipboard smoke test
+## Opening several files on Linux
 
-Open the packaged Writan app on macOS and create a blank presentation. Run the steps below twice on fresh slides: first use the system menu bar's **Edit > Copy**, **Cut**, and **Paste**, then use **⌘C**, **⌘X**, and **⌘V**. The browser clipboard test does not exercise the macOS menu.
+`python3 tests/stress/native/desktop-open.py` checks that `src-tauri/linux/main.desktop` passes on every file, without starting Writan.
 
-1. Insert and select a shape. Copy and paste it, then move the selected duplicate to a visibly different position. Cut it: only the moved shape should disappear. Paste: it should reappear at the moved position, not on top of the original.
-2. Enter text in a slide text box and select a word. Copy and paste it at the end of the text. Select a different word and cut it, then paste it back. Check that the cut removes only that word, and paste restores it rather than inserting the previously copied word.
-3. Focus Speaker notes and repeat the text steps with different words. Check that the pasted text stays in the notes and the slide is unchanged.
+## Copy and paste on slides, on a Mac
+
+The browser tests don't use the Mac's menu bar, so do this in the packaged app. Go through the steps twice, on new slides: first with **Edit > Copy**, **Cut** and **Paste** in the menu bar, then with ⌘C, ⌘X and ⌘V.
+
+1. **A shape.** Copy and paste it, and move the copy. Cut the copy: only that one goes. Paste: it comes back where you moved it, not on top of the original.
+2. **Text in a text box.** Copy a word and paste it at the end. Cut a different word, then paste it back. You should get the word you cut, not the one you copied.
+3. **Speaker notes.** Do the same with other words. The text stays in the notes, and the slide doesn't change.

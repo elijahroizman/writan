@@ -1,5 +1,5 @@
 //! Shared with me: the documents others let this person into, so they can come back without a code
-//! (docs/internals/collaboration.md, "Shared with me").
+//! (docs/internals/collaboration-connections.md, "Shared with me").
 //!
 //! `shared-with-me.json` keeps the invite each was joined with, without the code's key, and the seat
 //! its host gave. The seat is what lets this person back in without the host being asked, so the file

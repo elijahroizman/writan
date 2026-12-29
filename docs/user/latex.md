@@ -1,43 +1,69 @@
 # LaTeX
 
-LaTeX is off until you turn it on, in the onboarding on first launch or later in **Settings › General**. It compiles with the TeX on your computer. If there's none, turning LaTeX on offers to [install it](#getting-tex).
+Write LaTeX with the PDF beside it. Writan makes the PDF with TeX, a separate program on your computer, and can install it for you.
 
-Turning LaTeX off closes its tabs first, and Writan asks about unsaved changes.
+## Turn on LaTeX
 
-## Writing
+Turn on **Write LaTeX** in **Settings › General**. If your computer has no TeX, Writan offers to install it:
 
-LaTeX works like Markdown: source and preview side by side, and ⌘E (Ctrl+E on Windows and Linux) switches between the preview, both, and the source.
+| System | What it installs |
+| --- | --- |
+| Mac | MacTeX (6.9 GB, everything) or BasicTeX (140 MB, the common packages) |
+| Windows | MiKTeX (140 MB), for your user account only |
+| Debian, Ubuntu | TeX Live (about 1 GB) or its basics (about 400 MB) |
 
-Typing `\` lists LaTeX's commands, as VS Code's LaTeX extension does: `\frac{}{}`, `\section{}`, `\alpha` and the rest. Keep typing to narrow the list, then press Tab or Return to put one in; Tab then moves between its braces. `\begin{` lists the environments and adds the matching `\end`, `\ref{` lists the labels in every file of the document, `\cite{` lists the keys in its `.bib` files with their titles, and commands made with `\newcommand` are listed too.
+On other Linux systems, install TeX Live with your package manager. You can hide the window while it installs. **Settings › General** has **Show progress**.
 
-LaTeX compiles with the TeX installed on your computer a few seconds after you stop typing (set how long in **Settings › General**). The PDF shows in Writan's own viewer, and errors and the outline are in the sidebar. Click an error or warning to go to its line; if it's in an included file, that file opens. When an error cuts the PDF short, the preview goes back to your place once it's whole again. A document compiles from the folder it's saved in, so `\input` and pictures beside it work.
+Turning **Write LaTeX** off closes your LaTeX tabs, and asks about unsaved changes. If Writan can remove TeX as well, it offers to, but only does it if you tick the box.
 
-## Bibliographies and packages
+## Write
 
-Writan runs BibTeX or Biber when your citations or a `.bib` file change. `.bib`, `.sty` and `.cls` files open as plain text, and an error in a `.bib` file opens it at the line. Edit one, and the document compiles again when you go back to it.
+⌘E switches between the PDF, the source and PDF side by side, and the source. The PDF updates a few seconds after you stop typing. **Settings › General** sets how many.
 
-If the document needs a package your TeX doesn't have, an **Install** button appears under **Problems**. It asks first, then gets the package from CTAN with `tlmgr` (and updates `tlmgr` itself if it has to). If `biber` is missing, the same button offers it. MiKTeX installs packages by itself. On Linux, if TeX came from your system's package manager, add the package with that.
+Suggestions appear as you type. Press Tab or Return to take one.
 
-## Moving between source and PDF
+| Type | To get |
+| --- | --- |
+| `\` | Commands, including ones you made with `\newcommand`. Tab moves between a command's braces. |
+| `\begin{` | Environments, with the matching `\end` added |
+| `\ref{` | Labels from every file of the document |
+| `\cite{` | Entries from its `.bib` files, with their titles |
 
-Click in the PDF preview to move the cursor to the matching source line. To go back, place the cursor on a line and choose **Show in PDF** in the sidebar. A circle marks the match for two seconds. Both directions use the `synctex` command that comes with TeX.
+The sidebar has an outline and the PDF's settings. **Engine** picks pdfLaTeX, XeLaTeX or LuaLaTeX. **Automatic** chooses from what the document uses.
 
-## Documents with several files
+## Get the PDF
 
-Open a chapter on its own and Writan compiles the document it's part of, showing the PDF at that chapter. It finds the document by looking for the `.tex` file that brings the chapter in with `\input`, `\include`, `\subfile` or `\import`, in the chapter's folder and up to three folders above. To name it yourself, put `% !TEX root = ../main.tex` in the first 30 lines of the chapter. The sidebar says which document a chapter is part of.
+In the sidebar, **Save PDF as…** saves it. **Open PDF in a new tab** opens it as a PDF you can print or mark up. That tab follows the document as you write, until you edit, save or close it.
 
-TeX reads the files on disk. Autosave takes care of that; with it off, save a chapter to see its changes in the PDF. A document compiles again when you go back to its tab after changing one of its files.
+## Jump between source and PDF
 
-Clicking text from another file in the PDF opens that file, if it's in the same folder or a subfolder.
+- Click in the PDF to go to that line in the source.
+- Put the cursor on a line and click **Show in PDF** in the sidebar to go the other way. A circle marks the spot for two seconds.
 
-## Getting TeX
+## Fix errors
 
-If there's no TeX when you turn LaTeX on, Writan offers to install it:
+Errors and warnings are listed under **Problems** in the sidebar. Click one to go to its line, also when it's in another file of the document.
 
-- **Mac:** MacTeX or the smaller BasicTeX, through Homebrew if you have it, otherwise MacTeX's own installer (its signature is checked).
-- **Windows:** MiKTeX, just for your user account, through winget. If winget isn't there or fails, MiKTeX's own installer is downloaded and checked against its published SHA-256.
-- **Debian, Ubuntu:** TeX Live through apt, after asking for your password.
+If the document needs a package your TeX doesn't have, **Problems** has an **Install** button for it. MiKTeX gets packages by itself. If TeX came from your Linux system's package manager, install the package there, then click **Compile now**.
 
-You can hide the install window while it runs; **Settings › General** shows the progress. When you turn LaTeX off, Writan asks whether to remove TeX too (only if it knows how it was installed). It's unticked unless you choose it.
+Citations and bibliographies are worked out for you, with BibTeX or Biber, whenever they change.
 
-Installing and removing TeX on Windows are still being tested. If either fails, the message includes what winget or the installer said. Put that in an [issue](https://github.com/elijahroizman/writan/issues).
+## Split a document into files
+
+Open a chapter on its own and Writan makes the PDF of the whole document, showing that chapter. The sidebar says which document it's part of.
+
+Writan looks for a `.tex` file that brings the chapter in, in the chapter's folder and up to three folders above. If it doesn't find the right one, add this line near the top of the chapter:
+
+```latex
+% !TEX root = ../main.tex
+```
+
+TeX reads the other files from disk, so their changes show once they're saved. [Autosave](saving.md) does that for you. With it off, the sidebar names the files to save.
+
+## Limits
+
+- A new document has to be saved before it can use pictures or other files beside it.
+- Files [on a server](files-on-servers.md) can be edited, but not made into a PDF. Save a copy on your computer for that.
+- TeX is stopped if one run takes more than two minutes.
+- Changing a picture the document uses doesn't update the PDF by itself. Click **Compile now**.
+- Installing and removing TeX on Windows is still being tested. If it fails, please [report it](https://github.com/elijahroizman/writan/issues) with the message you got.

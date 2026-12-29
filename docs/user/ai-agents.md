@@ -1,0 +1,87 @@
+# AI agents
+
+An AI agent such as Claude Code or Codex can work in the Word documents, presentations and workbooks you have open. It joins like another person: you see its name, its caret and each change as it makes it.
+
+Agents are let in unless you turn that off. Read [who can reach your documents](#who-can-reach-your-documents) first, especially on a computer you share.
+
+## Connect an agent
+
+1. Open **Settings › AI agents** and click **Connect** beside Claude Code, Codex, Antigravity, Grok Build, Hermes Agent or Pi.
+2. Start a new session in the agent.
+3. Open a document in Writan and ask the agent to work on it.
+
+For any other agent, click **Copy address** and add it as a remote MCP server. Pi needs version 0.99 or later.
+
+**Remove** takes Writan back out of an agent. To let none in, turn off **Let agents into your documents**.
+
+## What an agent can do
+
+- **Read and look:** the text, tables, formulas and comments, plus pictures of pages, slides and cells.
+- **Edit:** most of what you can do yourself, such as writing, formatting, and changing tables, charts, slides and PivotTables.
+- **Check:** run the [layout check](layout-check.md) and fix what it finds.
+- **Files:** open a document, make a new one and save it. It can't save over another file that already exists.
+- **Writan itself:** change the [theme](appearance.md). An agent can also build you a [changed interface](custom-interface.md), which Writan asks you about before it loads.
+
+## Work beside an agent
+
+You can keep typing while an agent works. Agents are told to stay out of where others are working, but nothing stops them from editing there. The faces in the title bar show who's in the document.
+
+If you [share the document](sharing.md), everyone sees your agent as yours, such as "Ada's Claude". When a guest's agent wants to join, the person sharing is asked to let it in.
+
+## Undo an agent's edits
+
+Your own undo doesn't touch an agent's edits. Once an agent has changed something, an undo button appears in the title bar:
+
+- **Last edit** takes back its latest edit.
+- **All edits** takes back everything it did, as far as Writan still remembers. After very many or very large edits, the oldest can't be taken back. Its comments stay, so delete those yourself.
+
+What you and others did stays. If someone has since changed the same part, that part stays too, and Writan says so. ⌘Z brings the agent's edits back.
+
+Do this before you close the document or the agent joins it again. After that, use [version history](saving.md).
+
+## Ask at the caret
+
+1. Select something in a Word document, presentation or workbook, or put the caret there.
+2. Press ⌘J, or choose **Ask an agent at the selection…** in the command palette (⌘K).
+3. Pick a connected agent, type what you want, and press Enter.
+
+Writan starts the agent in the background, in the document's folder. It gets your request, the document's name and what you selected. A note shows that it's working, with a button to stop it, and later its reply. If it fails, **Try again** brings back what you typed.
+
+It runs as you, with your own agent settings, and may use Writan's tools without asking. It can't ask you anything, so it can't do a step that needs your approval, such as running a command your settings don't allow.
+
+## Let agents open Writan
+
+Agents can reach Writan only while it's open. Turn on **Run MCP in the background** in **Settings › AI agents** to change that. The server then keeps running after you quit, starts when you log in, and opens Writan when an agent needs it.
+
+## Use an agent on another device
+
+With [Tailscale](https://tailscale.com) on both devices, click **Share on Tailscale** in **Settings › AI agents** and add the address it shows to the agent. Tailscale keeps sharing it, also after a restart, until you click **Turn off**.
+
+For an agent on a server whose files you open in Writan, see [files on a server](files-on-servers.md#let-an-agent-on-the-server-help).
+
+## Who can reach your documents
+
+**The address has no secret in it.** Writan doesn't ask you before an agent connects, and can't tell an agent from any other program.
+
+Any program on this computer, including one run by another user account, can:
+
+- read and change every Word document, presentation and workbook you have open, shared or not
+- open other ones by their path, if your account can, and save them
+- put a picture from your disk or a web address in a document
+- take a picture of Writan's window, whatever is open in it
+- change Writan's theme
+
+After **Share on Tailscale**, any device that can reach this computer on your tailnet can read and change the documents you have open, and make new ones. It can't open or save files, use pictures from your disk or the web, see the window or change the theme.
+
+Web pages and the public internet can't reach the address. What an agent sends to the company behind it is up to that agent.
+
+**Let agents into your documents** turns off both. It doesn't cover an agent on a server or another computer you open files from: that one can still work in the documents you have open from there.
+
+## Limits
+
+- When the first agent joins a document, your own undo history starts over. You can't undo what you did before that.
+- Agents can't edit PDFs, CSV, Markdown, text files or pictures, and can't join documents with a password.
+- An agent in a container can't connect through a name such as `host.docker.internal`. It has to use `127.0.0.1`, `localhost` or the Tailscale address.
+- Ask at the caret isn't in the browser version. At most 8 of these agents run at once, and quitting Writan stops them.
+- With Antigravity, Grok Build, Hermes Agent and Pi, wait until one has joined a document before you ask the same agent there again. If you also use that agent there yourself, Writan can mix the two up, and the end of one takes the other out of the document.
+- If Hermes Agent has Writan's server set to `trust: untrusted`, Ask at the caret can't edit.

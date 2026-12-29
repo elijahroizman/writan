@@ -1,6 +1,7 @@
 // Checks every tracked Markdown file's relative links (and heading anchors) and every backticked
 // repo path in process, internal and test docs. Dead links and renamed paths mislead people and
-// agents without breaking a build.
+// agents without breaking a build. Pages in docs/ also have to be in their index, and in paragraphs
+// short enough to read: both went wrong before.
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
@@ -28,6 +29,23 @@ const GENERATED_PATHS = new Set([
   'src-tauri/target/release/bundle',
   'tests/stress/perf/generated',
 ])
+
+/** The index that lists the pages of each folder. */
+const INDEXES = { 'docs/user': 'docs/user/README.md', 'docs/internals': 'docs/README.md' }
+/** The most words in a paragraph, list item or table row of a page in docs/. */
+export const MOST_WORDS = 120
+
+/** The paragraphs, list items and table rows of a page, each with the line it starts on. */
+export function blocksOf(lines) {
+  const blocks = []
+  let open = null
+  lines.forEach((line, i) => {
+    if (!line.trim() || /^#{1,6}\s/.test(line)) open = null
+    else if (!open || /^\s*(?:[-*+]|\d+\.)\s|^\s*\|/.test(line)) blocks.push((open = { line: i + 1, text: line }))
+    else open.text += ` ${line}`
+  })
+  return blocks
+}
 
 function isSkippedMd(file) {
   return file === 'CHANGELOG.md' || file.startsWith('tests/stress/samples/')
@@ -140,6 +158,21 @@ export function checkDocs({ root = REPO_ROOT, tracked } = {}) {
     const lines = stripFencedBlocks(readText(file))
     const dir = posix.dirname(file)
     const checkPaths = isPathCheckedDoc(file)
+
+    const index = INDEXES[dir]
+    if (index && file !== index && trackedSet.has(index)) {
+      const target = posix.relative(posix.dirname(index), file)
+      const shown = readText(index).replace(/<!--[^]*?-->/g, '')
+      if (!new RegExp(`\\]\\(<?(?:\\./)?${target.replaceAll('.', '\\.')}(?:>?\\)|#)`).test(shown)) {
+        errors.push(`${file}: not in ${index}. Add a line for it, or nobody finds it.`)
+      }
+    }
+    if (index) {
+      for (const block of blocksOf(lines)) {
+        const words = block.text.replace(/\]\([^)]*\)/g, ']').split(/\s+/).filter((word) => word && word !== '|').length
+        if (words > MOST_WORDS) errors.push(`${file}:${block.line}: ${words} words in one paragraph (at most ${MOST_WORDS}). Split it, or cut what the reader doesn't need.`)
+      }
+    }
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
