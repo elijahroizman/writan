@@ -247,6 +247,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       updateLinkedImage: (tag, bytes, contentType) => engine.updateLinkedImage(tag, bytes, contentType),
       clearLinkTag: (tag) => engine.clearLinkTag(tag),
       linkedTags: () => engine.linkedTags().map((t) => t.tag),
+      subscribe: engine.subscribe,
     }),
     [engine],
   )

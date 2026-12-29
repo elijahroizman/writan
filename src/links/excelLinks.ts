@@ -319,6 +319,8 @@ export interface LinkedDocumentTarget {
   updateLinkedImage(tag: string, bytes: Uint8Array, contentType: string): boolean
   clearLinkTag(tag: string): boolean
   linkedTags(): string[]
+  /** Hears about every change to the document. */
+  subscribe(f: () => void): () => void
 }
 
 export interface ExcelLinksController {
@@ -423,6 +425,20 @@ export function useExcelLinks(
     setLinks(merged)
     return merged
   }, [])
+
+  // Undo can bring back what a link was on without selecting it, and the list has to show it again.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const stop = target?.subscribe(() => {
+      if (!unlinkedHistoryRef.current.size) return
+      clearTimeout(timer)
+      timer = setTimeout(syncRestoredLinks, 120)
+    })
+    return () => {
+      stop?.()
+      clearTimeout(timer)
+    }
+  }, [target, syncRestoredLinks])
 
   const updateAll = useCallback(async (): Promise<number> => {
     const currentLinks = syncRestoredLinks()
