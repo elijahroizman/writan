@@ -1060,4 +1060,17 @@ pub fn on_demand_wanted() -> bool {
 #[wasm_bindgen(js_name = onDemandArrived)]
 pub fn on_demand_arrived() {
     on_demand::arrived();
+    on_demand::clear_cached_fallbacks();
+}
+
+/// Resets the per-draw fallback tracker before capturing a slide or PDF snapshot.
+#[wasm_bindgen(js_name = resetDrawFallback)]
+pub fn reset_draw_fallback() {
+    on_demand::reset_draw_fallback();
+}
+
+/// Whether drawing since `resetDrawFallback` used any on-demand placeholder/fallback.
+#[wasm_bindgen(js_name = hadDrawFallback)]
+pub fn had_draw_fallback() -> bool {
+    on_demand::had_draw_fallback()
 }

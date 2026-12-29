@@ -701,14 +701,16 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
 
   /**
    * Runs `draw` inside `withFonts` and guarantees the captured output contains no on-demand
-   * placeholders, even if `office_slides_on_demand.wasm` arrives mid-flight during font loading.
+   * placeholders, even if `office_slides_on_demand.wasm` arrives mid-flight during font loading
+   * or an inspector query set the global wanted flag.
    */
   async drawWhole<T>(draw: () => T, { outlines = false } = {}): Promise<T> {
     let incomplete = false
     const capture = () => {
-      const hadCode = this.commandsHere && this.sawOnDemand
+      if (this.commandsHere && !this.sawOnDemand) this.onDemandArrived()
+      this.module.resetDrawFallback()
       const out = draw()
-      incomplete = !hadCode && (this.waitsForCode || this.commandsHere)
+      incomplete = this.module.hadDrawFallback()
       return out
     }
     let result = await this.withFonts(capture)

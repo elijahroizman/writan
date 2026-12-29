@@ -184,6 +184,9 @@ mod tests {
             json!({ "cmd": "find", "query": "hello" }),
             json!({ "cmd": "replaceMatch", "index": 0, "text": "hi" }),
             json!({ "cmd": "replaceAll", "text": "hi" }),
+            json!({ "cmd": "listLevel", "by": 1 }),
+            json!({ "cmd": "pickEquation", "id": 2, "x": 10.0, "y": 20.0 }),
+            json!({ "cmd": "updateEquation", "was": "writan:latex:{}", "omml": "<m:oMath/>", "display": true }),
         ]
     }
 
