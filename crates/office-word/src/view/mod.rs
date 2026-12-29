@@ -2390,7 +2390,8 @@ impl WordView {
     pub fn overlay_core(&mut self, host: &mut dyn Measurer) -> Overlay {
         self.layout(host);
         if self.editing_box() {
-            return self.box_overlay(host);
+            let out = self.box_overlay(host);
+            return Overlay { image: self.selected_image_box(host), ..out };
         }
         if let Some(drawing) = self.selected_drawing_box(host) {
             return Overlay { drawing: Some(drawing), ..Overlay::default() };
@@ -2720,9 +2721,8 @@ impl WordView {
 
     /// Where something in the text is that takes room like a character: its page and box there.
     pub(crate) fn object_box(&mut self, host: &mut dyn Measurer, path: &Path, i: usize) -> Option<(usize, f64, f64, f64, f64)> {
-        // (In a box's text nothing says where it is.) One in turned text shows as selected text: its handles would resize
-        // the wrong side.
-        if matches!(self.story, StoryId::Box(_)) || self.turn_of(host, path) != 0 {
+        // One in turned text shows as selected text: its handles would resize the wrong side.
+        if self.turn_of(host, path) != 0 || self.in_turned_box(host) {
             return None;
         }
         let (pb, dx, dy) = self.find_box(host, path)?;

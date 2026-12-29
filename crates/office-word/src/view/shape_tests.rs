@@ -1027,3 +1027,43 @@ fn an_edited_picture_loses_its_drawing_in_svg() {
         assert!(body(&mut v).contains("svgBlip"), "undo brings back both");
     }
 }
+
+#[test]
+fn a_picture_in_a_text_box_is_framed_and_cropped() {
+    let text = |turn: &str| shape(&format!("{turn}{BOX}"), &boxed(&(para("Words") + "<w:p/>")), "");
+    let open_box = |turn: &str| {
+        let (mut v, mut host) = open(&anchored(OVER, &at(("column", 60), ("paragraph", 80)), (300, 200), &text(turn)));
+        v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+        v.pick_anchored(0);
+        assert!(act(&mut v, json!({ "do": "text" })) && v.editing_box());
+        v.insert_image(PNG, "image/png", 120.0, 60.0);
+        let to = v.selection().focus.clone();
+        v.set_selection(Selection { anchor: Pos::new(to.path.clone(), to.offset - 3), focus: to });
+        (v, host)
+    };
+    let (mut v, mut host) = open_box("");
+    let shown = v.overlay_core(&mut host);
+    let (page, x, y, w, h) = shown.image.expect("a box around it");
+    assert!(shown.editing.is_some(), "the text box is still being edited");
+    let drawn = pictures_in(&v.paint(&mut host, page).items, (0.0, 0.0));
+    assert!(drawn.iter().any(|d| close(*d, [x, y, w, h])), "{x} {y} {w} {h} isn't where it's drawn: {drawn:?}");
+    v.crop_picture(&mut host, [0.0, 0.0, 50.0, 0.0], (60 * 9525, 60 * 9525), (0, 0));
+    assert_eq!((crop_of(&v), v.overlay_core(&mut host).image.map(|b| b.3)), ([0.0, 0.0, 50.0, 0.0], Some(60.0)));
+    assert!(v.editing_box() && body(&mut v).contains(r#"<a:srcRect r="50000"/>"#));
+    v.undo();
+    assert_eq!(crop_of(&v), [0.0; 4]);
+
+    // In a box that's turned it has none, as in a turned cell: its handles would lie beside it.
+    let (mut v, mut host) = open_box(r#"<a:xfrm rot="2700000"/>"#);
+    assert!(v.state().image.is_some() && v.overlay_core(&mut host).image.is_none());
+}
+
+/// Where pictures are drawn on the page, in shapes too.
+fn pictures_in(items: &[Item], (dx, dy): (f64, f64)) -> Vec<[f64; 4]> {
+    let one = |i: &Item| match i {
+        Item::Image { x, y, w, h, .. } => vec![[dx + x, dy + y, *w, *h]],
+        Item::Group { x, y, items, .. } => pictures_in(items, (dx + x, dy + y)),
+        _ => Vec::new(),
+    };
+    items.iter().flat_map(one).collect()
+}
