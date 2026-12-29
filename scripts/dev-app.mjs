@@ -8,7 +8,9 @@
 //   node scripts/dev-app.mjs all --branch fix/some-branch   another branch, for every platform
 //   node scripts/dev-app.mjs --run 123456                   an earlier build's installers
 //
-// Prints each installer's path, and the link that downloads it in a browser signed in to GitHub. A build takes about 10 minutes, so run it in the background.
+// Saves each installer as soon as its platform is built, and prints its path and the link that
+// downloads it in a browser signed in to GitHub. Prints why a platform failed. All of it takes about
+// 10 minutes, so run it in the background.
 //
 //   --out <folder>   where the installers go (default: a new temporary folder)
 //
@@ -45,7 +47,9 @@ export function platforms(text) {
 
 export const matrix = (text) => ({ include: platforms(text).map((platform) => ({ platform, target: '', ...PLATFORMS[platform] })) })
 
-const run = (bin, ...args) => execFileSync(bin, args, { encoding: 'utf8' }).trim()
+// What a command says beside its output shows only when it fails: gh gives advice on every call. A
+// job's log can be tens of megabytes.
+const run = (bin, ...args) => execFileSync(bin, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 2 ** 28 }).trim()
 const succeeds = (bin, ...args) => {
   try {
     execFileSync(bin, args, { stdio: 'ignore' })
@@ -79,12 +83,58 @@ function start(names, branch) {
   return id
 }
 
-async function finished(id) {
+/** The errors in a job's log, or its last lines when it names none. */
+export function errorsIn(log) {
+  const lines = log.split('\n').map((line) => line.replace(/^\uFEFF?\S+Z /, '').replace(/\x1b\[[\d;]*m/g, '').trimEnd()).filter(Boolean)
+  const errors = lines.filter((line) => /^(##\[error\]|error(\[\w+\])?:)/.test(line) && !/Process completed with exit code/.test(line))
+  const found = [...new Set(errors.map((line) => line.replace('##[error]', '')))]
+  if (!found.length) return lines.slice(-15)
+  return found.length > 10 ? [...found.slice(0, 10), `and ${found.length - 10} more`] : found
+}
+
+/** `gh run view --log` has nothing until the whole run is over. */
+const logOf = (job) => run('gh', 'api', '--allow-escape-sequences', `repos/{owner}/{repo}/actions/jobs/${job}/logs`)
+
+function sayWhyFailed({ databaseId, name, conclusion, url }) {
+  console.error(`${name} ended with ${conclusion}: ${url}`)
+  if (conclusion !== 'failure') return
+  try {
+    for (const line of errorsIn(logOf(databaseId))) console.error(`  ${line}`)
+  } catch {
+    // The link has them. An older gh can't print a log with colors in it.
+  }
+}
+
+/** Saves an installer in `out`. `gh run download` takes only zips, and these aren't in one. */
+function download({ id, name }, url, out) {
+  const path = join(out, name)
+  const file = openSync(path, 'w')
+  try {
+    execFileSync('gh', ['api', `repos/{owner}/{repo}/actions/artifacts/${id}/zip`], { stdio: ['ignore', file, 'pipe'] })
+  } finally {
+    closeSync(file)
+  }
+  console.log(path)
+  console.error(`${url}/artifacts/${id}`)
+}
+
+/** Waits for a run, saving each installer in `out` and saying why a job failed as soon as it can. */
+async function follow(id, out) {
+  const done = new Set()
+  const once = (key, act) => {
+    if (done.has(key)) return
+    act()
+    done.add(key)
+  }
   for (let failures = 0; ; ) {
     try {
-      const { status, conclusion, url } = JSON.parse(run('gh', 'run', 'view', id, '--json', 'status,conclusion,url'))
+      const { status, conclusion, url, jobs } = JSON.parse(run('gh', 'run', 'view', id, '--json', 'status,conclusion,url,jobs'))
+      const { artifacts } = JSON.parse(run('gh', 'api', `repos/{owner}/{repo}/actions/runs/${id}/artifacts`))
+      const installers = artifacts.filter((a) => /\.(dmg|exe|deb|rpm)$/.test(a.name) && !a.expired)
+      for (const installer of installers) once(installer.id, () => download(installer, url, out))
+      for (const job of jobs) if (job.status === 'completed' && !['success', 'skipped'].includes(job.conclusion)) once(job.databaseId, () => sayWhyFailed(job))
       if (status === 'completed') {
-        if (conclusion !== 'success') console.error(`The build ended with ${conclusion}: ${url}`)
+        if (conclusion === 'success' && !installers.length) throw new Error(`Run ${id} has no installers left. They're kept for 14 days.`)
         return conclusion === 'success'
       }
       failures = 0
@@ -96,25 +146,6 @@ async function finished(id) {
   }
 }
 
-/** Saves a run's installers in `out`. `gh run download` takes only zips, and these aren't in one. */
-function download(id, out) {
-  const { artifacts } = JSON.parse(run('gh', 'api', `repos/{owner}/{repo}/actions/runs/${id}/artifacts`))
-  const url = run('gh', 'run', 'view', id, '--json', 'url', '--jq', '.url')
-  const installers = artifacts.filter((a) => /\.(dmg|exe|deb|rpm)$/.test(a.name) && !a.expired)
-  for (const { id: artifact, name } of installers) {
-    const path = join(out, name)
-    const file = openSync(path, 'w')
-    try {
-      execFileSync('gh', ['api', `repos/{owner}/{repo}/actions/artifacts/${artifact}/zip`], { stdio: ['ignore', file, 'inherit'] })
-    } finally {
-      closeSync(file)
-    }
-    console.log(path)
-    console.error(`${url}/artifacts/${artifact}`)
-  }
-  return installers.length
-}
-
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: { branch: { type: 'string' }, out: { type: 'string' }, run: { type: 'string' } } })
   if (positionals[0] === 'matrix') {
@@ -123,12 +154,9 @@ async function main() {
   }
   const id = values.run ?? start(platforms(positionals.join(' ')), values.branch)
   console.error(`Building: ${run('gh', 'run', 'view', id, '--json', 'url', '--jq', '.url')}\nIf this stops, get the installers with: node scripts/dev-app.mjs --run ${id}`)
-  const ok = await finished(id)
-  // The platforms that did build are still worth having.
   const out = values.out ? resolve(values.out) : mkdtempSync(join(tmpdir(), 'writan-dev-'))
   mkdirSync(out, { recursive: true })
-  if (!download(id, out) && ok) throw new Error(`Run ${id} has no installers left. They're kept for 14 days.`)
-  if (!ok) process.exitCode = 1
+  if (!(await follow(id, out))) process.exitCode = 1
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
