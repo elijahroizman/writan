@@ -578,6 +578,8 @@ fn a_content_control_leaves_the_space_between_paragraphs_as_it_is() {
         assert_eq!(plain.len(), 6);
         let nested = control(format!("{b}{}", control(b.clone())));
         assert_eq!(tops(format!("{a}{nested}{a}{}{a}", control(b.clone()))), plain, "{outer:?} {inner:?}");
+        let cap = r#"<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="2" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/></w:pPr><w:r><w:t>T</w:t></w:r></w:p>"#;
+        assert_eq!(tops(format!("{a}{}", control(format!("{cap}{b}")))), tops(format!("{a}{cap}{b}")), "{outer:?} {inner:?}");
     }
 }
 
@@ -591,6 +593,17 @@ fn only_the_text_of_a_pages_last_line_has_to_fit() {
         let first = body_lines(&mut v, &mut host, "Text").iter().filter(|l| l.0 == 0).count();
         assert_eq!(first, lines, "a page {short} points shorter");
     }
+
+    // A line that's as high as before can fit after an edit all the same.
+    let exact = |n: usize| {
+        (0..n).map(|_| spaced(r#"<w:spacing w:before="0" w:after="0" w:line="480" w:lineRule="exact"/>"#, "Text")).collect::<String>()
+    };
+    let (mut v, mut host) = laid_out(&markup(&exact(60), Some(&LETTER.replace(r#"w:bottom="1440""#, r#"w:bottom="1660""#))));
+    let first = |v: &mut WordView, host: &mut FixedMeasurer| body_lines(v, host, "Text").iter().filter(|l| l.0 == 0).count();
+    assert_eq!(first(&mut v, &mut host), 26);
+    v.set_selection(Selection::caret(Pos::new(Path::top(26), 0)));
+    v.line_spacing(2.0);
+    assert_eq!(first(&mut v, &mut host), 27);
 }
 
 /// Letter paper in two columns of 288 px, 48 px apart.

@@ -91,6 +91,18 @@ pub(super) fn block_notes(blocks: &[Block], local: &str, ids: &HashMap<String, u
     }
 }
 
+/// How much of line `i` is only spacing below what's on it: not inside the paragraph's borders, nor beside a
+/// drawing that goes down into it.
+pub(super) fn spare(p: &ParaBox, i: usize) -> f64 {
+    let l = &p.layout.lines[i];
+    match p.spec.spacing {
+        Spacing::Multiple(m) if m > 1.0 && p.spec.frame.is_none() => {
+            (l.top + l.height - p.line_reach(i)).clamp(0.0, l.height * (1.0 - 1.0 / m))
+        }
+        _ => 0.0,
+    }
+}
+
 pub(super) fn push_block_units(
     block: &BlockBox,
     block_idx: usize,
@@ -135,13 +147,7 @@ pub(super) fn push_block_units(
                     notes,
                     top: y + p.y + from,
                     bottom: y + p.y + to,
-                    spare: match p.spec.spacing {
-                        // (Not that inside a paragraph's borders, or beside a drawing that goes further down.)
-                        Spacing::Multiple(m) if m > 1.0 && p.spec.frame.is_none() && to <= l.top + l.height + 0.01 => {
-                            l.height * (1.0 - 1.0 / m)
-                        }
-                        _ => 0.0,
-                    },
+                    spare: spare(p, i),
                     line: 0,
                     text: (i, n),
                     keep: p.keep,
@@ -1778,7 +1784,7 @@ pub(super) fn notes_of(units: &[Unit]) -> Vec<usize> {
 
 /// The least room a page starting with `unit` has to have for it: for a row that's cut, not all of it.
 pub(super) fn least_height(view: &mut WordView, si: usize, unit: &Unit) -> f64 {
-    let mut least = unit.bottom - unit.top;
+    let mut least = unit.bottom - unit.spare - unit.top;
     if let Some(r) = unit.row {
         let block = &mut view.sections[si].flow.blocks[unit.block];
         let y0 = block.top_y();
