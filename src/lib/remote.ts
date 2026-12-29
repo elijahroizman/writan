@@ -212,6 +212,8 @@ export function startRemote(): () => void {
     // A new server or paired computer: reach it too.
     else if (more) void bridge.then((b) => b.refresh())
   }
+  // A page that was reloaded just as agents were turned off may have left its bridges open.
+  if (!useAi.getState().agents) void call('remote_bridge_machines', { machines: [] }).catch(() => {})
   const unsubscribe = [useRemote.subscribe(follow), useAi.subscribe(follow)]
   void useRemote.getState().load()
   return () => {
