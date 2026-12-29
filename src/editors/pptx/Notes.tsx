@@ -55,7 +55,7 @@ export function NotesPane({ slide, onChange, finish, found }: { slide: Pick<Slid
   }, [found])
 
   return (
-    <div className="notes-pane">
+    <div className="notes-pane" data-found={found ? '' : undefined}>
       <div className="notes-head" aria-hidden>
         Notes
       </div>

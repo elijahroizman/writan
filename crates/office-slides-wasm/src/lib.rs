@@ -10,12 +10,16 @@ use office_engine::pos::{Path, Pos, Selection};
 
 use office_wasm::{byte_array, byte_offset, err, json, resolve_media, shared_bytes, Host, JsMeasurer};
 
+/// A match of Find's, and the part of its slide if it has one.
+type Match = ((usize, Option<u32>), Option<String>);
+
 #[wasm_bindgen]
 pub struct SlidesDoc {
     view: SlidesView,
     host: Host,
-    /// The last find's matches: (slide, frame id), without one for speaker notes.
-    matches: Vec<(usize, Option<u32>)>,
+    /// The last find's matches: (slide, frame id), without one for speaker notes. And the slide's part, as the slide
+    /// can move meanwhile.
+    matches: Vec<Match>,
     query: String,
 }
 
@@ -124,6 +128,12 @@ enum Cmd {
     Find { query: String },
     ReplaceMatch { index: usize, text: String },
     ReplaceAll { text: String },
+}
+
+/// A match where its slide is now.
+fn found_now(v: &SlidesView, ((slide, frame), part): &Match) -> Option<(usize, Option<u32>)> {
+    let slide = if part.is_some() { v.slides().iter().position(|s| s.part == *part)? } else { *slide };
+    Some((slide, *frame))
 }
 
 fn open_view(bytes: std::sync::Arc<[u8]>) -> office_core::Result<SlidesView> {
@@ -679,21 +689,22 @@ impl SlidesDoc {
                 out = serde_json::json!(v.replace_text(id, conv(anchor), conv(focus), &text));
             }
             Cmd::Find { query } => {
-                self.matches = v.find(&query);
+                let part = |slide: usize| v.slides()[slide].part.clone();
+                self.matches = v.find(&query).into_iter().map(|m| (m, part(m.0))).collect();
                 self.query = query;
                 out = serde_json::json!(self
                     .matches
                     .iter()
-                    .map(|(s, f)| serde_json::json!({ "slide": s, "id": f.map(|id| id.to_string()) }))
+                    .map(|((s, f), _)| serde_json::json!({ "slide": s, "id": f.map(|id| id.to_string()) }))
                     .collect::<Vec<_>>());
             }
             Cmd::ReplaceMatch { index, text } => {
-                if let Some(mt) = self.matches.get(index).copied() {
+                if let Some(mt) = self.matches.get(index).and_then(|m| found_now(v, m)) {
                     v.replace(&[mt], &self.query, &text);
                 }
             }
             Cmd::ReplaceAll { text } => {
-                let all = self.matches.clone();
+                let all: Vec<_> = self.matches.iter().filter_map(|m| found_now(v, m)).collect();
                 out = serde_json::json!({ "matched": all.len(), "changed": v.replace(&all, &self.query, &text) });
             }
         }
