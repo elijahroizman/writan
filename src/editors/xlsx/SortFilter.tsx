@@ -1,14 +1,12 @@
 // Sorting and filtering: the inspector's block, the menu a filter's header button opens, and the
 // dialog for sorting by several columns.
 
-import { ArrowDownAZ, ArrowDownZA, ArrowUpDown, Funnel, FunnelX, Plus, RotateCw, Search, Trash2 } from 'lucide-react'
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { ArrowDownAZ, ArrowDownZA, FunnelX, Plus, Search, Trash2 } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Act, ActGrid } from '../blocks'
-import { Button, Checkbox, IconButton, Section, SelectField, TextField } from '../../components/ui'
+import { Button, Checkbox, IconButton, SelectField, TextField } from '../../components/ui'
 import { Dialog } from '../Dialog'
-import { useEngineSelector } from '../../engine/selector'
 import type { FilterColumn, FilterCondition, SheetsEngine, SortPlan } from '../../engine/sheets/engine'
 import { columnName } from '../../engine/sheets/engine'
 
@@ -20,48 +18,13 @@ export interface SortKey {
 /** What the sort and filter controls do; each says why itself when the engine refuses. */
 export interface SortFilterActions {
   /** Sorts the selection, or the filter whose header row is `row`. */
-  sort: (keys: SortKey[], how?: { header?: boolean; row?: number }) => void
+  sort: (keys: SortKey[], how?: { header?: boolean; row?: number; sheet?: number; range?: { r0: number; c0: number; r1: number; c1: number } }) => void
   openSort: () => void
   toggleFilter: () => void
   clearFilter: (row: number, col: number) => void
   reapplyFilter: (row: number, col: number) => void
   setFilter: (row: number, col: number, off: string[], condition: FilterCondition | null) => void
 }
-
-export const SortFilterSection = memo(function SortFilterSection({ engine, actions }: { engine: SheetsEngine; actions: SortFilterActions }) {
-  const { on, active, at, csv } = useEngineSelector(
-    engine,
-    (e) => {
-      const [r, c] = e.state.anchor
-      const filters = e.geometryOf(e.state.sheet).info.filters
-      const f = filters?.find((f) => r >= f.row && r <= f.r1 && c >= f.c0 && c <= f.c1) ?? filters?.[0]
-      return { on: !!f, active: !!f?.active.length, at: f ? `${f.row},${f.c0}` : '', csv: e.state.csv }
-    },
-    { on: false, active: false, at: '', csv: false },
-  )
-  const [row, col] = at.split(',').map(Number)
-  const quick = (desc: boolean) => actions.sort([{ col: engine.state.anchor[1], desc }])
-  return (
-    <Section title={csv ? 'Sort' : 'Sort and filter'}>
-      <ActGrid fit>
-        <Act icon={<ArrowDownAZ size={15} />} label="Sort A to Z" title="Sort rows by this column, lowest first" onClick={() => quick(false)} />
-        <Act icon={<ArrowDownZA size={15} />} label="Sort Z to A" title="Sort rows by this column, highest first" onClick={() => quick(true)} />
-        <Act icon={<ArrowUpDown size={15} />} label="Sort by…" title="Sort by more than one column" onClick={actions.openSort} />
-        {!csv && (
-          <Act
-            icon={<Funnel size={15} />}
-            label="Filter"
-            active={on}
-            title={on ? 'Remove filters and show all rows' : 'Add filter buttons to the first row'}
-            onClick={actions.toggleFilter}
-          />
-        )}
-        {active && <Act icon={<FunnelX size={15} />} label="Show all" title="Clear every column’s filter" onClick={() => actions.clearFilter(row, col)} />}
-        {active && <Act icon={<RotateCw size={15} />} label="Reapply" title="Filter again after changing cells" onClick={() => actions.reapplyFilter(row, col)} />}
-      </ActGrid>
-    </Section>
-  )
-})
 
 const CONDITIONS: FilterChoice[] = [
   { value: '', label: 'Any value' },

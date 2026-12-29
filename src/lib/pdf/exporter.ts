@@ -1088,6 +1088,7 @@ export async function exportLiveSheetPdf(engine: SheetsEngine, name: string, fol
   const letter = await letterPaper()
   check()
   if (!engine.doc.canPrintPages()) return
+  const hasHeaders = (setup: PageSetup) => [setup.texts.usual, setup.texts.first, setup.texts.even].some((pair) => pair?.some((t) => t.length > 0))
   const sheets: { index: number; setup: PageSetup; name: string; count: number; layout: SheetLayout; printed: { page: SheetPage; parts: CellPart[]; data: Uint8Array[] }[] }[] = []
   const ids = new Set<number>()
   let size = 0
@@ -1106,6 +1107,10 @@ export async function exportLiveSheetPdf(engine: SheetsEngine, name: string, fol
     const setup = engine.pageSetup(i)
     if ([setup.texts.usual, setup.texts.first, setup.texts.even].some((pair) => pair?.some((t) => HEADER_PICTURE.test(t)))) return
     if (setup.blackAndWhite || setup.errors !== 'shown' || setup.comments !== 'none') return
+    if (hasHeaders(setup) && !engine.commandsHere) {
+      await engine.loadCommands()
+      check()
+    }
     const layout = layoutSheet(g, ranges, setup, letter)
     if ((total += layout.pages.length) > 4096) return
     const printed: (typeof sheets)[number]['printed'] = []
@@ -1203,13 +1208,17 @@ async function drawSheetsPdf(bytes: Uint8Array, name: string, folder: string, si
     const sheets: { index: number; setup: PageSetup; name: string; count: number; layout: SheetLayout; printed: { page: SheetPage | null; body: string; parts: string[] }[] }[] = []
     let lastYield = performance.now()
 
+    const needsOnDemandPrint = (setup: PageSetup) =>
+      setup.blackAndWhite || setup.comments !== 'none' || [setup.texts.usual, setup.texts.first, setup.texts.even].some((pair) => pair?.some((t) => t.length > 0))
+    if (!engine.commandsHere && (engine.doc.hasShapes() || engine.doc.hasSlicers())) await engine.loadCommands()
     for (const { s, i: sheetIdx } of visible) {
       signal?.throwIfAborted?.()
+      const setup = engine.pageSetup(sheetIdx)
+      if ((needsOnDemandPrint(setup) || engine.doc.chartsRevision(sheetIdx) !== 0) && !engine.commandsHere) await engine.loadCommands()
       const ranges = engine.printRanges(sheetIdx, printHost)
       await settleFonts()
       if (!ranges.length) continue
       const g = engine.geometryOf(sheetIdx)
-      const setup = engine.pageSetup(sheetIdx)
       const pictures = printedOver(engine, sheetIdx, setup, await engine.paintPictures(sheetIdx))
       await settleFonts()
       // The sheet's own pictures and shapes, and charts drawn as pictures: they go over the cells.

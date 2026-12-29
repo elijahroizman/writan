@@ -8,6 +8,7 @@
 //! `office_slides_on_demand.wasm`, along with the static geometry and math `.dat` tables.
 
 use std::fmt::Write;
+#[cfg(feature = "math")]
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -24,6 +25,7 @@ use office_engine::geometry::{self, Geometry, PathFill, ShapePath};
 use office_engine::measure::Measurer;
 use office_engine::on_demand;
 use office_engine::para::{Ctx, StyleId, Styles};
+#[cfg(feature = "math")]
 use office_engine::pos::Path;
 use serde_json::Value;
 
@@ -41,6 +43,7 @@ fn draw_fallback<T>(value: T) -> T {
     value
 }
 
+#[cfg(feature = "math")]
 fn math_draw_fallback<T>(value: T) -> T {
     DRAW_FALLBACK.set(true);
     MATH_FALLBACK_THIS_DRAW.set(true);
@@ -73,6 +76,7 @@ use super::design::Design;
 use super::draw::{Boxed, Drawer, SlideCtx};
 use super::effects::Drawn;
 use super::looks::LooksPatch;
+#[cfg(feature = "math")]
 use super::math::Placed;
 use super::shapes::Adjusting;
 use super::solid::Solid;
@@ -460,37 +464,44 @@ on_demand! {
 
     // ---- Office Math ----
 
+    #[cfg(feature = "math")]
     fn math_place(paint: &Paint, para: &Path, inline: u32, eq: &Element, px: f64, room: f64, color: Rgba) -> Option<(Placed, (f64, f64, f64))>, else math_draw_fallback(None);
     {
         crate::view::math::place_inner(paint, (para, inline), eq, px, room, color)
     }
 
+    #[cfg(feature = "math")]
     fn math_paths(key: u64, scale: f64, layout: &office_math::Layout) -> office_math::CachedPaths, else draw_fallback(Rc::new([]));
     {
         office_math::cached_paths(key, scale, layout)
     }
 
+    #[cfg(feature = "math")]
     fn paint_math(tag: &str, w: f64, h: f64) -> Vec<Item>, else draw_fallback(vec![placeholder(w, h)]);
     {
         crate::view::commands::paint_math_inner(tag, w, h)
     }
 
+    #[cfg(feature = "math")]
     fn equation_tex(eq: &Element) -> Option<(String, bool)>, else None;
     {
         let math = office_math::omml::read(eq)?;
         Some((office_math::omml::to_tex(&math), math.display))
     }
 
+    #[cfg(feature = "math")]
     fn equation_changed_since(live: &Element, spec: &Value) -> bool, else true;
     {
         crate::view::equations::changed_since(live, spec)
     }
 
+    #[cfg(feature = "math")]
     fn math_font(bytes: Vec<u8>) -> bool, else false;
     {
         office_math::set_font(bytes)
     }
 
+    #[cfg(feature = "math")]
     fn math_clear_cache() -> (), else ();
     {
         office_math::clear_cache();
@@ -733,6 +744,12 @@ on_demand! {
     }
 }
 
+/// Excel's module has no equations.
+#[cfg(not(feature = "math"))]
+pub(super) fn paint_math(_tag: &str, _w: f64, _h: f64) -> Vec<Item> {
+    Vec::new()
+}
+
 // ---- Public wrappers for `office-slides-wasm` ----
 
 pub fn shape_outlines(w: f64, h: f64) -> Option<String> {
@@ -767,10 +784,12 @@ pub fn edit_chart(view: &mut SlidesView, id: u32, edit: &Value) -> bool {
     edit_chart_cmd(view, id, edit)
 }
 
+#[cfg(feature = "math")]
 pub fn set_math_font(bytes: Vec<u8>) -> bool {
     math_font(bytes)
 }
 
+#[cfg(feature = "math")]
 pub fn clear_math_cache() {
     if is_here() {
         math_clear_cache();

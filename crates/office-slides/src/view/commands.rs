@@ -4094,6 +4094,7 @@ fn build_slide_math_body(omml_xml: &str, fallback_text: &str) -> Option<TextBody
 
 /// A LaTeX equation frame's drawing: the equation scaled to fit the `w` by `h` frame and centred
 /// in it, as the math font's outlines. Nothing until the app has sent the math font.
+#[cfg(feature = "math")]
 pub(super) fn paint_math_inner(tag: &str, w: f64, h: f64) -> Vec<display::Item> {
     let Some(raw) = tag.strip_prefix(LATEX_MATH_PREFIX) else { return Vec::new() };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(raw.trim()) else { return Vec::new() };
@@ -4144,10 +4145,17 @@ pub(crate) fn frame_math_tag(f: &Frame) -> Option<&str> {
             }
         }
         let typed = inlines().any(|i| matches!(i, Inline::Text(r) if !r.text.trim().is_empty()));
-        let by_powerpoint = |xml: &Element| {
-            xml.descendant(ns::M, "ctrlPr").is_some() || xml.descendant(ns::A, "latin").is_some_and(|l| l.attr("panose").is_some())
+        // Without `math`, as in Excel's module, nothing makes or edits these.
+        #[cfg(feature = "math")]
+        let changed = {
+            let by_powerpoint = |xml: &Element| {
+                xml.descendant(ns::M, "ctrlPr").is_some() || xml.descendant(ns::A, "latin").is_some_and(|l| l.attr("panose").is_some())
+            };
+            live().any(|xml| by_powerpoint(xml) && super::on_demand::equation_changed_since(xml, &spec))
         };
-        if typed || live().any(|xml| by_powerpoint(xml) && super::on_demand::equation_changed_since(xml, &spec)) {
+        #[cfg(not(feature = "math"))]
+        let changed = false;
+        if typed || changed {
             return None;
         }
     }

@@ -10,6 +10,7 @@ try {
   const run = (cmd) => page.evaluate((c) => window.__sheets.run(c), cmd)
   const regions = ['North', 'South', 'East', 'West']
   const list = ['Region\tDay\tSales', ...Array.from({ length: 48 }, (_, i) => `${regions[i % 4]}\t${1 + (i % 12)}/15/2026\t${i + 1}`)].join('\n')
+  await page.evaluate(() => window.__sheets.loadCommands())
   await run({ cmd: 'paste', sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, text: list })
   await run({ cmd: 'createTable', sheet: 0, range: { r0: 0, c0: 0, r1: 48, c1: 2 } })
   await run({ cmd: 'select', sheet: 0, anchor: [2, 0], focus: [2, 0] })

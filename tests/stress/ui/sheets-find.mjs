@@ -132,6 +132,7 @@ try {
   await is('and goes to it', '2 of 2 at 0:7,0')
 
   const rule = { kind: 'textLength', operator: 'lessThan', value1: '5', value2: '', allowBlank: true, dropdown: true, promptTitle: '', prompt: '', showError: true, errorStyle: 'stop', errorTitle: '', error: '' }
+  await page.evaluate(() => window.__sheets.loadCommands())
   await run({ cmd: 'setValidation', sheet: 0, range: { r0: 8, c0: 0, r1: 8, c1: 0 }, rule })
   await typeInCell(8, 'catRefused')
   await input.click()

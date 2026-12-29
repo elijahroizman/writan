@@ -57,7 +57,7 @@ function TipField({ engine, tip }: { engine: SheetsEngine; tip: string }) {
     const text = typed.current.trim()
     if (text === saved.current || engine.disposed) return
     saved.current = text
-    engine.run({ cmd: 'linkTip', ...cell, tip: text })
+    engine.afterCommands(() => engine.run({ cmd: 'linkTip', ...cell, tip: text }))
   }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => save, [])

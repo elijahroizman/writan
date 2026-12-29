@@ -21,7 +21,10 @@ try {
   }
   await view.getByRole('button', { name: 'Page setup' }).click()
 
-  await page.evaluate(() => window.__sheets.run({ cmd: 'pageSetup', sheet: 0, patch: { texts: { oddFooter: '&L&O&HOld' } } }))
+  await page.evaluate(async () => {
+    await window.__sheets.loadCommands()
+    window.__sheets.run({ cmd: 'pageSetup', sheet: 0, patch: { texts: { oddFooter: '&L&O&HOld' } } })
+  })
   await open()
   const center = dialog.getByLabel('Header, center')
   await center.click()

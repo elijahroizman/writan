@@ -22,6 +22,7 @@ mod designs;
 mod draw;
 mod effects;
 mod elements;
+#[cfg(feature = "math")]
 mod equations;
 mod fills;
 mod footers;
@@ -78,6 +79,7 @@ pub use elements::{Element, SlideInfo, TextLook};
 pub use footers::{DateShown, Footers};
 pub use graphics::Graphics;
 pub use looks::{Looks, LooksPatch};
+#[cfg(feature = "math")]
 pub use math::paint_equation;
 pub use shapes::Adjusting;
 pub use table_cells::Border;

@@ -414,18 +414,17 @@ impl Tree {
             Expr::Binary("and", a, b) => Found::Bool(self.truth(&self.eval(a, at)?) && self.truth(&self.eval(b, at)?)),
             Expr::Binary(op, a, b) => {
                 let (a, b) = (self.eval(a, at)?, self.eval(b, at)?);
-                let of = |f: fn(f64, f64) -> f64| Found::Number(f(self.number(&a), self.number(&b)));
                 match *op {
                     "|" => {
                         let (Found::Nodes(mut x), Found::Nodes(y)) = (a, b) else { return Err(()) };
                         x.extend(y);
                         Found::Nodes(ordered(x))
                     }
-                    "+" => of(|a, b| a + b),
-                    "-" => of(|a, b| a - b),
-                    "*" => of(|a, b| a * b),
-                    "div" => of(|a, b| a / b),
-                    "mod" => of(|a, b| a % b),
+                    "+" => Found::Number(self.number(&a) + self.number(&b)),
+                    "-" => Found::Number(self.number(&a) - self.number(&b)),
+                    "*" => Found::Number(self.number(&a) * self.number(&b)),
+                    "div" => Found::Number(self.number(&a) / self.number(&b)),
+                    "mod" => Found::Number(self.number(&a) % self.number(&b)),
                     op => Found::Bool(self.compare(op, &a, &b)),
                 }
             }

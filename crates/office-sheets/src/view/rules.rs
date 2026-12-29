@@ -173,17 +173,29 @@ impl SheetsView {
 
     /// A sheet's conditional formatting rules, highest priority first.
     pub fn conditional_rules(&self, sheet: usize) -> Vec<RuleView> {
+        super::on_demand::conditional_rules(self, sheet)
+    }
+
+    pub(super) fn conditional_rules_inner(&self, sheet: usize) -> Vec<RuleView> {
         rules::conditional_rules(&self.doc, sheet)
     }
 
     /// Adds a conditional formatting rule (`id: None`) or changes rule `id`.
     pub fn set_conditional(&mut self, sheet: usize, id: Option<&str>, spec: &RuleSpec) -> Result<(), String> {
+        self.set_conditional_inner(sheet, id, spec)
+    }
+
+    pub(super) fn set_conditional_inner(&mut self, sheet: usize, id: Option<&str>, spec: &RuleSpec) -> Result<(), String> {
         self.editable_rules()?;
         let dxf = rules::rule_dxf(spec).map(|d| crate::excel_mut(&mut self.doc).styles.add_dxf(&d));
         self.change_rules(sheet, |root| rules::set_rule(root, id, spec, dxf))
     }
 
     pub fn delete_conditional(&mut self, sheet: usize, id: &str) -> Result<(), String> {
+        super::on_demand::delete_conditional(self, sheet, id)
+    }
+
+    pub(super) fn delete_conditional_inner(&mut self, sheet: usize, id: &str) -> Result<(), String> {
         self.change_rules(sheet, |root| rules::remove_rule(root, id).map(|_| ()).ok_or("That rule is gone"))
     }
 
@@ -195,11 +207,19 @@ impl SheetsView {
 
     /// Gives the cells of `range` the validation `spec` says (kind `any` with no message clears it).
     pub fn set_validation(&mut self, sheet: usize, range: Range, spec: &ValidationSpec) -> Result<(), String> {
+        self.set_validation_inner(sheet, range, spec)
+    }
+
+    pub(super) fn set_validation_inner(&mut self, sheet: usize, range: Range, spec: &ValidationSpec) -> Result<(), String> {
         let system = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
         self.change_rules(sheet, |root| rules::set_validation(root, range, spec, system))
     }
 
     pub fn clear_validation(&mut self, sheet: usize, range: Range) -> Result<(), String> {
+        super::on_demand::clear_validation(self, sheet, range)
+    }
+
+    pub(super) fn clear_validation_inner(&mut self, sheet: usize, range: Range) -> Result<(), String> {
         self.change_rules(sheet, |root| {
             rules::clear_validation(root, range);
             Ok(())
@@ -242,6 +262,10 @@ impl SheetsView {
 
     /// Describes the table called `name`, or takes its description away.
     pub fn set_alt_text(&mut self, name: &str, alt: &AltText) -> Result<(), String> {
+        super::on_demand::set_alt_text(self, name, alt)
+    }
+
+    pub(super) fn set_alt_text_inner(&mut self, name: &str, alt: &AltText) -> Result<(), String> {
         self.editable_rules()?;
         let gone = "That table is gone";
         let pkg = self.doc.package.as_ref().ok_or(gone)?;
@@ -320,6 +344,10 @@ impl SheetsView {
     /// Makes the selected cells a table, with their first row as its headers. A single cell
     /// stands for the block of filled cells around it. Returns the table's name.
     pub fn create_table(&mut self, sheet: usize, range: Range) -> Result<String, String> {
+        super::on_demand::create_table(self, sheet, range)
+    }
+
+    pub(super) fn create_table_inner(&mut self, sheet: usize, range: Range) -> Result<String, String> {
         self.editable_rules()?;
         let mut range = if range.start == range.end { self.current_region(sheet, range.start) } else { range };
         if range.rows() == 1 {
@@ -452,6 +480,10 @@ impl SheetsView {
 
     /// Renames table `old` to `new`, and every formula that names it.
     pub fn rename_table(&mut self, old: &str, new: &str) -> Result<(), String> {
+        super::on_demand::rename_table(self, old, new)
+    }
+
+    pub(super) fn rename_table_inner(&mut self, old: &str, new: &str) -> Result<(), String> {
         self.editable_rules()?;
         let new = new.trim();
         if new == old {

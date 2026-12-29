@@ -1,6 +1,6 @@
 // Sorting and filtering a list from the inspector, the header buttons and the keyboard, with the
 // header row frozen, and what the rows a filter hides do to scrolling, moving and deleting.
-import { launch, start, check, done } from './harness.mjs'
+import { launch, start, check, done, settled } from './harness.mjs'
 
 const { browser, page, logs } = await launch()
 try {
@@ -22,7 +22,8 @@ try {
   // Sorting from one cell sorts the list around it and keeps its header.
   await select(5, 1)
   await inspector('Sort Z to A').click()
-  check('sorts the list by the selected column, under its header', (await column(1, 4)).join() === 'Sales,999,999,998', (await column(1, 4)).join())
+  const firstSort = await settled(() => column(1, 4), (c) => c.join() === 'Sales,999,999,998')
+  check('sorts the list by the selected column, under its header', firstSort.join() === 'Sales,999,999,998', firstSort.join())
   await run({ cmd: 'undo' })
   await inspector('Sort by…').click()
   const dialog = page.getByRole('dialog', { name: 'Sort' })

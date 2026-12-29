@@ -89,3 +89,14 @@ export function retyped(runs: TextRun[], text: string): TextRun[] {
   const [before, , after] = split(runs, start, was.length - end)
   return joined([...before, { text: text.slice(start, text.length - end), look: lookAt(runs, start, start) }, ...after])
 }
+
+/** How a look shows, with its size in pixels and its color as CSS. */
+export const lookCss = (look: TextLook, px: string | undefined, color: string | undefined): Record<string, string | number | undefined> => ({
+  fontFamily: look.font && `"${look.font}"`,
+  fontSize: px,
+  fontWeight: look.bold ? 700 : undefined,
+  fontStyle: look.italic ? 'italic' : undefined,
+  textDecoration: [look.underline && `underline${look.underline === 'double' ? ' double' : ''}`, look.strike && 'line-through'].filter(Boolean).join(' ') || undefined,
+  verticalAlign: look.vert,
+  color,
+})

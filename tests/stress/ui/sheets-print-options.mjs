@@ -7,8 +7,9 @@ try {
   await start(page)
   await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('xlsx'))
   await page.waitForFunction(() => window.__sheets?.sheets.length)
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
     const e = window.__sheets
+    await e.loadCommands()
     const run = (cmd) => e.run({ sheet: 0, ...cmd })
     run({ cmd: 'paste', range: { r0: 0, c0: 0, r1: 0, c1: 0 }, text: Array.from({ length: 70 }, (_, r) => `item${r}\t${r}`).join('\n') })
     run({ cmd: 'input', row: 1, col: 2, text: '=1/0' })

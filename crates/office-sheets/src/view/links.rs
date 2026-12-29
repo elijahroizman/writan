@@ -205,6 +205,10 @@ impl SheetsView {
 
     /// Where a place in the workbook is: cells, on `sheet` when it doesn't say, or what a name stands for.
     pub fn find_place(&self, sheet: usize, place: &str) -> Option<(usize, Range)> {
+        super::on_demand::find_place(self, sheet, place)
+    }
+
+    pub(super) fn find_place_inner(&self, sheet: usize, place: &str) -> Option<(usize, Range)> {
         let named = |name: &str| self.sheets().iter().position(|s| s.name.eq_ignore_ascii_case(name));
         let cells = |r: &Reference, home: usize| {
             let on = r.sheet.as_deref().map_or(Some(home), named)?;
@@ -231,8 +235,13 @@ impl SheetsView {
     }
 
     /// Links those of `cells` that say a web or email address to it. A change of its own, so that undo
-    /// takes only the links off.
+    /// takes only the links off. Kept synchronous in the primary module so plain-text pastes link on
+    /// the first try without racing on-demand loading.
     pub fn link_typed(&mut self, sheet: usize, cells: &[CellRef]) {
+        self.link_typed_inner(sheet, cells);
+    }
+
+    pub(super) fn link_typed_inner(&mut self, sheet: usize, cells: &[CellRef]) {
         const MOST: usize = 5_000;
         let Some(s) = self.sheets().get(sheet).filter(|_| self.kind != Kind::Csv) else { return };
         let mut new: std::collections::BTreeMap<CellRef, String> = Default::default();
@@ -282,6 +291,10 @@ impl SheetsView {
 
     /// What the link of a cell says when the pointer rests on it, or nothing of its own.
     pub fn set_link_tip(&mut self, sheet: usize, at: CellRef, tip: &str) {
+        super::on_demand::set_link_tip(self, sheet, at, tip);
+    }
+
+    pub(super) fn set_link_tip_inner(&mut self, sheet: usize, at: CellRef, tip: &str) {
         let Some(was) = self.link_els(sheet).find(|(r, _)| r.contains(at)).map(|(_, e)| e.clone()) else { return };
         let mut now = was.clone();
         now.remove_attr("", "tooltip");
@@ -298,6 +311,10 @@ impl SheetsView {
 
     /// Links the cells of `range` to `address`, as [`LinkView`] has it, or takes their links off.
     pub fn set_link(&mut self, sheet: usize, range: Range, address: Option<&str>) -> Result<(), String> {
+        super::on_demand::set_link(self, sheet, range, address)
+    }
+
+    pub(super) fn set_link_inner(&mut self, sheet: usize, range: Range, address: Option<&str>) -> Result<(), String> {
         if self.kind == Kind::Csv {
             return Err("CSV files hold only cells. Save as an Excel workbook to add links.".into());
         }

@@ -35,7 +35,7 @@ pub struct TablePatch {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", tag = "table")]
+#[serde(rename_all = "camelCase")]
 pub enum Ask {
     /// The styles there are: the workbook's own, then Excel's.
     Styles,

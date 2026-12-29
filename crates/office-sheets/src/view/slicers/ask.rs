@@ -20,7 +20,7 @@ pub enum Of {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "slicer")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Ask {
     /// A sheet's slicers and timelines: a `SlicerView` each, as they're drawn.
     List {
@@ -184,6 +184,10 @@ pub fn answer(v: &mut SheetsView, host: &mut dyn Measurer, ask: Ask) -> Result<V
             Value::Null
         }
         Ask::Scroll { name, to } => {
+            const MAX_SLICER_PLACES: usize = 256;
+            if v.slicer_places.len() >= MAX_SLICER_PLACES && !v.slicer_places.contains_key(&name) {
+                v.slicer_places.clear();
+            }
             v.slicer_places.insert(name, to);
             v.revision += 1;
             Value::Null

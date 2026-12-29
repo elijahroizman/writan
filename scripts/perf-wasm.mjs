@@ -23,8 +23,8 @@ export const EDITOR_WASM_BUDGETS = {
   'office_word_wasm_bg.wasm': { maxBytes: 3300 * KB, maxFnBytes: 140 * KB },
   'office_word_on_demand.wasm': { maxBytes: 2500 * KB, maxFnBytes: 125 * KB },
   'office_slides_wasm_bg.wasm': { maxBytes: 5750 * KB, maxFnBytes: 425 * KB },
-  'office_sheets_wasm_bg.wasm': { maxBytes: 6350 * KB, maxFnBytes: 265 * KB },
-  'office_sheets_on_demand.wasm': { maxBytes: 3000 * KB, maxFnBytes: 245 * KB },
+  'office_sheets_wasm_bg.wasm': { maxBytes: 5250 * KB, maxFnBytes: 100 * KB },
+  'office_sheets_on_demand.wasm': { maxBytes: 3500 * KB, maxFnBytes: 120 * KB },
   'office_convert_wasm_bg.wasm': { maxBytes: 4750 * KB, maxFnBytes: 180 * KB },
 }
 
@@ -154,7 +154,15 @@ export function compareWasmBuilds(mainDir, headDir, budgets = EDITOR_WASM_BUDGET
     }
     const bytesDiff = base ? head.bytes - base.bytes : null
     const fnDiff = base ? head.maxFnBytes - base.maxFnBytes : null
-    const bytesWorse = Boolean(base && head.bytes > base.bytes * thresholds.bytesRatio && bytesDiff > thresholds.bytesFloor)
+    // Moving code out of a primary `*_wasm_bg.wasm` into its `*_on_demand.wasm` companion
+    // intentionally grows the on-demand chunk while shrinking initial load and net size.
+    const primaryName = name.endsWith('_on_demand.wasm') ? name.replace(/_on_demand\.wasm$/, '_wasm_bg.wasm') : null
+    const primaryShrank =
+      primaryName && baseMap.has(primaryName) && headMap.has(primaryName)
+        ? baseMap.get(primaryName).bytes - headMap.get(primaryName).bytes
+        : 0
+    const shiftedFromPrimary = Boolean(bytesDiff && bytesDiff > 0 && primaryShrank >= bytesDiff)
+    const bytesWorse = Boolean(base && !shiftedFromPrimary && head.bytes > base.bytes * thresholds.bytesRatio && bytesDiff > thresholds.bytesFloor)
     const fnWorse = Boolean(base && head.maxFnBytes > base.maxFnBytes * thresholds.maxFnRatio && fnDiff > thresholds.maxFnFloor)
     const bytesOverBudget = Boolean(budget?.maxBytes && head.bytes > budget.maxBytes)
     const fnOverBudget = Boolean(budget?.maxFnBytes && head.maxFnBytes > budget.maxFnBytes)

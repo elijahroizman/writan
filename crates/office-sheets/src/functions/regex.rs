@@ -547,10 +547,20 @@ struct Matcher<'t> {
     flags: Flags,
     steps: usize,
     depth: usize,
+    stop: Option<usize>,
 }
 
-/// What's left to match after a node.
-type Next<'a, 't> = &'a mut dyn FnMut(&mut Matcher<'t>, usize) -> Result<bool, ()>;
+/// What's left to match after a node (plain enum rather than `&mut dyn FnMut` so the matcher
+/// doesn't enter the WebAssembly indirect call table and stays in the on-demand module).
+enum Cont<'a> {
+    Accept,
+    At(usize),
+    RecordStop,
+    RestoreFlags { flags: Flags, next: &'a Cont<'a> },
+    CloseGroup { index: usize, start: usize, flags: Flags, next: &'a Cont<'a> },
+    Seq { rest: &'a [Node], next: &'a Cont<'a> },
+    Again { node: &'a Node, min: usize, max: usize, lazy: bool, done: usize, prev: usize, next: &'a Cont<'a> },
+}
 
 impl<'t> Matcher<'t> {
     fn same(&self, a: char, b: char) -> bool {
@@ -575,7 +585,41 @@ impl<'t> Matcher<'t> {
         Ok(())
     }
 
-    fn run(&mut self, node: &Node, at: usize, next: Next<'_, 't>) -> Result<bool, ()> {
+    fn apply(&mut self, cont: &Cont<'_>, to: usize) -> Result<bool, ()> {
+        match cont {
+            Cont::Accept => Ok(true),
+            Cont::At(expected) => Ok(to == *expected),
+            Cont::RecordStop => {
+                self.stop = Some(to);
+                Ok(true)
+            }
+            Cont::RestoreFlags { flags, next } => {
+                let inner = std::mem::replace(&mut self.flags, *flags);
+                let found = self.apply(next, to)?;
+                self.flags = inner;
+                Ok(found)
+            }
+            Cont::CloseGroup { index, start, flags, next } => {
+                let before = self.groups[*index].replace((*start, to));
+                let inner = std::mem::replace(&mut self.flags, *flags);
+                let found = self.apply(next, to)?;
+                self.flags = inner;
+                if !found {
+                    self.groups[*index] = before;
+                }
+                Ok(found)
+            }
+            Cont::Seq { rest, next } => self.sequence(rest, to, next),
+            Cont::Again { node, min, max, lazy, done, prev, next } => {
+                if to == *prev && *done >= *min {
+                    return Ok(false);
+                }
+                self.again(node, *min, *max, *lazy, *done + 1, to, next)
+            }
+        }
+    }
+
+    fn run(&mut self, node: &Node, at: usize, next: &Cont<'_>) -> Result<bool, ()> {
         self.step()?;
         if self.depth >= MAX_DEPTH || !crate::eval::has_room() {
             return Err(());
@@ -586,11 +630,11 @@ impl<'t> Matcher<'t> {
         out
     }
 
-    fn run_inner(&mut self, node: &Node, at: usize, next: Next<'_, 't>) -> Result<bool, ()> {
+    fn run_inner(&mut self, node: &Node, at: usize, next: &Cont<'_>) -> Result<bool, ()> {
         let word = |i: Option<usize>| i.and_then(|i| self.text.get(i)).is_some_and(|c| is_word(*c));
         let end = self.text.len();
         let holds = match node {
-            Node::Char(_) | Node::Any | Node::Set(_) => return Ok(self.one(node, at) && next(self, at + 1)?),
+            Node::Char(_) | Node::Any | Node::Set(_) => return Ok(self.one(node, at) && self.apply(next, at + 1)?),
             Node::Start => at == 0 || self.flags.multiline && self.text[at - 1] == '\n',
             Node::End => at == end || at + 1 == end && self.text[at] == '\n' || self.flags.multiline && self.text[at] == '\n',
             Node::TextStart => at == 0,
@@ -599,7 +643,7 @@ impl<'t> Matcher<'t> {
             Node::Word(is) => (word(at.checked_sub(1)) != word(Some(at))) == *is,
             Node::Keep => {
                 let was = std::mem::replace(&mut self.start, at);
-                let found = next(self, at)?;
+                let found = self.apply(next, at)?;
                 if !found {
                     self.start = was;
                 }
@@ -607,7 +651,7 @@ impl<'t> Matcher<'t> {
             }
             Node::Flags(flags) => {
                 let was = std::mem::replace(&mut self.flags, *flags);
-                let found = next(self, at)?;
+                let found = self.apply(next, at)?;
                 self.flags = was;
                 return Ok(found);
             }
@@ -624,24 +668,12 @@ impl<'t> Matcher<'t> {
                 // Flags set inside end with it.
                 let flags = self.flags;
                 let Some(index) = *index else {
-                    return self.run(body, at, &mut |m, to| {
-                        let inner = std::mem::replace(&mut m.flags, flags);
-                        let found = next(m, to)?;
-                        m.flags = inner;
-                        Ok(found)
-                    });
+                    let cont = Cont::RestoreFlags { flags, next };
+                    return self.run(body, at, &cont);
                 };
                 let was = self.groups[index];
-                let found = self.run(body, at, &mut |m, to| {
-                    let before = m.groups[index].replace((at, to));
-                    let inner = std::mem::replace(&mut m.flags, flags);
-                    let found = next(m, to)?;
-                    m.flags = inner;
-                    if !found {
-                        m.groups[index] = before;
-                    }
-                    Ok(found)
-                })?;
+                let cont = Cont::CloseGroup { index, start: at, flags, next };
+                let found = self.run(body, at, &cont)?;
                 if !found {
                     self.groups[index] = was;
                 }
@@ -653,16 +685,16 @@ impl<'t> Matcher<'t> {
                 if at + len > end || (0..len).any(|i| !self.same(self.text[a + i], self.text[at + i])) {
                     return Ok(false);
                 }
-                return next(self, at + len);
+                return self.apply(next, at + len);
             }
             Node::Look { node, ahead, is } => {
                 let was = self.groups.clone();
                 let found = if *ahead {
-                    self.run(node, at, &mut |_, _| Ok(true))?
+                    self.run(node, at, &Cont::Accept)?
                 } else {
                     let mut found = false;
                     for from in (0..=at).rev() {
-                        if self.run(node, from, &mut |_, to| Ok(to == at))? {
+                        if self.run(node, from, &Cont::At(at))? {
                             found = true;
                             break;
                         }
@@ -680,13 +712,12 @@ impl<'t> Matcher<'t> {
             }
             Node::Atomic(node) => {
                 let was = self.groups.clone();
-                let mut stop = None;
-                self.run(node, at, &mut |_, to| {
-                    stop = Some(to);
-                    Ok(true)
-                })?;
+                let prev_stop = self.stop.take();
+                self.run(node, at, &Cont::RecordStop)?;
+                let stop = self.stop;
+                self.stop = prev_stop;
                 let Some(to) = stop else { return Ok(false) };
-                if next(self, to)? {
+                if self.apply(next, to)? {
                     return Ok(true);
                 }
                 self.groups = was;
@@ -694,10 +725,10 @@ impl<'t> Matcher<'t> {
             }
             Node::Repeat { node, min, max, how } => return self.repeat(node, *min, *max, *how, at, next),
         };
-        Ok(holds && next(self, at)?)
+        Ok(holds && self.apply(next, at)?)
     }
 
-    fn sequence(&mut self, nodes: &[Node], at: usize, next: Next<'_, 't>) -> Result<bool, ()> {
+    fn sequence(&mut self, nodes: &[Node], at: usize, next: &Cont<'_>) -> Result<bool, ()> {
         // Characters in a row need no calls of their own.
         let mut at = at;
         let mut rest = nodes;
@@ -709,19 +740,22 @@ impl<'t> Matcher<'t> {
             rest = left;
         }
         match rest.split_first() {
-            None => next(self, at),
-            Some((node, rest)) => self.run(node, at, &mut |m, to| m.sequence(rest, to, next)),
+            None => self.apply(next, at),
+            Some((node, rest)) => {
+                let cont = Cont::Seq { rest, next };
+                self.run(node, at, &cont)
+            }
         }
     }
 
-    fn repeat(&mut self, node: &Node, min: usize, max: usize, how: Greed, at: usize, next: Next<'_, 't>) -> Result<bool, ()> {
+    fn repeat(&mut self, node: &Node, min: usize, max: usize, how: Greed, at: usize, next: &Cont<'_>) -> Result<bool, ()> {
         // One character over and over: count them, then give back one at a time.
         if matches!(node, Node::Char(_) | Node::Any | Node::Set(_)) {
             let most = max.min(self.text.len() - at.min(self.text.len()));
             if how == Greed::Lazy {
                 for n in 0..=most {
                     self.step()?;
-                    if n >= min && next(self, at + n)? {
+                    if n >= min && self.apply(next, at + n)? {
                         return Ok(true);
                     }
                     if n == most || !self.one(node, at + n) {
@@ -739,11 +773,11 @@ impl<'t> Matcher<'t> {
                 return Ok(false);
             }
             if how == Greed::Possessive {
-                return next(self, at + n);
+                return self.apply(next, at + n);
             }
             for n in (min..=n).rev() {
                 self.step()?;
-                if next(self, at + n)? {
+                if self.apply(next, at + n)? {
                     return Ok(true);
                 }
             }
@@ -757,23 +791,17 @@ impl<'t> Matcher<'t> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn again(&mut self, node: &Node, min: usize, max: usize, lazy: bool, done: usize, at: usize, next: Next<'_, 't>) -> Result<bool, ()> {
-        if lazy && done >= min && next(self, at)? {
+    fn again(&mut self, node: &Node, min: usize, max: usize, lazy: bool, done: usize, at: usize, next: &Cont<'_>) -> Result<bool, ()> {
+        if lazy && done >= min && self.apply(next, at)? {
             return Ok(true);
         }
         if done < max {
-            let more = self.run(node, at, &mut |m, to| {
-                // An empty turn past the fewest would go on for ever.
-                if to == at && done >= min {
-                    return Ok(false);
-                }
-                m.again(node, min, max, lazy, done + 1, to, next)
-            })?;
-            if more {
+            let cont = Cont::Again { node, min, max, lazy, done, prev: at, next };
+            if self.run(node, at, &cont)? {
                 return Ok(true);
             }
         }
-        Ok(!lazy && done >= min && next(self, at)?)
+        Ok(!lazy && done >= min && self.apply(next, at)?)
     }
 }
 
@@ -790,17 +818,14 @@ impl Regex {
 
     /// The first match from `from` on. #VALUE! when it takes too long.
     pub fn find(&self, text: &[char], from: usize) -> Result<Option<Match>, &'static str> {
-        let mut m = Matcher { text, groups: vec![None; self.groups + 1], start: 0, flags: self.flags, steps: 0, depth: 0 };
+        let mut m = Matcher { text, groups: vec![None; self.groups + 1], start: 0, flags: self.flags, steps: 0, depth: 0, stop: None };
         for at in from..=text.len() {
             m.groups.fill(None);
             m.start = at;
             m.flags = self.flags;
-            let mut end = None;
-            let found = m.run(&self.node, at, &mut |_, to| {
-                end = Some(to);
-                Ok(true)
-            });
-            if let (true, Some(end)) = (found.map_err(|()| "#VALUE!")?, end) {
+            m.stop = None;
+            let found = m.run(&self.node, at, &Cont::RecordStop);
+            if let (true, Some(end)) = (found.map_err(|()| "#VALUE!")?, m.stop) {
                 m.groups[0] = Some((m.start.min(end), end));
                 return Ok(Some(m.groups));
             }

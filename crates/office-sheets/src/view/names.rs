@@ -23,7 +23,7 @@ pub struct Name {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", tag = "names")]
+#[serde(rename_all = "camelCase")]
 pub enum Ask {
     /// Makes a name, or changes `was` to `to`, or deletes it. `on` is the sheet that cells without one are on.
     Set { was: Option<Name>, to: Option<Name>, on: usize },

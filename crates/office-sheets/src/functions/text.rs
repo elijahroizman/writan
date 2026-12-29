@@ -16,7 +16,7 @@ fn text(s: impl Into<String>) -> R {
     Ok(V::Text(s.into()))
 }
 
-pub(super) fn call(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
+pub(super) fn common(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
     // Bytes are characters, but where the computer's own language has characters of two bytes.
     if matches!(name, "FINDB" | "SEARCHB" | "LEFTB" | "RIGHTB" | "MIDB" | "LENB") {
         return Some(eval::call(&name[..name.len() - 1], a.list, a.cx));
@@ -58,9 +58,7 @@ pub(super) fn call(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
             }
             text(rows.iter().map(|r| line(r, ", ")).collect::<Vec<_>>().join(", "))
         })(),
-        "REGEXTEST" | "REGEXEXTRACT" | "REGEXREPLACE" => regex(name, a),
         "TEXTSPLIT" => split(a),
-        "FILTERXML" => filter_xml(a),
         "PHONETIC" => a.values(0).and_then(|v| match v.into_iter().next() {
             Some(v @ V::Text(_)) => {
                 // How a character is said is in the file, which the model doesn't keep.
@@ -74,6 +72,15 @@ pub(super) fn call(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
             Some(V::Num(_)) => Err("#N/A"),
             _ => text(""),
         }),
+        _ => return None,
+    })
+}
+
+#[inline(never)]
+pub(super) fn obscure(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
+    Some(match name {
+        "REGEXTEST" | "REGEXEXTRACT" | "REGEXREPLACE" => regex(name, a),
+        "FILTERXML" => filter_xml(a),
         _ => return None,
     })
 }

@@ -624,7 +624,10 @@ try {
   check('format_cells formats part of a cell’s text', !lowered.error && number.error && parts === 'CO|2sub| and H|2sub|O', `${lowered.text}\n${number.text}\n${parts}`)
 
   await a.page.evaluate(() => window.__sheets.run({ cmd: 'format', sheet: 0, range: { r0: 1, c0: 7, r1: 1, c1: 7 }, patch: { locked: false } }))
-  await a.page.evaluate(() => window.__sheets.run({ cmd: 'protect', sheet: 0, draft: { on: true, allows: ['selectLockedCells', 'selectUnlockedCells'] } }))
+  await a.page.evaluate(async () => {
+    await window.__sheets.loadCommands()
+    window.__sheets.run({ cmd: 'protect', sheet: 0, draft: { on: true, allows: ['selectLockedCells', 'selectUnlockedCells'] } })
+  })
   // The agent has its own copy of the workbook, which hears of the protection a moment later.
   const saysProtected = async () => (await codex.call('read_document', { document: book })).text.includes('The sheet is protected')
   await settled(saysProtected, (on) => on)

@@ -25,6 +25,7 @@ try {
   await pick(1, 7)
   await button('Rows and columns').click()
   await group('Group rows 2 to 8')
+  await button('Fold rows 2 to 8').waitFor()
   await pick(2, 3)
   await group('Group rows 3 to 4')
   // Each button is beside the row under its group.

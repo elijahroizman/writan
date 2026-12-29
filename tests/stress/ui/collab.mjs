@@ -158,9 +158,15 @@ try {
   await b.page.evaluate(() => window.__sheets.run({ cmd: 'input', sheet: 0, row: 1, col: 0, text: '=A1*21' }))
   await a.page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 1, 0)).display === '42')
   check('a formula the guest types computes on the host', true)
-  await a.page.evaluate(() => window.__sheets.run({ cmd: 'addChart', sheet: 0, range: { r0: 0, c0: 0, r1: 1, c1: 0 }, kind: 'column' }))
+  await a.page.evaluate(async () => {
+    await window.__sheets.loadCommands()
+    window.__sheets.run({ cmd: 'addChart', sheet: 0, range: { r0: 0, c0: 0, r1: 1, c1: 0 }, kind: 'column' })
+  })
   await b.page.waitForFunction(() => window.__sheets.chartsOf(0).length === 1)
-  await b.page.evaluate(() => window.__sheets.run({ cmd: 'setChart', sheet: 0, index: 0, patch: { alt: { text: 'Two columns', decorative: false } } }))
+  await b.page.evaluate(async () => {
+    await window.__sheets.loadCommands()
+    window.__sheets.run({ cmd: 'setChart', sheet: 0, index: 0, patch: { alt: { text: 'Two columns', decorative: false } } })
+  })
   const chartAlt = await settled(() => a.page.evaluate(() => window.__sheets.chartsOf(0)[0].alt), (alt) => alt.text === 'Two columns')
   check('alt text the guest gives a chart reaches the host', chartAlt.text === 'Two columns', JSON.stringify(chartAlt))
 

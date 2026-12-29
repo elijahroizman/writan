@@ -6,9 +6,16 @@ import {
   AlignVerticalJustifyCenter,
   AlignVerticalJustifyEnd,
   AlignVerticalJustifyStart,
+  ArrowDownAZ,
+  ArrowDownZA,
+  ArrowUpDown,
   Baseline,
+  Funnel,
   Grid2x2,
+  RotateCw,
+  Sheet,
   Shrink,
+  Table2,
   ListTree,
   Snowflake,
   ClipboardPaste,
@@ -63,46 +70,43 @@ import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls,
 import { CropOverlay, type Rect } from '../../components/CropOverlay'
 import { finishAltText } from '../AltText'
 import { loadImage } from '../pptx/loadImage'
-import { Act, ActGrid, BlockRow, ColorButton, FormatPainter, InspectorBlocks, painterActions, Tools } from '../blocks'
+import { Act, ActGrid, BlockRow, ColorButton, Count, FormatPainter, InspectorBlocks, painterActions, Tools } from '../blocks'
 import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
 import { Button, CenterState, Checkbox, ColorField, IconButton, NumberField, PopoverMenu, Section, SelectField, Switch, TextField, ThemeColorsButton } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
-import type { SelectionStats, SortPlan } from '../../engine/sheets/engine'
+import type { CellComment, SelectionStats, SortPlan, TableView } from '../../engine/sheets/engine'
 import { forgetCopy, readClipboard } from '../../engine/sheets/clipboard'
 import { cellFill, columnName, fillPatch, PROTECTED, SheetsEngine } from '../../engine/sheets/engine'
 import { formatCode } from '../../engine/sheets/formatCode'
 import type { FillLook } from '../../engine/looks'
+import type { ThemeColors } from '../../lib/themeColors'
 import { a1, callAt, canPointAt, nameAt, quoteSheet, REF_COLORS, refsIn } from '../../engine/sheets/formula'
 import type { PageSetup } from '../../engine/sheets/pages'
 import { changePage } from '../../engine/sheets/setPage'
 import type { SheetFunction } from '../../engine/sheets/functions'
-import { COMMON, FUNCTIONS, functionByName } from '../../engine/sheets/functions'
 import type { CellParts, EditorHooks } from '../../engine/sheets/Grid'
 import { letterPatch, lookAt, relook, retyped, sameLook, textOf, type TextLook, type TextRun } from '../../engine/sheets/runs'
 import { SLIDES_CLIPBOARD } from '../../engine/shapeClipboard'
-import { Grid, LOOK_KEYS, SHEETS_CLIPBOARD } from '../../engine/sheets/Grid'
+import { Grid, LOOK_KEYS, preloadChartSvg, preloadRichText, SHEETS_CLIPBOARD } from '../../engine/sheets/Grid'
 import type { ShapeOp, ShapeView } from '../../engine/sheets/shapes'
 import type { ShapeWriting } from '../../engine/sheets/ShapeText'
-import { ShapeMenu } from '../shapes/ShapeMenu'
-import { LINES, SHAPE_GROUPS, type ShapeChoice } from '../shapes/shapes'
+import type { ShapeChoice } from '../shapes/shapes'
 import { showDialog } from '../../lib/dialogs'
 import { useFieldSpelling } from '../../lib/fieldSpelling'
 import { usePinchZoom } from '../../lib/pinch'
 import { addressFor } from '../../lib/linkAddress'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
 import { confirmDialog, dirname, isMac, pickImages } from '../../lib/platform'
-import { commentAt, CommentsSection, useCellPeek, type CommentActions, type DraftComment } from './CommentsPanel'
-import { FillFields } from '../shapes/LookFields'
+import type { PeekBox } from '../comments'
+import type { CommentActions, DraftComment } from './CommentsPanel'
 import { FONTS } from './fonts'
-import { FormulaHelp } from './FormulaHelp'
 import { LinkSection } from './LinkPanel'
 import { openCellLink } from './links'
-import { HeaderDialog, PageEndsWatch, PageSetupSection, type PageEnds, type SetPage } from './PageSetup'
+import type { PageEnds, SetPage } from './PageSetup'
 import { NUMBER_FORMATS } from './numberFormats'
 import type { PivotActions, PivotDialog } from './PivotPanel'
-import { ConditionalSection, TableSection, ValidationSection } from './RulesPanel'
-import { FilterMenu, SortDialog, SortFilterSection, type SortFilterActions } from './SortFilter'
+import type { SortFilterActions } from './SortFilter'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { registerOpenWorkbook, updateOpenWorkbookMeta } from '../../links/excelLinks'
@@ -111,7 +115,7 @@ import { showPartHistory } from '../../state/partHistory'
 import { useShared } from '../../collab/useShared'
 import { PeerDots } from '../../collab/cursors'
 import { keyLabel } from '../../lib/keys'
-import { pressedShortcut, shortcutLabel } from '../../state/shortcuts'
+import { pressedShortcut, shortcutLabel, withKeys } from '../../state/shortcuts'
 import { keepTyped, useCollab, usePlaces } from '../../collab/state'
 import type { SliceOf, SliceOp } from '../../engine/sheets/slicer'
 import type { SparkOp } from '../../engine/sheets/sparks'
@@ -132,6 +136,69 @@ const SlicerPanel = preloadable(() => import('./SlicerPanel'))
 const NamesDialog = preloadable(() => import('./NamesDialog'))
 const ProtectDialog = preloadable(() => import('./ProtectDialog'))
 const SlicerDialog = preloadable(() => import('./SlicerDialog'))
+const FormulaHelp = preloadable(() => import('./FormulaHelp').then((m) => ({ default: m.FormulaHelp })))
+const HeaderDialog = preloadable(() => import('./PageSetup').then((m) => ({ default: m.HeaderDialog })))
+const PageEndsWatch = preloadable(() => import('./PageSetup').then((m) => ({ default: m.PageEndsWatch })))
+const LazyPageFields = preloadable(() => import('./PageSetup').then((m) => ({ default: m.PageFields })))
+const LazyTableSection = preloadable(() => import('./RulesPanel').then((m) => ({ default: m.TableSection })))
+const LazyConditionalRules = preloadable(() => import('./RulesPanel').then((m) => ({ default: m.ConditionalRules })))
+const LazyValidationRule = preloadable(() => import('./RulesPanel').then((m) => ({ default: m.ValidationRule })))
+const FilterMenu = preloadable(() => import('./SortFilter').then((m) => ({ default: m.FilterMenu })))
+const SortDialog = preloadable(() => import('./SortFilter').then((m) => ({ default: m.SortDialog })))
+const LazyCommentsSection = preloadable(() => import('./CommentsPanel').then((m) => ({ default: m.CommentsSection })))
+const LazyCellPeekCard = preloadable(() => import('./CommentsPanel').then((m) => ({ default: m.CellPeekCard })))
+const LazyFillFields = preloadable(() => import('../shapes/LookFields').then((m) => ({ default: m.FillFields })))
+const SheetShapeMenu = preloadable(async () => {
+  const [{ ShapeMenu }, { LINES, SHAPE_GROUPS }] = await Promise.all([import('../shapes/ShapeMenu'), import('../shapes/shapes')])
+  const groups = [LINES, ...SHAPE_GROUPS]
+  return {
+    default: function LazySheetShapeMenu(props: Omit<React.ComponentProps<typeof ShapeMenu>, 'groups'>) {
+      return <ShapeMenu {...props} groups={groups} />
+    },
+  }
+})
+
+type FunctionsModule = typeof import('../../engine/sheets/functions')
+let functionsModule: FunctionsModule | null = null
+let functionsPromise: Promise<FunctionsModule> | null = null
+const loadFunctions = () => (functionsPromise ??= import('../../engine/sheets/functions').then((m) => (functionsModule = m)))
+
+const commentCovers = (c: CellComment, row: number, col: number) => row >= c.row && row <= c.end[0] && col >= c.col && col <= c.end[1]
+function commentAt(engine: SheetsEngine): CellComment | undefined {
+  const { sheet, focus: [row, col] } = engine.state
+  return engine.commentsOf(sheet).find((c) => commentCovers(c, row, col))
+}
+
+function useCellPeek(engine: SheetsEngine) {
+  const [peek, setPeek] = useState<{ id: string; at: PeekBox } | null>(null)
+  const over = useRef<string | null>(null)
+  const timer = useRef(0)
+  const showing = useRef(false)
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+  const hover = useCallback(
+    (cell: [number, number] | null, box?: (r0: number, c0: number, r1: number, c1: number) => PeekBox) => {
+      const c = cell && engine.commentsOf(engine.state.sheet).find((c) => commentCovers(c, cell[0], cell[1]))
+      if ((c?.id ?? null) === over.current) return
+      over.current = c?.id ?? null
+      window.clearTimeout(timer.current)
+      if (!c || !box || c.look?.shown) return setPeek(null)
+      const at = box(c.row, c.col, ...c.end)
+      timer.current = window.setTimeout(() => setPeek({ id: c.id, at }), showing.current ? 0 : 350)
+    },
+    [engine],
+  )
+  showing.current = !!peek
+  const { sheet } = engine.state
+  const thread = peek ? engine.commentsOf(sheet).find((c) => c.id === peek.id) : undefined
+  const cell = thread && [thread.row, thread.col, ...thread.end].join()
+  const was = useRef(cell)
+  useEffect(() => {
+    if (was.current && was.current !== cell) hover(null)
+    was.current = cell
+  }, [hover, cell])
+  useEffect(() => hover(null), [hover, sheet, engine.gridRevision])
+  return { hover, card: peek && thread ? <LazyCellPeekCard thread={thread} at={peek.at} /> : null }
+}
 
 interface DraftStep {
   text: string
@@ -169,7 +236,6 @@ const keepsAnEnd = (was: string, now: string) => now !== '' && ((now.length > 1 
 
 const NO_MATCHES = new Uint32Array(0)
 const NO_SHAPES: readonly number[] = []
-const NEW_SHAPES = [LINES, ...SHAPE_GROUPS]
 const LAYER_MENU = [
   { how: 'front', label: 'Bring to front' },
   { how: 'back', label: 'Send to back' },
@@ -251,7 +317,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
   const [filterMenu, setFilterMenu] = useState<{ row: number; col: number; anchor: { x: number; y: number } } | null>(null)
   const [headers, setHeaders] = useState<PageSetup | null>(null)
-  const [sortPlan, setSortPlan] = useState<{ plan: SortPlan; col: number } | null>(null)
+  const [sortPlan, setSortPlan] = useState<{ plan: SortPlan; col: number; sheet: number; range: { r0: number; c0: number; r1: number; c1: number } } | null>(null)
   const [renamingSheet, setRenamingSheet] = useState<number | null>(null)
   const restoreSheetFocus = useRef<number | null>(null)
   const [findOpen, setFindOpen] = useState<false | 'find' | 'replace'>(false)
@@ -360,6 +426,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const noteLetters = (at: [number, number] | null) => {
     const d = draft.current
     letters.current = at && at[1] > at[0] && !engine.state.csv && !(d?.text ?? engine.cell?.input ?? '').startsWith('=') ? at : null
+    if (letters.current) preloadRichText()
     let look: TextLook | null = null
     if (letters.current) {
       // In the formula bar before anything is typed, they're the cell's own.
@@ -462,19 +529,41 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     markDirty(tab.id, engine.state.dirty || !!(draft.current && isChanged(draft.current)))
   }
 
-  /** Whether the cell's validation stops what's being typed in it. */
+  /** Whether the cell's validation stops what's being typed in it (or still needs on-demand evaluation). */
   const refuses = () => {
     const d = draft.current
-    return !!d && isChanged(d) && engine.validate(d.sheet, d.row, d.col, d.text, d.inPlace, d.runs)?.style === 'stop'
+    if (!d || !isChanged(d)) return false
+    const check = engine.validate(d.sheet, d.row, d.col, d.text, d.inPlace, d.runs)
+    return !!check && ('deferred' in check || check.style === 'stop')
   }
   const flushDraft = () => {
     const d = draft.current
     if (!d) return
+    if (keepIfGone(d) || !isChanged(d)) {
+      endDraft()
+      setEditing(null)
+      return
+    }
+    // With no chance to ask, a value the cell's validation stops is dropped rather than put in.
+    // While validation needs on-demand evaluation, keep the draft alive so save and recovery preserve it.
+    const check = engine.validate(d.sheet, d.row, d.col, d.text, d.inPlace, d.runs)
+    if (check && 'deferred' in check) {
+      const editRevision = engine.editRevision
+      void engine
+        .loadCommands()
+        .then(() => engine.ensureEvaluated())
+        .then(
+          () => {
+            if (engine.disposed || engine.editRevision !== editRevision || draft.current !== d) return
+            flushDraft()
+          },
+          () => {},
+        )
+      return
+    }
     endDraft()
     setEditing(null)
-    if (keepIfGone(d) || !isChanged(d)) return
-    // With no chance to ask, a value the cell's validation stops is dropped rather than put in.
-    if (engine.validate(d.sheet, d.row, d.col, d.text, d.inPlace, d.runs)?.style === 'stop') return
+    if (check?.style === 'stop') return
     engine.type(d.sheet, d.row, d.col, d.text, d.inPlace, d.runs)
   }
 
@@ -509,10 +598,49 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       pointer.current = null
       return renameInPivot(targetSheet, r, c, text)
     }
+    if (d && text === d.original && !d.restyled) {
+      endDraft()
+      setEditing(null)
+      pointer.current = null
+      const g = engine.geometryOf(targetSheet)
+      const next: [number, number] =
+        move === 'down' ? [g.shownRow(r + 1, 1) ?? r, c] : move === 'up' ? [g.shownRow(r - 1, -1) ?? r, c] : move === 'right' ? [r, g.shownCol(c + 1, 1) ?? c] : move === 'left' ? [r, g.shownCol(c - 1, -1) ?? c] : [r, c]
+      engine.run({ cmd: 'select', sheet: targetSheet, anchor: next, focus: next })
+      return
+    }
+    if (d && keepIfGone({ ...d, text })) {
+      endDraft()
+      setEditing(null)
+      pointer.current = null
+      return
+    }
+    const refusal = engine.validate(targetSheet, r, c, text, d?.inPlace, d?.runs)
+    if (refusal && 'deferred' in refusal) {
+      // Keep the draft alive while on-demand evaluation loads so save and recovery preserve the edit.
+      if (d) d.text = text
+      setEditing(text)
+      const editRevision = engine.editRevision
+      const pendingDraft = draft.current
+      void engine
+        .loadCommands()
+        .then(() => engine.ensureEvaluated())
+        .then(
+          () => {
+            if (engine.disposed || engine.editRevision !== editRevision || draft.current !== pendingDraft) return
+            const nextCheck = engine.validate(targetSheet, r, c, text, d?.inPlace, d?.runs)
+            if (nextCheck && 'deferred' in nextCheck) {
+              void showDialog({ kind: 'error', title: 'Can’t check this value', message: 'Check your internet connection and try again.', buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+              return
+            }
+            commit(text, move)
+          },
+          () => void showDialog({ kind: 'error', title: 'Can’t check this value', message: 'Check your internet connection and try again.', buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' }),
+        )
+      return
+    }
     endDraft()
     setEditing(null)
     pointer.current = null
-    if (d && keepIfGone({ ...d, text })) return
     // On to the next cell that shows, past hidden rows and columns.
     const g = engine.geometryOf(targetSheet)
     const next: [number, number] =
@@ -522,11 +650,6 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       // Back on the cell's sheet, if a reference took the view to another.
       engine.run({ cmd: 'select', sheet: targetSheet, anchor: next, focus: next })
     }
-    if (d && text === d.original && !d.restyled) {
-      engine.run({ cmd: 'select', sheet: targetSheet, anchor: next, focus: next })
-      return
-    }
-    const refusal = engine.validate(targetSheet, r, c, text, d?.inPlace, d?.runs)
     if (!refusal) return put()
     // As Excel does: Stop refuses the value, Warning asks, Information tells and takes it.
     const message = refusal.message ?? 'This value doesn’t match the data validation rules for this cell.'
@@ -714,21 +837,34 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     setCaret(p)
   }, [editing])
 
+  const [fns, setFns] = useState<FunctionsModule | null>(() => functionsModule)
+  const isFormula = editing !== null && editing.startsWith('=')
+  useEffect(() => {
+    if (!isFormula || fns) return
+    let live = true
+    void loadFunctions().then((m) => {
+      if (live) setFns(m)
+    })
+    return () => {
+      live = false
+    }
+  }, [isFormula, fns])
+
   const token = editing !== null ? nameAt(editing, caret) : null
   const suggestions = useMemo((): SheetFunction[] => {
-    if (editing === null || !editing.startsWith('=')) return []
+    if (editing === null || !editing.startsWith('=') || !fns) return []
     if (editing === '=' && caret === 1) {
       if (dismissed === 1) return []
-      const common = COMMON.map((n) => functionByName.get(n)!).filter(Boolean)
-      return [...common, ...FUNCTIONS.filter((f) => !COMMON.includes(f.name)).sort((a, b) => a.name.localeCompare(b.name))]
+      const common = fns.COMMON.map((n) => fns.functionByName.get(n)!).filter(Boolean)
+      return [...common, ...fns.FUNCTIONS.filter((f) => !fns.COMMON.includes(f.name)).sort((a, b) => a.name.localeCompare(b.name))]
     }
     if (!token || dismissed === token.start) return []
     const q = token.text.toUpperCase()
-    return FUNCTIONS.filter((f) => f.name.startsWith(q)).sort((a, b) => a.name.length - b.name.length || a.name.localeCompare(b.name))
-  }, [editing, caret, token?.start, token?.text, dismissed])
+    return fns.FUNCTIONS.filter((f) => f.name.startsWith(q)).sort((a, b) => a.name.length - b.name.length || a.name.localeCompare(b.name))
+  }, [editing, caret, token?.start, token?.text, dismissed, fns])
   useEffect(() => setPick({ index: 0, moved: false }), [token?.text, editing === '='])
   const call = editing !== null && suggestions.length === 0 ? callAt(editing, caret) : null
-  const callFn = call ? functionByName.get(call.name) : undefined
+  const callFn = call && fns ? fns.functionByName.get(call.name) : undefined
 
   /** Puts a function's name and its bracket where its name was being typed. */
   const acceptFunction = (fn: SheetFunction) => {
@@ -865,15 +1001,27 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       void askPivot('Can’t make a chart', () => engine.chartPivot(pivot.sheet, pivot.name, kind, combine)).then((made) => made && setChartSel(made.chart))
       return
     }
-    const index = run<number | null>({ cmd: 'addChart', sheet, range: engine.range, kind, combine })
-    if (index === null) setChartNote(needsOf(type))
-    else {
-      setChartNote(null)
-      setChartSel(index)
-    }
+    const targetSheet = engine.state.sheet
+    const targetRange = engine.range
+    const editRevision = engine.editRevision
+    engine.afterCommands(
+      () => {
+        if (engine.editRevision !== editRevision) return
+        const index = run<number | null>({ cmd: 'addChart', sheet: targetSheet, range: targetRange, kind, combine })
+        if (index === null) setChartNote(needsOf(type))
+        else {
+          setChartNote(null)
+          setChartSel(index)
+        }
+      },
+      () => say('Can’t make a chart', 'Check your internet connection and try again.'),
+    )
   }
-  const chartTypeMenu = (x: number, y: number) =>
+  const chartTypeMenu = (x: number, y: number) => {
+    preloadChartSvg()
+    if (!engine.commandsHere) void engine.loadCommands().catch(() => {})
     setMenu({ x, y, items: kindsFor(!!engine.pivotAt()).map((k) => ({ label: `${k.label} chart`, icon: k.icon, onSelect: () => insertChart(k.kind) })) })
+  }
   const chartMenu = (index: number, x: number, y: number) =>
     setMenu({
       x,
@@ -922,10 +1070,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   }
   const insertShape = (shape: ShapeChoice | null, square = false) => {
     flushDraft()
-    const line = shape && LINES.shapes.includes(shape)
     const size = shape ? (square ? { w: 96, h: 96 } : { w: 144, h: 96 }) : { w: 192, h: 80 }
     void engine.loadCommands().then(() => {
-      const id = changeShapes({ shape: 'new', preset: shape?.preset, ends: shape?.ends, ...cellCorner(), ...size, ...(line && shape.preset === 'line' && { h: 0 }) })
+      const id = changeShapes({ shape: 'new', preset: shape?.preset, ends: shape?.ends, ...cellCorner(), ...size, ...(shape?.preset === 'line' && { h: 0 }) })
       if (id === null) return
       selectShapes([id])
       if (!shape) setWriting({ id, at: null })
@@ -1195,6 +1342,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     goToMatch(i)
   }
 
+  const ensureEvaluated = () => engine.ensureEvaluated()
+
   useEffect(
     () =>
       registerEditor(tab.id, {
@@ -1202,12 +1351,30 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           finishDraft()
           finishAltText()
         },
-        commitPending: async () => finishAltText(),
+        commitPending: async () => {
+          finishAltText()
+          await ensureEvaluated()
+          const d = draft.current
+          if (d && isChanged(d)) {
+            const check = engine.validate(d.sheet, d.row, d.col, d.text, d.inPlace, d.runs)
+            if (check && 'deferred' in check) {
+              await engine.loadCommands()
+              if (!engine.disposed) await ensureEvaluated()
+            }
+            if (!engine.disposed) finishDraft()
+          }
+          await ensureEvaluated()
+        },
         getRevision: () => engine.editRevision,
-        getBytes: async () => { finishDraft(); return engine.save() },
-        exportCsv: () => engine.doc.exportCsv(),
-        exportMarkdown: () => engine.doc.exportMarkdown(),
+        getBytes: async () => {
+          finishDraft()
+          await ensureEvaluated()
+          return engine.save()
+        },
+        exportCsv: () => (engine.doc.hasDeferredEval() ? undefined : engine.doc.exportCsv()),
+        exportMarkdown: () => (engine.doc.hasDeferredEval() ? undefined : engine.doc.exportMarkdown()),
         exportSheetPdf: async (name, folder, signal) => {
+          await ensureEvaluated()
           const revision = engine.revision
           const exporter = await import('../../lib/pdf/exporter')
           if (engine.disposed || engine.revision !== revision) throw new Error('The workbook changed during PDF export. Try again.')
@@ -1215,13 +1382,17 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         },
         print: async () => {
           finishDraft()
+          await ensureEvaluated()
           const { printSheet } = await import('./print')
           await printSheet(engine, useWorkspace.getState().tabs.find((t) => t.id === tab.id) ?? tab)
           setPaged(true)
         },
         preview: async () => (await import('../../lib/previews/draw')).sheetPreview(engine),
         busy: () => draft.current !== null,
-        committedBytes: async () => engine.save(),
+        committedBytes: async () => {
+          await ensureEvaluated()
+          return engine.save()
+        },
         openEntry: () => {
           const d = draft.current
           return d && isChanged(d) ? JSON.stringify([d.sheet, d.row, d.col, d.text, d.runs, d.restyled]) : null
@@ -1291,24 +1462,42 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   // ── Sort and filter
   /** Runs a command that can refuse, and says why if it does. */
   const tell = (title: string, cmd: Record<string, unknown> & { cmd: string }) => {
-    const out = run<{ error?: string } | null>(cmd)
-    if (out?.error) void showDialog({ kind: 'info', title, message: out.error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+    const editRevision = engine.editRevision
+    engine.afterCommands(
+      () => {
+        if (engine.editRevision !== editRevision) return
+        const out = run<{ error?: string } | null>(cmd)
+        if (out?.error) void showDialog({ kind: 'info', title, message: out.error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+      },
+      () => say(title, 'Check your internet connection and try again.'),
+    )
   }
   const focusCells = () => gridRef.current?.querySelector<HTMLElement>('.sg-input')?.focus({ preventScroll: true })
   const sortFilter: SortFilterActions = {
-    sort: (keys, { header, row }: { header?: boolean; row?: number } = {}) => {
-      const pivot = row === undefined && engine.pivotAt()
+    sort: (keys, { header, row, sheet: targetSheet, range: targetRange } = {}) => {
+      const on = targetSheet ?? engine.state.sheet
+      const pivot = row === undefined && targetSheet === undefined && engine.pivotAt()
       if (pivot) return sortPivot(pivot, keys[0].desc)
-      const { r0, r1, c0, c1 } = engine.range
+      const { r0, r1, c0, c1 } = targetRange ?? engine.range
       const inside = keys.every((k) => k.col >= c0 && k.col <= c1)
       const range = row !== undefined ? { r0: row, c0: keys[0].col, r1: row, c1: keys[0].col } : inside ? { r0, c0, r1, c1 } : { r0, c0: keys[0].col, r1, c1: keys[0].col }
-      tell('Can’t sort these cells', { cmd: 'sort', sheet: engine.state.sheet, range, keys, header: header ?? null })
+      tell('Can’t sort these cells', { cmd: 'sort', sheet: on, range, keys, header: header ?? null })
     },
     openSort: () => {
       flushDraft()
-      const plan = engine.sortPlan()
-      if ('error' in plan) void showDialog({ kind: 'info', title: 'Can’t sort these cells', message: plan.error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
-      else setSortPlan({ plan, col: engine.state.anchor[1] })
+      const targetSheet = engine.state.sheet
+      const targetRange = { ...engine.range }
+      const anchorCol = engine.state.anchor[1]
+      const editRevision = engine.editRevision
+      engine.afterCommands(
+        () => {
+          if (engine.editRevision !== editRevision) return
+          const plan = JSON.parse(engine.doc.sortPlan(targetSheet, targetRange.r0, targetRange.c0, targetRange.r1, targetRange.c1)) as SortPlan | { error: string }
+          if ('error' in plan) void showDialog({ kind: 'info', title: 'Can’t sort these cells', message: plan.error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+          else setSortPlan({ plan, col: anchorCol, sheet: targetSheet, range: targetRange })
+        },
+        () => say('Can’t sort these cells', 'Check your internet connection and try again.'),
+      )
     },
     toggleFilter: () => tell('Can’t filter these cells', { cmd: 'toggleFilter', sheet: engine.state.sheet, range: engine.range }),
     clearFilter: (row, col) => tell('Can’t clear the filter', { cmd: 'clearFilter', sheet: engine.state.sheet, row, col }),
@@ -1317,7 +1506,15 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   }
   const openFilter = (row: number, col: number, button: DOMRect) => {
     flushDraft()
-    setFilterMenu({ row, col, anchor: { x: button.left, y: button.bottom + 4 } })
+    const anchor = { x: button.left, y: button.bottom + 4 }
+    const targetSheet = engine.state.sheet
+    const editRevision = engine.editRevision
+    engine.afterCommands(
+      () => {
+        if (engine.editRevision === editRevision && engine.state.sheet === targetSheet) setFilterMenu({ row, col, anchor })
+      },
+      () => say('Can’t filter this column', 'Check your internet connection and try again.'),
+    )
   }
 
   // ── Comments
@@ -1335,19 +1532,38 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       setChartSel(null)
       const there = commentAt(engine)
       if (there) return setNoteAsked(there.note ? { id: there.id } : null)
+      if (!engine.commandsHere) void engine.loadCommands().catch(() => {})
       engine.doc.draftStarted(sheet, row, col)
       setDraftComment({ note })
     },
     run: (op) => {
-      const error = engine.comment(engine.state.sheet, op)
-      if (error) void showDialog({ kind: 'info', title: 'Can’t change the comment', message: error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+      const targetSheet = engine.state.sheet
+      const editRevision = engine.editRevision
+      engine.afterCommands(
+        () => {
+          if (engine.editRevision !== editRevision) return
+          const error = engine.comment(targetSheet, op)
+          if (error) void showDialog({ kind: 'info', title: 'Can’t change the comment', message: error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+        },
+        () => say('Can’t change the comment', 'Check your internet connection and try again.'),
+      )
     },
     post: (text, author) => {
-      const [on, row, col] = engine.doc.draftCell()
-      comments.cancel()
-      if (on === undefined) return keepTyped(tab.id, text)
-      const error = engine.comment(on, { do: 'add', row, col, note: !!draftComment?.note, author, text })
-      if (error) void showDialog({ kind: 'info', title: 'Can’t add the comment', message: error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+      const note = !!draftComment?.note
+      engine.afterCommands(
+        () => {
+          const [on, row, col] = engine.doc.draftCell()
+          comments.cancel()
+          if (on === undefined) return keepTyped(tab.id, text)
+          const error = engine.comment(on, { do: 'add', row, col, note, author, text })
+          if (error) void showDialog({ kind: 'info', title: 'Can’t add the comment', message: error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+        },
+        () => {
+          comments.cancel()
+          keepTyped(tab.id, text)
+          say('Can’t add the comment', 'Check your internet connection and try again.')
+        },
+      )
     },
     cancel: () => {
       engine.doc.draftEnded()
@@ -1382,16 +1598,26 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const askLink = () => {
     flushDraft()
     if (engine.state.csv) return
+    if (!engine.commandsHere) void engine.loadCommands().catch(() => {})
     if (!rightOpen) useWorkspace.getState().toggleRight('xlsx', tab.id)
     setChartSel(null)
     setLinkAsked((n) => n + 1)
   }
   const setLink = (typed: string | null) => {
     flushDraft()
-    const address = typed && addressFor(typed, engine)
-    const error = typed && !address ? 'Writan opens web pages, email addresses, places in the workbook and files it can edit.' : engine.setLink(address || null)
-    if (error) void showDialog({ kind: 'info', title: 'Can’t link to that', message: error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
-    else focusCells()
+    const targetSheet = engine.state.sheet
+    const targetRange = engine.range
+    const editRevision = engine.editRevision
+    engine.afterCommands(
+      () => {
+        if (engine.editRevision !== editRevision) return
+        const address = typed && addressFor(typed, engine)
+        const error = typed && !address ? 'Writan opens web pages, email addresses, places in the workbook and files it can edit.' : engine.setLink(address || null, targetSheet, targetRange)
+        if (error) void showDialog({ kind: 'info', title: 'Can’t link to that', message: error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+        else focusCells()
+      },
+      () => say('Can’t link to that', 'Check your internet connection and try again.'),
+    )
   }
   const linkItems = (): MenuEntry[] => {
     const link = engine.cell?.link
@@ -1461,21 +1687,29 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     return changePage(engine, engine.state.sheet, patch)
   }
   const breaksMenu = (x: number, y: number) => {
+    const targetSheet = engine.state.sheet
     const { r0, c0 } = engine.range
-    const { rowBreaks, colBreaks, showBreaks } = engine.pageSetup(engine.state.sheet)
-    const shown = paged && showBreaks
-    const row = rowBreaks.includes(r0)
-    const col = colBreaks.includes(c0)
-    setMenu({
-      x,
-      y,
-      items: [
-        { label: row ? `Remove the break above row ${r0 + 1}` : `Break above row ${r0 + 1}`, disabled: !r0, onSelect: () => setPage({ rowBreaks: [[r0, !row]] }) },
-        { label: col ? `Remove the break left of column ${columnName(c0)}` : `Break left of column ${columnName(c0)}`, disabled: !c0, onSelect: () => setPage({ colBreaks: [[c0, !col]] }) },
-        { label: 'Remove all page breaks', separatorBefore: true, disabled: !rowBreaks.length && !colBreaks.length, onSelect: () => setPage({ noBreaks: true }) },
-        { label: shown ? 'Hide where pages end' : 'Show where pages end', onSelect: () => (showBreaks === shown ? setPage({ showBreaks: !shown }) : setPaged(true)) },
-      ],
-    })
+    const editRevision = engine.editRevision
+    engine.afterCommands(
+      () => {
+        if (engine.editRevision !== editRevision) return
+        const { rowBreaks, colBreaks, showBreaks } = engine.pageSetup(targetSheet)
+        const shown = paged && showBreaks
+        const row = rowBreaks.includes(r0)
+        const col = colBreaks.includes(c0)
+        setMenu({
+          x,
+          y,
+          items: [
+            { label: row ? `Remove the break above row ${r0 + 1}` : `Break above row ${r0 + 1}`, disabled: !r0, onSelect: () => setPage({ rowBreaks: [[r0, !row]] }) },
+            { label: col ? `Remove the break left of column ${columnName(c0)}` : `Break left of column ${columnName(c0)}`, disabled: !c0, onSelect: () => setPage({ colBreaks: [[c0, !col]] }) },
+            { label: 'Remove all page breaks', separatorBefore: true, disabled: !rowBreaks.length && !colBreaks.length, onSelect: () => setPage({ noBreaks: true }) },
+            { label: shown ? 'Hide where pages end' : 'Show where pages end', onSelect: () => (showBreaks === shown ? setPage({ showBreaks: !shown }) : setPaged(true)) },
+          ],
+        })
+      },
+      () => say('Can’t change page breaks', 'Check your internet connection and try again.'),
+    )
   }
 
   /** Copies or cuts the selection from a menu, through the grid's own handler. */
@@ -1534,10 +1768,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     const every = from === 0 && to === (rows ? info.rows : info.cols) - 1
     return [
       { label: `Group ${which}`, icon: <ListTree size={14} />, disabled: every, onSelect: () => tell(`Can’t group these ${what}`, { cmd: 'groupLines', sheet, rows, from, to, group: true }) },
-      { label: `Ungroup ${which}`, disabled: !inOne, onSelect: () => run({ cmd: 'groupLines', sheet, rows, from, to, group: false }) },
+      { label: `Ungroup ${which}`, disabled: !inOne, onSelect: () => engine.afterCommands(() => run({ cmd: 'groupLines', sheet, rows, from, to, group: false })) },
     ]
   }
   const groupMenu = (x: number, y: number) => {
+    if (!engine.commandsHere) void engine.loadCommands().catch(() => {})
     const { r0, c0, r1, c1 } = engine.range
     const [group, ungroup] = groupItems(false, c0, c1)
     const sheet = engine.state.sheet
@@ -1549,9 +1784,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         ...groupItems(true, r0, r1),
         { ...group, separatorBefore: true },
         ungroup,
-        { label: 'Clear outline', separatorBefore: true, disabled: !rowGroups && !colGroups, onSelect: () => run({ cmd: 'clearOutline', sheet }) },
-        { label: summaryAbove ? 'Put total rows below' : 'Put total rows above', separatorBefore: true, onSelect: () => run({ cmd: 'setSummary', sheet, rows: true, first: !summaryAbove }) },
-        { label: summaryLeft ? 'Put total columns on the right' : 'Put total columns on the left', onSelect: () => run({ cmd: 'setSummary', sheet, rows: false, first: !summaryLeft }) },
+        { label: 'Clear outline', separatorBefore: true, disabled: !rowGroups && !colGroups, onSelect: () => engine.afterCommands(() => run({ cmd: 'clearOutline', sheet })) },
+        { label: summaryAbove ? 'Put total rows below' : 'Put total rows above', separatorBefore: true, onSelect: () => engine.afterCommands(() => run({ cmd: 'setSummary', sheet, rows: true, first: !summaryAbove })) },
+        { label: summaryLeft ? 'Put total columns on the right' : 'Put total columns on the left', onSelect: () => engine.afterCommands(() => run({ cmd: 'setSummary', sheet, rows: false, first: !summaryLeft })) },
       ],
     })
   }
@@ -1575,6 +1810,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   }
 
   const cellMenu = (x: number, y: number) => {
+    if (!engine.commandsHere) void engine.loadCommands().catch(() => {})
     const range = engine.range
     const sheet = engine.state.sheet
     const cell = engine.cell
@@ -1647,6 +1883,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     pickPictures,
     pasteShapes,
     insertShape,
+    cantLoad,
     comments,
     openLink,
     askLink,
@@ -1693,6 +1930,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     pickPictures,
     pasteShapes,
     insertShape,
+    cantLoad,
     comments,
     openLink,
     askLink,
@@ -1773,7 +2011,16 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       setPage: ((patch) => actionsRef.current.setPage(patch)) satisfies SetPage,
       onGroupMenu: (x: number, y: number) => actionsRef.current.groupMenu(x, y),
       onBreaksMenu: (x: number, y: number) => actionsRef.current.breaksMenu(x, y),
-      onHeaders: () => setHeaders(engine.pageSetup(engine.state.sheet)),
+      onHeaders: () => {
+        const targetSheet = engine.state.sheet
+        const editRevision = engine.editRevision
+        engine.afterCommands(
+          () => {
+            if (engine.editRevision === editRevision && engine.state.sheet === targetSheet) setHeaders(engine.pageSetup(targetSheet))
+          },
+          () => say('Can’t open headers and footers', 'Check your internet connection and try again.'),
+        )
+      },
       onMerge: () => void actionsRef.current.mergeCells(),
       onOpenBordersMenu: (x: number, y: number) => {
         const { diagonalUp, diagonalDown, borderColor, borderStyle } = engine.cell ?? {}
@@ -1795,7 +2042,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       onChartChange: (patch: Record<string, unknown>) => actionsRef.current.setChart(patch),
       onOpenSparks: () => actionsRef.current.openSparks(),
       onPickPictures: () => actionsRef.current.pickPictures(),
-      onOpenShapeMenu: (x: number, y: number) => setNewShape({ x, y }),
+      onOpenShapeMenu: (x: number, y: number) => void engine.loadCommands().then(() => setNewShape({ x, y }), () => actionsRef.current.cantLoad()),
       onTextBox: () => actionsRef.current.insertShape(null),
       onSparks: (op: SparkOp) => actionsRef.current.changeSparks(op),
       sortFilter: {
@@ -1881,7 +2128,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             }}
           />
         ) : shapes ? (
-          <ShapePanel key={picked.join()} view={shapes} theme={engine.theme} onChange={changeShapes} onCrop={() => startCrop()} onDelete={() => deleteShapes()} onDuplicate={() => duplicateShapes()} onGroup={groupShapes} draw={(w, h) => engine.doc.shapeOutlines(w, h)} pickPicture={pickFill} />
+          <ShapePanel key={picked.join()} view={shapes} theme={engine.theme} onChange={changeShapes} onCrop={() => startCrop()} onDelete={() => deleteShapes()} onDuplicate={() => duplicateShapes()} onGroup={groupShapes} draw={(w, h) => engine.doc.shapeOutlines(w, h) ?? '{}'} pickPicture={pickFill} />
         ) : slicer ? (
           <SlicerPanel key={slicer.name} engine={engine} view={slicer} onChange={(op) => changeSlicer(slicer.name, op)} />
         ) : (
@@ -2066,9 +2313,10 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             focusCells()
           }}
           onSort={(keys, header) => {
+            const target = sortPlan
             setSortPlan(null)
             focusCells()
-            sortFilter.sort(keys, { header })
+            sortFilter.sort(keys, { header, sheet: target.sheet, range: target.range })
           }}
         />
       )}
@@ -2085,7 +2333,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           }}
         />
       )}
-      {newShape && <ShapeMenu anchor={newShape} groups={NEW_SHAPES} draw={(w, h) => engine.doc.shapeOutlines(w, h)} onPick={(shape, { square }) => insertShape(shape, square)} onClose={() => setNewShape(null)} />}
+      {newShape && <SheetShapeMenu anchor={newShape} draw={(w, h) => engine.doc.shapeOutlines(w, h) ?? '{}'} onPick={(shape, { square }) => insertShape(shape, square)} onClose={() => setNewShape(null)} />}
       {crop && <CropOverlay src={crop.src} frame={crop.frame} image={crop.image} onDone={endCrop} onCancel={() => endCrop()} />}
       {!menu && active && peek.card}
       {menu && <PopoverMenu anchor={menu} items={menu.items} onClose={() => setMenu(null)} />}
@@ -2441,7 +2689,7 @@ const SheetInspector = memo(function SheetInspector({
           </CellNumberFormatSection>
         ),
         alignment: <CellAlignSection engine={engine} onFormat={onFormat} onMerge={onMerge} onOpenBordersMenu={onOpenBordersMenu} />,
-        comments: !csv && <CommentsSection engine={engine} draft={draftComment} editing={noteAsked} actions={comments} />,
+        comments: !csv && <CommentsSectionShell engine={engine} draft={draftComment} editing={noteAsked} actions={comments} />,
         link: !csv && <LinkSection engine={engine} asked={linkAsked} onOpen={links.open} onSet={links.set} />,
         'sort-filter': <SortFilterSection engine={engine} actions={sortFilter} />,
         chart: !csv && (
@@ -2472,11 +2720,11 @@ const SheetInspector = memo(function SheetInspector({
             {chartNote && <p className="ed-empty">{chartNote}</p>}
           </Section>
         ),
-        table: !csv && <TableSection engine={engine} onRun={onRun} onPivot={() => pivots.open({ kind: 'create' })} onSlicers={pivots.slicers} />,
-        conditional: !csv && <ConditionalSection engine={engine} onRun={onRun} />,
-        validation: !csv && <ValidationSection engine={engine} onRun={onRun} />,
+        table: !csv && <TableSectionShell engine={engine} onRun={onRun} onPivot={() => pivots.open({ kind: 'create' })} onSlicers={pivots.slicers} />,
+        conditional: !csv && <ConditionalSectionShell engine={engine} onRun={onRun} />,
+        validation: !csv && <ValidationSectionShell engine={engine} onRun={onRun} />,
         'rows-columns': <SheetGridSizeSection engine={engine} onRun={onRun} onOpenFreezeMenu={onOpenFreezeMenu} onGroupMenu={onGroupMenu} />,
-        'page-setup': !csv && <PageSetupSection engine={engine} setPage={setPage} onBreaksMenu={onBreaksMenu} onHeaders={onHeaders} />,
+        'page-setup': !csv && <PageSetupSectionShell engine={engine} setPage={setPage} onBreaksMenu={onBreaksMenu} onHeaders={onHeaders} />,
         sheet: !csv && <SheetMetaSection engine={engine} onRun={onRun} />,
         encoding: csv && <EncodingSection engine={engine} onRun={onRun} />,
         check: <CheckSection doc={{ kind: 'xlsx', engine }} />,
@@ -2516,7 +2764,7 @@ const CellNumberFormatSection = memo(function CellNumberFormatSection({
     { title: '', numberFormat: '' },
   )
   // The workbook's own can be read again only once there are more.
-  const count = useEngineSelector(engine, (e) => e.doc.numberFormatCount(), 0)
+  const count = useEngineSelector(engine, (e) => e.numberFormatCount, 0)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const own = useMemo(() => (JSON.parse(engine.doc.numberFormats()) as string[]).filter((code) => !NUMBER_FORMATS.some((f) => f.value === code)), [engine, count])
   const options = useMemo(() => [...NUMBER_FORMATS, ...own.map((code) => ({ value: code, label: code })), { value: TYPED, label: 'Custom…' }], [own])
@@ -2622,7 +2870,7 @@ const CellTextSection = memo(function CellTextSection({
         <ColorButton value={t.color} label="Text color" icon={<Baseline size={15} />} onChange={(hex) => onFormat({ color: hex })} />
         {!t.csv && <ThemeColorsButton theme={engine.theme} value={t.color} onPick={(color) => onFormat({ color })} />}
       </Tools>
-      <FillFields cell label="Fill" look={fill} kinds={['none', 'color', 'gradient', 'pattern']} accent={engine.theme.find((c) => c[0] === 'accent1')?.[1] ?? '#4472C4'} theme={t.csv ? undefined : engine.theme} onChange={(look) => onFormat(fillPatch(look))} />
+      <CellFillFields look={fill} accent={engine.theme.find((c) => c[0] === 'accent1')?.[1] ?? '#4472C4'} theme={t.csv ? undefined : engine.theme} onChange={(look) => onFormat(fillPatch(look))} />
     </>
   )
 })
@@ -2800,9 +3048,18 @@ const HideLinesActs = memo(function HideLinesActs({ engine, onRun }: { engine: S
     { manyRows: false, manyCols: false, allRows: false, allCols: false, rows: false, cols: false },
   )
   const hide = (rows: boolean, hide: boolean) => {
+    const targetSheet = engine.state.sheet
     const { r0, c0, r1, c1 } = engine.range
-    const out = onRun({ cmd: 'hideLines', sheet: engine.state.sheet, rows, from: rows ? r0 : c0, to: rows ? r1 : c1, hide }) as { error?: string } | null
-    if (out?.error) void showDialog({ kind: 'info', title: `Can’t ${hide ? 'hide' : 'show'} these ${rows ? 'rows' : 'columns'}`, message: out.error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+    const editRevision = engine.editRevision
+    const title = `Can’t ${hide ? 'hide' : 'show'} these ${rows ? 'rows' : 'columns'}`
+    engine.afterCommands(
+      () => {
+        if (engine.editRevision !== editRevision) return
+        const out = onRun({ cmd: 'hideLines', sheet: targetSheet, rows, from: rows ? r0 : c0, to: rows ? r1 : c1, hide }) as { error?: string } | null
+        if (out?.error) void showDialog({ kind: 'info', title, message: out.error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+      },
+      () => void showDialog({ kind: 'info', title, message: 'Check your internet connection and try again.', buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' }),
+    )
   }
   return (
     <>
@@ -2825,7 +3082,7 @@ const SheetMetaSection = memo(function SheetMetaSection({
   engine: SheetsEngine
   onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
 }) {
-  const [protecting, setProtecting] = useState(false)
+  const [protecting, setProtecting] = useState<number | null>(null)
   const [naming, setNaming] = useState(false)
   const { sheet, name, count, isProtected, password, locked, hidden, rtl } = useEngineSelector(
     engine,
@@ -2859,11 +3116,22 @@ const SheetMetaSection = memo(function SheetMetaSection({
           icon={isProtected ? <LockOpen size={15} /> : <Lock size={15} />}
           label={isProtected ? 'Unprotect sheet' : 'Protect sheet…'}
           title={isProtected ? undefined : 'Prevent edits to locked cells and hide protected formulas'}
-          onClick={() => (isProtected && !password ? onRun({ cmd: 'protect', sheet, draft: { on: false } }) : setProtecting(true))}
+          onClick={() => {
+            const targetSheet = sheet
+            const editRevision = engine.editRevision
+            engine.afterCommands(
+              () => {
+                if (engine.editRevision !== editRevision || engine.state.sheet !== targetSheet) return
+                if (isProtected && !password) onRun({ cmd: 'protect', sheet: targetSheet, draft: { on: false } })
+                else setProtecting(targetSheet)
+              },
+              () => void showDialog({ kind: 'info', title: 'Can’t change protection', message: 'Check your internet connection and try again.', buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' }),
+            )
+          }}
         />
       </ActGrid>
       {naming && <NamesDialog engine={engine} onClose={() => setNaming(false)} />}
-      {protecting && <ProtectDialog engine={engine} sheet={sheet} onClose={() => setProtecting(false)} />}
+      {protecting !== null && <ProtectDialog engine={engine} sheet={protecting} onClose={() => setProtecting(null)} />}
       <Button variant="danger" block disabled={count <= 1} onClick={() => onRun({ cmd: 'deleteSheet', sheet })}>
         <Trash2 size={14} /> Delete sheet
       </Button>
@@ -2911,3 +3179,158 @@ function circularName(engine: SheetsEngine, c: { sheet: number; row: number; col
   const cell = `${columnName(c.col)}${c.row + 1}`
   return c.sheet === engine.state.sheet ? cell : `${quoteSheet(engine.sheets[c.sheet]?.name ?? '')}!${cell}`
 }
+
+const CELL_FILL_KINDS = [
+  { value: 'none', label: 'None' },
+  { value: 'color', label: 'Color' },
+  { value: 'gradient', label: 'Gradient' },
+  { value: 'pattern', label: 'Pattern' },
+]
+
+/** Plain cell fill (none/color) rendered inline; gradient/pattern lazy-loads `LookFields.tsx`. */
+function CellFillFields({ look, accent, theme, onChange }: { look: FillLook | null; accent: string; theme?: ThemeColors; onChange: (look: FillLook) => void }) {
+  if (look?.kind === 'gradient' || look?.kind === 'pattern') {
+    return <LazyFillFields cell label="Fill" look={look} kinds={['none', 'color', 'gradient', 'pattern']} accent={accent} theme={theme} onChange={onChange} />
+  }
+  const change = (to: string) => {
+    const main = look?.kind === 'color' ? look.hex : accent
+    const plain = '#FFFFFF'
+    if (to === 'none') onChange({ kind: 'none' })
+    else if (to === 'color') onChange({ kind: 'color', hex: main })
+    else if (to === 'gradient') onChange({ kind: 'gradient', stops: [[0, main], [100, main.slice(0, 7).toUpperCase() === accent.toUpperCase() ? plain : accent]], angle: 90, from: 'center', turns: true })
+    else if (to === 'pattern') onChange({ kind: 'pattern', preset: 'lightUp', fore: accent, back: main.slice(0, 7).toUpperCase() === accent.toUpperCase() ? plain : main })
+  }
+  return (
+    <>
+      <div>
+        <SelectField label="Fill" value={look?.kind ?? null} placeholder="Mixed" options={CELL_FILL_KINDS} onChange={change} />
+      </div>
+      {look?.kind === 'color' && <ColorField value={look.hex} label="Fill color" theme={theme} onChange={(to) => onChange({ kind: 'color', hex: `#${to}` })} />}
+      {!look && <ColorField value={null} label="Fill color" theme={theme} onChange={(hex) => onChange({ kind: 'color', hex: `#${hex}` })} />}
+    </>
+  )
+}
+
+const CommentsSectionShell = memo(function CommentsSectionShell({ engine, draft, editing, actions }: { engine: SheetsEngine; draft: DraftComment | null; editing: { id: string } | null; actions: CommentActions }) {
+  const hasAny = useEngineSelector(engine, (e) => e.commentsOf(e.state.sheet).length > 0, false)
+  if (hasAny || draft) return <LazyCommentsSection engine={engine} draft={draft} editing={editing} actions={actions} />
+  return (
+    <Section
+      title="Comments"
+      actions={
+        <span className="block-head-end">
+          <Count n={0} />
+          <IconButton
+            label={withKeys('Add comment', 'xlsx.comment')}
+            size="sm"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => actions.add(false)}
+          >
+            <MessageSquarePlus size={14} />
+          </IconButton>
+        </span>
+      }
+    />
+  )
+})
+
+const SortFilterSection = memo(function SortFilterSection({ engine, actions }: { engine: SheetsEngine; actions: SortFilterActions }) {
+  const { on, active, at, csv } = useEngineSelector(
+    engine,
+    (e) => {
+      const [r, c] = e.state.anchor
+      const filters = e.geometryOf(e.state.sheet).info.filters
+      const f = filters?.find((f) => r >= f.row && r <= f.r1 && c >= f.c0 && c <= f.c1) ?? filters?.[0]
+      return { on: !!f, active: !!f?.active.length, at: f ? `${f.row},${f.c0}` : '', csv: e.state.csv }
+    },
+    { on: false, active: false, at: '', csv: false },
+  )
+  const [row, col] = at.split(',').map(Number)
+  const quick = (desc: boolean) => actions.sort([{ col: engine.state.anchor[1], desc }])
+  const preload = () => {
+    if (!engine.commandsHere) void engine.loadCommands().catch(() => {})
+  }
+  return (
+    <Section title={csv ? 'Sort' : 'Sort and filter'}>
+      <div onPointerEnter={preload} onFocus={preload}>
+      <ActGrid fit>
+        <Act icon={<ArrowDownAZ size={15} />} label="Sort A to Z" title="Sort rows by this column, lowest first" onClick={() => quick(false)} />
+        <Act icon={<ArrowDownZA size={15} />} label="Sort Z to A" title="Sort rows by this column, highest first" onClick={() => quick(true)} />
+        <Act icon={<ArrowUpDown size={15} />} label="Sort by…" title="Sort by more than one column" onClick={actions.openSort} />
+        {!csv && (
+          <Act
+            icon={<Funnel size={15} />}
+            label="Filter"
+            active={on}
+            title={on ? 'Remove filters and show all rows' : 'Add filter buttons to the first row'}
+            onClick={actions.toggleFilter}
+          />
+        )}
+        {active && <Act icon={<FunnelX size={15} />} label="Show all" title="Clear every column’s filter" onClick={() => actions.clearFilter(row, col)} />}
+        {active && <Act icon={<RotateCw size={15} />} label="Reapply" title="Filter again after changing cells" onClick={() => actions.reapplyFilter(row, col)} />}
+      </ActGrid>
+      </div>
+    </Section>
+  )
+})
+
+const TableSectionShell = memo(function TableSectionShell({ engine, onRun, onPivot, onSlicers }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown; onPivot: () => void; onSlicers: () => void }) {
+  const { table, sheet } = useEngineSelector(
+    engine,
+    (e) => ({ table: e.cell?.table ?? null, sheet: e.state.sheet }),
+    { table: null as TableView | null, sheet: 0 },
+  )
+  const [note, setNote] = useState<string | null>(null)
+  if (table) return <LazyTableSection engine={engine} onRun={onRun} onPivot={onPivot} onSlicers={onSlicers} />
+  return (
+    <Section title="Table">
+      <ActGrid columns={1}>
+        <Act
+          icon={<Table2 size={15} />}
+          label="Make table"
+          title="Use the first row as headers"
+          onClick={() => {
+            const targetSheet = sheet
+            const targetRange = engine.range
+            const editRevision = engine.editRevision
+            engine.afterCommands(
+              () => {
+                if (engine.editRevision !== editRevision) return
+                const out = onRun({ cmd: 'createTable', sheet: targetSheet, range: targetRange })
+                setNote(out && typeof out === 'object' && 'error' in out ? String((out as { error: unknown }).error) : null)
+              },
+              () => setNote('Check your internet connection and try again.'),
+            )
+          }}
+        />
+        <Act icon={<Sheet size={15} />} label="Make PivotTable…" title="Summarize data by category" onClick={onPivot} />
+      </ActGrid>
+      {note && <p className="ed-empty">{note}</p>}
+    </Section>
+  )
+})
+
+const ConditionalSectionShell = memo(function ConditionalSectionShell({ engine, onRun }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown }) {
+  const sheet = useEngineSelector(engine, (e) => e.state.sheet, 0)
+  return (
+    <Section title="Conditional formatting" collapsible defaultOpen={false}>
+      <LazyConditionalRules key={sheet} engine={engine} onRun={onRun} />
+    </Section>
+  )
+})
+
+const ValidationSectionShell = memo(function ValidationSectionShell({ engine, onRun }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown }) {
+  return (
+    <Section title="Data validation" collapsible defaultOpen={false}>
+      <LazyValidationRule engine={engine} onRun={onRun} />
+    </Section>
+  )
+})
+
+const PageSetupSectionShell = memo(function PageSetupSectionShell(props: { engine: SheetsEngine; setPage: SetPage; onBreaksMenu: (x: number, y: number) => void; onHeaders: () => void }) {
+  return (
+    <Section title="Page setup" collapsible defaultOpen={false}>
+      <LazyPageFields {...props} />
+    </Section>
+  )
+})
