@@ -8204,7 +8204,12 @@ mod tests {
                     }
                     6 if undoes => _ = if next(3) == 0 { v.redo() } else { v.undo() },
                     6 if round % 4 == 0 => v.shift_rows(0, range.start.row + next(4), 1),
-                    _ => v.set_input(0, CellRef::new(range.start.row, range.start.col + at % range.cols()), &format!("h{step}")),
+                    _ => {
+                        let header = CellRef::new(range.start.row, range.start.col + at % range.cols());
+                        let was = v.sheets()[0].value(header).display();
+                        typed.retain(|t| t.1 != was);
+                        v.set_input(0, header, &format!("h{step}"));
+                    }
                 }
                 // As the page does after each edit.
                 room.views[who].collab_stage();
@@ -8222,11 +8227,15 @@ mod tests {
                 return;
             }
             let all: Vec<String> = room.views[0].sheets()[0].rows.iter().flat_map(|r| &r.cells).map(|c| c.value.display()).collect();
-            // What's gone was typed over later, as a header, or its author is told. That's for something else in the first of
-            // its cells, and what they typed after that goes too.
+            // The author of what's gone is told. That's for something else in the first of its cells, and what they typed
+            // after that goes too.
             let lost: Vec<Vec<&Lost<CStep>>> = room.views.iter().map(|v| v.replica.as_ref().unwrap().lost().collect()).collect();
-            for (who, text, at) in typed.iter().filter(|(_, text, at)| at.row != 2 && !all.contains(text)) {
-                let told = lost[*who].iter().any(|l| room.views[*who].typed_text(l).split(['\t', '\n']).any(|t| t == text));
+            for (who, text, at) in typed.iter().filter(|(_, text, _)| !all.contains(text)) {
+                let has = |s: &CStep| {
+                    let CStep::Cells { cells, .. } = s else { return false };
+                    cells.iter().any(|c| c.2.as_ref().is_some_and(|c| c.value.display() == *text))
+                };
+                let told = lost[*who].iter().any(|l| l.steps.iter().any(has));
                 assert!(told, "round {round}: {text} is gone from {at}");
             }
             for l in lost.iter().flatten().filter(|_| round % 4 != 0) {
