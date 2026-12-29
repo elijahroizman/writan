@@ -959,6 +959,11 @@ impl StyleSheet {
         }
     }
 
+    /// Whether cells with it are formatted as Text.
+    pub(crate) fn is_text(&self, index: u32) -> bool {
+        self.xfs.get(index as usize).is_some_and(|xf| self.number_format(xf.num_fmt) == "@")
+    }
+
     /// Whether two style indexes look the same, though they're not one.
     pub(crate) fn same_format(&self, a: u32, b: u32) -> bool {
         a == b || self.format(a) == self.format(b)

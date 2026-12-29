@@ -224,6 +224,9 @@ impl Layer for Sheets {
             for row in &sheet.rows {
                 for cell in &row.cells {
                     if let Some(f) = &cell.formula {
+                        if formula::leaves_out_table(f) {
+                            return true;
+                        }
                         if !formula::may_need_file_text(f) {
                             continue;
                         }
@@ -241,10 +244,18 @@ impl Layer for Sheets {
     fn before_write(&self, doc: &mut Document, to: Kind) -> Result<()> {
         if to == Kind::Sheets {
             if let Body::Workbook { sheets } = &mut doc.body {
-                for sheet in sheets {
+                let tables = doc.package.as_ref().map(|pkg| Table::read(pkg, sheets)).unwrap_or_default();
+                for (index, sheet) in sheets.iter_mut().enumerate() {
                     for row in &mut sheet.rows {
                         for cell in &mut row.cells {
                             if let Some(f) = &mut cell.formula {
+                                // Also what's as it was in the file, which Writan wrote like that once.
+                                if formula::leaves_out_table(f) {
+                                    let here = Some((index, CellRef::new(row.index, cell.col)));
+                                    let home = Table::find(&tables, None, here).map(Table::called);
+                                    **f = formula::with_tables(&formula::file_text(f), home);
+                                    continue;
+                                }
                                 if !formula::may_need_file_text(f) {
                                     continue;
                                 }
@@ -364,11 +375,13 @@ fn write_sizes(doc: &Document, pkg: &mut Package) -> Result<()> {
             )
         })
         .collect();
+    // Files saved with a table's slicers before a PivotTable's lose the table's in Excel.
+    let ordered = view::slicers::order_in_book(&mut workbook.root);
     let named = |e: &Element| e.attr("name").is_some_and(|v| v.eq_ignore_ascii_case(SIZE_NAME));
     let is_size = |n: &Node| matches!(n, Node::Element(e) if named(e));
     let existing: Vec<Element> =
         workbook.root.child(ns::X, "definedNames").map(|d| d.elements().filter(|e| named(e)).cloned().collect()).unwrap_or_default();
-    if existing == wanted {
+    if existing == wanted && !ordered {
         return Ok(());
     }
     let mut names = workbook.root.child(ns::X, "definedNames").cloned().unwrap_or_else(|| Element::new(ns::X, "definedNames"));

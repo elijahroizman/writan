@@ -84,7 +84,12 @@ impl Table {
         self.index == sheet && crate::view::commands::overlaps(&self.range, range)
     }
 
-    /// Whether a reference to it by name is to one row and column at most.
+    /// What formulas call it.
+    pub(crate) fn called(&self) -> &str {
+        &self.display_name
+    }
+
+    /// Whether that's `name`.
     pub(crate) fn is_called(&self, name: &str) -> bool {
         self.display_name.eq_ignore_ascii_case(name) || self.name.eq_ignore_ascii_case(name)
     }
