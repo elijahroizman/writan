@@ -468,7 +468,7 @@ English is built in. If your scans are in other languages, choose them in **Sett
 
 Open as many files as you like and switch with ⌘1–⌘9 or ⇧⌘[ / ⇧⌘]. Drag tabs to reorder them. Right-click a tab to duplicate it (⇧⌘D), for example to keep a textbook's questions and answers side by side. Open tabs come back the next time you launch. A restored tab loads its document the first time you look at it.
 
-The Home tab's **Recent** list has the files and folders you've opened, and its filters show only Office files, notes (Markdown and text), PDFs, images or LaTeX. Each drops off 30 days after you last opened it, unless you pick 1, 3 or 7 in **Settings › General**. A card previews the first page, slide or cells of a document, or the whole image. For LaTeX, it shows the first page of the compiled PDF. Writan draws the preview while you have the file open and keeps it on this computer until the file leaves the list.
+The Home tab's **Recent** list has the files and folders you've opened. A file you open from the open folder doesn't get a card of its own there: the folder's card stands for it, and moves to the front. The filters show only Office files, notes (Markdown and text), PDFs, images or LaTeX, and those include the files you opened from a folder. Each drops off 30 days after you last opened it, unless you pick 1, 3 or 7 in **Settings › General**. A card previews the first page, slide or cells of a document, or the whole image. For LaTeX, it shows the first page of the compiled PDF. Writan draws the preview while you have the file open and keeps it on this computer until the file leaves the list.
 
 ## Small windows
 
@@ -488,7 +488,7 @@ Writan's layout follows the window's size on every system, down to its smallest,
 
 **File › Open…** (⌘O) opens a folder as well as files: on a Mac, pick the folder in the panel; on Windows and Linux, go into it and click **Open Folder**. It opens in a sidebar to the left of everything, like a project in a code editor. It lists the folder's documents, with subfolders you can expand; click a file to open it in a tab. Files Writan can't open are hidden unless you pick **Show all files** from the sidebar's **⋯** menu. That shows hidden files and folders, such as `.agents`, too. `node_modules` and a few others like it are always left out.
 
-Type in **Find a file** to search every document under the folder by name. ⇧⌘E hides and shows the sidebar. The folder (and which subfolders were expanded) comes back the next time you open Writan, and Home's Recent list has the folders you've opened, under All and Folders. Dropping a folder on the window opens it too. The list refreshes when you come back to Writan from another app; the **⋯** menu also has **Refresh**, **Collapse all folders** and **Close folder**. Drag the sidebar's edge to make it wider.
+Type in **Find a file** to search every document under the folder by name. ⇧⌘E hides and shows the sidebar. The folder (and which subfolders were expanded) comes back the next time you open Writan, and Home's Recent list has the folders you've opened, under All. Dropping a folder on the window opens it too. The list refreshes when you come back to Writan from another app; the **⋯** menu also has **Refresh**, **Collapse all folders** and **Close folder**. Drag the sidebar's edge to make it wider.
 
 ## Files on a server
 
