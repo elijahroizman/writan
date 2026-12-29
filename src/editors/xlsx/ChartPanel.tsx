@@ -4,7 +4,7 @@
 import { Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { AltTextSection } from '../AltText'
-import { BlockRow, InspectorBlocks, Tools } from '../blocks'
+import { BlockRow, InspectorBlocks } from '../blocks'
 import { Checkbox, ColorField, IconButton, NumberField, Section, Segmented, SelectField, Switch, TextField } from '../../components/ui'
 import type { ChartGrouping, ChartKind, ChartView, ErrorBars, Trendline } from '../../engine/sheets/engine'
 import { typeOf, type ChartType } from '../../engine/sheets/chartParts'
@@ -139,20 +139,16 @@ export default function ChartPanel({ chart, onChange, onDelete }: { chart: Chart
                 </IconButton>
               }
             >
-              {[0, 6].map((from) => (
-                <Tools key={from} label={from ? 'More chart types' : 'Chart type'}>
-                  {kindsFor(chart.pivot).slice(from, from + 6).map((k) => (
-                    <IconButton
-                      key={k.kind}
-                      label={k.label}
-                      active={type === k.kind}
-                      onClick={() => setRefused(onChange(k.kind === 'combo' ? { combine: true } : { kind: k.kind }) ? null : k.kind)}
-                    >
-                      {k.icon}
-                    </IconButton>
-                  ))}
-                </Tools>
-              ))}
+              <SelectField
+                label="Chart type"
+                value={type}
+                options={kindsFor(chart.pivot).map((k) => ({ value: k.kind, label: k.label }))}
+                placeholder="Pick a type"
+                onChange={(v) => {
+                  const kind = v as ChartType
+                  setRefused(onChange(kind === 'combo' ? { combine: true } : { kind }) ? null : kind)
+                }}
+              />
               {refused && <p className="ed-empty" role="status">{needsOf(refused)}</p>}
               {type === 'other' && <p className="ed-empty">This kind of chart isn’t drawn here. Picking a type replaces it.</p>}
               {stacks(chart.kind) && type !== 'combo' && type !== 'stock' && <Segmented value={chart.grouping} onChange={(grouping) => onChange({ grouping })} options={stackings(chart.kind)} />}

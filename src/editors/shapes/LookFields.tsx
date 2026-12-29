@@ -1,7 +1,7 @@
 // The controls for fills, lines and effects, for the inspectors of all three Office editors.
 
 import { Image as ImageIcon, Trash2 } from 'lucide-react'
-import { useRef, useState, type ReactNode } from 'react'
+import { useRef, useState } from 'react'
 import { Button, ColorField, IconButton, NumberField, SelectField, Switch } from '../../components/ui'
 import type { ThemeColors } from '../../lib/themeColors'
 import type { EffectsLook, FillLook, GradientLook, HeadLook, LineLook, PictureLook, TileLook } from '../../engine/looks'
@@ -141,10 +141,10 @@ const KINDS = [
 
 /**
  * A fill of any kind. `kinds` leaves out those there's no control for, whose name shows for one that has it, `accent` and `plain` are colors to start with, and `pickPicture`
- * asks for a picture and gives its media id. `theme` has the document's colors to offer, and `swatches` goes under a plain color.
+ * asks for a picture and gives its media id. `theme` has the document's colors to offer.
  * `cell` offers what Excel has for a cell: solid colors, patterns of its own, and gradients across or out from a corner or the center.
  */
-export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed', accent, plain = '#FFFFFF', shown, theme, cell, pickPicture, onReset, swatches }: {
+export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed', accent, plain = '#FFFFFF', shown, theme, cell, pickPicture, onReset }: {
   label: string
   look: FillLook | null
   onChange: (look: FillLook) => void
@@ -159,7 +159,6 @@ export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed'
   pickPicture?: () => Promise<string | null>
   /** Gives it back what it would have without a fill of its own, or null when it hasn't one. Without this there's no button for it. */
   onReset?: (() => void) | null
-  swatches?: (value: string | null, pick: (hex: string) => void) => ReactNode
 }) {
   // A web page may open its file chooser only on a click, so there's a button until a picture is chosen.
   const [choosing, setChoosing] = useState(false)
@@ -207,7 +206,6 @@ export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed'
       </div>
       {!choosing && look?.kind === 'color' && <Tint hex={look.hex} label={`${label} color`} theme={theme} cell={cell} onChange={(hex) => set({ kind: 'color', hex })} />}
       {!choosing && !look && <ColorField value={color} label={`${label} color`} theme={theme} onChange={pickColor} />}
-      {(kind === 'color' || kind === 'none' || !kind) && swatches?.(color, pickColor)}
       {shows('gradient') && look?.kind === 'gradient' && <GradientFields look={look} theme={theme} cell={cell} onChange={set} />}
       {!choosing && look?.kind === 'pattern' && (
         <>
@@ -304,14 +302,6 @@ export function EffectFields({ look, accent, theme, onChange }: { look: EffectsL
         options={named(REFLECTIONS)}
         onChange={(to) => onChange({ reflection: REFLECTIONS.find((r) => r.label === to)?.look ?? null })}
       />
-      {reflection && (
-        <div className="ed-pair">
-          <NumberField label="Opacity" suffix="%" min={0} max={100} value={reflection.alpha} onCommit={(alpha) => onChange({ reflection: { ...reflection, alpha } })} />
-          <NumberField label="Size" suffix="%" min={0} max={100} precision={1} value={reflection.size} onCommit={(size) => onChange({ reflection: { ...reflection, size } })} />
-          {points('Blur', reflection.blur, (blur) => onChange({ reflection: { ...reflection, blur } }))}
-          {points('Distance', reflection.distance, (distance) => onChange({ reflection: { ...reflection, distance } }))}
-        </div>
-      )}
       <div className="ed-pair">
         {points('Glow', look && (glow?.size ?? 0), (size) => onChange({ glow: size ? { color: glow?.color ?? withOpacity(accent, 40), size } : null }))}
         {points('Soft edges', look && (soft ?? 0), (size) => onChange({ soft: size || null }))}

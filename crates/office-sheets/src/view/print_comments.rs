@@ -277,19 +277,13 @@ mod tests {
         let on = v.comments(0)[0].first.id.clone();
         let host = &mut FixedMeasurer::default();
         assert!(v.shown_notes(host, 0).is_empty());
-        for op in [
-            CommentOp::Show { on: on.clone(), shown: true },
-            CommentOp::Fill { on: on.clone(), color: "#ddeeff".into() },
-            CommentOp::Format { on, range: Some((0, 6)), look: comments::NoteLook { size: Some(20.0), ..Default::default() } },
-        ] {
-            v.comment(0, &op).unwrap();
-        }
+        v.comment(0, &CommentOp::Show { on, shown: true }).unwrap();
         assert_eq!(v.print_ranges(host, 0)[0].range.end, CellRef::new(0, 0));
         v.set_page_setup(0, &PagePatch { comments: Some(CommentsAs::OnSheet), ..Default::default() }).unwrap();
         let end = v.print_ranges(host, 0)[0].range.end;
         let drawn = v.shown_notes(host, 0);
         let [Item::Path { .. }, Item::Group { x, y, w, h, items, .. }, Item::Path { .. }] = &drawn[..] else { panic!("a line and a box") };
-        assert!(matches!(&items[0], Item::Rect { fill: Some(f), .. } if f == "#ddeeff"));
+        assert!(matches!(&items[0], Item::Rect { fill: Some(f), .. } if f == "#ffffe1"));
         let mut looks: Vec<u32> = Vec::new();
         items.iter().for_each(|i| {
             if let Item::Text { s, .. } = i {

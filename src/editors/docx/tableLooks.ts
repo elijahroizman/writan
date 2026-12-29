@@ -1,4 +1,4 @@
-// How a table style has each cell of a table look, for the pictures of styles in the inspector and the dialog.
+// How a table style has each cell of a table look, for the pictures of styles in the inspector.
 // The document's own tables are the engine's.
 
 import type { CSSProperties } from 'react'
@@ -7,23 +7,6 @@ import { plainColor } from '../../lib/themeColors'
 
 type Parts = Record<string, TablePartLook>
 type Line = NonNullable<TablePartLook['borders']>[number]
-
-/** The parts of a style, as the dialog lists them. */
-export const PARTS: { id: string; label: string }[] = [
-  { id: 'wholeTable', label: 'Whole table' },
-  { id: 'firstRow', label: 'Header row' },
-  { id: 'lastRow', label: 'Total row' },
-  { id: 'firstCol', label: 'First column' },
-  { id: 'lastCol', label: 'Last column' },
-  { id: 'band1Horz', label: 'Odd rows' },
-  { id: 'band2Horz', label: 'Even rows' },
-  { id: 'band1Vert', label: 'Odd columns' },
-  { id: 'band2Vert', label: 'Even columns' },
-  { id: 'nwCell', label: 'Top left cell' },
-  { id: 'neCell', label: 'Top right cell' },
-  { id: 'swCell', label: 'Bottom left cell' },
-  { id: 'seCell', label: 'Bottom right cell' },
-]
 
 /** What's on for a table when nothing says so, as in Word. */
 export const USUAL: Record<TablePart, boolean> = { firstRow: true, lastRow: false, firstColumn: true, lastColumn: false, bandedRows: true, bandedColumns: false }

@@ -183,7 +183,7 @@ impl Fx {
         let count: usize = texts
             .map(|t| match by {
                 Pieces::Words => t.split_whitespace().count(),
-                _ => t.chars().filter(|c| !c.is_whitespace()).count(),
+                Pieces::Letters => t.chars().filter(|c| !c.is_whitespace()).count(),
             })
             .sum();
         (gap * count.saturating_sub(1) as f64).round() as u32
@@ -214,22 +214,6 @@ impl Fx {
         children(self.node()).filter_map(ctn).map(ends).max().unwrap_or_else(|| number(self.node(), "dur").unwrap_or(0))
     }
 
-    fn set_pieces(&mut self, by: Option<Pieces>, gap: Option<f64>) {
-        let was = self.pieces();
-        let length = f64::from(self.length().max(1));
-        let percent = gap.or_else(|| was.map(|(_, gap)| gap / length * 100.0)).unwrap_or(10.0);
-        let kind = match by.or(was.map(|(by, _)| by)) {
-            Some(Pieces::Letters) => "lt",
-            Some(Pieces::Words) => "wd",
-            _ => {
-                self.node_mut().remove_children(P, "iterate");
-                return;
-            }
-        };
-        let share = p("tmPct").with_attr("", "val", ((percent.clamp(0.0, 1000.0) * 1000.0).round() as u32).to_string());
-        self.node_mut().place(p("iterate").with_attr("", "type", kind).with_child(share), NODE);
-    }
-
     fn followers(&self) -> impl Iterator<Item = &Element> {
         self.node().child(P, "subTnLst").into_iter().flat_map(Element::elements)
     }
@@ -253,48 +237,6 @@ impl Fx {
         }
         let color = el.child(P, "to")?.elements().next()?.attr("val")?.to_string();
         Some(After::Dim { color })
-    }
-
-    fn set_after(&mut self, after: &After) -> Result<(), String> {
-        let node = p("cTn").with_attr("", "dur", "1").with_attr("", "fill", "hold").with_attr("", "display", "0");
-        let node = |next: bool| {
-            let rel = if next { "nextClick" } else { "sameClick" };
-            let node = node.clone().with_attr("", "masterRel", rel).with_attr("", "afterEffect", "1");
-            // At once is when the effect ends.
-            let ends = p("cond").with_attr("", "evt", "end").with_attr("", "delay", "0").with_child(p("tn").with_attr("", "val", EFFECT));
-            if next {
-                node
-            } else {
-                node.with_child(p("stCondLst").with_child(ends))
-            }
-        };
-        let on = p("tgtEl").with_child(target(&self.el).cloned().unwrap_or_else(|| p("spTgt")));
-        let does = |next: bool, what: &str| {
-            let names = p("attrNameLst").with_child(p("attrName").with_text(what));
-            p("cBhvr").with_child(node(next)).with_child(on.clone()).with_child(names)
-        };
-        let hidden = |next: bool| {
-            let to = p("to").with_child(p("strVal").with_attr("", "val", "hidden"));
-            p("set").with_child(does(next, "style.visibility")).with_child(to)
-        };
-        let new = match after {
-            After::None => None,
-            After::Hide => Some(hidden(false)),
-            After::HideNext => Some(hidden(true)),
-            After::Dim { color } => {
-                let hex = color.len() == 6 && color.bytes().all(|b| b.is_ascii_hexdigit());
-                if !hex && !color.bytes().all(|b| b.is_ascii_alphanumeric()) || color.is_empty() {
-                    return Err("That isn’t a color".into());
-                }
-                let to = Element::new(A, if hex { "srgbClr" } else { "schemeClr" }).with_attr("", "val", color);
-                let mut does = does(true, "ppt_c");
-                does.set_attr("", "override", "childStyle");
-                let turn = p("animClr").with_attr("", "clrSpc", "rgb").with_attr("", "dir", "cw").with_child(does);
-                Some(turn.with_child(p("to").with_child(to)))
-            }
-        };
-        self.put_follower(new, dims);
-        Ok(())
     }
 
     fn sound(&self) -> Option<Sound> {
@@ -359,7 +301,6 @@ impl Fx {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Pieces {
-    Whole,
     Words,
     Letters,
 }
@@ -431,7 +372,6 @@ pub struct Part {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum After {
-    None,
     /// It turns this color, as `RRGGBB` or a theme's name for one, with the next click.
     Dim {
         color: String,
@@ -549,13 +489,6 @@ pub enum Op {
         duration_ms: Option<u32>,
         #[serde(default)]
         repeat: Option<f64>,
-        /// How much of the text at a time, with the `gap` between them in percent of how long one takes.
-        #[serde(default)]
-        pieces: Option<Pieces>,
-        #[serde(default)]
-        gap: Option<f64>,
-        #[serde(default)]
-        after: Option<After>,
         #[serde(default)]
         sound: Option<Sound>,
         #[serde(default)]
@@ -736,7 +669,7 @@ impl Timing {
                 }
                 Ok(on.clone())
             }
-            Op::Set { on, start, delay_ms, duration_ms, repeat, pieces, gap, after, sound, path } => {
+            Op::Set { on, start, delay_ms, duration_ms, repeat, sound, path } => {
                 // A diagram's shapes that come in with the first of their level still do.
                 let first = on.iter().min().copied();
                 let mut starts = Vec::with_capacity(on.len());
@@ -761,12 +694,6 @@ impl Timing {
                         Some(n) if *n == 1.0 => _ = fx.node_mut().remove_attr("", "repeatCount"),
                         Some(n) => fx.node_mut().set_attr("", "repeatCount", ((n.min(1000.0) * 1000.0).round() as u32).to_string()),
                         None => {}
-                    }
-                    if pieces.is_some() || gap.is_some() {
-                        fx.set_pieces(*pieces, *gap);
-                    }
-                    if let Some(after) = after {
-                        fx.set_after(after)?;
                     }
                     if let Some(sound) = sound {
                         fx.set_sound(sound);
@@ -1524,8 +1451,8 @@ pub(crate) fn follow(was: &Slide, now: &mut Slide) {
     if !has(now) {
         return;
     }
-    let shapes = |s: &Slide| s.frames.iter().map(|f| f.id).collect::<HashSet<u32>>();
-    let gone = shapes(was).iter().any(|id| !shapes(now).contains(id));
+    let remaining: HashSet<_> = now.frames.iter().map(|f| f.id).collect();
+    let gone = was.frames.iter().any(|f| !remaining.contains(&f.id));
     let retyped: Vec<(&Frame, &Frame)> = now
         .frames
         .iter()

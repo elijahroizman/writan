@@ -21,7 +21,7 @@ const type = async (n, at, t) => {
   await page.keyboard.type(t)
 }
 const section = page.locator('section.section:visible', { has: page.locator('.section-title', { hasText: /^Comments$/ }) })
-const people = section.locator('label.field', { has: page.locator('.field-label', { hasText: /^People can$/ }) }).locator('select')
+const editing = section.locator('label.field', { has: page.locator('.field-label', { hasText: /^Editing$/ }) }).locator('select')
 const dialog = page.locator('.style-dialog')
 const field = (name) => dialog.locator('label.field', { has: page.locator('.field-label', { hasText: name }) }).locator('input')
 const bytes = async () =>
@@ -45,7 +45,7 @@ try {
 
   const [first] = await paragraphs()
   await run({ cmd: 'select', anchor: [first.path, 5], focus: [first.path, 9] })
-  await people.selectOption('readOnly')
+  await editing.selectOption('readOnly')
   await field(/^Password/).fill('open sesame')
   await field(/^Type it again/).fill('open sesam')
   await dialog.getByRole('button', { name: 'Restrict', exact: true }).click()
@@ -72,19 +72,19 @@ try {
   await page.waitForFunction(() => window.__docxEditor?.state.restriction && !window.__docxEditor.state.dirty)
   await type(1, 'Closed', 'X')
   check('it holds once it’s opened again', (await text()) === 'Name heXre|Closed text', await text())
-  await people.selectOption('')
+  await editing.selectOption('')
   await field(/^Current password/).fill('wrong')
-  await dialog.getByRole('button', { name: 'Take off', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Remove', exact: true }).click()
   await dialog.getByText('That isn’t the password.').waitFor()
   check('the wrong password doesn’t take it off', (await restriction()) === 'readOnly')
   await field(/^Current password/).fill('open sesame')
-  await dialog.getByRole('button', { name: 'Take off', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Remove', exact: true }).click()
   await dialog.waitFor({ state: 'detached' })
   await type(1, 'Closed', '!')
   check('the right one does', (await text()) === 'Name heXre|Closed! text' && (await restriction()) === null, await text())
 
   // Without a password, only comments, and only tracked changes.
-  await people.selectOption('comments')
+  await editing.selectOption('comments')
   await dialog.getByRole('button', { name: 'Restrict', exact: true }).click()
   await dialog.waitFor({ state: 'detached' })
   const second = (await paragraphs())[1]
@@ -96,13 +96,13 @@ try {
   await section.getByText('Why?').waitFor()
   await type(1, 'Closed', 'X')
   check('only comments go in', (await text()) === 'Name heXre|Closed! text', await text())
-  await people.selectOption('trackedChanges')
+  await editing.selectOption('trackedChanges')
   await dialog.getByRole('button', { name: 'Restrict', exact: true }).click()
   await dialog.waitFor({ state: 'detached' })
   await type(1, 'Closed', 'X')
   check('then only tracked changes', (await page.evaluate(() => window.__docxEditor.revisions().length)) === 1 && (await section.getByRole('button', { name: 'Accept all' }).isDisabled()))
   await shot('tracked')
-  await people.selectOption('')
+  await editing.selectOption('')
   await page.waitForFunction(() => !window.__docxEditor.state.restriction)
   check('with no password, nothing’s asked to take it off', (await dialog.count()) === 0)
 } catch (e) {

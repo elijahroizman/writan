@@ -73,6 +73,7 @@ try {
 
   // Deleting the rows selected leaves the hidden ones.
   await run({ cmd: 'select', anchor: [1, 0], focus: [2000, 2] })
+  await inspector('Rows and columns').click()
   await inspector('Delete rows').click()
   await inspector('Show all').click()
   const left = await page.evaluate(() => window.__sheets.geometryOf(0).info.content[0])

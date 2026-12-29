@@ -63,7 +63,7 @@ export interface SlideEffect {
 export type AnimationBuild = 'whole' | 'series' | 'category' | 'seriesPoints' | 'categoryPoints' | 'each' | 'level'
 
 /** It turns a color (`RRGGBB`, or a theme's name for one) with the next click, or goes at once or with that. */
-export type AfterAnimation = { do: 'none' } | { do: 'dim'; color: string } | { do: 'hide' } | { do: 'hideNext' }
+export type AfterAnimation = { do: 'dim'; color: string } | { do: 'hide' } | { do: 'hideNext' }
 
 /** What's heard as it starts: one of the presentation's sounds, or nothing more of the last. */
 export type AnimationSound = { do: 'none' } | { do: 'stop' } | { do: 'play'; media: string; name: string }
@@ -81,7 +81,7 @@ export type EffectPlace = [sequence: number, at: number]
 export type AnimationOp =
   | { do: 'add'; frame: number; paragraphs?: boolean; markup: string; start?: SlideEffect['start']; trigger?: number; at?: number }
   | { do: 'replace'; on: EffectPlace[]; markup: string }
-  | { do: 'set'; on: EffectPlace[]; start?: SlideEffect['start']; delayMs?: number; durationMs?: number; repeat?: number; pieces?: 'whole' | 'words' | 'letters'; gap?: number; after?: AfterAnimation; sound?: AnimationSound; path?: string }
+  | { do: 'set'; on: EffectPlace[]; start?: SlideEffect['start']; delayMs?: number; durationMs?: number; repeat?: number; sound?: AnimationSound; path?: string }
   | { do: 'build'; on: EffectPlace[]; by: AnimationBuild }
   | { do: 'paragraphs'; on: EffectPlace[]; each: boolean }
   | { do: 'move'; on: EffectPlace[]; to: number }
@@ -145,8 +145,6 @@ export type SlideCommentOp =
   | { do: 'edit'; on: string; post?: string; text: string }
   | { do: 'resolve'; on: string; resolved: boolean }
   | { do: 'delete'; on: string; post?: string }
-  | { do: 'react'; on: string; post?: string; emoji: string; react: boolean; author: string }
-  | { do: 'assign'; on: string; task: CommentTask | null; author: string }
   | { do: 'place'; on: string; x: number; y: number }
 
 export interface SlideInfo {
@@ -778,8 +776,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   /** Changes a slide's comments, or says why it can't. */
   comment(index: number, op: SlideCommentOp): string | null {
     // PowerPoint's ids and times.
-    const date = new Date().toISOString()
-    const made = op.do === 'add' || op.do === 'reply' ? { id: `{${crypto.randomUUID().toUpperCase()}}`, date } : op.do === 'react' || op.do === 'assign' ? { date } : {}
+    const made = op.do === 'add' || op.do === 'reply' ? { id: `{${crypto.randomUUID().toUpperCase()}}`, date: new Date().toISOString() } : {}
     return this.run<{ error?: string } | null>({ cmd: 'comment', index, op: { ...op, ...made } })?.error ?? null
   }
 

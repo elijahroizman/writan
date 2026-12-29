@@ -332,7 +332,7 @@ fn act() -> impl Strategy<Value = Act> {
         1 => Just(Act::Note),
         2 => any::<bool>().prop_map(Act::AddNote),
         3 => (0u8..5).prop_map(Act::Contents),
-        7 => (0u8..21, index()).prop_map(|(k, i)| Act::Refer(k, i)),
+        7 => (0u8..16, index()).prop_map(|(k, i)| Act::Refer(k, i)),
         4 => (0u8..8, index()).prop_map(|(k, i)| Act::Shape(k, i)),
         1 => Just(Act::Double),
         1 => Just(Act::Exit),
@@ -418,36 +418,19 @@ fn apply(v: &mut WordView, a: &Act) {
                 7 => json!({ "do": "bookmark", "name": "Here" }),
                 8 => json!({ "do": "removeBookmark", "name": "Here" }),
                 9 => json!({ "do": "figures", "label": "Figure" }),
-                10 => {
-                    json!({ "do": "indexEntry", "levels": ["a", "b"], "all": which.index(2) == 0, "see": (which.index(3) == 0).then_some("See c") })
-                }
-                11 | 12 => {
-                    let marked = there["entries"].as_array().map_or(&[][..], Vec::as_slice);
-                    let nth = if marked.is_empty() { 0 } else { which.index(marked.len()) };
-                    let at = json!({ "nth": nth, "levels": marked.get(nth).map_or(&Value::Null, |e| &e["levels"]).as_array().cloned().unwrap_or_default() });
-                    if *kind == 11 {
-                        json!({ "do": "removeIndexEntry", "entry": at })
-                    } else {
-                        json!({ "do": "indexEntry", "levels": ["c"], "bold": true, "change": at })
-                    }
-                }
-                13 => {
-                    json!({ "do": "index", "columns": 1 + which.index(3), "headings": which.index(2) == 0, "change": there["index"].is_object() })
-                }
-                14 => json!({ "do": "removeIndex" }),
-                15 | 16 => {
+                10 | 11 => {
                     let known = &there["cites"]["sources"];
                     let source = json!({ "kind": "Book", "names": { "Author": [["Baker", "Anna", ""]] }, "fields": { "Title": "a", "Year": format!("{}", 2000 + which.index(3)) } });
-                    match known.as_array().filter(|k| !k.is_empty() && *kind == 16) {
+                    match known.as_array().filter(|k| !k.is_empty() && *kind == 11) {
                         Some(k) => {
                             json!({ "do": "cite", "cited": [{ "tag": k[which.index(k.len())]["tag"], "pages": "5" }], "change": !there["cites"]["citation"].is_null() })
                         }
                         None => json!({ "do": "cite", "cited": [{}], "source": source }),
                     }
                 }
-                17 => json!({ "do": "removeCitation" }),
-                18 => json!({ "do": "citeStyle", "name": (["APA", "IEEE", "MLA"][which.index(3)]) }),
-                19 => json!({ "do": "bibliography", "title": (["", "References"][which.index(2)]) }),
+                12 => json!({ "do": "removeCitation" }),
+                13 => json!({ "do": "citeStyle", "name": (["APA", "IEEE", "MLA"][which.index(3)]) }),
+                14 => json!({ "do": "bibliography", "title": (["", "References"][which.index(2)]) }),
                 _ => json!({ "do": "removeSource", "tag": there["cites"]["sources"][0]["tag"].as_str().unwrap_or_default() }),
             };
             on_demand::change_references(v, &mut host, &draft);

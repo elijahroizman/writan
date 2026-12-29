@@ -2417,44 +2417,40 @@ const SheetInspector = memo(function SheetInspector({
           </CellNumberFormatSection>
         ),
         alignment: <CellAlignSection engine={engine} onFormat={onFormat} onRun={onRun} onOpenBordersMenu={onOpenBordersMenu} />,
-        comments: <CommentsSection engine={engine} draft={draftComment} editing={noteAsked} actions={comments} />,
-        link: <LinkSection engine={engine} asked={linkAsked} onOpen={links.open} onSet={links.set} />,
+        comments: !csv && <CommentsSection engine={engine} draft={draftComment} editing={noteAsked} actions={comments} />,
+        link: !csv && <LinkSection engine={engine} asked={linkAsked} onOpen={links.open} onSet={links.set} />,
         'sort-filter': <SortFilterSection engine={engine} actions={sortFilter} />,
-        chart: (
+        chart: !csv && (
           <Section title="Insert">
             <ActGrid>
               <Act
                 icon={<ChartColumn size={15} />}
                 label="Chart"
                 aria-label="Insert chart"
-                disabled={csv}
-                title={csv ? 'CSV files hold only cells. Save as an Excel workbook to add charts.' : undefined}
                 onClick={(e) => {
                   const r = e.currentTarget.getBoundingClientRect()
                   onOpenChartTypeMenu(r.left, r.bottom + 4)
                 }}
               />
-              <Act icon={<Activity size={15} />} label="Sparklines" aria-label="Insert sparklines…" disabled={csv} title={csv ? 'CSV files hold only cells. Save as an Excel workbook to add sparklines.' : 'Small charts in cells'} onClick={onOpenSparks} />
-              <Act icon={<ImageIcon size={15} />} label="Picture" aria-label="Insert picture…" disabled={csv} title={csv ? 'CSV files hold only cells. Save as an Excel workbook to add pictures.' : undefined} onClick={onPickPictures} />
+              <Act icon={<Activity size={15} />} label="Sparklines" aria-label="Insert sparklines…" title="Small charts in cells" onClick={onOpenSparks} />
+              <Act icon={<ImageIcon size={15} />} label="Picture" aria-label="Insert picture…" onClick={onPickPictures} />
               <Act
                 icon={<ShapesIcon size={15} />}
                 label="Shape"
                 aria-label="Insert shape"
-                disabled={csv}
-                title={csv ? 'CSV files hold only cells. Save as an Excel workbook to add shapes.' : undefined}
                 onClick={(e) => {
                   const r = e.currentTarget.getBoundingClientRect()
                   onOpenShapeMenu(r.left, r.bottom + 4)
                 }}
               />
-              <Act icon={<Type size={15} />} label="Text box" aria-label="Insert text box" disabled={csv} title={csv ? 'CSV files hold only cells. Save as an Excel workbook to add text boxes.' : undefined} onClick={onTextBox} />
+              <Act icon={<Type size={15} />} label="Text box" aria-label="Insert text box" onClick={onTextBox} />
             </ActGrid>
-            {chartNote && !csv && <p className="ed-empty">{chartNote}</p>}
+            {chartNote && <p className="ed-empty">{chartNote}</p>}
           </Section>
         ),
-        table: <TableSection engine={engine} onRun={onRun} onPivot={() => pivots.open({ kind: 'create' })} onSlicers={pivots.slicers} />,
-        conditional: <ConditionalSection engine={engine} onRun={onRun} />,
-        validation: <ValidationSection engine={engine} onRun={onRun} />,
+        table: !csv && <TableSection engine={engine} onRun={onRun} onPivot={() => pivots.open({ kind: 'create' })} onSlicers={pivots.slicers} />,
+        conditional: !csv && <ConditionalSection engine={engine} onRun={onRun} />,
+        validation: !csv && <ValidationSection engine={engine} onRun={onRun} />,
         'rows-columns': <SheetGridSizeSection engine={engine} onRun={onRun} onOpenFreezeMenu={onOpenFreezeMenu} onGroupMenu={onGroupMenu} />,
         'page-setup': !csv && <PageSetupSection engine={engine} setPage={setPage} onBreaksMenu={onBreaksMenu} onHeaders={onHeaders} />,
         sheet: csv ? <EncodingSection engine={engine} onRun={onRun} /> : <SheetMetaSection engine={engine} onRun={onRun} />,
@@ -2575,7 +2571,7 @@ const CellTextSection = memo(function CellTextSection({
         <NumberField label={<span className="sr-label">Font size</span>} value={t.size} precision={1} step={1} min={1} max={409} onCommit={(v) => onFormat({ size: v })} />
       </div>
       <Tools>
-        <FormatPainter engine={engine} disabled={t.csv} />
+        {!t.csv && <FormatPainter engine={engine} />}
         <IconButton label={`Bold (${keyLabel('Mod+B')})`} active={t.bold} onClick={() => onFormat({ bold: !t.bold })}>
           <Bold size={15} />
         </IconButton>
@@ -2711,40 +2707,39 @@ const SheetGridSizeSection = memo(function SheetGridSizeSection({
     { rows: 0, cols: 0, frozen: false, csv: false },
   )
   return (
-    <Section title="Rows and columns">
+    <Section title="Rows and columns" collapsible defaultOpen={csv}>
       <ActGrid fit>
         <Act icon={<ArrowUpToLine size={15} />} label="Row above" title="Insert row above" onClick={() => onRun({ cmd: 'shiftRows', sheet: engine.state.sheet, at: engine.range.r0, n: 1 })} />
         <Act icon={<ArrowDownToLine size={15} />} label="Row below" title="Insert row below" onClick={() => onRun({ cmd: 'shiftRows', sheet: engine.state.sheet, at: engine.range.r1 + 1, n: 1 })} />
         <Act icon={<ArrowLeftToLine size={15} />} label="Column left" title="Insert column left" onClick={() => onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: engine.range.c0, n: 1 })} />
         <Act icon={<ArrowRightToLine size={15} />} label="Column right" title="Insert column right" onClick={() => onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: engine.range.c1 + 1, n: 1 })} />
         <DeleteLinesActs engine={engine} onRun={onRun} />
-        <HideLinesActs engine={engine} onRun={onRun} />
+        {!csv && <HideLinesActs engine={engine} onRun={onRun} />}
       </ActGrid>
-      <ActGrid columns={1}>
-        <Act
-          icon={<Snowflake size={15} />}
-          label="Freeze panes"
-          active={frozen}
-          disabled={csv}
-          title={csv ? 'CSV files hold only cells. Save as an Excel workbook to freeze panes.' : 'Keep rows and columns in view as the rest scrolls'}
-          onClick={(e) => {
-            const r = e.currentTarget.getBoundingClientRect()
-            onOpenFreezeMenu(r.left, r.bottom + 4)
-          }}
-        />
-        {!csv && (
+      {!csv && (
+        <ActGrid fit>
+          <Act
+            icon={<Snowflake size={15} />}
+            label="Freeze panes"
+            active={frozen}
+            title="Keep rows or columns visible while scrolling"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect()
+              onOpenFreezeMenu(r.left, r.bottom + 4)
+            }}
+          />
           <Act
             icon={<ListTree size={15} />}
             label="Group"
-            title="Fold rows or columns away together"
+            title="Group rows or columns"
             aria-haspopup="menu"
             onClick={(e) => {
               const r = e.currentTarget.getBoundingClientRect()
               onGroupMenu(r.left, r.bottom + 4)
             }}
           />
-        )}
-      </ActGrid>
+        </ActGrid>
+      )}
       <div className="grid-2">
         <NumberField label="Rows" value={rows} min={1} max={1048576} onCommit={(nextRows) => onRun({ cmd: 'sheetSize', sheet: engine.state.sheet, rows: nextRows, cols: engine.geometryOf(engine.state.sheet).info.cols })} />
         <NumberField label="Columns" value={cols} min={1} max={16384} onCommit={(nextCols) => onRun({ cmd: 'sheetSize', sheet: engine.state.sheet, rows: engine.geometryOf(engine.state.sheet).info.rows, cols: nextCols })} />
@@ -2770,16 +2765,15 @@ const DeleteLinesActs = memo(function DeleteLinesActs({ engine, onRun }: { engin
 
 /** Hiding the selection's rows or columns, and showing those hidden in it or right beside it. */
 const HideLinesActs = memo(function HideLinesActs({ engine, onRun }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown }) {
-  const { manyRows, manyCols, allRows, allCols, rows, cols, csv } = useEngineSelector(
+  const { manyRows, manyCols, allRows, allCols, rows, cols } = useEngineSelector(
     engine,
     (e) => {
       const { r0, c0, r1, c1 } = e.range
       const g = e.geometryOf(e.state.sheet)
-      return { manyRows: r1 > r0, manyCols: c1 > c0, allRows: r0 === 0 && r1 === g.info.rows - 1, allCols: c0 === 0 && c1 === g.info.cols - 1, rows: g.hidesAny(true, r0, r1), cols: g.hidesAny(false, c0, c1), csv: e.state.csv }
+      return { manyRows: r1 > r0, manyCols: c1 > c0, allRows: r0 === 0 && r1 === g.info.rows - 1, allCols: c0 === 0 && c1 === g.info.cols - 1, rows: g.hidesAny(true, r0, r1), cols: g.hidesAny(false, c0, c1) }
     },
-    { manyRows: false, manyCols: false, allRows: false, allCols: false, rows: false, cols: false, csv: false },
+    { manyRows: false, manyCols: false, allRows: false, allCols: false, rows: false, cols: false },
   )
-  if (csv) return null
   const hide = (rows: boolean, hide: boolean) => {
     const { r0, c0, r1, c1 } = engine.range
     const out = onRun({ cmd: 'hideLines', sheet: engine.state.sheet, rows, from: rows ? r0 : c0, to: rows ? r1 : c1, hide }) as { error?: string } | null
@@ -2835,11 +2829,11 @@ const SheetMetaSection = memo(function SheetMetaSection({
         </>
       )}
       <ActGrid columns={1}>
-        <Act icon={<Tag size={15} />} label="Names…" title="Names for ranges and formulas, to use in formulas" onClick={() => void engine.loadCommands().then(() => setNaming(true), () => void showDialog({ kind: 'info', title: 'Can’t open the names', message: 'Check your internet connection and try again.', buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' }))} />
+        <Act icon={<Tag size={15} />} label="Names…" title="Manage named ranges and formulas" onClick={() => void engine.loadCommands().then(() => setNaming(true), () => void showDialog({ kind: 'info', title: 'Can’t open the names', message: 'Check your internet connection and try again.', buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' }))} />
         <Act
           icon={isProtected ? <LockOpen size={15} /> : <Lock size={15} />}
           label={isProtected ? 'Unprotect sheet' : 'Protect sheet…'}
-          title={isProtected ? undefined : 'Keep locked cells from being changed, and hidden formulas from showing'}
+          title={isProtected ? undefined : 'Prevent edits to locked cells and hide protected formulas'}
           onClick={() => (isProtected && !password ? onRun({ cmd: 'protect', sheet, draft: { on: false } }) : setProtecting(true))}
         />
       </ActGrid>

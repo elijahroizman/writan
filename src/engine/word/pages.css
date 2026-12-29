@@ -328,11 +328,6 @@
   align-items: stretch;
 }
 
-.docx-hyperlink-popup__fields {
-  display: flex;
-  flex-direction: column;
-}
-
 .docx-hyperlink-popup__actions {
   display: flex;
   justify-content: flex-end;
@@ -343,13 +338,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.docx-hyperlink-popup__action {
-  display: grid;
-  place-items: center;
-  border: 0;
-  background: none;
 }
 
 /* Dark pages in dark mode (src/engine/pageColors.ts): the page, and what's drawn over it. The

@@ -91,39 +91,10 @@
   -webkit-user-select: text;
 }
 
-.comment-reactions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-}
-
 .comment-reaction {
-  height: 22px;
-  padding: 0 7px;
-  border: 1px solid var(--line);
-  border-radius: 11px;
-  background: none;
+  margin-right: 6px;
   color: var(--fg-muted);
-  font: inherit;
   font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.comment-reaction:hover {
-  background: var(--hover);
-}
-
-.comment-reaction[aria-pressed='true'] {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.note-tools {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
 }
 
 .comment-reply {

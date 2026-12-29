@@ -1,8 +1,9 @@
 // Where new sparklines go and what they show.
 
 import { useState } from 'react'
-import { Button, Modal, Segmented, TextField } from '../../components/ui'
+import { Segmented, TextField } from '../../components/ui'
 import type { SparkKind } from '../../engine/sheets/sparks'
+import { Box } from './Box'
 
 export const SPARK_KINDS: { value: SparkKind; label: string }[] = [
   { value: 'line', label: 'Line' },
@@ -22,30 +23,11 @@ export default function SparkDialog({ data: from, to: into, onInsert, onClose }:
     else onClose()
   }
   return (
-    <Modal onClose={onClose} closeOnEscape layer="dialog">
-      <form
-        className="sort-dialog pivot-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Insert sparklines"
-        onKeyDown={(e) => e.key !== 'Escape' && e.key !== 'Tab' && e.stopPropagation()}
-        onSubmit={(e) => {
-          e.preventDefault()
-          go()
-        }}
-      >
-        <h2>Insert sparklines</h2>
-        <Segmented value={kind} options={SPARK_KINDS} onChange={setKind} />
-        <TextField label="Data" aria-label="Data" value={data} placeholder="B2:F6" onChange={(e) => setData(e.currentTarget.value)} />
-        <TextField label="Put them in" aria-label="Put them in" value={to} placeholder="G2:G6" onChange={(e) => setTo(e.currentTarget.value)} />
-        {error && <p className="ed-empty" role="alert">{error}</p>}
-        <div className="filter-buttons">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit" disabled={!data.trim() || !to.trim()}>
-            Insert
-          </Button>
-        </div>
-      </form>
-    </Modal>
+    <Box stays title="Insert sparklines" ok="Insert" ready={!!data.trim() && !!to.trim()} onOk={go} onClose={onClose}>
+      <Segmented value={kind} options={SPARK_KINDS} onChange={setKind} />
+      <TextField label="Data" aria-label="Data" value={data} placeholder="B2:F6" onChange={(e) => setData(e.currentTarget.value)} />
+      <TextField label="Put them in" aria-label="Put them in" value={to} placeholder="G2:G6" onChange={(e) => setTo(e.currentTarget.value)} />
+      {error && <p className="ed-empty" role="alert">{error}</p>}
+    </Box>
   )
 }

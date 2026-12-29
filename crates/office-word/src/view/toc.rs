@@ -76,11 +76,6 @@ impl Toc {
         at.is_some_and(|b| (self.first..=self.within).contains(&(*b as usize)))
     }
 
-    /// Whether it's inside a content control.
-    pub fn boxed(&self) -> bool {
-        self.boxed
-    }
-
     /// The top-level block it's in, or starts in.
     pub fn block(&self) -> usize {
         self.container.first().map_or(self.first, |b| *b as usize)

@@ -6,7 +6,7 @@
 //! and two people's changes to the same comment merge (`Pieces::comment`).
 
 use office_core::drawing::Rgb;
-use office_core::formats::xlsx::comments::{self, NoteLook, EACH, LIST};
+use office_core::formats::xlsx::comments::{self, EACH, LIST};
 use office_core::model::{CellRef, Kind, Range, Run, Strike};
 use office_core::xml::{ns, Element, Node};
 use office_engine::display::{r, Item};
@@ -181,32 +181,11 @@ pub enum CommentOp {
         on: String,
         anchor: [i64; 8],
     },
-    Fill {
-        on: String,
-        color: String,
-    },
-    /// Changes how a note's text looks: from one of its characters to another, as JavaScript counts them, or
-    /// all of it.
-    Format {
-        on: String,
-        range: Option<(usize, usize)>,
-        look: NoteLook,
-    },
     /// Makes a note a comment.
     Convert {
         on: String,
         date: String,
     },
-}
-
-/// Where the `n`th UTF-16 unit of `text` is in its bytes.
-fn byte_at(text: &str, n: usize) -> usize {
-    let mut units = 0;
-    let past = |(_, c): &(usize, char)| {
-        units += c.len_utf16();
-        units > n
-    };
-    text.char_indices().find(past).map_or(text.len(), |(i, _)| i)
 }
 
 impl CommentView {
@@ -323,28 +302,6 @@ impl SheetsView {
             CommentOp::ShowAll { .. } => return Ok(()),
             CommentOp::Show { on, shown } => change(on, &|c| comments::set_shown(c, *shown))?,
             CommentOp::Place { on, anchor } => change(on, &|c| comments::set_anchor(c, *anchor))?,
-            CommentOp::Fill { on, color } => {
-                let rgb = Rgb::parse(color).ok_or("That’s not a color")?.hex();
-                change(on, &|c| comments::set_fill(c, &rgb))?
-            }
-            CommentOp::Format { on, range, look } => {
-                let mut look = look.clone();
-                if let Some(color) = look.color.as_mut().filter(|c| !c.is_empty()) {
-                    *color = Rgb::parse(color).ok_or("That’s not a color")?.hex();
-                }
-                change(on, &|c| {
-                    let (runs, before) = comments::note_runs(c);
-                    let text: String = runs.iter().map(|r| r.text.as_str()).collect();
-                    let said = &text[before..];
-                    let (from, to) = range.map_or((0, said.len()), |(a, b)| (byte_at(said, a), byte_at(said, b)));
-                    comments::format_note(c, before + from, before + to, &look);
-                    // All of it is in one font, with the name before it.
-                    if range.is_none() && (look.font.is_some() || look.size.is_some()) {
-                        let font = NoteLook { font: look.font.clone(), size: look.size, ..Default::default() };
-                        comments::format_note(c, 0, before, &font);
-                    }
-                })?
-            }
             CommentOp::Convert { on, date } => {
                 let was = note(on)?;
                 let now = comments::to_thread(&was, date).ok_or("That comment is gone")?;

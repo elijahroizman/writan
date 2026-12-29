@@ -2,9 +2,10 @@
 // and hooks for the toolbar and inspector (formatting, styles, zoom, find, links, headers and
 // footers, page setup, the outline).
 
+import { Pencil, Unlink } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { CenterState } from '../../components/ui'
+import { Button, CenterState, IconButton, TextField } from '../../components/ui'
 import { pickImages } from '../../lib/platform'
 import type { ThemeColors } from '../../lib/themeColors'
 import { useEngineSelector } from '../selector'
@@ -352,14 +353,17 @@ function Content() {
 }
 
 /** The link popover: an address field while editing, the address with edit and remove buttons for a link. */
-function HyperLink() {
+function HyperLink({ onApply, onOpen }: { onApply: () => void; onOpen: (url: string) => void }) {
   const { link } = useCtx()
   const state = useSyncExternalStore(link.subscribe, link.get)
-  const input = useRef<HTMLInputElement>(null)
+  const field = useRef<HTMLDivElement>(null)
+  const preview = useRef<HTMLAnchorElement>(null)
   useEffect(() => {
+    if (state.mode === 'preview') preview.current?.focus({ preventScroll: true })
     if (state.mode === 'editing') {
-      input.current?.focus({ preventScroll: true })
-      input.current?.select()
+      const input = field.current?.querySelector('input')
+      input?.focus({ preventScroll: true })
+      input?.select()
     }
   }, [state.mode])
   if (state.mode === 'closed') return null
@@ -367,42 +371,47 @@ function HyperLink() {
     <div className="docx-hyperlink-popup" data-mode={state.mode} role="dialog" aria-label="Link">
       {state.mode === 'editing' ? (
         <>
-          <div className="docx-hyperlink-popup__fields">
-            <input
-              ref={input}
-              className="docx-hyperlink-popup__input"
+          <div ref={field}>
+            <TextField
+              aria-label="Address"
               value={state.url}
               placeholder="Paste or type a link"
               onChange={(e) => link.setUrl(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Escape') {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                   e.preventDefault()
-                  link.close()
+                  if (state.url.trim()) onApply()
                 }
               }}
             />
           </div>
           <div className="docx-hyperlink-popup__actions">
-            <button type="button" className="docx-hyperlink-popup__cancel" onClick={link.close}>
-              Cancel
-            </button>
-            <button type="button" className="docx-hyperlink-popup__apply" disabled={!state.url.trim()}>
+            <Button onClick={link.close}>Cancel</Button>
+            <Button variant="primary" onClick={onApply} disabled={!state.url.trim()}>
               Apply
-            </button>
+            </Button>
           </div>
         </>
       ) : (
         <>
-          <a className="docx-hyperlink-popup__url" href={state.url} onClick={(e) => e.preventDefault()}>
+          <a
+            ref={preview}
+            className="docx-hyperlink-popup__url"
+            href={state.url}
+            onClick={(e) => {
+              e.preventDefault()
+              onOpen(state.url)
+            }}
+          >
             {state.url}
           </a>
           <div className="docx-hyperlink-popup__actions">
-            <button type="button" className="docx-hyperlink-popup__action" title="Edit link" aria-label="Edit link" onClick={link.edit}>
-              ✎
-            </button>
-            <button type="button" className="docx-hyperlink-popup__action" title="Remove link" aria-label="Remove link" onClick={link.remove}>
-              ✕
-            </button>
+            <IconButton label="Edit link" size="sm" onClick={link.edit}>
+              <Pencil size={14} />
+            </IconButton>
+            <IconButton label="Remove link" size="sm" onClick={link.remove}>
+              <Unlink size={14} />
+            </IconButton>
           </div>
         </>
       )}

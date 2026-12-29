@@ -26,7 +26,7 @@ use super::shape_make::ShapeDraft;
 use super::vml;
 use super::{
     CellsDraft, ControlDraft, ControlState, FieldsUpdated, LayoutDraft, ListDraft, ParaFormat, RefDraft, RestrictionDraft, StoryId,
-    StyleDraft, TableOp, TableStyleDraft, WordView,
+    StyleDraft, TableOp, WordView,
 };
 
 on_demand! {
@@ -292,21 +292,6 @@ on_demand! {
         serde_json::to_string(&view.table_styles()).ok()
     }
 
-    /// What `draft` (a [`TableStyleDraft`]) would make, as JSON.
-    fn draft_table_style(view: &WordView, draft: &str) -> Option<String>, else None;
-    {
-        let draft: Value = serde_json::from_str(draft).ok()?;
-        let draft: TableStyleDraft = serde_json::from_value(draft).ok()?;
-        serde_json::to_string(&view.table_style_info(&draft)?).ok()
-    }
-
-    /// Makes, changes or deletes a table style: its id, or why not.
-    fn make_table_style(view: &mut WordView, draft: &Value) -> Result<String, &'static str>, else Err("loading");
-    {
-        let draft: TableStyleDraft = serde_json::from_value(draft.clone()).map_err(|_| "missing")?;
-        view.save_table_style(&draft)
-    }
-
     /// Puts the caret's table in a style, or turns one of its parts' looks on or off.
     fn dress_table(view: &mut WordView, style: Option<&str>, flag: Option<(&str, bool)>) -> bool, else false;
     {
@@ -497,14 +482,6 @@ pub fn password_check(view: &WordView) -> Option<String> {
 /// The same for table styles.
 pub fn table_styles(view: &WordView) -> Option<String> {
     read_table_styles(view)
-}
-
-pub fn table_style_info(view: &WordView, draft: &str) -> Option<String> {
-    draft_table_style(view, draft)
-}
-
-pub fn save_table_style(view: &mut WordView, draft: &Value) -> Result<String, &'static str> {
-    make_table_style(view, draft)
 }
 
 pub fn set_table_look(view: &mut WordView, style: Option<&str>, flag: Option<(&str, bool)>) -> bool {
