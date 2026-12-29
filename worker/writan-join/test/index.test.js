@@ -31,6 +31,9 @@ const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 // The alarm for a row that must stay until `keepUntil`.
 const alarmFor = (keepUntil) => Math.ceil((keepUntil + 1) / HOUR) * HOUR;
+const MINUTE = 60 * 1000;
+// The alarm for a create event, which has to go within 12 minutes.
+const eventAlarmFor = (ts) => Math.ceil((ts + 10 * MINUTE + 1) / (2 * MINUTE)) * 2 * MINUTE;
 
 // One Durable Object namespace backed by node:sqlite. Like workerd, an RPC call waits for the
 // constructor's `blockConcurrencyWhile`. Counts RPC calls, names asked for, alarms set, rows
@@ -323,16 +326,16 @@ test("rate limits wrong codes and creates per address", async () => {
   assert.equal(tooMany.status, 429);
 });
 
-test("alarm is set for the oldest row's time to go, rounded to the hour, and prunes only then", async () => {
+test("the alarm deletes create events within 12 minutes, and rooms a day after they run out", async () => {
   const shard = createEnv();
   const { env, db, counts } = shard;
-  const before = Date.now();
   const created = await create(env);
 
-  // One alarm for the new room, a day after it runs out; the create event doesn't move it.
+  // One alarm, for the create event: it sets the room's.
   assert.equal(counts.setAlarm, 1);
-  assert.equal(shard.alarmAt, alarmFor(created.expiresAt + DAY));
-  assert.ok(shard.alarmAt > before + 10 * 60 * 1000 + DAY);
+  const { ts } = db.prepare("SELECT ts FROM rate_limits").get();
+  assert.equal(shard.alarmAt, eventAlarmFor(ts));
+  assert.ok(shard.alarmAt <= ts + 12 * MINUTE);
   const firstAlarm = shard.alarmAt;
 
   // More writes don't touch the alarm.
@@ -380,16 +383,14 @@ test("alarm is set for the oldest row's time to go, rounded to the hour, and pru
   const oldest = db.prepare("SELECT MIN(expires_at) AS t FROM rooms").get().t;
   assert.equal(shard.alarmAt, alarmFor(oldest + DAY));
 
-  // With only rate-limit events left, the alarm is for when the oldest of them goes. `miss` rows
-  // are what older versions kept.
-  db.exec("DELETE FROM rooms");
+  // With an event left too, the alarm is for the event. `miss` rows are what older versions kept.
   const missAt = Date.now();
   db.prepare("INSERT INTO rate_limits (ip, kind, ts) VALUES ('x', 'miss', ?)").run(missAt);
   await shard.fireAlarm();
-  assert.equal(shard.alarmAt, alarmFor(missAt + 10 * 60 * 1000));
+  assert.equal(shard.alarmAt, eventAlarmFor(missAt));
 
   // Nothing left: no alarm.
-  db.exec("DELETE FROM rate_limits");
+  db.exec("DELETE FROM rate_limits; DELETE FROM rooms");
   await shard.fireAlarm();
   assert.equal(shard.alarmAt, null);
 });
@@ -413,6 +414,19 @@ test("rows written before alarms existed get an alarm on the first start", async
   assert.deepEqual((await res.json()).endpointAddr, { node: "old" });
   assert.equal(shard.alarmAt, alarmFor(now + 60_000 + DAY));
   assert.equal(shard.counts.setAlarm, 1);
+});
+
+test("events left waiting for the rooms' alarm by the version before go soon after the first start", async () => {
+  const shard = createEnv();
+  await create(shard.env);
+  shard.db.prepare("UPDATE rate_limits SET ts = ?").run(Date.now() - 5 * HOUR);
+  shard.setAlarmDirect(Date.now() + 20 * HOUR);
+  shard.evict();
+  await shard.live();
+  assert.ok(shard.alarmAt <= Date.now());
+  await shard.fireAlarm();
+  assert.equal(shard.db.prepare("SELECT COUNT(*) AS c FROM rate_limits").get().c, 0);
+  assert.equal(shard.db.prepare("SELECT COUNT(*) AS c FROM rooms").get().c, 1);
 });
 
 test("rejects bad payloads before calling the object, and fails closed when it's down", async () => {
@@ -531,10 +545,19 @@ test("a failed alarm write is tried again by the next request", async () => {
   await new Promise((r) => setImmediate(r));
   assert.equal(dir.alarmAt, null);
   // Writes work again: a lookup puts the alarm back.
-  const before = Date.now();
   await worker.fetch(req(`/rooms/${created.code}`), shard.env);
   await new Promise((r) => setImmediate(r));
-  assert.ok(shard.alarmAt >= alarmFor(before) && shard.alarmAt <= alarmFor(Date.now()));
+  const { ts } = shard.db.prepare("SELECT ts FROM rate_limits").get();
+  assert.ok(shard.alarmAt !== null && shard.alarmAt <= eventAlarmFor(ts));
   assert.equal(dir.alarmAt, shard.alarmAt);
+
+  // The same when an alarm for later was stored: the events don't wait for it.
+  shard.setAlarmDirect(ts + DAY);
+  dir.alarmAt = null;
+  dir.alarmFailed = true;
+  await worker.fetch(req(`/rooms/${created.code}`), shard.env);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(shard.alarmAt, eventAlarmFor(ts));
+  assert.equal(dir.alarmFailed, false);
 });
 
