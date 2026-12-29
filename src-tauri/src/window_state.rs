@@ -18,8 +18,11 @@ use tauri::{
     Position, Runtime, Size, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
-/// The size of a window nobody has resized yet, in logical pixels.
-const DEFAULT_SIZE: (f64, f64) = (1320.0, 860.0);
+/// The size of a window nobody has resized yet, in logical pixels. A document fits between both
+/// side panels, and the desktop still shows around it on a 14-inch MacBook Pro (1512x982).
+const DEFAULT_SIZE: (f64, f64) = (1100.0, 780.0);
+/// `DEFAULT_SIZE` through 1.1, which filled that screen from the menu bar to the Dock.
+const OLD_DEFAULT_SIZE: (f64, f64) = (1320.0, 860.0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Rect {
@@ -101,11 +104,28 @@ impl Saved {
             fullscreen: false,
         }
     }
+
+    /// The same place at today's default size, if this is the old one that nobody resized.
+    fn without_old_default(self, screen: &Screen) -> Saved {
+        let (width, height) = OLD_DEFAULT_SIZE;
+        // It was made to fit under the menu bar and above the Dock.
+        let height = height.min(screen.usable.height / screen.unit);
+        if (self.width - width).abs() >= 2.0 || (self.height - height).abs() >= 2.0 {
+            return self;
+        }
+        let (new_width, new_height) = DEFAULT_SIZE;
+        Saved {
+            width: new_width,
+            height: new_height,
+            left: self.left + (self.width - new_width) / 2.0,
+            top: self.top + (self.height - new_height) / 2.0,
+            ..self
+        }
+    }
 }
 
 /// Where to open: where it was if that screen is still there, else in the middle of `primary`.
 fn opening(saved: Option<&Saved>, screens: &[Screen], primary: Screen) -> (Rect, Screen) {
-    let (width, height) = saved.map_or(DEFAULT_SIZE, |s| (s.width, s.height));
     // Plugging in a monitor can move the origin, so the same screen may have a new position.
     let known = saved.and_then(|s| {
         screens
@@ -124,10 +144,12 @@ fn opening(saved: Option<&Saved>, screens: &[Screen], primary: Screen) -> (Rect,
             .map(|screen| (s, *screen))
     });
     let screen = known.map_or(primary, |(_, screen)| screen);
+    let saved = saved.map(|s| s.without_old_default(&screen));
+    let (width, height) = saved.map_or(DEFAULT_SIZE, |s| (s.width, s.height));
     let (area, unit) = (screen.usable, screen.unit);
     let (width, height) = (width * unit, height * unit);
-    let (x, y) = match known {
-        Some((s, _)) => (area.x + s.left * unit, area.y + s.top * unit),
+    let (x, y) = match saved.filter(|_| known.is_some()) {
+        Some(s) => (area.x + s.left * unit, area.y + s.top * unit),
         None => (
             area.x + (area.width - width) / 2.0,
             area.y + (area.height - height) / 2.0,
@@ -604,12 +626,25 @@ mod tests {
             usable: rect(0.0, 0.0, 2560.0, 1392.0),
             unit: 1.0,
         };
-        let saved = Saved::new(&rect(100.0, 50.0, 2640.0, 1720.0), &laptop);
-        assert_eq!((saved.width, saved.height), (1320.0, 860.0));
+        let saved = Saved::new(&rect(100.0, 50.0, 2400.0, 1600.0), &laptop);
+        assert_eq!((saved.width, saved.height), (1200.0, 800.0));
         let (frame, _) = opening(Some(&saved), &[ordinary], ordinary);
-        assert_eq!((frame.width, frame.height), (1320.0, 860.0));
+        assert_eq!((frame.width, frame.height), (1200.0, 800.0));
         let (back, _) = opening(Some(&saved), &[laptop], laptop);
-        assert_eq!(back, rect(100.0, 50.0, 2640.0, 1720.0));
+        assert_eq!(back, rect(100.0, 50.0, 2400.0, 1600.0));
+    }
+
+    #[test]
+    fn a_window_saved_at_the_old_default_gets_todays() {
+        // Its Dock left less than 860, so the old window was made to fit.
+        let mac = screen(0.0, 0.0, 1512.0, 940.0);
+        let new = rect(206.0, 60.0, 1100.0, 780.0);
+        let old = Saved::new(&rect(96.0, 30.0, 1320.0, 840.0), &mac);
+        assert_eq!(opening(Some(&old), &[mac], mac).0, new);
+        assert_eq!(opening(None, &[mac], mac).0, new);
+        let resized = rect(96.0, 30.0, 1320.0, 700.0);
+        let saved = Saved::new(&resized, &mac);
+        assert_eq!(opening(Some(&saved), &[mac], mac).0, resized);
     }
 
     #[test]
