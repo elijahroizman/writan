@@ -325,6 +325,8 @@ export interface LinkedDocumentTarget {
 
 export interface ExcelLinksController {
   links: ExcelLink[]
+  /** Why each link that couldn't update last time didn't, by its id. */
+  problems: ReadonlyMap<string, string>
   openWorkbooks: OpenWorkbook[]
   updating: boolean
   insertRange(source: { workbook: OpenWorkbook; sheet: string; range: string; autoUpdate?: boolean }): Promise<ExcelLink | null>
@@ -350,6 +352,7 @@ export function useExcelLinks(
   loadKey?: number,
 ): ExcelLinksController {
   const [links, setLinks] = useState<ExcelLink[]>([])
+  const [problems, setProblems] = useState<ReadonlyMap<string, string>>(new Map())
   const [openWorkbooks, setOpenWorkbooks] = useState<OpenWorkbook[]>(() => listOpenWorkbooks())
   const [updating, setUpdating] = useState(false)
   const linksRef = useRef<ExcelLink[]>([])
@@ -375,7 +378,7 @@ export function useExcelLinks(
   }, [dep])
 
   /** Puts what a link shows now in the document. What changes in the link then, or why it can't be updated. */
-  const refresh = useCallback(async (link: ExcelLink): Promise<{ now: Partial<ExcelLink> } | { problem: string }> => {
+  const put = useCallback(async (link: ExcelLink): Promise<{ now: Partial<ExcelLink> } | { problem: string }> => {
     const tag = linkTagFor(link.id)
     const gone = { problem: `The linked ${link.kind === 'range' ? 'table' : 'picture'} isn’t in this document anymore.` }
     if (!targetRef.current?.linkedTags().includes(tag)) return gone
@@ -385,6 +388,22 @@ export function useExcelLinks(
     const done = data.range ? t?.updateLinkedTable(tag, data.range.rows) : data.chart && t?.updateLinkedImage(tag, data.chart.bytes, 'image/png')
     return done ? { now: shown(data) } : gone
   }, [])
+
+  /** [`put`], which the link then says the outcome of. */
+  const refresh = useCallback(async (link: ExcelLink) => {
+    const out = await put(link)
+    // Undo can bring back one that's gone, with nothing wrong with it.
+    if (!targetRef.current?.linkedTags().includes(linkTagFor(link.id))) return out
+    const problem = 'problem' in out ? out.problem : undefined
+    setProblems((prev) => {
+      if (prev.get(link.id) === problem) return prev
+      const next = new Map(prev)
+      if (problem) next.set(link.id, problem)
+      else next.delete(link.id)
+      return next
+    })
+    return out
+  }, [put])
 
   const updateLink = useCallback(
     async (id: string): Promise<boolean> => {
@@ -654,6 +673,7 @@ export function useExcelLinks(
 
   return {
     links,
+    problems,
     openWorkbooks,
     updating,
     insertRange,
