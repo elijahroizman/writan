@@ -54,14 +54,14 @@ pub fn set_here(here: bool) {
 /// Functions whose code loads on demand. Each gives what follows `else` until it has.
 #[macro_export]
 macro_rules! on_demand {
-    ($($(#[$doc:meta])* fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $ret:ty, else $without:expr; $body:block)*) => {
-        $($(#[$doc])* pub(super) fn $name($($arg: $ty),*) -> $ret {
+    ($($(#[$attr:meta])* fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $ret:ty, else $without:expr; $body:block)*) => {
+        $($(#[$attr])* pub(super) fn $name($($arg: $ty),*) -> $ret {
             if $crate::on_demand::here() { split::$name($($arg),*) } else { $without }
         })*
         /// `scripts/engine.mjs` knows these by this module's name.
         mod split {
             use super::*;
-            $(#[inline(never)] pub(super) fn $name($($arg: $ty),*) -> $ret $body)*
+            $($(#[$attr])* #[inline(never)] pub(super) fn $name($($arg: $ty),*) -> $ret $body)*
         }
     };
 }

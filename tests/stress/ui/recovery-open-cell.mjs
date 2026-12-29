@@ -57,7 +57,8 @@ try {
     await page.waitForTimeout(500)
     check(`${kind}: not once it was dropped`, !(await page.locator('.sg-editor').count()) && (await cell(at + 1)) === was && (await cell(at)) === 'entered')
     // One the cell's validation stops: it can't be put in, and is kept all the same.
-    await page.evaluate((row) => {
+    await page.evaluate(async (row) => {
+      await window.__sheets.loadCommands()
       window.__sheets.run({ cmd: 'setValidation', sheet: 0, range: { r0: row, c0: 0, r1: row, c1: 0 }, rule: { kind: 'whole', operator: 'between', value1: '1', value2: '9', allowBlank: true, dropdown: true, promptTitle: '', prompt: '', showError: true, errorStyle: 'stop', errorTitle: '', error: '' } })
       window.__sheets.run({ cmd: 'select', sheet: 0, anchor: [row, 0], focus: [row, 0] })
     }, at + 2)

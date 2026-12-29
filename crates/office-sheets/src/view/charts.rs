@@ -17,7 +17,7 @@ use office_engine::para::Ctx;
 use serde::{Deserialize, Serialize};
 
 use super::date_axis::{self, DatePlaces};
-use super::{on_demand, trends, CStep, Grid, SheetsView};
+use super::{on_demand, trends, CStep, CachedChart, ChartSheetCache, Grid, SheetsView, MAX_CHART_CACHE_SHEETS};
 use office_core::formats::xlsx::{dates::DateSystem, numfmt};
 
 /// EMUs in a pixel at 96 dpi.
@@ -764,6 +764,61 @@ pub(super) fn with_chart<'a>(s: &'a Sheet, p: &SheetPicture) -> Option<&'a Chart
         .find(|c| c.source.as_ref().is_some_and(|c| c.within.is_some() && c.drawing == source.part && Some(c.read_as.anchor) == p.read_as))
 }
 
+/// Concrete `(sheet_index, Range)` dependencies for every reference formula in `c`.
+/// Returns `None` if any non-empty formula isn't a plain cell/range reference so the caller
+/// conservatively rebuilds the chart on edits.
+fn chart_source_refs(sheets: &[Sheet], default_sheet: usize, c: &Chart) -> Option<Vec<(usize, Range)>> {
+    let mut out = Vec::new();
+    let mut push = |formula: &str| -> bool {
+        let f = formula.trim();
+        if f.is_empty() {
+            return true;
+        }
+        let Some((name, range)) = parse_ref(f) else { return false };
+        let si = if name.is_empty() {
+            default_sheet
+        } else {
+            let Some(i) = sheets.iter().position(|s| s.name.eq_ignore_ascii_case(&name)) else { return false };
+            i
+        };
+        out.push((si, range));
+        true
+    };
+    for ser in &c.series {
+        if !push(&ser.values) {
+            return None;
+        }
+        if let Some(cat) = &ser.categories {
+            if !push(cat) {
+                return None;
+            }
+        }
+        if let Some(nr) = &ser.name_ref {
+            if !push(nr) {
+                return None;
+            }
+        }
+        if let Some(sz) = &ser.sizes {
+            if !push(sz) {
+                return None;
+            }
+        }
+        for e in &ser.errors {
+            if let Some(p) = &e.plus {
+                if !push(p) {
+                    return None;
+                }
+            }
+            if let Some(m) = &e.minus {
+                if !push(m) {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
 impl SheetsView {
     /// A sheet's pictures, shapes and controls, back to front.
     pub fn pictures(&mut self, sheet: usize) -> Vec<PictureView> {
@@ -882,7 +937,38 @@ impl SheetsView {
 
     /// A sheet's charts as the app draws them.
     pub fn charts(&mut self, sheet: usize) -> Vec<ChartView> {
+        if self.sheets().get(sheet).is_none_or(|s| s.charts.is_empty()) {
+            return Vec::new();
+        }
+        on_demand::charts(self, sheet)
+    }
+
+    pub(super) fn charts_inner(&mut self, sheet: usize) -> Vec<ChartView> {
         self.grid(sheet);
+        let grid_rev = self.grid_revision;
+        let chart_count = self.sheets().get(sheet).map_or(0, |s| s.charts.len());
+        if chart_count == 0 {
+            self.chart_cache.remove(&sheet);
+            return Vec::new();
+        }
+        let mut cache =
+            self.chart_cache.remove(&sheet).filter(|c| c.grid_rev == grid_rev && c.entries.len() == chart_count).unwrap_or_else(|| {
+                ChartSheetCache {
+                    grid_rev,
+                    version: self.next_chart_version(),
+                    entries: (0..chart_count).map(|_| CachedChart { view: None, look: None, refs: None }).collect(),
+                }
+            });
+        if cache.entries.iter().all(|e| e.view.is_some()) {
+            let out = cache.entries.iter().map(|e| e.view.clone().unwrap()).collect();
+            if self.chart_cache.len() >= MAX_CHART_CACHE_SHEETS {
+                if let Some(&evict) = self.chart_cache.keys().find(|&&k| k != sheet) {
+                    self.chart_cache.remove(&evict);
+                }
+            }
+            self.chart_cache.insert(sheet, cache);
+            return out;
+        }
         let grid = &self.grids[&sheet];
         let doc = &self.doc;
         let sheets = self.sheets();
@@ -905,283 +991,293 @@ impl SheetsView {
             }
         };
         let mut hidden = HashMap::new();
-        s.charts
-            .iter()
-            .map(|c| {
-                let (x, y, w, h) = grid.chart_box(c);
-                let (look, listed) = office_core::formats::xlsx::chart::drawn_as(c, doc.package.as_ref());
-                let look = look.as_ref();
-                let mut shown_of = |f: &str, down: Option<bool>| {
-                    let all = look.is_some_and(|l| l.plots_hidden);
-                    (!all).then(|| cells_shown(sheets, &mut hidden, f, down)).flatten()
-                };
-                let group_of = |i: usize| look.map(|l| &l.groups[l.series[i].group]);
-                // Whether it has x values, and none of the categories.
-                let is_scatter = |i: usize| c.plot_of(i).kind.has_x();
-                let data: Vec<_> = c
-                    .series
-                    .iter()
-                    .enumerate()
-                    .map(|(i, ser)| office_core::formats::xlsx::chart::series_values(ser, sheets, is_scatter(i)))
-                    .collect();
-                // The categories of a series' axis. Labels as the cells show them: dates as dates, numbers in their format.
-                let read = |i: usize, rules: Option<&AxisLook>| {
-                    let (ser, data, axis) = (&c.series[i], &data[i], group_of(i).map(|g| &g.x));
-                    let mut out = Categories { axis, from: i, ..Default::default() };
-                    let format = axis.and_then(|x| x.format.as_deref());
-                    if let Some((names, over)) = category_levels(sheets, ser, |s, at| crate::display(doc, s, at)) {
-                        (out.names, out.above) = (names, over);
-                    } else if let Some((format, xs)) = format.zip(data.cat_numbers.as_ref()) {
-                        let show = |v: &Option<f64>| v.map_or(String::new(), |v| numfmt::format(&Value::Number(v), format, dates).text);
-                        out.names = xs.iter().map(show).collect();
-                    } else {
-                        let cells = ser.categories.as_deref().and_then(|f| ref_cells(sheets, f));
-                        out.names = match cells {
-                            Some((si, cells)) => cells.iter().map(|&at| crate::display(doc, si, at)).collect(),
-                            None => data.cat_text.clone(),
-                        };
-                    }
-                    if look.is_some() && !is_scatter(i) {
-                        // Rows without a date are left out of a date axis.
-                        let on_dates = rules.is_some_and(|x| x.dates.is_some());
-                        let found = if on_dates {
-                            ser.categories.as_deref().and_then(|f| ref_numbers(sheets, f))
-                        } else {
-                            data.cat_numbers.clone()
-                        };
-                        out.dated = found.unwrap_or_default();
-                        out.code = format.map(str::to_string).or_else(|| {
-                            let (sheet, cells) = ref_cells(sheets, ser.categories.as_deref()?)?;
-                            Some(crate::format_of(doc, sheet, *cells.first()?).number_format.to_string())
-                        });
-                    }
-                    out
-                };
-                // The first group's are the chart's. One on a second axis may have its own.
-                let main = look.and_then(|l| l.groups.iter().find(|g| !g.kind.has_x())).map(|g| &g.x);
-                let named = |i: &usize| (!is_scatter(*i) || c.kind.has_x()) && !data[*i].cat_text.is_empty();
-                let on = |i: usize, x: Option<&AxisLook>| group_of(i).zip(x).is_none_or(|(g, x)| g.x.id == x.id);
-                let count = c.series.len();
-                let first = (0..count).filter(named).find(|&i| on(i, main)).or_else(|| (0..count).find(named));
-                let mut sets = vec![first.map_or_else(Categories::default, |i| read(i, main))];
-                // A deleted axis leaves its groups on the first one's scale.
-                let mut seen: Vec<&str> = Vec::new();
-                // Dots counted along the categories have no date to go by, and count the first group's.
-                let counted = look.is_some_and(|l| l.groups.iter().any(|g| g.kind == ChartKind::Scatter && g.x.categories));
-                for i in (0..count).filter(|&i| look.is_some() && !counted && !is_scatter(i) && !on(i, main) && named(&i)) {
-                    // An axis has its first series' categories.
-                    let Some(x) = group_of(i).map(|g| &g.x).filter(|x| !seen.contains(&x.id.as_str())) else { continue };
-                    seen.push(&x.id);
-                    let rules = if x.deleted { main } else { Some(x) };
-                    let same = first.is_some_and(|f| c.series[f].categories.is_some() && c.series[f].categories == c.series[i].categories);
-                    if same || x.deleted && rules.is_none_or(|r| r.dates.is_none()) {
-                        continue;
-                    }
-                    let own = read(i, rules);
-                    let dated = own.above.is_empty() && own.dated.iter().any(Option::is_some);
-                    let on_dates = dated && rules.is_some_and(|r| r.dates.is_some());
-                    // The same names can be of other dates, and the same dates can be named another way.
-                    let same = dated && own.dated == sets[0].dated || !on_dates && own.names == sets[0].names;
-                    if !same && (on_dates || !x.deleted) {
-                        sets.push(own);
-                    }
-                }
-                let set_of = |sets: &[Categories], i: usize| {
-                    let own = |s: &Categories| s.axis.zip(group_of(i)).is_some_and(|(x, g)| x.id == g.x.id);
-                    sets.iter().skip(1).position(own).map_or(0, |at| at + 1)
-                };
-                // Each scale has the dates of all the groups on it.
-                let mut scales: Vec<(Option<&AxisLook>, Vec<usize>)> = vec![(main, vec![0])];
-                for (at, x) in sets.iter().enumerate().skip(1).filter_map(|(at, s)| Some((at, s.axis?))) {
-                    if x.deleted {
-                        scales[0].1.push(at);
-                    } else {
-                        scales.push((Some(x), vec![at]));
-                    }
-                }
-                let dates_on =
-                    |sets: &[Categories], on: &[usize]| on.iter().flat_map(|&at| sets[at].dated.iter().copied()).collect::<Vec<_>>();
-                for (x, on) in &scales {
-                    let Some(mut inside) = x.and_then(|x| dates_shown(x, &dates_on(&sets, on), dates)) else { continue };
-                    for &at in on {
-                        let rest = inside.split_off(sets[at].dated.len());
-                        sets[at].inside = Some(std::mem::replace(&mut inside, rest));
-                    }
-                }
-                let mut series = c
-                    .series
-                    .iter()
-                    .zip(data)
-                    .enumerate()
-                    .map(|(i, (ser, data))| {
-                        let ink = look.map(|l| &l.series[i]);
-                        let scatter = is_scatter(i);
-                        let set = &sets[set_of(&sets, i)];
-                        let (mut xs, mut values, mut sizes) = (data.cat_numbers.filter(|_| scatter), data.values, data.sizes);
-                        let shown_values = shown_of(&ser.values, None);
-                        let hidden = shown_values.as_ref().is_some_and(|s| !s.contains(&true));
-                        // Labels' percents are of what shows.
-                        for (v, _) in values.iter_mut().zip(shown_values.iter().flatten()).filter(|(_, shows)| !**shows) {
-                            *v = None;
-                        }
-                        let name = data.name.unwrap_or_else(|| format!("Series {}", i + 1));
-                        let shown = both(shown_values, set.inside.as_deref().filter(|_| !scatter));
-                        let mut look = ink.map(|s| {
-                            let mut ink = SeriesInk::new(s, theme.as_ref());
-                            let cells = ref_cells(sheets, &ser.values);
-                            // A split pie goes by what shows, as it's drawn.
-                            let split = look.and_then(|l| l.groups.get(s.group)?.extra.as_ref()?.split.as_ref());
-                            let other = split.and_then(|split| {
-                                let mut left = values.clone();
-                                shown.iter().for_each(|shown| keep(&mut left, shown));
-                                let pie = split.among(shown.as_deref()).of(&left)?;
-                                let all = pie.second.iter().filter_map(|&i| left[i]).filter(|v| v.is_finite());
-                                let other = all.map(f64::abs).sum();
-                                ink.split = Some(pie);
-                                Some(other)
-                            });
-                            ink.labels = labels(s, &name, &set.names, &values, other, |i, v, format| match (format, &cells) {
-                                (Some(f), _) => numfmt::format(&Value::Number(v), f, dates).text,
-                                (None, Some((sheet, cells))) if i < cells.len() => crate::display(doc, *sheet, cells[i]),
-                                _ => numfmt::general(v),
-                            });
-                            if ink.labels.last().is_some_and(|l| l.0 == values.len()) {
-                                ink.other = ink.labels.pop().map(|(_, text, place)| (text, place));
-                            }
-                            ink
-                        });
-                        let mut bars: Vec<[Vec<Option<f64>>; 2]> = ser.errors.iter().map(|e| error_cells(sheets, e)).collect();
-                        if let Some(shown) = shown {
-                            keep(&mut values, &shown);
-                            keep(&mut sizes, &shown);
-                            // One amount for every point stays one.
-                            bars.iter_mut().flatten().filter(|side| side.len() > 1).for_each(|side| keep(side, &shown));
-                            if let Some(xs) = &mut xs {
-                                keep(xs, &shown);
-                            }
-                            if let Some(ink) = &mut look {
-                                ink.keep(&shown);
-                            }
-                        }
-                        let color = ser.color.as_deref().and_then(css);
-                        let errors = ser.errors.iter().zip(&bars).enumerate().map(|(k, (e, cells))| {
-                            let from = if e.x { xs.as_deref().unwrap_or(&[]) } else { values.as_slice() };
-                            let ends = trends::reach(e, from, [cells[0].as_slice(), cells[1].as_slice()]);
-                            let look = ink.and_then(|s| s.errors.get(k)).map(|s| StrokeInk::new(s, theme.as_ref())).unwrap_or_default();
-                            // Only its cells matter to whoever changes it, not what the file noted of them.
-                            let bars = ErrorBars { plus_cache: Vec::new(), minus_cache: Vec::new(), ..e.clone() };
-                            ErrorView { bars, ends, look }
-                        });
-                        let errors = errors.collect();
-                        let plot = c.plot_of(i);
-                        SeriesView { name, color, plot, values, sizes, trends: Vec::new(), errors, x: xs, hidden, look }
-                    })
-                    .collect::<Vec<SeriesView>>();
-                for set in &mut sets {
-                    let Some(ser) = c.series.get(set.from) else { continue };
-                    let down = (!set.above.is_empty()).then(|| parse_ref(&ser.values).is_some_and(|(_, r)| r.cols() == 1));
-                    let own = ser.categories.as_deref().and_then(|f| shown_of(f, down));
-                    if let Some(shown) = both(own, set.inside.as_deref()) {
-                        keep(&mut set.names, &shown);
-                        keep(&mut set.dated, &shown);
-                        let place = |i: usize| shown.iter().take(i).filter(|s| **s).count();
-                        let above = std::mem::take(&mut set.above).into_iter();
-                        set.above = above.map(|(name, from, to)| (name, place(from), place(to))).filter(|a| a.1 < a.2).collect();
-                    }
-                }
-                let lined = |at: usize| {
-                    let (sets, series) = (&sets, &series);
-                    (0..count).filter(move |&i| !is_scatter(i) && set_of(sets, i) == at).map(move |i| &series[i])
-                };
-                let mut places: Vec<Option<DatePlaces>> = sets.iter().map(|_| None).collect();
-                let flat = |on: &[usize]| on.iter().all(|&at| sets[at].above.is_empty());
-                for (x, on) in scales.iter().filter(|(_, on)| look.is_some() && !counted && flat(on)) {
-                    let Some(x) = x.filter(|_| on.iter().all(|&at| sets[at].has_dates_for(lined(at)))) else { continue };
-                    let along = if c.kind == ChartKind::Bar { h } else { w };
-                    let code = sets[on[0]].code.as_deref().unwrap_or("");
-                    let Some(all) = DatePlaces::new(x, &dates_on(&sets, on), code, dates, along, c.kind == ChartKind::Bar) else {
-                        continue;
+        let mut out = Vec::with_capacity(chart_count);
+        for (c, entry) in s.charts.iter().zip(cache.entries.iter_mut()) {
+            if let Some(view) = &entry.view {
+                out.push(view.clone());
+                continue;
+            }
+            let (x, y, w, h) = grid.chart_box(c);
+            let (look_opt, listed) = entry.look.get_or_insert_with(|| office_core::formats::xlsx::chart::drawn_as(c, doc.package.as_ref()));
+            if entry.refs.is_none() {
+                entry.refs = chart_source_refs(sheets, sheet, c);
+            }
+            let look = look_opt.as_ref();
+            let listed = listed.clone();
+            let mut shown_of = |f: &str, down: Option<bool>| {
+                let all = look.is_some_and(|l| l.plots_hidden);
+                (!all).then(|| cells_shown(sheets, &mut hidden, f, down)).flatten()
+            };
+            let group_of = |i: usize| look.map(|l| &l.groups[l.series[i].group]);
+            // Whether it has x values, and none of the categories.
+            let is_scatter = |i: usize| c.plot_of(i).kind.has_x();
+            let data: Vec<_> = c
+                .series
+                .iter()
+                .enumerate()
+                .map(|(i, ser)| office_core::formats::xlsx::chart::series_values(ser, sheets, is_scatter(i)))
+                .collect();
+            // The categories of a series' axis. Labels as the cells show them: dates as dates, numbers in their format.
+            let read = |i: usize, rules: Option<&AxisLook>| {
+                let (ser, data, axis) = (&c.series[i], &data[i], group_of(i).map(|g| &g.x));
+                let mut out = Categories { axis, from: i, ..Default::default() };
+                let format = axis.and_then(|x| x.format.as_deref());
+                if let Some((names, over)) = category_levels(sheets, ser, |s, at| crate::display(doc, s, at)) {
+                    (out.names, out.above) = (names, over);
+                } else if let Some((format, xs)) = format.zip(data.cat_numbers.as_ref()) {
+                    let show = |v: &Option<f64>| v.map_or(String::new(), |v| numfmt::format(&Value::Number(v), format, dates).text);
+                    out.names = xs.iter().map(show).collect();
+                } else {
+                    let cells = ser.categories.as_deref().and_then(|f| ref_cells(sheets, f));
+                    out.names = match cells {
+                        Some((si, cells)) => cells.iter().map(|&at| crate::display(doc, si, at)).collect(),
+                        None => data.cat_text.clone(),
                     };
-                    let mut from = 0;
-                    for &set in on {
-                        let to = from + sets[set].dated.len();
-                        places[set] = Some(DatePlaces { at: all.at[from..to].to_vec(), ..all.clone() });
-                        from = to;
-                    }
                 }
-                // Trendlines go by where the points are, so they come last.
-                for (i, view) in series.iter_mut().enumerate().filter(|(i, _)| !c.series[*i].trends.is_empty() && c.takes_trends(*i)) {
-                    let group = group_of(i);
-                    let even = group.is_none_or(|g| g.x.log.is_none() && g.y.log.is_none());
-                    let dated = places[set_of(&sets, i)].as_ref().filter(|_| !is_scatter(i));
-                    let start = dated.map_or(1.0, |d| d.start);
-                    let across = |k: usize| match (dated, &view.x) {
-                        (Some(d), _) => Some(d.at.get(k).copied().flatten()? + start),
-                        (None, Some(x)) => x.get(k).copied().flatten(),
-                        (None, None) => Some(k as f64 + 1.0),
-                    };
-                    let points: Vec<_> = view.values.iter().enumerate().filter_map(|(k, v)| Some((across(k)?, (*v)?))).collect();
-                    // Points with x values are at those, others at their place along the categories.
-                    let off = if is_scatter(i) { 0.0 } else { start };
-                    let looks = look.map_or(&[][..], |l| l.series[i].trends.as_slice());
-                    let plain = TrendLook::default();
-                    let drawn = c.series[i].trends.iter().enumerate().map(|(k, t)| {
-                        let look = looks.get(k).unwrap_or(&plain);
-                        let drawn = trends::draw(t, &points, even, look.format.as_deref(), dates);
-                        let (points, label) = drawn.map(|d| (d.points, d.label)).unwrap_or_default();
-                        TrendView {
-                            line: t.clone(),
-                            called: trend_name(t, &view.name),
-                            points: points.into_iter().map(|(x, y)| (x - off, y)).collect(),
-                            label,
-                            look: StrokeInk::new(&look.line, theme.as_ref()),
-                            unlisted: look.unlisted,
-                        }
+                if look.is_some() && !is_scatter(i) {
+                    // Rows without a date are left out of a date axis.
+                    let on_dates = rules.is_some_and(|x| x.dates.is_some());
+                    let found =
+                        if on_dates { ser.categories.as_deref().and_then(|f| ref_numbers(sheets, f)) } else { data.cat_numbers.clone() };
+                    out.dated = found.unwrap_or_default();
+                    out.code = format.map(str::to_string).or_else(|| {
+                        let (sheet, cells) = ref_cells(sheets, ser.categories.as_deref()?)?;
+                        Some(crate::format_of(doc, sheet, *cells.first()?).number_format.to_string())
                     });
-                    view.trends = drawn.collect();
                 }
-                // A pie is its first series that shows.
-                let split_of = |group: usize| {
-                    let mut inks = series.iter().filter(|s| !s.hidden).filter_map(|s| s.look.as_ref());
-                    inks.find(|ink| ink.group == group)?.split.clone()
+                out
+            };
+            // The first group's are the chart's. One on a second axis may have its own.
+            let main = look.and_then(|l| l.groups.iter().find(|g| !g.kind.has_x())).map(|g| &g.x);
+            let named = |i: &usize| (!is_scatter(*i) || c.kind.has_x()) && !data[*i].cat_text.is_empty();
+            let on = |i: usize, x: Option<&AxisLook>| group_of(i).zip(x).is_none_or(|(g, x)| g.x.id == x.id);
+            let count = c.series.len();
+            let first = (0..count).filter(named).find(|&i| on(i, main)).or_else(|| (0..count).find(named));
+            let mut sets = vec![first.map_or_else(Categories::default, |i| read(i, main))];
+            // A deleted axis leaves its groups on the first one's scale.
+            let mut seen: Vec<&str> = Vec::new();
+            // Dots counted along the categories have no date to go by, and count the first group's.
+            let counted = look.is_some_and(|l| l.groups.iter().any(|g| g.kind == ChartKind::Scatter && g.x.categories));
+            for i in (0..count).filter(|&i| look.is_some() && !counted && !is_scatter(i) && !on(i, main) && named(&i)) {
+                // An axis has its first series' categories.
+                let Some(x) = group_of(i).map(|g| &g.x).filter(|x| !seen.contains(&x.id.as_str())) else { continue };
+                seen.push(&x.id);
+                let rules = if x.deleted { main } else { Some(x) };
+                let same = first.is_some_and(|f| c.series[f].categories.is_some() && c.series[f].categories == c.series[i].categories);
+                if same || x.deleted && rules.is_none_or(|r| r.dates.is_none()) {
+                    continue;
+                }
+                let own = read(i, rules);
+                let dated = own.above.is_empty() && own.dated.iter().any(Option::is_some);
+                let on_dates = dated && rules.is_some_and(|r| r.dates.is_some());
+                // The same names can be of other dates, and the same dates can be named another way.
+                let same = dated && own.dated == sets[0].dated || !on_dates && own.names == sets[0].names;
+                if !same && (on_dates || !x.deleted) {
+                    sets.push(own);
+                }
+            }
+            let set_of = |sets: &[Categories], i: usize| {
+                let own = |s: &Categories| s.axis.zip(group_of(i)).is_some_and(|(x, g)| x.id == g.x.id);
+                sets.iter().skip(1).position(own).map_or(0, |at| at + 1)
+            };
+            // Each scale has the dates of all the groups on it.
+            let mut scales: Vec<(Option<&AxisLook>, Vec<usize>)> = vec![(main, vec![0])];
+            for (at, x) in sets.iter().enumerate().skip(1).filter_map(|(at, s)| Some((at, s.axis?))) {
+                if x.deleted {
+                    scales[0].1.push(at);
+                } else {
+                    scales.push((Some(x), vec![at]));
+                }
+            }
+            let dates_on = |sets: &[Categories], on: &[usize]| on.iter().flat_map(|&at| sets[at].dated.iter().copied()).collect::<Vec<_>>();
+            for (x, on) in &scales {
+                let Some(mut inside) = x.and_then(|x| dates_shown(x, &dates_on(&sets, on), dates)) else { continue };
+                for &at in on {
+                    let rest = inside.split_off(sets[at].dated.len());
+                    sets[at].inside = Some(std::mem::replace(&mut inside, rest));
+                }
+            }
+            let mut series = c
+                .series
+                .iter()
+                .zip(data)
+                .enumerate()
+                .map(|(i, (ser, data))| {
+                    let ink = look.map(|l| &l.series[i]);
+                    let scatter = is_scatter(i);
+                    let set = &sets[set_of(&sets, i)];
+                    let (mut xs, mut values, mut sizes) = (data.cat_numbers.filter(|_| scatter), data.values, data.sizes);
+                    let shown_values = shown_of(&ser.values, None);
+                    let hidden = shown_values.as_ref().is_some_and(|s| !s.contains(&true));
+                    // Labels' percents are of what shows.
+                    for (v, _) in values.iter_mut().zip(shown_values.iter().flatten()).filter(|(_, shows)| !**shows) {
+                        *v = None;
+                    }
+                    let name = data.name.unwrap_or_else(|| format!("Series {}", i + 1));
+                    let shown = both(shown_values, set.inside.as_deref().filter(|_| !scatter));
+                    let mut look = ink.map(|s| {
+                        let mut ink = SeriesInk::new(s, theme.as_ref());
+                        let cells = ref_cells(sheets, &ser.values);
+                        // A split pie goes by what shows, as it's drawn.
+                        let split = look.and_then(|l| l.groups.get(s.group)?.extra.as_ref()?.split.as_ref());
+                        let other = split.and_then(|split| {
+                            let mut left = values.clone();
+                            shown.iter().for_each(|shown| keep(&mut left, shown));
+                            let pie = split.among(shown.as_deref()).of(&left)?;
+                            let all = pie.second.iter().filter_map(|&i| left[i]).filter(|v| v.is_finite());
+                            let other = all.map(f64::abs).sum();
+                            ink.split = Some(pie);
+                            Some(other)
+                        });
+                        ink.labels = labels(s, &name, &set.names, &values, other, |i, v, format| match (format, &cells) {
+                            (Some(f), _) => numfmt::format(&Value::Number(v), f, dates).text,
+                            (None, Some((sheet, cells))) if i < cells.len() => crate::display(doc, *sheet, cells[i]),
+                            _ => numfmt::general(v),
+                        });
+                        if ink.labels.last().is_some_and(|l| l.0 == values.len()) {
+                            ink.other = ink.labels.pop().map(|(_, text, place)| (text, place));
+                        }
+                        ink
+                    });
+                    let mut bars: Vec<[Vec<Option<f64>>; 2]> = ser.errors.iter().map(|e| error_cells(sheets, e)).collect();
+                    if let Some(shown) = shown {
+                        keep(&mut values, &shown);
+                        keep(&mut sizes, &shown);
+                        // One amount for every point stays one.
+                        bars.iter_mut().flatten().filter(|side| side.len() > 1).for_each(|side| keep(side, &shown));
+                        if let Some(xs) = &mut xs {
+                            keep(xs, &shown);
+                        }
+                        if let Some(ink) = &mut look {
+                            ink.keep(&shown);
+                        }
+                    }
+                    let color = ser.color.as_deref().and_then(css);
+                    let errors = ser.errors.iter().zip(&bars).enumerate().map(|(k, (e, cells))| {
+                        let from = if e.x { xs.as_deref().unwrap_or(&[]) } else { values.as_slice() };
+                        let ends = trends::reach(e, from, [cells[0].as_slice(), cells[1].as_slice()]);
+                        let look = ink.and_then(|s| s.errors.get(k)).map(|s| StrokeInk::new(s, theme.as_ref())).unwrap_or_default();
+                        // Only its cells matter to whoever changes it, not what the file noted of them.
+                        let bars = ErrorBars { plus_cache: Vec::new(), minus_cache: Vec::new(), ..e.clone() };
+                        ErrorView { bars, ends, look }
+                    });
+                    let errors = errors.collect();
+                    let plot = c.plot_of(i);
+                    SeriesView { name, color, plot, values, sizes, trends: Vec::new(), errors, x: xs, hidden, look }
+                })
+                .collect::<Vec<SeriesView>>();
+            for set in &mut sets {
+                let Some(ser) = c.series.get(set.from) else { continue };
+                let down = (!set.above.is_empty()).then(|| parse_ref(&ser.values).is_some_and(|(_, r)| r.cols() == 1));
+                let own = ser.categories.as_deref().and_then(|f| shown_of(f, down));
+                if let Some(shown) = both(own, set.inside.as_deref()) {
+                    keep(&mut set.names, &shown);
+                    keep(&mut set.dated, &shown);
+                    let place = |i: usize| shown.iter().take(i).filter(|s| **s).count();
+                    let above = std::mem::take(&mut set.above).into_iter();
+                    set.above = above.map(|(name, from, to)| (name, place(from), place(to))).filter(|a| a.1 < a.2).collect();
+                }
+            }
+            let lined = |at: usize| {
+                let (sets, series) = (&sets, &series);
+                (0..count).filter(move |&i| !is_scatter(i) && set_of(sets, i) == at).map(move |i| &series[i])
+            };
+            let mut places: Vec<Option<DatePlaces>> = sets.iter().map(|_| None).collect();
+            let flat = |on: &[usize]| on.iter().all(|&at| sets[at].above.is_empty());
+            for (x, on) in scales.iter().filter(|(_, on)| look.is_some() && !counted && flat(on)) {
+                let Some(x) = x.filter(|_| on.iter().all(|&at| sets[at].has_dates_for(lined(at)))) else { continue };
+                let along = if c.kind == ChartKind::Bar { h } else { w };
+                let code = sets[on[0]].code.as_deref().unwrap_or("");
+                let Some(all) = DatePlaces::new(x, &dates_on(&sets, on), code, dates, along, c.kind == ChartKind::Bar) else {
+                    continue;
                 };
-                let groups =
-                    look.map(|l| l.groups.iter().enumerate().map(|(i, g)| GroupView::new(g, theme.as_ref(), split_of(i))).collect());
-                ChartView {
-                    kind: c.kind,
-                    grouping: c.grouping,
-                    variant: c.variant,
-                    second_title: c.second_title.clone(),
-                    title: c.title.clone(),
-                    cat_title: c.cat_title.clone(),
-                    val_title: c.val_title.clone(),
-                    legend: c.legend,
-                    pivot: c.pivot.is_some(),
-                    alt: c.alt.clone(),
-                    x,
-                    y,
-                    w,
-                    h,
-                    categories: std::mem::take(&mut sets[0].names),
-                    series,
-                    palette: palette.clone(),
-                    range: data_range(c, &s.name),
-                    groups,
-                    blanks: look.and_then(|l| l.blanks.clone()),
-                    above: std::mem::take(&mut sets[0].above),
-                    dates: places[0].take(),
-                    // Without places for its dates, a group on a deleted axis goes by the first one's rows.
-                    own_categories: sets
-                        .into_iter()
-                        .zip(places)
-                        .skip(1)
-                        .filter_map(|(s, dates)| Some((s.axis.filter(|x| dates.is_some() || !x.deleted)?, s.names, dates)))
-                        .map(|(x, categories, dates)| OwnCategories { axis: x.id.clone(), categories, dates })
-                        .collect(),
-                    listed,
+                let mut from = 0;
+                for &set in on {
+                    let to = from + sets[set].dated.len();
+                    places[set] = Some(DatePlaces { at: all.at[from..to].to_vec(), ..all.clone() });
+                    from = to;
                 }
-            })
-            .collect()
+            }
+            // Trendlines go by where the points are, so they come last.
+            for (i, view) in series.iter_mut().enumerate().filter(|(i, _)| !c.series[*i].trends.is_empty() && c.takes_trends(*i)) {
+                let group = group_of(i);
+                let even = group.is_none_or(|g| g.x.log.is_none() && g.y.log.is_none());
+                let dated = places[set_of(&sets, i)].as_ref().filter(|_| !is_scatter(i));
+                let start = dated.map_or(1.0, |d| d.start);
+                let across = |k: usize| match (dated, &view.x) {
+                    (Some(d), _) => Some(d.at.get(k).copied().flatten()? + start),
+                    (None, Some(x)) => x.get(k).copied().flatten(),
+                    (None, None) => Some(k as f64 + 1.0),
+                };
+                let points: Vec<_> = view.values.iter().enumerate().filter_map(|(k, v)| Some((across(k)?, (*v)?))).collect();
+                // Points with x values are at those, others at their place along the categories.
+                let off = if is_scatter(i) { 0.0 } else { start };
+                let looks = look.map_or(&[][..], |l| l.series[i].trends.as_slice());
+                let plain = TrendLook::default();
+                let drawn = c.series[i].trends.iter().enumerate().map(|(k, t)| {
+                    let look = looks.get(k).unwrap_or(&plain);
+                    let drawn = trends::draw(t, &points, even, look.format.as_deref(), dates);
+                    let (points, label) = drawn.map(|d| (d.points, d.label)).unwrap_or_default();
+                    TrendView {
+                        line: t.clone(),
+                        called: trend_name(t, &view.name),
+                        points: points.into_iter().map(|(x, y)| (x - off, y)).collect(),
+                        label,
+                        look: StrokeInk::new(&look.line, theme.as_ref()),
+                        unlisted: look.unlisted,
+                    }
+                });
+                view.trends = drawn.collect();
+            }
+            // A pie is its first series that shows.
+            let split_of = |group: usize| {
+                let mut inks = series.iter().filter(|s| !s.hidden).filter_map(|s| s.look.as_ref());
+                inks.find(|ink| ink.group == group)?.split.clone()
+            };
+            let groups = look.map(|l| l.groups.iter().enumerate().map(|(i, g)| GroupView::new(g, theme.as_ref(), split_of(i))).collect());
+            let view = ChartView {
+                kind: c.kind,
+                grouping: c.grouping,
+                variant: c.variant,
+                second_title: c.second_title.clone(),
+                title: c.title.clone(),
+                cat_title: c.cat_title.clone(),
+                val_title: c.val_title.clone(),
+                legend: c.legend,
+                pivot: c.pivot.is_some(),
+                alt: c.alt.clone(),
+                x,
+                y,
+                w,
+                h,
+                categories: std::mem::take(&mut sets[0].names),
+                series,
+                palette: palette.clone(),
+                range: data_range(c, &s.name),
+                groups,
+                blanks: look.and_then(|l| l.blanks.clone()),
+                above: std::mem::take(&mut sets[0].above),
+                dates: places[0].take(),
+                // Without places for its dates, a group on a deleted axis goes by the first one's rows.
+                own_categories: sets
+                    .into_iter()
+                    .zip(places)
+                    .skip(1)
+                    .filter_map(|(s, dates)| Some((s.axis.filter(|x| dates.is_some() || !x.deleted)?, s.names, dates)))
+                    .map(|(x, categories, dates)| OwnCategories { axis: x.id.clone(), categories, dates })
+                    .collect(),
+                listed,
+            };
+            entry.view = Some(view.clone());
+            out.push(view);
+        }
+        if self.chart_cache.len() >= MAX_CHART_CACHE_SHEETS {
+            if let Some(&evict) = self.chart_cache.keys().find(|&&k| k != sheet) {
+                self.chart_cache.remove(&evict);
+            }
+        }
+        self.chart_cache.insert(sheet, cache);
+        out
     }
 
     /// The cells with something in them under a box in grid pixels, as the smallest range that
@@ -1248,6 +1344,13 @@ impl SheetsView {
 
     /// The charts that cover cells with something in them, for the layout check.
     pub fn covering_charts(&mut self, sheet: usize) -> Vec<CoveringChart> {
+        if self.sheets().get(sheet).is_none_or(|s| s.charts.is_empty()) {
+            return Vec::new();
+        }
+        on_demand::covering_charts(self, sheet)
+    }
+
+    pub(super) fn covering_charts_inner(&mut self, sheet: usize) -> Vec<CoveringChart> {
         self.grid(sheet);
         let grid = &self.grids[&sheet];
         let boxes: Vec<_> = self.sheets().get(sheet).into_iter().flat_map(|s| &s.charts).map(|c| grid.chart_box(c)).collect();
@@ -1270,6 +1373,17 @@ impl SheetsView {
     /// [`SheetsView::add_chart`], or with `combine` a combination chart, with the last series as a line. `id` is its
     /// [`Chart::id`].
     pub fn add_chart_as(&mut self, sheet: usize, range: Range, kind: ChartKind, combine: bool, id: Option<String>) -> Option<usize> {
+        on_demand::add_chart_as(self, sheet, range, kind, combine, id)
+    }
+
+    pub(super) fn add_chart_as_inner(
+        &mut self,
+        sheet: usize,
+        range: Range,
+        kind: ChartKind,
+        combine: bool,
+        id: Option<String>,
+    ) -> Option<usize> {
         let s = self.sheets().get(sheet)?;
         let range = if range.start == range.end { current_region(s, range.start) } else { range };
         let (series, title) = self.series_for(sheet, range, kind)?;
@@ -1297,6 +1411,10 @@ impl SheetsView {
     /// Changes a chart's kind, title, legend, colors, cells, or how one of its series is plotted. False when
     /// what it plots can't be that kind of chart, which leaves it as it was.
     pub fn set_chart(&mut self, sheet: usize, index: usize, patch: &ChartPatch) -> bool {
+        self.set_chart_inner(sheet, index, patch)
+    }
+
+    pub(super) fn set_chart_inner(&mut self, sheet: usize, index: usize, patch: &ChartPatch) -> bool {
         let Some(old) = self.sheets().get(sheet).and_then(|s| s.charts.get(index)).cloned() else { return false };
         let mut chart = old.clone();
         let kind = patch.kind.filter(|k| *k != ChartKind::Other);
@@ -1392,6 +1510,10 @@ impl SheetsView {
 
     /// Moves or resizes a chart to a box in grid pixels.
     pub fn move_chart(&mut self, sheet: usize, index: usize, x: f64, y: f64, w: f64, h: f64) {
+        on_demand::move_chart(self, sheet, index, (x, y, w, h));
+    }
+
+    pub(super) fn move_chart_inner(&mut self, sheet: usize, index: usize, x: f64, y: f64, w: f64, h: f64) {
         if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() {
             return;
         }
@@ -1415,6 +1537,10 @@ impl SheetsView {
     }
 
     pub fn delete_chart(&mut self, sheet: usize, index: usize) {
+        on_demand::delete_chart(self, sheet, index);
+    }
+
+    pub(super) fn delete_chart_inner(&mut self, sheet: usize, index: usize) {
         if self.sheets().get(sheet).and_then(|s| s.charts.get(index)).is_none() {
             return;
         }

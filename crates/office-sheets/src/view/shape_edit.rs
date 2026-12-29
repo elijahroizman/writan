@@ -24,7 +24,7 @@ use super::{Grid, SheetsView};
 const EMU_PX: f64 = 9525.0;
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "shape")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Ask {
     /// What the selected ones look like: a `ShapesView`, or null.
     Look {
@@ -598,7 +598,7 @@ pub fn answer(v: &mut SheetsView, host: &mut dyn Measurer, ask: Ask) -> Result<V
             v.begin_group();
             let done = ops.into_iter().try_for_each(|mut op| {
                 op["sheet"] = json!(sheet);
-                answer(v, host, serde_json::from_value(op).map_err(|e| e.to_string())?).map(drop)
+                answer(v, host, super::pivot::ask::read_tagged(op, "shape").map_err(|e| e.to_string())?).map(drop)
             });
             v.end_group();
             done?;
@@ -1083,6 +1083,10 @@ impl SheetsView {
 
     /// Adds a picture for a sheet, and gives the id that says which it is: the name of its part once it's saved.
     pub fn add_sheet_picture(&mut self, content_type: &str, bytes: &[u8]) -> String {
+        super::on_demand::add_sheet_picture(self, content_type, bytes)
+    }
+
+    pub(super) fn add_sheet_picture_inner(&mut self, content_type: &str, bytes: &[u8]) -> String {
         let id = sheet_media(content_type, bytes);
         self.keep_media(&id, content_type, &bytes.into());
         id

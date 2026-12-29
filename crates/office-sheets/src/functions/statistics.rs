@@ -17,8 +17,13 @@ fn check(ok: bool) -> Result<(), &'static str> {
     }
 }
 
-pub(super) fn call(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
-    [distributions, lists, tests, forecasts, totals, database].into_iter().find_map(|f| f(name, a))
+pub(super) fn common(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
+    [lists, totals, database].into_iter().find_map(|f| f(name, a))
+}
+
+#[inline(never)]
+pub(super) fn obscure(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
+    distributions(name, a).or_else(|| tests(name, a)).or_else(|| forecasts(name, a))
 }
 
 const NOT_HERE: &str = "";

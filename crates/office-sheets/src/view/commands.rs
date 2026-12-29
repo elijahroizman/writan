@@ -1003,10 +1003,36 @@ impl SheetsView {
         super::rich::read(&self.doc, &format_of(&self.doc, sheet, at).font, cell.map(|c| &c.value))
     }
 
+    /// Whether the cell at `at` is covered by a data validation rule that shows an error.
+    pub fn has_validation(&self, sheet: usize, at: CellRef) -> bool {
+        let Some(s) = self.sheets().get(sheet) else { return false };
+        let Some(origin) = s.origin.get() else { return false };
+        if origin.child(ns::X, "dataValidations").is_none() && origin.child(ns::X, "extLst").is_none() {
+            return false;
+        }
+        crate::validation::at(&self.doc, sheet, at).is_some_and(|v| v.show_error)
+    }
+
     /// Why typing `input` into the cell at `at`, or changing its text to that `in_place`, would be
     /// refused by its data validation. Formulas aren't checked: their results are only known once
     /// they're in. `parts` says whether parts of it look different, which makes it text, when that's known.
     pub fn refusal(
+        &self,
+        sheet: usize,
+        at: CellRef,
+        input: &str,
+        in_place: bool,
+        parts: Option<bool>,
+    ) -> Option<crate::validation::Refusal> {
+        let s = self.sheets().get(sheet)?;
+        let origin = s.origin.get()?;
+        if origin.child(ns::X, "dataValidations").is_none() && origin.child(ns::X, "extLst").is_none() {
+            return None;
+        }
+        self.refusal_inner(sheet, at, input, in_place, parts)
+    }
+
+    pub(super) fn refusal_inner(
         &self,
         sheet: usize,
         at: CellRef,
@@ -1412,16 +1438,18 @@ impl SheetsView {
     /// Whether inserting rows or columns at `at`, or deleting them for less than 0, would change part of a
     /// pivot table, which only the table itself can.
     pub fn splits_pivot(&self, sheet: usize, rows: bool, at: u32, n: i64) -> bool {
-        crate::pivots::on_sheet(&self.doc, sheet).iter().any(|areas| {
-            let line = |c: CellRef| if rows { c.row } else { c.col };
-            let first = areas.iter().map(|r| line(r.start)).min().unwrap_or(0);
-            let last = areas.iter().map(|r| line(r.end)).max().unwrap_or(0);
-            if n >= 0 {
-                return at > first && at <= last;
-            }
-            let end = i64::from(at) - n - 1;
-            let (touches, all) = (at <= last && end >= i64::from(first), at <= first && end >= i64::from(last));
-            touches && !all
+        self.with_pivot_areas(sheet, |tables| {
+            tables.iter().any(|areas| {
+                let line = |c: CellRef| if rows { c.row } else { c.col };
+                let first = areas.iter().map(|r| line(r.start)).min().unwrap_or(0);
+                let last = areas.iter().map(|r| line(r.end)).max().unwrap_or(0);
+                if n >= 0 {
+                    return at > first && at <= last;
+                }
+                let end = i64::from(at) - n - 1;
+                let (touches, all) = (at <= last && end >= i64::from(first), at <= first && end >= i64::from(last));
+                touches && !all
+            })
         })
     }
 
@@ -1437,13 +1465,14 @@ impl SheetsView {
     /// Whether `range` has some of a pivot table's cells (1) or all of one's and part of none (2), or none (0).
     pub fn pivot_in(&self, sheet: usize, range: Range) -> u8 {
         let all = |r: &Range| range.contains(r.start) && range.contains(r.end);
-        let tables = crate::pivots::on_sheet(&self.doc, sheet);
-        let touched: Vec<&Vec<Range>> = tables.iter().filter(|areas| areas.iter().any(|r| overlaps(r, &range))).collect();
-        match touched.as_slice() {
-            [] => 0,
-            touched if touched.iter().all(|areas| areas.iter().all(all)) => 2,
-            _ => 1,
-        }
+        self.with_pivot_areas(sheet, |tables| {
+            let touched: Vec<&Vec<Range>> = tables.iter().filter(|areas| areas.iter().any(|r| overlaps(r, &range))).collect();
+            match touched.as_slice() {
+                [] => 0,
+                touched if touched.iter().all(|areas| areas.iter().all(all)) => 2,
+                _ => 1,
+            }
+        })
     }
 
     /// Empties what a sheet's dynamic arrays fill. It looks at every cell, so it's done once before
@@ -2186,8 +2215,9 @@ impl SheetsView {
             let mut reader = crate::SheetFormulas::new(s);
             cells.retain(|&at| s.cell(at).and_then(|c| reader.read_cow(at, c)).is_none());
             // A pivot table's cells are only what it works out.
-            let pivots = crate::pivots::on_sheet(&self.doc, sheet);
-            cells.retain(|&at| !pivots.iter().flatten().any(|r| r.contains(at)));
+            self.with_pivot_areas(sheet, |pivots| {
+                cells.retain(|&at| !pivots.iter().flatten().any(|r| r.contains(at)));
+            });
             self.keep_open(sheet, &mut cells);
             self.change_cells(sheet, &cells, |v, at| {
                 // An earlier match at this address may have written a formula.

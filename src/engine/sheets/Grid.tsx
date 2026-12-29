@@ -11,22 +11,32 @@ import { isPainting, paintSelection, usePainting } from '../painter'
 import { useEngineSelector } from '../selector'
 import { plainColor } from '../../lib/themeColors'
 import { darkHtml, pageColor, useDarkPage } from '../pageColors'
-import { ChartSvg } from './Chart'
+import { preloadable } from '../../lib/preloadable'
 import type { PivotMark } from './pivot'
 import { SLIDES_CLIPBOARD } from '../shapeClipboard'
-import { lookCss, RichText } from './RichText'
-import type { TextLook, TextRun } from './runs'
-import { ShapeText, type ShapeWriting } from './ShapeText'
-import { ShapeFrames, useShapeDrags, type ShapeDrags } from './ShapeFrames'
+import { lookCss, type TextLook, type TextRun } from './runs'
+import type { ShapeWriting } from './ShapeText'
+import { useShapeDrags, type ShapeDrags } from './shapeDrags'
 import type { ShapePlace } from './shapes'
-import { SlicerBox, type SlicerActions } from './Slicers'
+import type { SlicerActions } from './Slicers'
 import type { ChartView, Geometry, GridCell, GridNode, PictureView, SheetsEngine } from './engine'
 import { columnName, HEAD_H, HEAD_W } from './engine'
 import { Outline, outlineRoom } from './Outline'
 import { EXCEL_LINK_CLIPBOARD, selectionToA1 } from '../../links/excelLinks'
 import { copiedWith, rememberCopy, rememberCut, type SheetClipboard } from './clipboard'
-import { type NoteDrag, SheetNotes } from './SheetNotes'
+import type { NoteDrag } from './SheetNotes'
 import './grid.css'
+
+const ChartSvgChunk = preloadable(() => import('./Chart').then((m) => ({ default: m.ChartSvg })))
+const LazyChartSvg = memo(ChartSvgChunk)
+const LazyShapeFrames = preloadable(() => import('./ShapeFrames').then((m) => ({ default: m.ShapeFrames })))
+const LazyShapeText = preloadable(() => import('./ShapeText').then((m) => ({ default: m.ShapeText })))
+const LazySlicerBox = preloadable(() => import('./Slicers').then((m) => ({ default: m.SlicerBox })))
+const LazySheetNotes = preloadable(() => import('./SheetNotes').then((m) => ({ default: m.SheetNotes })))
+const LazyRichText = preloadable(() => import('./RichText').then((m) => ({ default: m.RichText })))
+
+export const preloadChartSvg = () => void ChartSvgChunk.preload()
+export const preloadRichText = () => void LazyRichText.preload()
 
 // A short vertical buffer limits layout work on jumps. Small scrolls can
 // reuse overlapping rows. Keep the horizontal margin for spilling text.
@@ -247,8 +257,6 @@ function PinnedCells({ engine, sheet, g, z, dark, end, view }: { engine: SheetsE
   usePaintedCells(ref, engine, sheet, dark, g, end, () => view)
   return <div className="sg-cells" ref={ref} style={{ width: g.width, height: g.height, transform: `scale(${z})` }} />
 }
-
-const MemoChartSvg = memo(ChartSvg)
 
 /** A shape's drawing where it's dragged to: moved, and stretched and turned from how it was drawn. */
 function draggedTo(p: PictureView, to: ShapePlace, z: number, engine: SheetsEngine) {
@@ -633,12 +641,18 @@ export const Grid = memo(function Grid({
     if (e.button !== 0 || engine.readOnly) return
     e.preventDefault()
     e.stopPropagation()
+    if (!engine.commandsHere) void engine.loadCommands().catch(() => {})
     deselect()
     slicerActions?.select(null)
     inputRef.current?.focus({ preventScroll: true })
     const source = { ...engine.range }
     if (e.detail >= 2) {
-      if (e.detail === 2) engine.run({ cmd: 'autofillDoubleClick', sheet, source })
+      if (e.detail === 2) {
+        const editRevision = engine.editRevision
+        engine.afterCommands(() => {
+          if (engine.editRevision === editRevision) engine.run({ cmd: 'autofillDoubleClick', sheet, source })
+        })
+      }
       return
     }
     drag.current = { kind: 'fill', source, startX: e.clientX, startY: e.clientY, moved: false }
@@ -801,7 +815,12 @@ export const Grid = memo(function Grid({
         fillTargetRef.current = null
         setFillTarget(null)
         setFilling(false)
-        if (target) engine.run({ cmd: 'autofill', sheet: curSheet, source: d.source, target })
+        if (target) {
+          const editRevision = engine.editRevision
+          engine.afterCommands(() => {
+            if (engine.editRevision === editRevision) engine.run({ cmd: 'autofill', sheet: curSheet, source: d.source, target })
+          })
+        }
         inputRef.current?.focus({ preventScroll: true })
         return
       }
@@ -1306,7 +1325,7 @@ export const Grid = memo(function Grid({
             }}
           >
             <div className="sg-chart-scale" style={{ width: box.w, height: box.h, transform: `scale(${z})` }}>
-              <MemoChartSvg chart={c} width={box.w} height={box.h} dark={dark} />
+              <LazyChartSvg chart={c} width={box.w} height={box.h} dark={dark} />
             </div>
             {on &&
               ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map((h) => (
@@ -1316,8 +1335,8 @@ export const Grid = memo(function Grid({
         )
       })}
       {picturesIn(part, true)}
-      {selectedShapes.length > 0 && !writing && <ShapeFrames engine={engine} sheet={sheet} drags={drags} view={shapesNow} z={z} pointAt={pointAt} />}
-      {writing && !part && <ShapeText key={writing.id} engine={engine} sheet={sheet} writing={writing} z={z} pointAt={pointAt} onEnd={() => {
+      {selectedShapes.length > 0 && !writing && <LazyShapeFrames engine={engine} sheet={sheet} drags={drags} view={shapesNow} z={z} pointAt={pointAt} />}
+      {writing && !part && <LazyShapeText key={writing.id} engine={engine} sheet={sheet} writing={writing} z={z} pointAt={pointAt} onEnd={() => {
         onWrite?.(null)
         shapeKeys.current?.focus({ preventScroll: true })
       }} />}
@@ -1327,11 +1346,11 @@ export const Grid = memo(function Grid({
             p.slicer &&
             p.html !== undefined &&
             reaches(p, part) && (
-              <SlicerBox key={p.slicer} engine={engine} sheet={sheet} picture={p} html={darkHtml(p.html, dark, 'ink')} z={z} rtl={!!g.rtl} selected={selectedSlicer === p.slicer} copy={!!part} actions={slicerActions} />
+              <LazySlicerBox key={p.slicer} engine={engine} sheet={sheet} picture={p} html={darkHtml(p.html, dark, 'ink')} z={z} rtl={!!g.rtl} selected={selectedSlicer === p.slicer} copy={!!part} actions={slicerActions} />
             ),
         )}
       {notes.length > 0 && (
-        <SheetNotes
+        <LazySheetNotes
           engine={engine}
           notes={notes}
           mediaVersion={engine.mediaVersion}
@@ -1361,6 +1380,9 @@ export const Grid = memo(function Grid({
           data-fill-handle=""
           aria-label="Fill handle"
           style={{ insetInlineStart: selX + selW, top: selY + selH }}
+          onMouseEnter={() => {
+            if (!engine.commandsHere) void engine.loadCommands().catch(() => {})
+          }}
           onMouseDown={onFillHandleDown}
         />
       )}
@@ -1518,7 +1540,7 @@ function PartsEditor({ parts, style, px, family, hooks, onCommit, onCancel }: Ce
     fontFamily: look.font && family(look.font),
   })
   return (
-    <RichText
+    <LazyRichText
       className="sg-editor"
       dir="auto"
       data-engine-input=""

@@ -626,6 +626,12 @@ pub struct SheetsView {
     slicer_places: std::collections::HashMap<String, u32>,
     /// Where slicers were before a change that's under way (`hold_slicers`).
     slicers_held: Vec<slicers::Held>,
+    /// Cached pivot table cell ranges per sheet, keyed by `grid_revision`.
+    pivot_areas: std::cell::RefCell<PivotAreaCache>,
+    /// Cached per-sheet chart looks and rendered views, invalidated per affected source range.
+    pub(crate) chart_cache: HashMap<usize, ChartSheetCache>,
+    /// Monotonic version counter for `chart_cache` entries and eviction misses.
+    pub(crate) chart_version_seq: std::cell::Cell<u64>,
     /// Goes up with every change, so the app knows to draw again.
     pub(crate) revision: u64,
     /// Goes up when column/row geometry or sheet structure changes.
@@ -770,10 +776,37 @@ pub struct CellInfo {
 /// dark fills.
 const KEPT_MARK: &str = "#8a8f98";
 
-/// Cap cached per-sheet grids and parsed CF rule sets so flipping through large multi-sheet
-/// workbooks stays bounded in memory.
+/// Cap cached per-sheet grids, parsed CF rule sets, and chart views so flipping through large
+/// multi-sheet workbooks stays bounded in memory.
 const MAX_GRID_CACHE_SHEETS: usize = 32;
 const MAX_CF_CACHE_SHEETS: usize = 16;
+pub(crate) const MAX_CHART_CACHE_SHEETS: usize = 16;
+
+pub(crate) struct CachedChart {
+    pub(crate) view: Option<ChartView>,
+    pub(crate) look: Option<(Option<office_core::model::ChartLook>, Option<Vec<usize>>)>,
+    pub(crate) refs: Option<Vec<(usize, Range)>>,
+}
+
+impl CachedChart {
+    fn affected_by_sheet(&self, sheet: usize, cells: &[CellRef]) -> bool {
+        let Some(refs) = &self.refs else { return true };
+        refs.iter().any(|(s, r)| *s == sheet && cells.iter().any(|&at| r.contains(at)))
+    }
+
+    fn affected_by_keys(&self, keys: &[crate::CellKey]) -> bool {
+        let Some(refs) = &self.refs else { return true };
+        refs.iter().any(|(s, r)| keys.iter().any(|&(ks, kr, kc)| ks == *s && r.contains(CellRef::new(kr, kc))))
+    }
+}
+
+type PivotAreaCache = HashMap<usize, (u64, Vec<Vec<Range>>)>;
+
+pub(crate) struct ChartSheetCache {
+    pub(crate) grid_rev: u64,
+    pub(crate) version: u64,
+    pub(crate) entries: Vec<CachedChart>,
+}
 
 impl SheetsView {
     /// Opens a workbook or a CSV file (`name` tells which, with the bytes).
@@ -853,6 +886,9 @@ impl SheetsView {
             slicer_labels: Default::default(),
             slicer_places: Default::default(),
             slicers_held: Vec::new(),
+            pivot_areas: std::cell::RefCell::new(HashMap::new()),
+            chart_cache: HashMap::new(),
+            chart_version_seq: std::cell::Cell::new(1),
             revision: 1,
             grid_revision: 1,
             cf_cache: HashMap::new(),
@@ -1182,6 +1218,7 @@ impl SheetsView {
         self.calc = if self.has_formulas { Some(calc) } else { None };
         self.note_kept();
         self.invalidate_cf_values_all();
+        self.invalidate_charts_all();
     }
 
     /// Incrementally recalculates only formulas affected by `changed_cells` (plus volatiles/dynamic
@@ -1217,6 +1254,140 @@ impl SheetsView {
         if !dirty.is_empty() && self.cf_cache.values().any(crate::conditional::Rules::has_populated_value_caches) {
             self.invalidate_cf_values_for_keys(&dirty);
         }
+        if !dirty.is_empty() && !self.chart_cache.is_empty() {
+            self.invalidate_charts_for_keys(&dirty);
+        }
+    }
+
+    /// Re-evaluates only cells whose evaluation was deferred until `office_sheets_on_demand.wasm`
+    /// arrived (plus their transitive static dependents), without touching unrelated cached
+    /// volatile formulas such as `NOW()`, `TODAY()`, or `RAND()`.
+    pub(crate) fn recalculate_deferred(&mut self, deferred_cells: &[crate::CellKey]) {
+        if !self.has_formulas || deferred_cells.is_empty() {
+            return;
+        }
+        let Some(mut calc) = self.calc.take() else {
+            self.recalculate();
+            return;
+        };
+        if calc.formula_count() == 0 && !calc.spills.pending() {
+            self.has_formulas = false;
+            self.circular.clear();
+            return;
+        }
+        let (circular, dirty) = calc.evaluate_deferred(&mut self.doc, self.now, deferred_cells, &self.circular, self.results.as_mut());
+        self.has_formulas = calc.formula_count() > 0;
+        self.circular = circular;
+        let arrays = calc.arrays.has_dynamic();
+        self.calc = if self.has_formulas { Some(calc) } else { None };
+        self.note_kept();
+        if arrays {
+            for (&sheet, grid) in &self.grids {
+                if dirty.iter().any(|&(s, r, c)| s == sheet && (r >= grid.content.0 || c >= grid.content.1)) {
+                    self.grids.clear();
+                    self.grid_revision += 1;
+                    break;
+                }
+            }
+        }
+        if !dirty.is_empty() && self.cf_cache.values().any(crate::conditional::Rules::has_populated_value_caches) {
+            self.invalidate_cf_values_for_keys(&dirty);
+        }
+        if !dirty.is_empty() && !self.chart_cache.is_empty() {
+            self.invalidate_charts_for_keys(&dirty);
+        }
+    }
+
+    pub(crate) fn with_pivot_areas<R>(&self, sheet: usize, f: impl FnOnce(&[Vec<Range>]) -> R) -> R {
+        let rev = self.grid_revision;
+        let mut cache = self.pivot_areas.borrow_mut();
+        let fresh = cache.get(&sheet).is_some_and(|(r, _)| *r == rev);
+        if !fresh {
+            if cache.len() >= MAX_GRID_CACHE_SHEETS {
+                cache.clear();
+            }
+            let areas = crate::pivots::on_sheet(&self.doc, sheet);
+            cache.insert(sheet, (rev, areas));
+        }
+        f(&cache[&sheet].1)
+    }
+
+    /// Whether any formula cell in this workbook is waiting for `office_sheets_on_demand.wasm`.
+    pub fn has_deferred_eval(&self) -> bool {
+        self.calc.as_ref().is_some_and(|c| !c.deferred.is_empty())
+    }
+
+    /// Allocates a strictly monotonic chart revision token that cannot collide after eviction.
+    pub(crate) fn next_chart_version(&self) -> u64 {
+        let next = self.chart_version_seq.get().wrapping_add(1).max(1);
+        self.chart_version_seq.set(next);
+        next
+    }
+
+    /// Monotonic version of `sheet`'s charts; stays constant across unrelated cell edits.
+    pub fn charts_revision(&self, sheet: usize) -> u64 {
+        if self.sheets().get(sheet).is_none_or(|s| s.charts.is_empty()) {
+            return 0;
+        }
+        match self.chart_cache.get(&sheet) {
+            Some(c) if c.grid_rev == self.grid_revision => c.version,
+            _ => self.next_chart_version(),
+        }
+    }
+
+    fn invalidate_charts_all(&mut self) {
+        let next = self.next_chart_version();
+        for cache in self.chart_cache.values_mut() {
+            let mut any = false;
+            for entry in &mut cache.entries {
+                if entry.view.take().is_some() {
+                    any = true;
+                }
+            }
+            if any {
+                cache.version = next;
+            }
+        }
+    }
+
+    fn invalidate_charts_for_sheet_cells(&mut self, sheet: usize, cells: &[CellRef]) {
+        let mut next = None;
+        for cache in self.chart_cache.values_mut() {
+            let mut any = false;
+            for entry in &mut cache.entries {
+                if entry.view.is_some() && entry.affected_by_sheet(sheet, cells) {
+                    entry.view = None;
+                    any = true;
+                }
+            }
+            if any {
+                cache.version = *next.get_or_insert_with(|| {
+                    let v = self.chart_version_seq.get().wrapping_add(1).max(1);
+                    self.chart_version_seq.set(v);
+                    v
+                });
+            }
+        }
+    }
+
+    fn invalidate_charts_for_keys(&mut self, keys: &[crate::CellKey]) {
+        let mut next = None;
+        for cache in self.chart_cache.values_mut() {
+            let mut any = false;
+            for entry in &mut cache.entries {
+                if entry.view.is_some() && entry.affected_by_keys(keys) {
+                    entry.view = None;
+                    any = true;
+                }
+            }
+            if any {
+                cache.version = *next.get_or_insert_with(|| {
+                    let v = self.chart_version_seq.get().wrapping_add(1).max(1);
+                    self.chart_version_seq.set(v);
+                    v
+                });
+            }
+        }
     }
 
     pub fn doc(&self) -> &Document {
@@ -1230,6 +1401,8 @@ impl SheetsView {
         self.calc = None;
         self.cf_cache.clear();
         self.grids.clear();
+        self.pivot_areas.borrow_mut().clear();
+        self.chart_cache.clear();
         &mut self.doc
     }
 
@@ -1288,6 +1461,24 @@ impl SheetsView {
             Some(s) => {
                 self.grids.remove(&s);
                 self.cf_cache.remove(&s);
+                self.pivot_areas.borrow_mut().remove(&s);
+                self.chart_cache.remove(&s);
+                for (&other, cache) in &mut self.chart_cache {
+                    if other != s {
+                        let mut any = false;
+                        for entry in &mut cache.entries {
+                            if entry.view.is_some() && entry.refs.as_ref().is_none_or(|rs| rs.iter().any(|(rs_s, _)| *rs_s == s)) {
+                                entry.view = None;
+                                any = true;
+                            }
+                        }
+                        if any {
+                            let v = self.chart_version_seq.get().wrapping_add(1).max(1);
+                            self.chart_version_seq.set(v);
+                            cache.version = v;
+                        }
+                    }
+                }
                 for (&other, rules) in &mut self.cf_cache {
                     if other != s {
                         rules.invalidate_cross_sheet_values();
@@ -1297,6 +1488,8 @@ impl SheetsView {
             None => {
                 self.grids.clear();
                 self.cf_cache.clear();
+                self.pivot_areas.borrow_mut().clear();
+                self.chart_cache.clear();
                 self.slicer_labels = Default::default();
             }
         }
@@ -1311,6 +1504,9 @@ impl SheetsView {
             } else {
                 rules.invalidate_cross_sheet_values();
             }
+        }
+        if !self.chart_cache.is_empty() {
+            self.invalidate_charts_for_sheet_cells(sheet, cells);
         }
         self.revision += 1;
         if let Some(g) = self.grids.get(&sheet) {

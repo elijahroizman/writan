@@ -15,8 +15,9 @@ try {
   await start(page)
   await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('xlsx'))
   await page.waitForFunction(() => window.__sheets?.sheets.length)
-  const saved = await page.evaluate(() => {
+  const saved = await page.evaluate(async () => {
     const e = window.__sheets
+    await e.loadCommands()
     for (let r = 0; r < 4; r++) e.run({ cmd: 'input', sheet: 0, row: r, col: 0, text: `${r + 1}` })
     e.run({ cmd: 'addChart', sheet: 0, range: { r0: 0, c0: 0, r1: 3, c1: 0 }, kind: 'column' })
     const [c] = e.chartsOf(0)

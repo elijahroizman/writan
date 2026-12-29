@@ -87,6 +87,10 @@ impl SheetsView {
     /// Hides rows or columns, or shows those hidden among them. With none hidden there, the ones hidden
     /// right beside them show: that's how to get at the first row or column.
     pub fn hide_lines(&mut self, sheet: usize, rows: bool, lines: RangeInclusive<u32>, hide: bool) -> Result<(), String> {
+        super::on_demand::hide_lines(self, sheet, rows, lines, hide)
+    }
+
+    pub(super) fn hide_lines_inner(&mut self, sheet: usize, rows: bool, lines: RangeInclusive<u32>, hide: bool) -> Result<(), String> {
         self.editable_rules()?;
         if self.sheets().get(sheet).is_none() {
             return Err("That sheet is gone".into());

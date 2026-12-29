@@ -90,6 +90,10 @@ impl SheetsView {
 
     /// A sheet's comments as they're listed after its pages, each page `width` by `height` pixels.
     pub fn comment_pages(&mut self, host: &mut dyn Measurer, sheet: usize, width: f64, height: f64) -> Vec<Vec<Item>> {
+        super::on_demand::comment_pages(self, host, sheet, width, height)
+    }
+
+    pub(super) fn comment_pages_inner(&mut self, host: &mut dyn Measurer, sheet: usize, width: f64, height: f64) -> Vec<Vec<Item>> {
         let font = crate::excel(&self.doc).and_then(|x| x.styles.normal_font()).cloned().unwrap_or_default();
         let bold = Font { bold: true, ..font.clone() };
         let mut pages: Vec<Vec<Item>> = Vec::new();
@@ -161,6 +165,10 @@ impl SheetsView {
 
     /// The notes that always show, in the sheet's pixels, each with a line to its cell.
     pub fn shown_notes(&mut self, host: &mut dyn Measurer, sheet: usize) -> Vec<Item> {
+        super::on_demand::shown_notes(self, host, sheet)
+    }
+
+    pub(super) fn shown_notes_inner(&mut self, host: &mut dyn Measurer, sheet: usize) -> Vec<Item> {
         let notes: Vec<(CommentView, NoteView)> = self
             .comments(sheet)
             .into_iter()
@@ -218,6 +226,10 @@ impl SheetsView {
 
     /// A paint style like `style` in black, for printing in black and white.
     pub fn black_style(&mut self, style: u32) -> u32 {
+        super::on_demand::black_style(self, style)
+    }
+
+    pub(super) fn black_style_inner(&mut self, style: u32) -> u32 {
         let mut own = self.styles.get(office_engine::para::StyleId(style)).clone();
         own.color = office_core::drawing::Rgba { rgb: office_core::drawing::Rgb::BLACK, alpha: 1.0 };
         own.highlight = None;

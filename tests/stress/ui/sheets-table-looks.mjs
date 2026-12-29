@@ -13,6 +13,7 @@ try {
   await page.waitForFunction(() => window.__sheets?.sheets.length)
   const run = (cmd) => page.evaluate((c) => window.__sheets.run(c), cmd)
   const saved = async () => JSZip.loadAsync(new Uint8Array(await page.evaluate(() => [...window.__sheets.save()])))
+  await page.evaluate(() => window.__sheets.loadCommands())
   await run({ cmd: 'paste', sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, text: 'Who\tAmount\nAda\t2\nBo\t3\nCy\t9' })
   await run({ cmd: 'createTable', sheet: 0, range: { r0: 0, c0: 0, r1: 3, c1: 1 } })
 
@@ -83,6 +84,7 @@ try {
 
   await crash(page)
   await page.waitForFunction(() => window.__sheets?.cell)
+  await page.evaluate(() => window.__sheets.loadCommands())
   await run({ cmd: 'select', sheet: 0, anchor: [0, 0], focus: [0, 0] })
   await becomes('a crash loses none of it', (t) => t.style === 'TableStyleLight9' && t.total)
   check('nor the icons', (await rules())[0]?.icons.reverse === true)

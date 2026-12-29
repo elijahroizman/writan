@@ -49,6 +49,7 @@ try {
   for (let i = 0; i < 3; i++) await run({ cmd: 'undo' })
   check('undo brings it back', (await inputs()) === 'a,b,c', await inputs())
 
+  await page.evaluate(() => window.__sheets.loadCommands())
   await run({ cmd: 'protect', draft: { on: true, allows: [], password: null } })
   await select([0, 0], [0, 2])
   await button('Merge').click()

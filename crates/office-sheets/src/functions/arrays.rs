@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-pub(super) fn call(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
+pub(super) fn common(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
     Some(match name {
         "FILTER" => filter(a),
         "SORT" => sort(a),
@@ -32,6 +32,13 @@ pub(super) fn call(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
         "BYROW" | "BYCOL" => by_line(a, name == "BYROW"),
         "MAKEARRAY" => make(a),
         "REDUCE" | "SCAN" => reduce(a, name == "SCAN"),
+        _ => return None,
+    })
+}
+
+#[inline(never)]
+pub(super) fn obscure(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
+    Some(match name {
         "GROUPBY" => group::group_by(a),
         "PIVOTBY" => group::pivot_by(a),
         _ => return None,

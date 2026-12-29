@@ -19,8 +19,9 @@ try {
   await page.getByRole('button', { name: 'New workbook', exact: true }).first().click()
   await page.waitForFunction(() => !!window.__sheets, null, { timeout: 30000 })
 
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
     const s = window.__sheets
+    await s.loadCommands()
     s.run({ cmd: 'input', sheet: 0, row: 0, col: 0, text: 'Metric' })
     s.run({ cmd: 'input', sheet: 0, row: 0, col: 1, text: 'Value' })
     s.run({ cmd: 'input', sheet: 0, row: 1, col: 0, text: 'Revenue' })

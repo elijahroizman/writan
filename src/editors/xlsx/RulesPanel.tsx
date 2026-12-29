@@ -1,5 +1,5 @@
 import { Baseline, Bold, Funnel, PaintBucket, Pencil, Plus, Sheet, Table2, Trash2 } from 'lucide-react'
-import { memo, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import type React from 'react'
 import { AltTextSection } from '../AltText'
 import { Act, ActGrid, ColorButton, Tools } from '../blocks'
@@ -75,9 +75,20 @@ export const TableSection = memo(function TableSection({ engine, onRun, onPivot,
       input.value = table?.name ?? ''
       return setNote(null)
     }
-    const why = refusal(onRun({ cmd: 'renameTable', name: table.name, to }))
-    setNote(why)
-    if (why) input.value = table.name
+    const name = table.name
+    const editRevision = engine.editRevision
+    engine.afterCommands(
+      () => {
+        if (engine.editRevision !== editRevision) return
+        const why = refusal(onRun({ cmd: 'renameTable', name, to }))
+        setNote(why)
+        if (why) input.value = name
+      },
+      () => {
+        setNote('Check your internet connection and try again.')
+        input.value = name
+      },
+    )
   }
   return (
     <>
@@ -109,7 +120,18 @@ export const TableSection = memo(function TableSection({ engine, onRun, onPivot,
               icon={<Table2 size={15} />}
               label="Make table"
               title="Use the first row as headers"
-              onClick={() => setNote(refusal(onRun({ cmd: 'createTable', sheet, range: engine.range })))}
+              onClick={() => {
+                const targetSheet = sheet
+                const targetRange = engine.range
+                const editRevision = engine.editRevision
+                engine.afterCommands(
+                  () => {
+                    if (engine.editRevision !== editRevision) return
+                    setNote(refusal(onRun({ cmd: 'createTable', sheet: targetSheet, range: targetRange })))
+                  },
+                  () => setNote('Check your internet connection and try again.'),
+                )
+              }}
             />
           )}
           {table && <Act icon={<Funnel size={15} />} label="Insert slicers…" title="Filter the table with buttons" onClick={onSlicers} />}
@@ -117,7 +139,21 @@ export const TableSection = memo(function TableSection({ engine, onRun, onPivot,
         </ActGrid>
         {note && <p className="ed-empty">{note}</p>}
       </Section>
-      {table && <AltTextSection key={table.range} alt={table.alt} open={false} decorates={false} onChange={(alt) => onRun({ cmd: 'tableAltText', name: table.name, alt })} />}
+      {table && (
+        <AltTextSection
+          key={table.range}
+          alt={table.alt}
+          open={false}
+          decorates={false}
+          onChange={(alt) => {
+            const name = table.name
+            const editRevision = engine.editRevision
+            engine.afterCommands(() => {
+              if (engine.editRevision === editRevision) onRun({ cmd: 'tableAltText', name, alt })
+            })
+          }}
+        />
+      )}
     </>
   )
 })
@@ -219,7 +255,18 @@ export const ConditionalSection = memo(function ConditionalSection({ engine, onR
 })
 
 /** The rules on the selected cells, mounted only while the block is open. */
-function ConditionalRules({ engine, onRun }: { engine: SheetsEngine; onRun: Run }) {
+export function ConditionalRules({ engine, onRun }: { engine: SheetsEngine; onRun: Run }) {
+  const [, setLoaded] = useState(engine.commandsHere)
+  useEffect(() => {
+    if (engine.commandsHere) return
+    let live = true
+    void engine.loadCommands().then(() => {
+      if (live && !engine.disposed) setLoaded(true)
+    }, () => {})
+    return () => {
+      live = false
+    }
+  }, [engine])
   const { sheet, selection, rules } = useEngineSelector(
     engine,
     (e) => {
@@ -233,8 +280,16 @@ function ConditionalRules({ engine, onRun }: { engine: SheetsEngine; onRun: Run 
   const [draft, setDraft] = useState<{ id: string | null; original: RuleView | null; spec: RuleSpec } | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const del = (id: string) => {
-    setNote(refusal(onRun({ cmd: 'deleteConditional', sheet, id })))
-    setDraft(null)
+    const targetSheet = sheet
+    const editRevision = engine.editRevision
+    engine.afterCommands(
+      () => {
+        if (engine.editRevision !== editRevision) return
+        setNote(refusal(onRun({ cmd: 'deleteConditional', sheet: targetSheet, id })))
+        setDraft(null)
+      },
+      () => setNote('Check your internet connection and try again.'),
+    )
   }
   return (
     <>
@@ -270,9 +325,18 @@ function ConditionalRules({ engine, onRun }: { engine: SheetsEngine; onRun: Run 
               setDraft(null)
               return setNote('That rule changed meanwhile. Open it again to edit it.')
             }
-            const why = refusal(onRun({ cmd: 'setConditional', sheet, id: draft.id, rule: spec }))
-            setNote(why)
-            if (!why) setDraft(null)
+            const targetSheet = sheet
+            const draftId = draft.id
+            const editRevision = engine.editRevision
+            engine.afterCommands(
+              () => {
+                if (engine.editRevision !== editRevision) return
+                const why = refusal(onRun({ cmd: 'setConditional', sheet: targetSheet, id: draftId, rule: spec }))
+                setNote(why)
+                if (!why) setDraft(null)
+              },
+              () => setNote('Check your internet connection and try again.'),
+            )
           }}
         />
       ) : (
@@ -439,7 +503,7 @@ export const ValidationSection = memo(function ValidationSection({ engine, onRun
 })
 
 /** The selected cells' validation, mounted only while the block is open. */
-function ValidationRule({ engine, onRun }: { engine: SheetsEngine; onRun: Run }) {
+export function ValidationRule({ engine, onRun }: { engine: SheetsEngine; onRun: Run }) {
   const { rule, selection, sheet } = useEngineSelector(
     engine,
     (e) => ({ rule: e.cell?.validationRule ?? null, selection: a1(e.range), sheet: e.state.sheet }),
@@ -453,7 +517,18 @@ function ValidationForm({ engine, rule, onRun }: { engine: SheetsEngine; rule: V
   const [spec, setSpec] = useState<ValidationSpec>(rule ?? NO_RULE)
   const [note, setNote] = useState<string | null>(null)
   const set = (patch: Partial<ValidationSpec>) => setSpec((s) => ({ ...s, ...patch }))
-  const apply = () => setNote(refusal(onRun({ cmd: 'setValidation', sheet: engine.state.sheet, range: engine.range, rule: spec })))
+  const apply = () => {
+    const targetSheet = engine.state.sheet
+    const targetRange = engine.range
+    const editRevision = engine.editRevision
+    engine.afterCommands(
+      () => {
+        if (engine.editRevision !== editRevision) return
+        setNote(refusal(onRun({ cmd: 'setValidation', sheet: targetSheet, range: targetRange, rule: spec })))
+      },
+      () => setNote('Check your internet connection and try again.'),
+    )
+  }
   const field = (label: string, key: 'value1' | 'value2' | 'prompt' | 'error', placeholder?: string) => (
     <TextField
       label={label}
@@ -507,7 +582,21 @@ function ValidationForm({ engine, rule, onRun }: { engine: SheetsEngine; rule: V
         </>
       )}
       <div className="ed-pair">
-        <Button disabled={!rule} onClick={() => setNote(refusal(onRun({ cmd: 'clearValidation', sheet: engine.state.sheet, range: engine.range })))}>
+        <Button
+          disabled={!rule}
+          onClick={() => {
+            const targetSheet = engine.state.sheet
+            const targetRange = engine.range
+            const editRevision = engine.editRevision
+            engine.afterCommands(
+              () => {
+                if (engine.editRevision !== editRevision) return
+                setNote(refusal(onRun({ cmd: 'clearValidation', sheet: targetSheet, range: targetRange })))
+              },
+              () => setNote('Check your internet connection and try again.'),
+            )
+          }}
+        >
           Remove
         </Button>
         <Button variant="primary" onClick={apply}>

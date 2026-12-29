@@ -228,7 +228,7 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
     // Excel's page setup, hiding and grouping. Binaryen needs the names to match these before -O3,
     // then strips them with --strip-debug.
     // The functions most formulas use stay apart from the others, so a browser optimizes them sooner.
-    const worksheetFunctions = ['call', 'text', 'other'].map((name) => `*::eval::${name}_function*`)
+    const worksheetFunctions = ['call', 'text', 'other', 'sumif', 'lookup', 'finance'].map((name) => `*::eval::${name}_function*`)
     const rare = ['View>::copy_format*', 'View>::paint_format*', 'View>::set_alt_text*'].map((name) => `*${name}`)
     // The steps of PDF to Word, which would all end up in one function of 176 KB. Optimizing that took
     // the browser up to 50 MB more, at the point where writing the document takes the most memory already.
@@ -304,7 +304,49 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
         '*office_slides_wasm*::command::read*',
         '*SlidesDoc>::dispatch_other*',
       ],
-      'office-sheets-wasm': [...rare, '*SheetsView>::comment', '*SheetsView>::comment::*', '*SheetsView>::set_link*', '*SheetsView>::link_typed*', '*SheetsView>::carr*', '*View>::set_page_setup*', '*View>::hide_lines*', '*View>::group_lines*', '*View>::fold_group*', '*View>::show_levels*', '*View>::outline_steps*', '*View>::clear_outline*', '*View>::set_summary*', '*SheetsView>::set_runs*', '*SheetsView>::protect*', '*::xlsx::read::fast_row*', ...worksheetFunctions],
+      'office-sheets-wasm': [
+        ...rare,
+        'office_sheets_wasm*::run_*_cmd*',
+        '*::pivot::ask::answer_*',
+        '*::shape_edit::answer*',
+        '*::slicers::ask::answer*',
+        '*::xlsx::write::write_sheet*',
+        '*::xlsx::chart::write_charts*',
+        '*SheetsView>::comment*',
+        '*SheetsView>::set_link*',
+        '*SheetsView>::link_typed*',
+        '*SheetsView>::carr*',
+        '*View>::set_page_setup*',
+        '*View>::hide_lines*',
+        '*View>::group_lines*',
+        '*View>::fold_group*',
+        '*View>::show_levels*',
+        '*View>::outline_steps*',
+        '*View>::clear_outline*',
+        '*View>::set_summary*',
+        '*SheetsView>::set_runs*',
+        '*SheetsView>::protect*',
+        '*SheetsView>::sort*',
+        '*SheetsView>::toggle_filter*',
+        '*SheetsView>::set_filter*',
+        '*SheetsView>::set_conditional*',
+        '*SheetsView>::set_validation*',
+        '*SheetsView>::add_chart*',
+        '*SheetsView>::set_chart*',
+        '*SheetsView>::autofill*',
+        '*SheetsView>::find_again*',
+        '*SheetsView>::replace*',
+        '*SheetsView>::create_table*',
+        '*SheetsView>::rename_sheet*',
+        '*SheetsView>::delete_sheet*',
+        '*SheetsView>::fit_width*',
+        '*SheetsView>::set_encoding*',
+        '*SheetsView>::paste_clipboard*',
+        '*::xlsx::read::fast_row*',
+        '*::eval::conditional_aggregate*',
+        '*::functions::call*',
+        ...worksheetFunctions,
+      ],
       'office-convert-wasm': ['*::xlsx::read::fast_row*', '*::convert::recalculate_missing_formulas*', ...worksheetFunctions, ...pdfToWord],
     }[job.pkg] ?? []
     // The split goes by names too, and by calls to the functions it splits at.
@@ -400,7 +442,7 @@ async function build(staleJobs, workspaceJobs = staleJobs) {
 const sharedCrates = ['office-core', 'office-engine', 'office-wasm']
 const word = ['office-math', 'office-slides', 'office-word', 'office-word-wasm']
 const slides = ['office-math', 'office-slides', 'office-slides-wasm']
-const sheets = ['office-math', 'office-slides', 'office-sheets', 'office-sheets-wasm']
+const sheets = ['office-slides', 'office-sheets', 'office-sheets-wasm']
 const convert = ['office-sheets', 'office-slides', 'office-word', 'office-convert-wasm']
 // The reset function lets src/engine/load.ts drop an editor's module's memory once no document of
 // its format uses it, and start a fresh instance from the compiled code. The conversion worker
@@ -425,7 +467,82 @@ const sheetsSplit = {
   entries: 'office_sheets::view::on_demand::split::',
   // Not all of `draw` and `geometry`: what reads a color or a fill for text, and works out a shape's points, is called
   // through a table, and stays.
-  moved: ['office_slides::view::draw::Drawer>::', 'office_slides::view::draw::paint', 'office_sheets::view::controls::', 'office_sheets::view::pivot::', 'office_sheets::view::slicers::draw_in', 'office_sheets::view::slicers::shape', 'office_sheets::view::slicers::named', 'office_sheets::view::slicers::Made>::', 'office_sheets::view::slicers::make::', 'office_sheets::view::slicers::ask::', 'office_sheets::view::slicers::edit::', 'office_sheets::view::SheetsView>::read_look', 'office_sheets::view::SheetsView>::give_look', 'office_sheets::view::SheetsView>::paint_rest', 'office_sheets::view::SheetsView>::paint_rules', 'office_sheets::view::SheetsView>::copy_rules', 'office_engine::geometry::preset', 'office_engine::geometry::read_table', 'office_engine::geometry::Definition>::from_table'],
+  moved: [
+    'office_slides::view::draw::Drawer>::',
+    'office_slides::view::draw::paint',
+    'office_slides::view::commands::SlidesView>::',
+    'office_slides::view::blip::size',
+    'office_sheets::view::controls::',
+    'office_sheets::view::pivot::',
+    'office_sheets::view::slicers::',
+    'office_sheets::view::shape_edit::',
+    'office_sheets::view::spark_edit::',
+    'office_sheets::view::table_edit::answer',
+    'office_sheets::view::names::answer',
+    'office_sheets::view::SheetsView>::set_name',
+    'office_sheets::view::trends::',
+    'office_sheets::view::date_axis::',
+    'office_core::formats::xlsx::chart::drawn_as',
+    'office_core::formats::xlsx::chart::series_values',
+    'office_sheets::view::print_comments::',
+    'office_sheets::view::SheetsView>::set_page_setup_inner',
+    'office_sheets::view::SheetsView>::header_items_inner',
+    'office_sheets::view::SheetsView>::add_header_picture_inner',
+    'office_sheets::view::SheetsView>::charts_inner',
+    'office_sheets::view::SheetsView>::covering_charts_inner',
+    'office_sheets::view::SheetsView>::add_chart_as_inner',
+    'office_sheets::view::SheetsView>::set_chart_inner',
+    'office_sheets::view::SheetsView>::protect_inner',
+    'office_sheets::view::SheetsView>::password_check_inner',
+    'office_sheets::view::SheetsView>::comment_inner',
+    'office_sheets::view::SheetsView>::comments_inner',
+    'office_sheets::view::SheetsView>::set_link_inner',
+    'office_sheets::view::SheetsView>::set_link_tip_inner',
+    'office_sheets::view::SheetsView>::find_place_inner',
+    'office_sheets::view::SheetsView>::conditional_rules_inner',
+    'office_sheets::view::SheetsView>::set_conditional_inner',
+    'office_sheets::view::SheetsView>::delete_conditional_inner',
+    'office_sheets::view::SheetsView>::set_validation_inner',
+    'office_sheets::view::SheetsView>::clear_validation_inner',
+    'office_sheets::view::SheetsView>::create_table_inner',
+    'office_sheets::view::SheetsView>::rename_table_inner',
+    'office_sheets::view::SheetsView>::set_alt_text_inner',
+    'office_sheets::view::SheetsView>::autofill_inner',
+    'office_sheets::view::SheetsView>::autofill_double_click_inner',
+    'office_sheets::view::SheetsView>::fill_locked_inner',
+    'office_sheets::view::SheetsView>::sort_plan_inner',
+    'office_sheets::view::SheetsView>::sort_inner',
+    'office_sheets::view::SheetsView>::filter_column_inner',
+    'office_sheets::view::SheetsView>::toggle_filter_inner',
+    'office_sheets::view::SheetsView>::set_filter_inner',
+    'office_sheets::view::SheetsView>::clear_filter_inner',
+    'office_sheets::view::SheetsView>::reapply_filter_inner',
+    'office_sheets::view::SheetsView>::hide_lines_inner',
+    'office_sheets::view::SheetsView>::group_lines_inner',
+    'office_sheets::view::SheetsView>::fold_group_inner',
+    'office_sheets::view::SheetsView>::show_levels_inner',
+    'office_sheets::view::SheetsView>::clear_outline_inner',
+    'office_sheets::view::SheetsView>::set_summary_inner',
+    'office_sheets::view::SheetsView>::read_look',
+    'office_sheets::view::SheetsView>::give_look',
+    'office_sheets::view::SheetsView>::paint_rest',
+    'office_sheets::view::SheetsView>::paint_rules',
+    'office_sheets::view::SheetsView>::copy_rules',
+    'office_sheets::functions::regex::',
+    'office_sheets::functions::xpath::',
+    'office_sheets::functions::ets::',
+    'office_sheets::functions::bonds::',
+    'office_sheets::functions::special::',
+    'office_sheets::functions::complex::',
+    'office_sheets::functions::dist::',
+    'office_sheets::functions::regress::',
+    'office_sheets::functions::engineering::',
+    'office_sheets::functions::group::',
+    'office_engine::geometry::outlines',
+    'office_engine::geometry::preset',
+    'office_engine::geometry::read_table',
+    'office_engine::geometry::Definition>::from_table',
+  ],
   data: [join(crates, 'office-engine/src/geometry/presets.dat'), join(crates, 'office-sheets/src/view/pivot/styles.dat')],
 }
 const slidesSplit = {
@@ -495,6 +612,9 @@ const slidesSplit = {
   ].map((file) => join(crates, file)),
 }
 const wordJobs = [makeJob('office-word-wasm', 'src/engine/wasm', [...sharedCrates, ...word], reset, { split: wordSplit })]
+// Built with its own feature graph so office-slides-wasm's default `math` feature (office-math)
+// doesn't unify into Excel's WebAssembly module, and `office-sheets/split-on-demand` doesn't unify
+// into office-convert-wasm.
 const sheetsJobs = [makeJob('office-sheets-wasm', 'src/engine/wasm', [...sharedCrates, ...sheets], reset, { split: sheetsSplit })]
 const officeJobs = [
   makeJob('office-slides-wasm', 'src/engine/wasm', [...sharedCrates, ...slides], reset, { split: slidesSplit }),

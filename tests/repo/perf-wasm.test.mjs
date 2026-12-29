@@ -99,4 +99,24 @@ test('compareWasmBuilds catches bundle bloat, max-fn spikes, and budget breaches
   assert.equal(result.rows[0].missing, true)
   assert.equal(result.regressions.length, 1)
   assert.match(result.regressions[0], /missing from/)
+
+  // Expanding an on-demand split passes when the primary module shrinks by at least as much,
+  // and still fails when the on-demand module grows on its own.
+  const pairBudgets = {
+    'office_sheets_wasm_bg.wasm': { maxBytes: 500 * 1024, maxFnBytes: 80 * 1024 },
+    'office_sheets_on_demand.wasm': { maxBytes: 500 * 1024, maxFnBytes: 80 * 1024 },
+  }
+  const primaryMain = fakeWasm([1000, 20 * 1024], 300 * 1024)
+  const onDemandMain = fakeWasm([1000, 20 * 1024], 100 * 1024)
+  writeFileSync(join(mainDir, 'office_sheets_wasm_bg-AAAAAAAA.wasm'), primaryMain)
+  writeFileSync(join(mainDir, 'office_sheets_on_demand-AAAAAAAA.wasm'), onDemandMain)
+  writeFileSync(join(headDir, 'office_sheets_wasm_bg-BBBBBBBB.wasm'), fakeWasm([1000, 20 * 1024], 180 * 1024))
+  writeFileSync(join(headDir, 'office_sheets_on_demand-BBBBBBBB.wasm'), fakeWasm([1000, 20 * 1024], 200 * 1024))
+  result = compareWasmBuilds(join(root, 'main'), join(root, 'head'), pairBudgets)
+  assert.deepEqual(result.regressions, [])
+
+  writeFileSync(join(headDir, 'office_sheets_wasm_bg-BBBBBBBB.wasm'), primaryMain)
+  result = compareWasmBuilds(join(root, 'main'), join(root, 'head'), pairBudgets)
+  assert.equal(result.regressions.length, 1)
+  assert.match(result.regressions[0], /office_sheets_on_demand\.wasm size:/)
 })

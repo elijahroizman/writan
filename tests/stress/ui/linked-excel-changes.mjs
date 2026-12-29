@@ -10,8 +10,9 @@ try {
   await start(page)
   await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('xlsx'))
   await page.waitForFunction(() => window.__sheets?.sheets.length)
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
     const e = (window.__made = window.__sheets)
+    await e.loadCommands()
     const run = (cmd) => e.run({ sheet: 0, ...cmd })
     run({ cmd: 'paste', range: { r0: 0, c0: 0, r1: 0, c1: 0 }, text: Array.from({ length: 300 }, (_, r) => (r ? `m${r}\t${r}\t${r * 2}` : 'Month\tSales\tCosts')).join('\n') })
     run({ cmd: 'addChart', range: { r0: 0, c0: 0, r1: 5, c1: 1 }, kind: 'column' })

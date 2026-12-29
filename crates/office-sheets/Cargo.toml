@@ -5,11 +5,18 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+# Routes rarely-used worksheet functions through `view::on_demand` so the split WebAssembly build
+# leaves them in `office_sheets_on_demand.wasm`. Unsplit builds (native, `office-convert-wasm`)
+# evaluate them directly.
+split-on-demand = []
+
 [dependencies]
 office-core.workspace = true
 serde.workspace = true
 office-engine.workspace = true
-office-slides.workspace = true
+office-slides = { path = "../office-slides", default-features = false }
 # Numbers go through JSON when copied and shared, and have to come back exactly.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 # The error, gamma and Bessel functions the statistics and engineering functions are made of.

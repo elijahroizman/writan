@@ -8,9 +8,25 @@ use office_core::xml::{Element, Node};
 
 use super::commands::quoted_sheet;
 use super::follow::{shifted, Place, RuleMove};
-use super::spark_edit::holding;
 use super::SheetsView;
 use crate::formula::{self, MovedRange};
+
+const X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
+const XM: &str = "http://schemas.microsoft.com/office/excel/2006/main";
+
+/// A group that looks like `look`, which has no sparklines ([`bare`]), with these, or `None` for none: Excel says an
+/// empty one is damage.
+pub(super) fn holding(mut look: Element, sparks: &[(CellRef, String)]) -> Option<Element> {
+    let mut list = Element::new(X14, "sparklines");
+    for (at, f) in sparks {
+        let el = Element::new(X14, "sparkline")
+            .with_child(Element::new(XM, "f").with_text(f.clone()))
+            .with_child(Element::new(XM, "sqref").with_text(at.to_string()));
+        list.push(el);
+    }
+    look.push(list);
+    (!sparks.is_empty()).then_some(look)
+}
 
 /// How many sparklines one paste makes.
 const MAX: usize = 5_000;
