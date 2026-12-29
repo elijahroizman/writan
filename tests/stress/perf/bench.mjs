@@ -1765,6 +1765,7 @@ try {
     await page.waitForFunction(() => window.__sheets)
     const stats = await page.evaluate(async () => {
       const e = window.__sheets
+      await e.loadCommands?.()
       const probe = window.__perfProbe
       const at = e.sheets.length
       e.run({ cmd: 'addSheet' })
