@@ -162,13 +162,14 @@ export function checkDocs({ root = REPO_ROOT, tracked } = {}) {
     const index = INDEXES[dir]
     if (index && file !== index && trackedSet.has(index)) {
       const target = posix.relative(posix.dirname(index), file)
-      if (!new RegExp(`\\]\\((?:\\./)?${target.replaceAll('.', '\\.')}[)#]`).test(readText(index))) {
+      const shown = readText(index).replace(/<!--[^]*?-->/g, '')
+      if (!new RegExp(`\\]\\(<?(?:\\./)?${target.replaceAll('.', '\\.')}(?:>?\\)|#)`).test(shown)) {
         errors.push(`${file}: not in ${index}. Add a line for it, or nobody finds it.`)
       }
     }
     if (index) {
       for (const block of blocksOf(lines)) {
-        const words = block.text.replace(/\]\([^)]*\)/g, ']').split(/\s+/).filter(Boolean).length
+        const words = block.text.replace(/\]\([^)]*\)/g, ']').split(/\s+/).filter((word) => word && word !== '|').length
         if (words > MOST_WORDS) errors.push(`${file}:${block.line}: ${words} words in one paragraph (at most ${MOST_WORDS}). Split it, or cut what the reader doesn't need.`)
       }
     }

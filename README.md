@@ -20,7 +20,7 @@
   </picture>
 </p>
 
-Writan opens Word, PowerPoint, Excel, CSV, PDF, Markdown, text and picture files, each as a tab in one window. It runs on macOS, Windows and Linux, the installer is about 25 MB, and there's no account to make. Your documents stay on your computer unless you share one or let an AI agent work in it.
+Writan opens Word, PowerPoint, Excel, CSV, PDF, Markdown, text and picture files, each as a tab in one window. It runs on macOS, Windows and Linux, the installer is about 25 MB, and there's no account to make. Your documents stay on your computer unless you share one, let an AI agent work in it, or send one to report a problem.
 
 ## What you get
 
@@ -28,7 +28,7 @@ Writan opens Word, PowerPoint, Excel, CSV, PDF, Markdown, text and picture files
 - **AI agents in your documents.** Claude Code, Codex, Antigravity, Grok Build, Hermes Agent and Pi can [join a document you have open](./docs/user/ai-agents.md) and work beside you, with a caret and a name like anyone else.
 - **Editing together, live.** Share a document and others [join with a six-digit code](./docs/user/sharing.md) or in their browser. The file stays on your computer, and what crosses the internet is encrypted.
 - **PDFs you can work with.** [Turn one into a Word document](./docs/user/pdf-to-word.md) with real columns, tables and formulas. Sign it, fill it in, rearrange its pages, or search a scan.
-- **Fast.** Writan uses the system's web view instead of shipping a browser, and loads each editor when you first need it. Every change to it is measured before it goes in.
+- **Fast.** Writan uses the system's web view instead of shipping a browser, and loads each editor when you first need it. Changes to the app are measured against the version before.
 - **Open.** The source is MIT licensed, and you can build every part of it yourself.
 
 ## Install
@@ -38,7 +38,7 @@ Download Writan from [Releases](https://github.com/elijahroizman/writan/releases
 | System | File |
 | --- | --- |
 | macOS 13.3 or later | `.dmg`: `aarch64` for Apple silicon, `x64` for Intel |
-| Windows 10 or 11 | `x64-setup.exe`, which runs on ARM too. Nightly builds also have `arm64-setup.exe`. |
+| Windows 10 or 11 | `x64-setup.exe`, which runs on ARM too. A faster `arm64-setup.exe` is in nightly builds, and in stable from 1.2. |
 | Debian, Ubuntu | `.deb`, with `sudo apt install ./Writan_…` |
 | Fedora | `.rpm`, with `sudo dnf install ./Writan-…` |
 | Arch Linux | `.pkg.tar.zst`, with `sudo pacman -U ./writan-…` |
@@ -55,7 +55,7 @@ Working with other people and with agents is part of the app rather than an add-
 
 ## Privacy
 
-Writan never sends your documents anywhere by itself. Sharing one sends it to the people who join, and an agent you connect can read the Office documents you have open.
+Writan never sends your documents anywhere by itself. Sharing one sends it to the people who join. AI agents, and any other program on your computer, can read and change the Office documents you have open, unless you turn off **Let agents into your documents** in **Settings › AI agents**.
 
 Writan does send anonymous usage data, such as which file types are opened and how long they take. Turn it off with **Help make Writan better** in **Settings › General**. In Europe it starts off. [PRIVACY.md](./PRIVACY.md) lists exactly what's sent.
 

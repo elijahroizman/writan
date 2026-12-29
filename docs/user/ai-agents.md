@@ -33,7 +33,7 @@ If you [share the document](sharing.md), everyone sees your agent as yours, such
 Your own undo doesn't touch an agent's edits. Once an agent has changed something, an undo button appears in the title bar:
 
 - **Last edit** takes back its latest edit.
-- **All edits** takes back everything it did.
+- **All edits** takes back everything it did, as far as Writan still remembers. After very many or very large edits, the oldest can't be taken back. Its comments stay, so delete those yourself.
 
 What you and others did stays. If someone has since changed the same part, that part stays too, and Writan says so. ⌘Z brings the agent's edits back.
 
