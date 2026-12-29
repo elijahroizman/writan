@@ -1,19 +1,25 @@
 # Rendering reports
 
-Consented rendering reports are deliberately separate from [usage analytics](analytics.md): analytics are anonymous and cannot carry content, while a report carries a document only after the user inspects a preview and presses **Send report**. Reports are private and land in Writan's Linear workspace, never in a public GitHub issue.
+A person can send a document that Writan draws wrong. Unlike [usage analytics](analytics.md), a report carries the document itself, so it goes only after they've seen a preview of what will be sent and pressed **Send report**. Reports land in Writan's private Linear workspace, never in a public GitHub issue.
 
-Client preparation, dialog, and transport live in `src/lib/renderReport.ts`, `src/components/RenderReportDialog.tsx`, and `src-tauri/src/render_report.rs`. The screenshot is the webview's own picture of the document view, with the dialog and other people's presence hidden while it's taken ([screenshots](layout-check.md#screenshots-of-the-window)). In the browser build it's the editor's own drawing of the document.
+The app's side is `src/lib/renderReport.ts`, `src/components/RenderReportDialog.tsx` and `src-tauri/src/render_report.rs`. The screenshot is [the window's own picture](layout-check.md#screenshots) of the document.
 
-## Upload, storage and Linear
+## Privacy rules
 
-`worker/writan-report` is a separate Cloudflare Worker from `writan-join` because `writan-join` is documented never to carry document content. See `worker/writan-report/src/index.js` for exact limits and implementation, and [worker/writan-report/README.md](../../worker/writan-report/README.md) for deployment.
+- **PRIVACY.md, the dialog and `RETENTION_DAYS` in the worker have to say the same** about where reports go and for how long.
+- **`report.json` never gets** file paths, analytics IDs, contact details, or names beyond the document's file name. Anything new has to be needed to reproduce the drawing.
+- **Other people's carets are hidden in the screenshot.** A new kind of presence marker has to be added to the list in `renderReport.ts`.
+- **Nothing sends a report but the dialog's button.**
 
-- **R2 storage:** Validates the zip and stores the document and screenshot in the private `writan-render-reports` bucket under a random 256-bit key, served at `/files/<key>/document` and `/files/<key>/screenshot.png` with no listing.
-- **Linear and Durable Object:** A SQLite Durable Object serializes filings into Linear (`LINEAR_TEAM_KEY`, label `Rendering report`), deduplicates identical document SHA-256 hashes into comments on open issues for `RETENTION_DAYS`, retries lost creates with a pre-chosen issue UUID, and rate-limits uploads to 5/UTC-day per sender using a daily HMAC of the IP (`IP_HASH_KEY`, swept the next day so no raw IP is stored). Screenshots are linked rather than embedded because Linear copies embedded images into its own storage past retention.
-- **Retention:** Links stop working an hour before `RETENTION_DAYS`, an hourly cron deletes the R2 objects, and a 30-day bucket lifecycle rule cleans up anything left. The Linear issue text stays.
-- **Free-tier caps:** Workers and the Durable Object run on the free plan (fail instead of bill). Before writing to R2, the Durable Object enforces a 5 GB stored cap and 100 bookings/day (503 past either, no refund on failed upload), and gates `/files/<key>` reads so guessed keys cost no R2 operations.
+## The worker
 
-## Privacy review checklist
+`worker/writan-report` is apart from `writan-join`, because that one is documented never to carry a document. [Its README](../../worker/writan-report/README.md) says how to deploy it. Why it works the way it does:
 
-- Keep [PRIVACY.md](../../PRIVACY.md) and the dialog's disclosure aligned on where reports go and how long files are kept, and justify any new metadata as necessary to reproduce rendering.
-- `report.json` and the zip must not gain file paths, personal names beyond the document file name, contact details, analytics IDs, or other documents; screenshots must omit `.peer-*` live collaborator presence.
+- **Files are in a private R2 bucket behind random 256-bit links**, written only into the Linear issue. Nothing lists them.
+- **The issue links the screenshot instead of embedding it.** Linear copies an embedded image into its own storage, where it would outlive our promise.
+- **Links stop working an hour before 30 days**, because the deletion runs hourly. A lifecycle rule on the bucket deletes what that misses. The issue's text stays.
+- **Filing is one at a time and picks the issue's id beforehand.** So a lost answer can't lead to two issues, and a document reported again becomes a comment on the open one.
+- **The answer is the same for a document reported before**, so nobody can use a copy to find out whether someone else reported it.
+- **Files are kept when it isn't certain that Linear refused**, since an issue may link them.
+- **A sender is counted by an HMAC of their address and the day**, never the address itself. At most 5 reports a day.
+- **Storage stops at 5 GB and 100 reports a day**, which keeps R2 in its free tier whatever anyone sends. A guessed link costs no R2 read, because the directory has to know it first.

@@ -1,15 +1,15 @@
-# Stress test samples
+# Sample files
 
-Original generated fixtures (no downloaded document text or images). Regenerate the corpus-fix DOCX fixtures (`table-content-controls.docx`, `cjk-list-markers.docx`, `tracked-changes.docx`) with `python3 tests/stress/samples/make-corpus-samples.py` (Python stdlib only; fixed ZIP timestamps).
+Small files made for these tests. None has text or pictures from a downloaded document. To change one, change its script and run it again:
 
-Raw content controls are preserved on save; rendering/editing their contents remains a separate limitation.
+| Files | Script | Needs |
+| --- | --- | --- |
+| `table-content-controls.docx`, `cjk-list-markers.docx`, `tracked-changes.docx` | `make-corpus-samples.py` | Python |
+| `legacy.ppt`, `legacy-design.ppt`, `legacy-no-slides.ppt` | `make-legacy-ppt.py` | Python |
+| `legacy.xls`, `legacy.ods` (the same workbook) | `make-legacy-sheets.py` | LibreOffice, python3-openpyxl |
+| `dark-pages.pdf` | `make-dark-pages-samples.py` | reportlab, Pillow |
+| `formulas.pdf` | `make-formulas.py` | pdfTeX |
 
-`legacy.ppt`, `legacy-design.ppt` and `legacy-no-slides.ppt` (old PowerPoint files) come from `make-legacy-ppt.py` (Python stdlib only).
+Most files that start with `S1-`, `S2-` or `S3-` come from `core-samples.py` and `ui-samples.py` in `tests/stress/gen`, and the `L1-` ones from `layout-check-samples.py`.
 
-`legacy.xls` and `legacy.ods` (the same workbook, in two old formats) come from `make-legacy-sheets.py`, which needs LibreOffice and python3-openpyxl.
-
-`dark-pages.pdf` (colored text, fills and a picture) comes from `make-dark-pages-samples.py`, which needs reportlab and Pillow.
-
-`formulas.pdf` (seven pages of prose with formulas in TeX's fonts) comes from `make-formulas.py` and pdfTeX.
-
-`protected-2007.docx` (password `writan`) is a one-line document LibreOffice saved with a password, which it does as Office 2007 did. The `S2-password.*` files have the password `user`.
+Passwords: `protected-2007.docx` has `writan`, and is encrypted as Office 2007 did it. The `S2-password.*` files have `user`.

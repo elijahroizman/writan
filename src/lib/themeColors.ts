@@ -1,5 +1,5 @@
 // A document's theme colors, and how one that's picked is said: `#8FAADC@accent1+40` is the theme's `accent1`, 40%
-// lighter, and what that comes to. `say` and `said` in `crates/office-core/src/drawing/look.rs` read and write the same.
+// lighter, and what that comes to. `say` and `said` in `crates/office-core/src/drawing/color.rs` read and write the same.
 
 /** The theme's colors by the names Office's files have for them, in the order Office offers them: `bg1`, `tx1`, `bg2`, `tx2`, `accent1`… */
 export type ThemeColors = [name: string, hex: string][]

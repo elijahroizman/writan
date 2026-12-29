@@ -21,7 +21,7 @@ Write for a person skimming this in a minute. CONTRIBUTING.md explains each sect
 
 ## Known limitations
 
-<!-- What it doesn't do yet, what you couldn't test (for example, Windows), and anything a reviewer should look at closely. Write "None known." only if you checked. -->
+<!-- What it doesn't do yet, risks you found, and anything a reviewer should look at closely. Name a system you couldn't test only if this change could break there. Don't write that a file wasn't opened in Office: say what could go wrong, if you know of something. Write "None known." only if you checked. -->
 
 -
 

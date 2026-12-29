@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem
+    url: https://github.com/elijahroizman/writan/security/advisories/new
+    about: Report it privately. Only the maintainer can see it.
+  - name: What Writan can't do yet
+    url: https://github.com/elijahroizman/writan/blob/main/docs/user/limitations.md
+    about: Check whether it's already known.

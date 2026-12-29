@@ -1,6 +1,6 @@
 //! Reads the formulas on a page. One small network says which characters are math and where each
 //! formula starts, and another writes a formula's structure by pointing at its symbols, so it can't
-//! make one up or leave one out. `docs/internals/pdf-and-ocr.md` describes them.
+//! make one up or leave one out. `docs/internals/pdf-to-word.md` describes them.
 use std::collections::HashMap;
 
 use office_math::node::{Class, ColAlign, Limits, Node, TableKind, TokKind, Token, Variant};

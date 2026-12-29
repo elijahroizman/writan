@@ -4,9 +4,8 @@
 //! **Nothing reads it yet.** Hosts write it while they share, and hold each change back from
 //! everyone until it's on disk (`keep.rs`). Later hosts will resume from it, and guests will keep
 //! the document they follow and what they haven't sent. Until then, what an earlier launch left is
-//! deleted at the next ([`clear_left`]). The design is in
-//! `docs/internals/collaboration-todo.md` ("Sharing that survives sleep, restarts and offline
-//! edits").
+//! deleted at the next ([`clear_left`]). See `docs/internals/collaboration-connections.md`
+//! ("The session on disk").
 //!
 //! ```text
 //! <app data>/collab/lock                held while a session's folder is made, taken, moved or removed

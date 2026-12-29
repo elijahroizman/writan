@@ -29,7 +29,7 @@
 //! The host commits, not the guest, so that the host's own person is asked before anyone else can
 //! know the host's words. The other way round, someone in between could try the host over and over
 //! and hang up on every pair that doesn't match, without the host seeing anything. `MAX_TRIES` in
-//! p2p.rs limits what's left. The rest is in docs/internals/collaboration.md, "Two words".
+//! p2p.rs limits what's left. The rest is in docs/internals/collaboration-connections.md, "Two words".
 
 use sha2::{Digest, Sha256};
 

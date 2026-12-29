@@ -1,14 +1,24 @@
 # writan-join
 
-Cloudflare Worker + SQLite Durable Object mapping ephemeral 6-digit join codes to a host's `iroh` `EndpointAddr` (`src/index.js`, `wrangler.toml`). No document content, edit operations, or encryption keys pass through it.
+The code directory for sharing a document and for pairing computers. It keeps a computer's iroh address, what it shares and a key to ask to join with, under a six-digit code, for ten minutes at a time. It's one Cloudflare Worker with one SQLite Durable Object. The limits are at the top of `src/index.js`.
 
-## Self-hosting / Redeploying
+Documents, changes and the secrets that let someone in never pass through it, and that has to stay so. What it could do if someone took it over, and how people would notice, is in [two words](../../docs/internals/collaboration-connections.md#two-words).
 
-Requires a free Cloudflare account (Workers Free supports SQLite Durable Objects):
+## Run your own
 
-```bash
+You need a free Cloudflare account.
+
+```sh
 cd worker/writan-join
 npx wrangler deploy
 ```
 
-Set `WRITAN_JOIN_URL` (desktop runtime or build) and `VITE_WRITAN_JOIN_URL` (web build) to point Writan at another directory.
+Then point Writan at it: `WRITAN_JOIN_URL` for the app, when it's built or when it runs, and `VITE_WRITAN_JOIN_URL` for the web build. Only computers that use the same directory find each other's codes.
+
+## Test
+
+From the repository's root:
+
+```sh
+node --test worker/writan-join/test/index.test.js
+```
