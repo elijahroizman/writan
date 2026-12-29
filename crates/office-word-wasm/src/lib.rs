@@ -413,6 +413,11 @@ fn resolve_marks(blocks: &[office_core::model::Block], marks: Vec<(String, Vec<u
     out
 }
 
+#[inline(never)]
+fn parse_cmd(cmd: &str) -> Result<Cmd, serde_json::Error> {
+    office_wasm::command::read(cmd)
+}
+
 #[wasm_bindgen]
 impl WordDoc {
     /// Opens a Word file, or makes a new document when `bytes` is empty: on US Letter for
@@ -1112,40 +1117,319 @@ impl WordDoc {
 
     /// Runs an editing command (JSON); returns its result as JSON (`null` for most).
     pub fn command(&mut self, cmd: &str) -> Result<String, JsError> {
-        let cmd: Cmd = office_wasm::command::read(cmd).map_err(err)?;
+        let cmd: Cmd = parse_cmd(cmd).map_err(err)?;
         // Overlay-only marks do not move text and must not force a progressively opened
         // document through a complete layout just to underline spelling or comments.
         if !matches!(cmd, Cmd::SetMarks { .. } | Cmd::PatchMarks { .. }) {
             self.complete_layout();
         }
-        let mut m = JsMeasurer(&self.host);
-        let v = &mut self.view;
         // Tracked changes an edit makes carry the time it was made.
         #[cfg(target_arch = "wasm32")]
-        if v.tracking() {
+        if self.view.tracking() {
             let now: String = js_sys::Date::new_0().to_iso_string().into();
             // Word writes whole seconds.
-            v.set_now(&format!("{}Z", now.split('.').next().unwrap_or(&now).trim_end_matches('Z')));
+            self.view.set_now(&format!("{}Z", now.split('.').next().unwrap_or(&now).trim_end_matches('Z')));
         }
         let mut out = serde_json::Value::Null;
         match cmd {
-            Cmd::Click { page, x, y, extend, count } => out = serde_json::json!(v.click(&mut m, page, x, y, extend, count)),
-            Cmd::Drag { page, x, y } => v.drag(&mut m, page, x, y),
-            Cmd::PlaceDrawing { page, x, y, w, h } => v.place_drawing(&mut m, page, (x, y), (w, h)),
-            Cmd::TurnDrawing { rot } => v.turn_drawing(rot),
-            Cmd::NudgeDrawing { dx, dy } => v.nudge_drawing(&mut m, dx, dy),
-            Cmd::LeaveTextBox => v.leave_box(true),
-            Cmd::Move { to, extend } => v.move_caret(&mut m, to, extend),
-            Cmd::SelectAll => v.select_all(),
-            Cmd::InsertText { text } => v.insert_text(&text),
-            Cmd::Backspace { word } => v.backspace(word),
-            Cmd::Delete { word } => v.delete_forward(word),
-            Cmd::Enter => v.enter(),
-            Cmd::LineBreak => v.line_break(),
-            Cmd::PageBreak => v.page_break(),
-            Cmd::ColumnBreak => v.column_break(),
-            Cmd::Tab { shift } => v.tab(shift),
-            Cmd::Toggle { what } => v.toggle(what),
+            // Hot typing & navigation arms stay inline in `command`.
+            Cmd::InsertText { text } => self.view.insert_text(&text),
+            Cmd::Backspace { word } => self.view.backspace(word),
+            Cmd::Delete { word } => self.view.delete_forward(word),
+            Cmd::Move { to, extend } => {
+                let mut m = JsMeasurer(&self.host);
+                self.view.move_caret(&mut m, to, extend);
+            }
+            Cmd::Enter => self.view.enter(),
+            Cmd::LineBreak => self.view.line_break(),
+            Cmd::PageBreak => self.view.page_break(),
+            Cmd::ColumnBreak => self.view.column_break(),
+            Cmd::Tab { shift } => self.view.tab(shift),
+            Cmd::SelectAll => self.view.select_all(),
+            Cmd::Toggle { what } => self.view.toggle(what),
+            Cmd::Undo => out = serde_json::json!(self.view.undo()),
+            Cmd::Redo => out = serde_json::json!(self.view.redo()),
+            Cmd::BeginGroup => self.view.begin_group(),
+            Cmd::EndGroup => self.view.end_group(),
+            Cmd::MarkSaved => self.view.mark_saved(),
+            // Cold arms live in outlined `#[inline(never)]` helpers so `worddoc_command` stays
+            // compact and cheap for browser JITs to optimize.
+            Cmd::Click { .. }
+            | Cmd::Drag { .. }
+            | Cmd::PlaceDrawing { .. }
+            | Cmd::TurnDrawing { .. }
+            | Cmd::NudgeDrawing { .. }
+            | Cmd::LeaveTextBox
+            | Cmd::PickInside { .. } => out = self.cmd_pointer(cmd),
+            Cmd::Paste { .. } | Cmd::PasteRich { .. } | Cmd::Cut | Cmd::Copy => out = self.cmd_clipboard(cmd),
+            Cmd::InsertTable { .. }
+            | Cmd::Table { .. }
+            | Cmd::ImageSize { .. }
+            | Cmd::CropImage { .. }
+            | Cmd::AltText { .. }
+            | Cmd::ResetImageSize => out = self.cmd_table_image(cmd)?,
+            Cmd::Find { .. } | Cmd::SelectMatch { .. } | Cmd::ReplaceMatch { .. } | Cmd::ReplaceAll { .. } | Cmd::ClearFind => {
+                out = self.cmd_find(cmd)
+            }
+            Cmd::SetMarks { .. }
+            | Cmd::PatchMarks { .. }
+            | Cmd::InsertParagraphs { .. }
+            | Cmd::DeleteBlocks { .. }
+            | Cmd::Select { .. }
+            | Cmd::GoTo { .. } => out = self.cmd_marks_blocks(cmd),
+            Cmd::InsertNote { .. }
+            | Cmd::EditNote { .. }
+            | Cmd::EditHeaderFooter { .. }
+            | Cmd::ExitHeaderFooter
+            | Cmd::RemoveHeaderFooter
+            | Cmd::PageField { .. }
+            | Cmd::SetLink { .. }
+            | Cmd::RemoveLink
+            | Cmd::GoToBookmark { .. }
+            | Cmd::ResolveRevisions { .. }
+            | Cmd::ResolveRevision { .. }
+            | Cmd::RecordExternal { .. }
+            | Cmd::SetTracking { .. }
+            | Cmd::ShowMarkup { .. }
+            | Cmd::SetAuthor { .. }
+            | Cmd::SelectRevision { .. } => out = self.cmd_stories_revs(cmd),
+            other => out = self.cmd_format(other),
+        }
+        Ok(json(&out))
+    }
+
+    #[inline(never)]
+    fn cmd_pointer(&mut self, cmd: Cmd) -> serde_json::Value {
+        let mut m = JsMeasurer(&self.host);
+        let v = &mut self.view;
+        match cmd {
+            Cmd::Click { page, x, y, extend, count } => serde_json::json!(v.click(&mut m, page, x, y, extend, count)),
+            Cmd::Drag { page, x, y } => {
+                v.drag(&mut m, page, x, y);
+                serde_json::Value::Null
+            }
+            Cmd::PlaceDrawing { page, x, y, w, h } => {
+                v.place_drawing(&mut m, page, (x, y), (w, h));
+                serde_json::Value::Null
+            }
+            Cmd::TurnDrawing { rot } => {
+                v.turn_drawing(rot);
+                serde_json::Value::Null
+            }
+            Cmd::NudgeDrawing { dx, dy } => {
+                v.nudge_drawing(&mut m, dx, dy);
+                serde_json::Value::Null
+            }
+            Cmd::LeaveTextBox => {
+                v.leave_box(true);
+                serde_json::Value::Null
+            }
+            Cmd::PickInside { page, x, y } => serde_json::json!(v.pick_inside(&mut m, page, x, y)),
+            _ => serde_json::Value::Null,
+        }
+    }
+
+    #[inline(never)]
+    fn cmd_clipboard(&mut self, cmd: Cmd) -> serde_json::Value {
+        let v = &mut self.view;
+        match cmd {
+            Cmd::Paste { text, json: j } => {
+                v.paste(&text, j.as_deref());
+                serde_json::Value::Null
+            }
+            Cmd::PasteRich { rich } => {
+                v.paste_rich(&rich);
+                serde_json::Value::Null
+            }
+            Cmd::Cut => {
+                let (text, j) = v.cut();
+                serde_json::json!({ "text": text, "json": j })
+            }
+            Cmd::Copy => {
+                let (text, j) = v.copy();
+                serde_json::json!({ "text": text, "json": j })
+            }
+            _ => serde_json::Value::Null,
+        }
+    }
+
+    #[inline(never)]
+    fn cmd_table_image(&mut self, cmd: Cmd) -> Result<serde_json::Value, JsError> {
+        let mut m = JsMeasurer(&self.host);
+        let v = &mut self.view;
+        match cmd {
+            Cmd::InsertTable { rows, cols } => v.insert_table(rows, cols),
+            Cmd::Table { op, color } => {
+                let op = match op.as_str() {
+                    "insertRowAbove" => TableOp::InsertRow { below: false },
+                    "insertRowBelow" => TableOp::InsertRow { below: true },
+                    "deleteRow" => TableOp::DeleteRow,
+                    "insertColumnLeft" => TableOp::InsertColumn { right: false },
+                    "insertColumnRight" => TableOp::InsertColumn { right: true },
+                    "deleteColumn" => TableOp::DeleteColumn,
+                    "fill" => TableOp::Fill(color),
+                    "bordersAll" => TableOp::Borders(BorderScope::All),
+                    "bordersOutside" => TableOp::Borders(BorderScope::Outside),
+                    "bordersNone" => TableOp::Borders(BorderScope::None),
+                    "delete" => TableOp::Delete,
+                    other => return Err(err(format!("no such table change: {other}"))),
+                };
+                v.table_op(op);
+            }
+            Cmd::ImageSize { width_emu, height_emu } => v.set_image_size(width_emu, height_emu),
+            Cmd::CropImage { left, top, right, bottom, width_emu, height_emu, dx, dy } => {
+                v.crop_picture(&mut m, [left, top, right, bottom], (width_emu, height_emu), (dx.unwrap_or(0), dy.unwrap_or(0)))
+            }
+            Cmd::AltText { alt } => v.set_alt_text(&alt),
+            Cmd::ResetImageSize => v.reset_image_size(),
+            _ => {}
+        }
+        Ok(serde_json::Value::Null)
+    }
+
+    #[inline(never)]
+    fn cmd_find(&mut self, cmd: Cmd) -> serde_json::Value {
+        let v = &mut self.view;
+        match cmd {
+            Cmd::ClearFind => {
+                self.matches.clear();
+                v.set_marks("search", Vec::new());
+                serde_json::Value::Null
+            }
+            Cmd::Find { query, match_case, whole_word } => {
+                self.matches = v.find(&query, match_case, whole_word);
+                v.set_marks(
+                    "search",
+                    self.matches.iter().map(|(p, a, b)| (String::new(), Pos::new(p.clone(), *a), Pos::new(p.clone(), *b))).collect(),
+                );
+                let caret = v.selection().start().clone();
+                let first = self.matches.iter().position(|(p, s, _)| Pos::new(p.clone(), *s) >= caret).unwrap_or(0);
+                serde_json::json!({ "count": self.matches.len(), "first": first })
+            }
+            Cmd::SelectMatch { index } => {
+                if let Some((p, a, b)) = self.matches.get(index).cloned() {
+                    v.set_selection(Selection { anchor: Pos::new(p.clone(), a), focus: Pos::new(p, b) });
+                }
+                serde_json::Value::Null
+            }
+            Cmd::ReplaceMatch { index, text } => {
+                if let Some(mt) = self.matches.get(index).cloned() {
+                    v.replace(&[mt], &text);
+                }
+                serde_json::Value::Null
+            }
+            Cmd::ReplaceAll { text } => {
+                let all = std::mem::take(&mut self.matches);
+                v.replace(&all, &text);
+                serde_json::json!(all.len())
+            }
+            _ => serde_json::Value::Null,
+        }
+    }
+
+    #[inline(never)]
+    fn cmd_marks_blocks(&mut self, cmd: Cmd) -> serde_json::Value {
+        let v = &mut self.view;
+        match cmd {
+            Cmd::SetMarks { set, marks } => {
+                let resolved = resolve_marks(v.body(), marks);
+                v.set_marks(&set, resolved);
+                serde_json::Value::Null
+            }
+            Cmd::PatchMarks { set, from, old_end, delta, remove_ids, marks } => {
+                let resolved = resolve_marks(v.body(), marks);
+                v.patch_marks(&set, from, old_end, delta, &remove_ids, resolved);
+                serde_json::Value::Null
+            }
+            Cmd::GoTo { path } => {
+                v.set_selection(Selection::caret(Pos::new(Path(path), 0)));
+                serde_json::Value::Null
+            }
+            Cmd::InsertParagraphs { container, index, like, paras } => {
+                let paras: Vec<_> = paras.into_iter().map(|p| (p.text, p.style)).collect();
+                serde_json::json!(v.insert_paragraphs(&container, index, &like, &paras).err().unwrap_or("ok"))
+            }
+            Cmd::DeleteBlocks { container, from, to } => {
+                serde_json::json!(v.delete_blocks(&container, from, to).err().unwrap_or("ok"))
+            }
+            Cmd::Select { anchor, focus } => {
+                let (anchor, focus) = {
+                    let blocks = v.current_blocks();
+                    let conv = |(path, units): (Vec<u32>, u32)| {
+                        let path = Path(path);
+                        let text = office_engine::pos::para(blocks, &path).map(|q| office_engine::text::flat(q).text).unwrap_or_default();
+                        Pos::new(path, byte_offset(&text, units))
+                    };
+                    (conv(anchor), conv(focus))
+                };
+                v.set_selection(Selection { anchor, focus });
+                serde_json::Value::Null
+            }
+            _ => serde_json::Value::Null,
+        }
+    }
+
+    #[inline(never)]
+    fn cmd_stories_revs(&mut self, cmd: Cmd) -> serde_json::Value {
+        let mut m = JsMeasurer(&self.host);
+        let v = &mut self.view;
+        match cmd {
+            Cmd::SetLink { url } => {
+                v.set_link(&url);
+                serde_json::Value::Null
+            }
+            Cmd::RemoveLink => {
+                v.remove_link();
+                serde_json::Value::Null
+            }
+            Cmd::GoToBookmark { name } => serde_json::json!(v.go_to_mark(&name)),
+            Cmd::InsertNote { kind } => serde_json::json!(v.insert_note(&mut m, kind)),
+            Cmd::EditNote { page, x, y } => serde_json::json!(v.edit_note(&mut m, page, x, y)),
+            Cmd::EditHeaderFooter { page, which } => {
+                let kind = if which == "footer" { StoryKind::Footer } else { StoryKind::Header };
+                serde_json::json!(v.edit_header_footer(page, kind))
+            }
+            Cmd::ExitHeaderFooter => {
+                v.exit_header_footer();
+                serde_json::Value::Null
+            }
+            Cmd::RemoveHeaderFooter => {
+                v.remove_header_footer();
+                serde_json::Value::Null
+            }
+            Cmd::PageField { field } => {
+                v.insert_page_field(&field);
+                serde_json::Value::Null
+            }
+            Cmd::ResolveRevisions { accept } => serde_json::json!(v.resolve_revisions(accept)),
+            Cmd::ResolveRevision { index, accept } => serde_json::json!(v.resolve_revision(index, accept)),
+            Cmd::RecordExternal { payload } => {
+                v.record_external(payload);
+                serde_json::Value::Null
+            }
+            Cmd::SetTracking { on } => {
+                v.set_tracking(on);
+                serde_json::Value::Null
+            }
+            Cmd::ShowMarkup { show } => {
+                v.show_markup(show);
+                serde_json::Value::Null
+            }
+            Cmd::SetAuthor { name } => {
+                v.set_author(&name);
+                serde_json::Value::Null
+            }
+            Cmd::SelectRevision { index } => serde_json::json!(v.select_revision(index)),
+            _ => serde_json::Value::Null,
+        }
+    }
+
+    #[inline(never)]
+    fn cmd_format(&mut self, cmd: Cmd) -> serde_json::Value {
+        let mut m = JsMeasurer(&self.host);
+        let v = &mut self.view;
+        let mut out = serde_json::Value::Null;
+        match cmd {
             Cmd::Font { family } => v.set_font(&family),
             Cmd::Size { half_points } => v.set_size(half_points),
             Cmd::Color { hex } => v.set_color(&hex),
@@ -1173,133 +1457,18 @@ impl WordDoc {
             }),
             Cmd::Indent { delta } => v.indent(delta),
             Cmd::Indents { set } => v.set_indents(set),
-            Cmd::Undo => out = serde_json::json!(v.undo()),
-            Cmd::Redo => out = serde_json::json!(v.redo()),
-            Cmd::BeginGroup => v.begin_group(),
-            Cmd::EndGroup => v.end_group(),
-            Cmd::Paste { text, json: j } => v.paste(&text, j.as_deref()),
-            Cmd::PasteRich { rich } => v.paste_rich(&rich),
-            Cmd::Cut => {
-                let (text, j) = v.cut();
-                out = serde_json::json!({ "text": text, "json": j });
-            }
-            Cmd::Copy => {
-                let (text, j) = v.copy();
-                out = serde_json::json!({ "text": text, "json": j });
-            }
-            Cmd::SetLink { url } => v.set_link(&url),
-            Cmd::RemoveLink => v.remove_link(),
-            Cmd::ClearFind => {
-                self.matches.clear();
-                v.set_marks("search", Vec::new());
-            }
-            Cmd::SetMarks { set, marks } => {
-                let resolved = resolve_marks(v.body(), marks);
-                v.set_marks(&set, resolved);
-            }
-            Cmd::PatchMarks { set, from, old_end, delta, remove_ids, marks } => {
-                let resolved = resolve_marks(v.body(), marks);
-                v.patch_marks(&set, from, old_end, delta, &remove_ids, resolved);
-            }
-            Cmd::Find { query, match_case, whole_word } => {
-                self.matches = v.find(&query, match_case, whole_word);
-                v.set_marks(
-                    "search",
-                    self.matches.iter().map(|(p, a, b)| (String::new(), Pos::new(p.clone(), *a), Pos::new(p.clone(), *b))).collect(),
-                );
-                let caret = v.selection().start().clone();
-                let first = self.matches.iter().position(|(p, s, _)| Pos::new(p.clone(), *s) >= caret).unwrap_or(0);
-                out = serde_json::json!({ "count": self.matches.len(), "first": first });
-            }
-            Cmd::SelectMatch { index } => {
-                if let Some((p, a, b)) = self.matches.get(index).cloned() {
-                    v.set_selection(Selection { anchor: Pos::new(p.clone(), a), focus: Pos::new(p, b) });
-                }
-            }
-            Cmd::ReplaceMatch { index, text } => {
-                if let Some(mt) = self.matches.get(index).cloned() {
-                    v.replace(&[mt], &text);
-                }
-            }
-            Cmd::ReplaceAll { text } => {
-                let all = std::mem::take(&mut self.matches);
-                v.replace(&all, &text);
-                out = serde_json::json!(all.len());
-            }
-            Cmd::GoTo { path } => v.set_selection(Selection::caret(Pos::new(Path(path), 0))),
-            Cmd::InsertTable { rows, cols } => v.insert_table(rows, cols),
-            Cmd::Table { op, color } => {
-                let op = match op.as_str() {
-                    "insertRowAbove" => TableOp::InsertRow { below: false },
-                    "insertRowBelow" => TableOp::InsertRow { below: true },
-                    "deleteRow" => TableOp::DeleteRow,
-                    "insertColumnLeft" => TableOp::InsertColumn { right: false },
-                    "insertColumnRight" => TableOp::InsertColumn { right: true },
-                    "deleteColumn" => TableOp::DeleteColumn,
-                    "fill" => TableOp::Fill(color),
-                    "bordersAll" => TableOp::Borders(BorderScope::All),
-                    "bordersOutside" => TableOp::Borders(BorderScope::Outside),
-                    "bordersNone" => TableOp::Borders(BorderScope::None),
-                    "delete" => TableOp::Delete,
-                    other => return Err(err(format!("no such table change: {other}"))),
-                };
-                v.table_op(op);
-            }
-            Cmd::ImageSize { width_emu, height_emu } => v.set_image_size(width_emu, height_emu),
-            Cmd::CropImage { left, top, right, bottom, width_emu, height_emu, dx, dy } => {
-                v.crop_picture(&mut m, [left, top, right, bottom], (width_emu, height_emu), (dx.unwrap_or(0), dy.unwrap_or(0)))
-            }
-            Cmd::AltText { alt } => v.set_alt_text(&alt),
-            Cmd::ResetImageSize => v.reset_image_size(),
             Cmd::Layout { draft } => out = serde_json::json!(on_demand::change_layout(v, &draft)),
             Cmd::Shape { draft } => out = serde_json::json!(on_demand::change_shape(v, &mut m, &draft)),
             Cmd::Control { draft } => out = serde_json::json!(on_demand::change_control(v, &draft)),
             Cmd::Restrict { draft } => out = serde_json::json!(on_demand::restrict(v, &draft)),
-            Cmd::PickInside { page, x, y } => out = serde_json::json!(v.pick_inside(&mut m, page, x, y)),
             Cmd::References { draft } => out = serde_json::json!(on_demand::change_references(v, &mut m, &draft)),
             Cmd::UpdateFields => out = serde_json::json!(on_demand::update_fields(v, &mut m)),
-            Cmd::InsertNote { kind } => out = serde_json::json!(v.insert_note(&mut m, kind)),
             Cmd::InsertContents => out = serde_json::json!(on_demand::change_contents(v, &mut m, None)),
             Cmd::UpdateContents { block, pages_only } => out = serde_json::json!(on_demand::update_contents(v, &mut m, block, pages_only)),
             Cmd::RemoveContents { block } => out = serde_json::json!(on_demand::change_contents(v, &mut m, Some(block))),
-            Cmd::GoToBookmark { name } => out = serde_json::json!(v.go_to_mark(&name)),
-            Cmd::EditNote { page, x, y } => out = serde_json::json!(v.edit_note(&mut m, page, x, y)),
-            Cmd::EditHeaderFooter { page, which } => {
-                let kind = if which == "footer" { StoryKind::Footer } else { StoryKind::Header };
-                out = serde_json::json!(v.edit_header_footer(page, kind));
-            }
-            Cmd::ExitHeaderFooter => v.exit_header_footer(),
-            Cmd::RemoveHeaderFooter => v.remove_header_footer(),
-            Cmd::PageField { field } => v.insert_page_field(&field),
-            Cmd::MarkSaved => v.mark_saved(),
-            Cmd::InsertParagraphs { container, index, like, paras } => {
-                let paras: Vec<_> = paras.into_iter().map(|p| (p.text, p.style)).collect();
-                out = serde_json::json!(v.insert_paragraphs(&container, index, &like, &paras).err().unwrap_or("ok"));
-            }
-            Cmd::DeleteBlocks { container, from, to } => {
-                out = serde_json::json!(v.delete_blocks(&container, from, to).err().unwrap_or("ok"))
-            }
-            Cmd::ResolveRevisions { accept } => out = serde_json::json!(v.resolve_revisions(accept)),
-            Cmd::ResolveRevision { index, accept } => out = serde_json::json!(v.resolve_revision(index, accept)),
-            Cmd::RecordExternal { payload } => v.record_external(payload),
-            Cmd::SetTracking { on } => v.set_tracking(on),
-            Cmd::ShowMarkup { show } => v.show_markup(show),
-            Cmd::SetAuthor { name } => v.set_author(&name),
-            Cmd::SelectRevision { index } => out = serde_json::json!(v.select_revision(index)),
-            Cmd::Select { anchor, focus } => {
-                let (anchor, focus) = {
-                    let blocks = v.current_blocks();
-                    let conv = |(path, units): (Vec<u32>, u32)| {
-                        let path = Path(path);
-                        let text = office_engine::pos::para(blocks, &path).map(|q| office_engine::text::flat(q).text).unwrap_or_default();
-                        Pos::new(path, byte_offset(&text, units))
-                    };
-                    (conv(anchor), conv(focus))
-                };
-                v.set_selection(Selection { anchor, focus });
-            }
+            _ => {}
         }
-        Ok(json(&out))
+        out
     }
 
     /// A picture's bytes, by media id.

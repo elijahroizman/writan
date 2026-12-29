@@ -600,7 +600,11 @@ fn framed(el: Option<&Element>, inside: &str) -> bool {
 
 fn any(blocks: &[Block]) -> bool {
     blocks.iter().any(|b| match b {
-        Block::Paragraph(p) => p.content.iter().any(|i| matches!(i, Inline::Raw { xml } if draws(xml))),
+        Block::Paragraph(p) => p.content.iter().any(|i| match i {
+            Inline::Raw { xml } => draws(xml),
+            Inline::Image(img) => img.origin.get().and_then(|o| o.descendant(ns::PIC, "spPr")).is_some_and(super::drawings::framed),
+            _ => false,
+        }),
         Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).any(|c| any(&c.blocks)),
         Block::Raw { preview, .. } => any(preview),
     })
@@ -610,10 +614,9 @@ fn draws(el: &Element) -> bool {
     let this = match el.local.as_str() {
         "graphicData" => diagram::is_diagram(el),
         "wsp" | "wgp" | "wpc" | "chart" | "pict" | "object" | "oMath" | "oMathPara" => true,
-        // A picture's border, its shadow, or a shape it's cut to.
-        "ln" => el.child(ns::A, "solidFill").is_some(),
-        "outerShdw" | "prstShdw" | "innerShdw" | "glow" | "softEdge" | "reflection" => el.in_ns(ns::A),
-        "prstGeom" => el.attr("prst").is_some_and(|p| p != "rect"),
+        // Use the exact same predicate as `drawings::framed` so on-demand preloading never
+        // disagrees with painting (any `effectLst` child such as `a:blur`, fancy lines, or clips).
+        "spPr" => super::drawings::framed(el),
         _ => false,
     };
     this || el.elements().any(draws)
