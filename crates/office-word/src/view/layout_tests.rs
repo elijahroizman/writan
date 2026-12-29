@@ -559,6 +559,40 @@ fn a_footnote_in_turned_or_cut_off_text_is_on_the_page_of_its_cell() {
     }
 }
 
+/// A paragraph with `ppr` in its properties, in text of 12 points.
+fn spaced(ppr: &str, text: &str) -> String {
+    format!(r#"<w:p><w:pPr>{ppr}</w:pPr><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#)
+}
+
+#[test]
+fn a_content_control_leaves_the_space_between_paragraphs_as_it_is() {
+    let p = |before: u32, after: u32| spaced(&format!(r#"<w:spacing w:before="{before}" w:after="{after}"/>"#), "Text");
+    let control = |inside: String| format!("<w:sdt><w:sdtContent>{inside}</w:sdtContent></w:sdt>");
+    let tops = |body: String| {
+        let (mut v, mut host) = laid_out(&markup(&body, Some(LETTER)));
+        body_lines(&mut v, &mut host, "Text").iter().map(|l| (l.3 * 100.0).round() as i64).collect::<Vec<_>>()
+    };
+    for (outer, inner) in [((160, 160), (240, 100)), ((0, 300), (100, 0)), ((100, 0), (0, 300))] {
+        let (a, b) = (p(outer.0, outer.1), p(inner.0, inner.1));
+        let plain = tops(format!("{a}{b}{b}{a}{b}{a}"));
+        assert_eq!(plain.len(), 6);
+        let nested = control(format!("{b}{}", control(b.clone())));
+        assert_eq!(tops(format!("{a}{nested}{a}{}{a}", control(b.clone()))), plain, "{outer:?} {inner:?}");
+    }
+}
+
+#[test]
+fn only_the_text_of_a_pages_last_line_has_to_fit() {
+    // Lines of 24 points, half of that text: 27 of them are as high as the page's 648 points.
+    let body: String = (0..60).map(|_| spaced(r#"<w:spacing w:before="0" w:after="0" w:line="480" w:lineRule="auto"/>"#, "Text")).collect();
+    for (short, lines) in [(0, 27), (11, 27), (13, 26), (24, 26), (35, 26), (37, 25)] {
+        let sect = LETTER.replace(r#"w:bottom="1440""#, &format!(r#"w:bottom="{}""#, 1440 + short * 20));
+        let (mut v, mut host) = laid_out(&markup(&body, Some(&sect)));
+        let first = body_lines(&mut v, &mut host, "Text").iter().filter(|l| l.0 == 0).count();
+        assert_eq!(first, lines, "a page {short} points shorter");
+    }
+}
+
 /// Letter paper in two columns of 288 px, 48 px apart.
 fn two_columns(more: &str) -> String {
     LETTER.replace("</w:sectPr>", &format!(r#"{more}<w:cols w:num="2" w:space="720"/></w:sectPr>"#))
