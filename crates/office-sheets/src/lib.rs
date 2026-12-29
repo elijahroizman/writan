@@ -205,6 +205,11 @@ impl Layer for Sheets {
                     sheet.size = Some(size);
                 }
             }
+            for sheet in sheets.iter_mut() {
+                if let Some(root) = sheet.origin.get().and_then(rules::with_marks) {
+                    sheet.origin = Origin::new(root);
+                }
+            }
         }
         let styles = styles.unwrap_or_else(StyleSheet::new_default);
         let date_order = date_order_of(&styles);
@@ -250,7 +255,8 @@ impl Layer for Sheets {
                         for cell in &mut row.cells {
                             if let Some(f) = &mut cell.formula {
                                 // Also what's as it was in the file, which Writan wrote like that once.
-                                if formula::leaves_out_table(f) {
+                                // A shared one's other cells go by its markup, which stays as it is.
+                                if formula::leaves_out_table(f) && shared(&cell.origin).is_none() {
                                     let here = Some((index, CellRef::new(row.index, cell.col)));
                                     let home = Table::find(&tables, None, here).map(Table::called);
                                     **f = formula::with_tables(&formula::file_text(f), home);
@@ -356,6 +362,24 @@ fn parse_size(formula: &str) -> Option<(u32, u32)> {
     (r >= 1 && c >= 1).then_some((r.min(MAX_ROWS), c.min(MAX_COLS)))
 }
 
+/// Puts the extensions with these `uris` in their order, in the places they have among the others. Whether that changed anything.
+pub(crate) fn in_order(exts: &mut Element, uris: &[&str]) -> bool {
+    let rank = |n: &Node| match n {
+        Node::Element(e) => uris.iter().position(|u| e.attr("uri").is_some_and(|uri| uri.eq_ignore_ascii_case(u))),
+        _ => None,
+    };
+    let places: Vec<usize> = (0..exts.children.len()).filter(|&i| rank(&exts.children[i]).is_some()).collect();
+    if places.is_sorted_by_key(|&i| rank(&exts.children[i])) {
+        return false;
+    }
+    let mut own: Vec<Node> = places.iter().map(|&i| exts.children[i].clone()).collect();
+    own.sort_by_key(rank);
+    for (i, ext) in places.into_iter().zip(own) {
+        exts.children[i] = ext;
+    }
+    true
+}
+
 /// Puts each sheet's size in the workbook's names, by the sheet's position when written.
 fn write_sizes(doc: &Document, pkg: &mut Package) -> Result<()> {
     let Body::Workbook { sheets } = &doc.body else { return Ok(()) };
@@ -376,7 +400,7 @@ fn write_sizes(doc: &Document, pkg: &mut Package) -> Result<()> {
         })
         .collect();
     // Files saved with a table's slicers before a PivotTable's lose the table's in Excel.
-    let ordered = view::slicers::order_in_book(&mut workbook.root);
+    let ordered = workbook.root.child_mut(ns::X, "extLst").is_some_and(|exts| in_order(exts, &view::slicers::IN_BOOK_ORDER));
     let named = |e: &Element| e.attr("name").is_some_and(|v| v.eq_ignore_ascii_case(SIZE_NAME));
     let is_size = |n: &Node| matches!(n, Node::Element(e) if named(e));
     let existing: Vec<Element> =

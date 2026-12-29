@@ -36,6 +36,9 @@ pub fn fits_office(name: &str, bytes: &[u8]) {
     let file = dir.join(name);
     std::fs::write(&file, bytes).unwrap();
     let project = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/office-validator");
+    // It's built the first time, which two tests can't do at once.
+    let turn = std::fs::File::create(std::env::temp_dir().join("office-validator.lock")).unwrap();
+    turn.lock().unwrap();
     let run = std::process::Command::new("dotnet").args(["run", "--project", project, "--"]).arg(&file).output();
     let out = run.expect("dotnet should be on the PATH");
     _ = std::fs::remove_dir_all(&dir);

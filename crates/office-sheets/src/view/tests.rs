@@ -1963,4 +1963,23 @@ fn a_rules_newer_functions_are_marked_in_the_file() {
     assert!(xml.contains("<formula>_xlfn.XLOOKUP(A1,") && xml.contains("<formula1>ISTEXT(_xlfn.TEXTJOIN(A1,"), "{xml}");
     assert_eq!(v.conditional_rules(0)[0].spec.value1, spec.value1);
     assert_eq!(v.cell_info(0, CellRef::new(0, 0)).validation_rule.unwrap().value1, rule.value1);
+
+    let from = [("num", "=IFNA(5,1)"), ("percent", "80")].map(|(kind, value)| crate::rules::IconFrom {
+        kind: kind.into(),
+        value: value.into(),
+        over: false,
+    });
+    let icons = crate::rules::Icons { set: "3Arrows".into(), from: from.into(), ..Default::default() };
+    let spec = crate::rules::RuleSpec { kind: "iconSet".into(), range: "B1:B3".into(), icons: Some(icons), ..Default::default() };
+    v.set_conditional(0, None, &spec).unwrap();
+    let bytes = v.save().unwrap();
+    let xml = sheet_xml(&bytes, "xl/worksheets/sheet1.xml");
+    assert!(xml.contains(r#"val="_xlfn.IFNA(5,1)""#), "{xml}");
+
+    // A file Writan saved without them gets them.
+    let mut pkg = Package::read(&bytes).unwrap();
+    pkg.replace("xl/worksheets/sheet1.xml", xml.replace("_xlfn.", "").into_bytes()).unwrap();
+    let mut old = SheetsView::open(&pkg.to_bytes().unwrap(), "Book.xlsx").unwrap();
+    assert!(old.conditional_rules(0).iter().any(|r| r.spec.icons.as_ref().is_some_and(|i| i.from[0].value == "IFNA(5,1)")));
+    assert_eq!(sheet_xml(&old.save().unwrap(), "xl/worksheets/sheet1.xml").matches("_xlfn.").count(), 3);
 }
