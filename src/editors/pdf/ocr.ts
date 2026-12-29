@@ -14,10 +14,11 @@ import { buildPageText, OCR_BASE, type RecognizedWord } from './text/model'
 /**
  * A page that is mostly a picture, with little or no text of its own. Scans often carry a line or
  * two of real text (a page number, a "downloaded from" footer, a stamp), so a few lines count as
- * little. Blank pages and drawings aren't scans.
+ * little. Blank pages and drawings aren't scans, nor is a page that already has a scan's invisible
+ * text: it's been read, even if it has only a word or two.
  */
 export function isScannedPage(stats: PageTextStats): boolean {
-  return stats.imageCoverage >= 0.3 && (stats.nonWhitespaceCount < 10 || stats.textCoverage < 0.03)
+  return !stats.textLayer && stats.imageCoverage >= 0.3 && (stats.nonWhitespaceCount < 10 || stats.textCoverage < 0.03)
 }
 
 /** What was recognized on one page, in display points. */
