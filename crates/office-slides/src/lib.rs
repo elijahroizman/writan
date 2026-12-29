@@ -404,6 +404,101 @@ pub(crate) fn resolve_with_templates(doc: &Document, layout: Option<&Template>, 
     Resolved { xfrm, paragraphs }
 }
 
+/// Resolves only the first paragraph's properties and first run's properties of `frame`, without
+/// allocating vectors for every paragraph and run (used by `SlidesView::elements`).
+pub(crate) fn resolve_first_with_templates(
+    doc: &Document,
+    layout: Option<&Template>,
+    master: Option<&Template>,
+    frame: &Frame,
+) -> Option<(ParaProps, Option<RunProps>)> {
+    let FrameContent::Shape { text: Some(body), .. } = &frame.content else { return None };
+    let p = body.paragraphs.first()?;
+    let ph = frame.placeholder.as_ref().map(|p| (p.kind.as_deref().unwrap_or("obj"), p.index));
+    let from_layout = ph.and_then(|(k, i)| layout?.matching(k, i));
+    let from_master = ph.and_then(|(k, _)| master?.matching(from_layout.map(|p| p.kind.as_str()).unwrap_or(k), None));
+    static EMPTY: std::sync::OnceLock<Levels> = std::sync::OnceLock::new();
+    let empty = EMPTY.get_or_init(|| vec![Default::default(); 9]);
+    let base = match (ph, master) {
+        (Some((k, _)), Some(m)) => match templates::family(k) {
+            "title" => &m.title,
+            "other" => &m.other,
+            _ => &m.body,
+        },
+        (None, _) => ppt(doc).map(|p| &p.default_text).filter(|l| !l.is_empty()).unwrap_or(empty),
+        _ => empty,
+    };
+    let theme: Option<&Theme> = master.and_then(|m| m.theme.as_ref()).or(doc.theme.as_ref());
+    let own = body.origin.get().and_then(|o| o.child(ns::A, "lstStyle")).map(|lst| templates::levels(Some(lst)));
+    let mut stack: [&Levels; 4] = [empty; 4];
+    let mut stack_len = 0;
+    stack[stack_len] = base;
+    stack_len += 1;
+    if let Some(p) = from_master {
+        stack[stack_len] = &p.levels;
+        stack_len += 1;
+    }
+    if let Some(p) = from_layout {
+        stack[stack_len] = &p.levels;
+        stack_len += 1;
+    }
+    if let Some(o) = &own {
+        stack[stack_len] = o;
+        stack_len += 1;
+    }
+    let stack = &stack[..stack_len];
+    let styled = ph.is_none()
+        && frame
+            .origin
+            .get()
+            .and_then(|o| o.child(ns::P, "style"))
+            .and_then(|s| s.child(ns::A, "fontRef"))
+            .is_some_and(|r| office_core::drawing::Color::in_drawingml(r).is_some());
+    let level = p.props.level.unwrap_or(0).min(8) as usize;
+    let mut para = ParaProps::default();
+    let mut run = RunProps::default();
+    for (i, l) in stack.iter().enumerate() {
+        if let Some((pp, rp)) = l.get(level) {
+            para.overlay(pp);
+            run.overlay(rp);
+        }
+        if i == 0 && styled {
+            run.color = None;
+        }
+    }
+    para.overlay(&p.props);
+    if let Some(default) = p.origin.get().and_then(|o| o.path(ns::A, &["pPr", "defRPr"])) {
+        run.overlay(&office_core::formats::dml::read_run_props(default));
+    }
+    let resolve_run = |own: &RunProps| {
+        let mut props = run.clone();
+        props.overlay(own);
+        if let Some(theme) = theme {
+            for f in [&mut props.font, &mut props.font_east_asian, &mut props.font_complex] {
+                if let Some(name) = f.as_deref().and_then(|t| theme.font(t)) {
+                    *f = Some(name.to_string());
+                }
+            }
+        }
+        props
+    };
+    let first_run = p
+        .runs()
+        .next()
+        .map(|r| resolve_run(&r.props))
+        .or_else(|| {
+            p.content.iter().find_map(|i| match i {
+                Inline::Raw { xml } if xml.is(ns::A, "fld") => {
+                    Some(resolve_run(&xml.child(ns::A, "rPr").map(office_core::formats::dml::read_run_props).unwrap_or_default()))
+                }
+                Inline::Raw { xml } => view::math::equation(xml).map(|e| resolve_run(&view::math::run_props(e))),
+                _ => None,
+            })
+        })
+        .or_else(|| p.content.is_empty().then(|| resolve_run(p.mark.as_deref().unwrap_or(&RunProps::default()))));
+    Some((para, first_run))
+}
+
 /// Just a frame's inherited position/size (`xfrm`) without resolving its paragraphs or runs.
 pub fn resolve_xfrm(doc: &Document, slide: &Slide, frame: &Frame) -> Option<Xfrm> {
     if let Some(x) = &frame.shape.xfrm {

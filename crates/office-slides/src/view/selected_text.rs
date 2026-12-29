@@ -1,7 +1,7 @@
 //! How the text that's selected looks, for the inspector: the words or cells being edited, or all the text in the
 //! shapes picked. And the columns a shape's text is in.
 
-use office_core::drawing::look::say;
+use office_core::drawing::color::say;
 use office_core::formats::dml::{read_para_props, read_run_props};
 use office_core::model::{Baseline, Block, Frame, FrameContent, Inline, LineSpacing, Origin, Paragraph, RunProps, Slide};
 use office_core::units::{Emu, FontSize};

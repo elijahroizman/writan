@@ -297,7 +297,7 @@ impl SlidesView {
             }
             self.slides_mut()[index] = after.clone();
             self.touch(index);
-            steps.push(SStep::Slide { index, before: Box::new(before), after: Box::new(after) });
+            steps.push(SStep::Slide { index, before: std::sync::Arc::new(before), after: std::sync::Arc::new(after) });
         }
         steps
     }
@@ -424,7 +424,7 @@ impl SlidesView {
             if after != before {
                 self.slides_mut()[index] = after.clone();
                 self.touch(index);
-                steps.push(SStep::Slide { index, before: Box::new(before), after: Box::new(after) });
+                steps.push(SStep::Slide { index, before: std::sync::Arc::new(before), after: std::sync::Arc::new(after) });
             }
         }
         steps

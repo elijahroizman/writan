@@ -159,7 +159,7 @@ fn far(a: [f64; 2], b: [f64; 2]) -> bool {
 }
 
 /// Whether there are attached lines, in groups too.
-fn any_attached(frames: &[Frame]) -> bool {
+pub(super) fn any_attached(frames: &[Frame]) -> bool {
     frames.iter().any(|f| attached(f) != [None; 2] || matches!(&f.content, FrameContent::Group { frames } if any_attached(frames)))
 }
 
@@ -293,7 +293,7 @@ pub struct LinePreview {
 
 fn shown(f: &Frame) -> Option<LinePreview> {
     let at = Boxed::of(f.shape.xfrm.as_ref()?);
-    let path = geometry::of(&geometry_of(f), at.w, at.h)?.paths.into_iter().map(|p| p.d).collect();
+    let path = super::on_demand::geometry_of(&geometry_of(f), at.w, at.h)?.paths.into_iter().map(|p| p.d).collect();
     Some(LinePreview { id: f.id.to_string(), at, path })
 }
 
@@ -332,7 +332,7 @@ impl SlidesView {
             if merge::same(&before, &after) {
                 continue;
             }
-            let (before, after) = (Box::new(before), Box::new(after));
+            let (before, after) = (std::sync::Arc::new(before), std::sync::Arc::new(after));
             let step = match index < super::DESIGNS {
                 true => SStep::Slide { index, before, after },
                 false => SStep::Template { before, after },

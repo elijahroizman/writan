@@ -47,15 +47,14 @@ import { useCollab } from '../../collab/state'
 import { useEngineSelector } from '../../engine/selector'
 import { LayerButtons } from '../shapes/LayerButtons'
 import { TextFields } from '../shapes/TextFields'
-import { loadImage } from './loadImage'
-import { confirmDialog, pickImages, showError } from '../../lib/platform'
-import { Act, ActGrid, BlockRow, ColorDots, Count, FormatPainter, InspectorBlocks, LookGrid, NamedColors, PickDot, Tools } from '../blocks'
+import { confirmDialog, showError } from '../../lib/platform'
+import { Act, ActGrid, BlockRow, ColorDots, Count, FormatPainter, InspectorBlocks, LookGrid, NamedColors, Tools } from '../blocks'
 import { UrlField } from '../UrlField'
 import { AltTextSection } from '../AltText'
 import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
 import { withKeys } from '../../state/shortcuts'
-import { Button, ColorField, IconButton, NumberField, PopoverMenu, Section, Segmented, SelectField, Switch, TableSizePicker, TextField } from '../../components/ui'
+import { Button, IconButton, NumberField, PopoverMenu, Section, Segmented, SelectField, Switch, TableSizePicker } from '../../components/ui'
 import type { Restack } from './arrange'
 import { pickedLooks, pickedShapes, pickedText } from './arrange'
 import { SlideImage } from '../../engine/slides/SlideImage'
@@ -65,24 +64,54 @@ import { TABLE_LOOKS, isTable, themeLook } from './table'
 import { DIRECTIONS, TRANSITIONS, changeTransition } from './transitions'
 import { parseVideoLink } from './video'
 import type { Deck, Element, Transition } from './types'
-import type { FillLook, Looks, LooksPatch } from '../../engine/looks'
-import type { CellsLook, ChartInfo, ChartTable, ClipPlaying, SlideClip, DesignInfo, Footers, SelectedText, SlidesEngine } from '../../engine/slides/engine'
+import type { ClipPlaying, SlideClip, DesignInfo, Footers, SelectedText, SlidesEngine } from '../../engine/slides/engine'
 import { DESIGNS } from '../../engine/slides/engine'
 import { DATE_FIELDS, dateField } from '../../engine/dates'
 import { languages } from '../../lib/region'
 import { LinkedExcelSection } from '../../links/LinkedExcelSection'
 import type { ExcelLink, ExcelLinksController } from '../../links/excelLinks'
 import { MathInspectorSection } from '../../math/MathInspectorSection'
-import { CHART_KINDS, pasted, tableOf, withoutRow, withRow, withSeries, type DataCell } from './chartKinds'
-import { EffectFields, FillFields, LineFields } from '../shapes/LookFields'
-import { ShapeMenu } from '../shapes/ShapeMenu'
-import { TableCells, useCells } from './TableCells'
 import { useThemeColors } from './themeColors'
 import { ACTION_BUTTONS, LINES, SHAPE_GROUPS } from '../shapes/shapes'
 import type { AnimatingProps } from './animations/rows'
-import { CommentsSection } from './CommentsPanel'
+import type { CommentsSection as CommentsSectionType } from './CommentsPanel'
+import type { ShapeMenu as ShapeMenuType } from '../shapes/ShapeMenu'
+import { TextEntry } from './TextEntry'
 
 const AnimationsSection = lazy(() => import('./animations/AnimationsSection').then((m) => ({ default: m.AnimationsSection })))
+const CommentsSection = lazy(() => import('./CommentsPanel').then((m) => ({ default: m.CommentsSection })))
+const ShapeMenu = lazy(() => import('../shapes/ShapeMenu').then((m) => ({ default: m.ShapeMenu })))
+const TableCells = lazy(() => import('./TableCells').then((m) => ({ default: m.TableCells })))
+const ChartSection = lazy(() => import('./ChartSection').then((m) => ({ default: m.ChartSection })))
+const ChartMenu = lazy(() => import('./ChartSection').then((m) => ({ default: m.ChartMenu })))
+const LooksSections = lazy(() => import('./LooksSections').then((m) => ({ default: m.LooksSections })))
+const BackgroundFields = lazy(() => import('./LooksSections').then((m) => ({ default: m.BackgroundFields })))
+
+function runWithCommands(engine: SlidesEngine, cmd: Record<string, unknown> & { cmd: string }) {
+  if (engine.commandsHere) engine.run(cmd)
+  else void engine.loadCommands().then(() => !engine.disposed && engine.run(cmd))
+}
+
+function LazyShapeMenu({
+  engine,
+  ...props
+}: Omit<ComponentProps<typeof ShapeMenuType>, 'draw'> & { engine: SlidesEngine }) {
+  const [ready, setReady] = useState(engine.commandsHere)
+  useEffect(() => {
+    if (ready) return
+    let live = true
+    void engine.loadCommands().then(() => live && !engine.disposed && setReady(true))
+    return () => {
+      live = false
+    }
+  }, [engine, ready])
+  if (!ready) return null
+  return (
+    <Suspense fallback={null}>
+      <ShapeMenu {...props} draw={(w, h) => engine.doc.shapeOutlines(w, h)} />
+    </Suspense>
+  )
+}
 
 type TextPatch = { [K in keyof SelectedText]?: NonNullable<SelectedText[K]> }
 
@@ -137,7 +166,7 @@ export function Inspector({
   onOpenMathModal: () => void
   onEditMathModal: (id: string) => void
   onEditLayouts: () => void
-  comments: Omit<ComponentProps<typeof CommentsSection>, 'engine'>
+  comments: Omit<ComponentProps<typeof CommentsSectionType>, 'engine'>
   animating: AnimatingProps
 }) {
   const { engine, slides, activeIndex, selectedSlides } = deck
@@ -147,8 +176,9 @@ export function Inspector({
   const design = engine.designs[activeIndex - DESIGNS]
   const chart = count === 1 && el?.type === 'chart' ? engine.chartInfo(activeIndex, Number(el.id)) : null
 
-  const cells = useCells(engine, count === 1 && isTable(el))
-  const dressed = pickedLooks(deck.elements, new Set(deck.selectedIds))
+  const selectedSet = new Set(deck.selectedIds)
+  const textCount = pickedText(deck.elements, selectedSet).length
+  const dressed = pickedLooks(deck.elements, selectedSet)
 
   const update = (patch: Partial<Element>) => el && engine.run({ cmd: 'setBox', id: Number(el.id), x: patch.x ?? el.x, y: patch.y ?? el.y, w: patch.width ?? el.width, h: patch.height ?? el.height, rot: patch.rotation ?? el.rotation })
 
@@ -173,13 +203,20 @@ export function Inspector({
           equation: count === 1 && el ? <EquationSection engine={engine} el={el} onEdit={() => onEditMathModal(el.id)} /> : null,
           chart:
             el && chart ? (
-              <ChartSection key={`${activeIndex}:${el.id}`} engine={engine} id={Number(el.id)} chart={chart} />
+              <Suspense fallback={null}>
+                <ChartSection key={`${activeIndex}:${el.id}`} engine={engine} id={Number(el.id)} chart={chart} />
+              </Suspense>
             ) : count === 1 && el?.clip ? (
               <ClipSection engine={engine} id={el.id} clip={el.clip} onPlay={onPlayVideo} />
             ) : null,
-          table: count === 1 && el && isTable(el) ? <TableSection deck={deck} el={el} cells={cells} /> : null,
-          text: <TextSection engine={engine} count={pickedText(deck.elements, new Set(deck.selectedIds)).length} />,
-          fill: dressed.length > 0 ? <LooksSections key={`${activeIndex}:${deck.selectedIds.join()}`} engine={engine} elements={dressed} /> : null,
+          table: count === 1 && el && isTable(el) ? <TableSection deck={deck} el={el} /> : null,
+          text: count > 0 || !!engine.state.editing ? <TextSection engine={engine} count={textCount} /> : null,
+          fill:
+            dressed.length > 0 ? (
+              <Suspense fallback={null}>
+                <LooksSections key={`${activeIndex}:${deck.selectedIds.join()}`} engine={engine} elements={dressed} />
+              </Suspense>
+            ) : null,
           object:
             count > 1 ? (
               <MultiObjectsSection deck={deck} count={count} onArrange={onArrange} canArrange={canArrange} />
@@ -190,7 +227,11 @@ export function Inspector({
               </>
             ) : null,
           link: count === 1 && el && !el.clip ? <LinkSection key={`${activeIndex}:${el.id}`} engine={engine} el={el} onPlayVideo={onPlayVideo} /> : null,
-          comments: design ? null : <CommentsSection engine={engine} {...comments} />,
+          comments: design ? null : (
+            <Suspense fallback={null}>
+              <CommentsSection engine={engine} {...comments} />
+            </Suspense>
+          ),
           animations:
             design || !(count || slide?.animated) ? null : (
               <Suspense fallback={null}>
@@ -214,7 +255,9 @@ export function Inspector({
                       <Trash2 size={15} />
                     </IconButton>
                   </Tools>
-                  <BackgroundFields key={selectedSlides.join()} engine={engine} indexes={selectedSlides} />
+                  <Suspense fallback={null}>
+                    <BackgroundFields key={selectedSlides.join()} engine={engine} indexes={selectedSlides} />
+                  </Suspense>
                 </Section>
               ) : slide ? (
                 <Section title="Slide" actions={<span className="block-count">{`${activeIndex + 1} of ${slides.length}`}</span>}>
@@ -242,7 +285,9 @@ export function Inspector({
                       <Trash2 size={15} />
                     </IconButton>
                   </Tools>
-                  <BackgroundFields key={activeIndex} engine={engine} indexes={selectedSlides} />
+                  <Suspense fallback={null}>
+                    <BackgroundFields key={activeIndex} engine={engine} indexes={selectedSlides} />
+                  </Suspense>
                 </Section>
               ) : null
             ) : null,
@@ -318,6 +363,10 @@ const InsertSection = memo(function InsertSection({
             icon={<Shapes size={15} />}
             label="Shape"
             aria-haspopup="menu"
+            onMouseEnter={() => {
+              void import('../shapes/ShapeMenu')
+              void engine.loadCommands().catch(() => {})
+            }}
             onMouseDown={(e) => e.preventDefault()}
             onClick={(e) => {
               const r = e.currentTarget.getBoundingClientRect()
@@ -330,6 +379,10 @@ const InsertSection = memo(function InsertSection({
             icon={<ChartColumn size={15} />}
             label="Chart"
             aria-haspopup="menu"
+            onMouseEnter={() => {
+              void import('./ChartSection')
+              void engine.loadCommands().catch(() => {})
+            }}
             onMouseDown={(e) => e.preventDefault()}
             onClick={(e) => {
               const r = e.currentTarget.getBoundingClientRect()
@@ -397,22 +450,20 @@ const InsertSection = memo(function InsertSection({
           items={PLACEHOLDERS.map<MenuEntry>(({ kind, label }) => ({
             label,
             disabled: kind === 'title' && design.placeholders.some((p) => p === 'title' || p === 'ctrTitle'),
-            onSelect: () => engine.run({ cmd: 'insertPlaceholder', kind }),
+            onSelect: () => runWithCommands(engine, { cmd: 'insertPlaceholder', kind }),
           }))}
         />
       )}
       {chartMenu && (
-        <PopoverMenu
-          anchor={chartMenu}
-          onClose={() => setChartMenu(null)}
-          items={CHART_KINDS.map<MenuEntry>(({ kind, grouping, label }) => ({ label, onSelect: () => engine.run({ cmd: 'insertChart', kind, grouping }) }))}
-        />
+        <Suspense fallback={null}>
+          <ChartMenu anchor={chartMenu} engine={engine} onClose={() => setChartMenu(null)} />
+        </Suspense>
       )}
       {shapeMenu && (
-        <ShapeMenu
+        <LazyShapeMenu
+          engine={engine}
           anchor={shapeMenu}
           groups={NEW_SHAPES}
-          draw={(w, h) => engine.doc.shapeOutlines(w, h)}
           onPick={({ preset, ends }, { square }) => engine.run({ cmd: 'insertShape', preset, square, ends })}
           onClose={() => setShapeMenu(null)}
         />
@@ -430,17 +481,21 @@ function ChangeShape({ engine, line, picture }: { engine: SlidesEngine; line?: b
         icon={<Shapes size={15} />}
         label={picture ? 'Crop to shape' : line ? 'Change line' : 'Change shape'}
         aria-haspopup="menu"
+        onMouseEnter={() => {
+          void import('../shapes/ShapeMenu')
+          void engine.loadCommands().catch(() => {})
+        }}
         onClick={(e) => {
           const r = e.currentTarget.getBoundingClientRect()
           setMenu({ x: r.left, y: r.bottom + 4 })
         }}
       />
       {menu && (
-        <ShapeMenu
+        <LazyShapeMenu
+          engine={engine}
           anchor={menu}
           groups={line ? [{ ...LINES, shapes: LINES.shapes.filter((s) => !s.ends) }] : SHAPE_GROUPS}
-          draw={(w, h) => engine.doc.shapeOutlines(w, h)}
-          onPick={({ preset }) => engine.run({ cmd: 'changeShape', preset })}
+          onPick={({ preset }) => runWithCommands(engine, { cmd: 'changeShape', preset })}
           onClose={() => setMenu(null)}
         />
       )}
@@ -477,7 +532,7 @@ const THEME_COLORS = [
 
 /** The colors and fonts of the theme a slide, layout or master is on, for every slide on it. */
 const ThemeSection = memo(function ThemeSection({ engine, index }: { engine: SlidesEngine; index: number }) {
-  const json = useEngineSelector(engine, (e) => (e.slideAt(index) ? e.doc.themeAt(index) : ''), '')
+  const json = useEngineSelector(engine, (e) => e.themeAtJson(index), '')
   const theme = useMemo(() => (json ? (JSON.parse(json) as SlidesEngine['theme']) : null), [json])
   if (!theme) return null
   const font = (which: 'heading' | 'body', label: string) => (
@@ -485,90 +540,60 @@ const ThemeSection = memo(function ThemeSection({ engine, index }: { engine: Sli
       value={theme[which] || null}
       label={label}
       options={Array.from(new Set([theme.heading, theme.body, ...FONTS].filter(Boolean))).map((f) => ({ value: f, label: f }))}
-      onChange={(name) => engine.run({ cmd: 'themeFont', index, which, name })}
+      onChange={(name) => runWithCommands(engine, { cmd: 'themeFont', index, which, name })}
     />
   )
   return (
     <Section title="Theme colors and fonts" collapsible defaultOpen={false}>
-      <NamedColors label="Theme colors" colors={THEME_COLORS.map((c) => ({ ...c, hex: theme.colors[c.key] }))} onChange={(slot, hex) => engine.run({ cmd: 'themeColor', index, slot, hex })} />
+      <NamedColors label="Theme colors" colors={THEME_COLORS.map((c) => ({ ...c, hex: theme.colors[c.key] }))} onChange={(slot, hex) => runWithCommands(engine, { cmd: 'themeColor', index, slot, hex })} />
       {font('heading', 'Headings')}
       {font('body', 'Body')}
     </Section>
   )
 })
 
-/** What's behind everything, and a way back to what it would have. */
-function BackgroundFields({ engine, indexes, fixed }: { engine: SlidesEngine; indexes: number[]; fixed?: boolean }) {
-  const { own, color, fill, master } = engine.background(indexes[0])
-  const theme = useThemeColors(engine)
-  const set = (fill: FillLook | null) => engine.run({ cmd: 'background', indexes, fill })
-  return (
-    <>
-      <FillFields
-        label="Background"
-        look={fill}
-        kinds={['color', 'gradient', 'pattern', 'picture']}
-        placeholder="Theme"
-        accent={engine.themeAt(indexes[0]).colors.accent1}
-        shown={color ?? '#FFFFFF'}
-        theme={theme}
-        pickPicture={() => pickPicture(engine)}
-        onChange={set}
-        onReset={fixed ? undefined : own ? () => set(null) : null}
-      />
-      {!fixed && <BlockRow end={<Switch label="Master’s shapes" checked={master} onChange={(show) => engine.run({ cmd: 'masterShapes', indexes, show })} />}>Master’s shapes</BlockRow>}
-    </>
-  )
-}
-
-/** Asks for a picture to fill something with, and gives its media id. */
-async function pickPicture(engine: SlidesEngine): Promise<string | null> {
-  const [file] = await pickImages({ multiple: false })
-  if (!file) return null
-  const { bytes, type } = await loadImage(file, engine)
-  return engine.disposed ? null : engine.doc.addPicture(bytes, type)
-}
-
 function LayoutSection({ engine, design }: { engine: SlidesEngine; design: DesignInfo }) {
   const { index, master, name, slides } = design
   const { at, count } = placeOfLayout(engine, index)
   return (
     <Section title={master ? 'Master' : 'Layout'} actions={<span className="block-count">{slides === 1 ? '1 slide' : `${slides} slides`}</span>}>
-      <TextEntry label={master ? 'Master name' : 'Layout name'} value={name} commit={(name) => name && engine.run({ cmd: 'renameDesign', index, name })} />
+      <TextEntry label={master ? 'Master name' : 'Layout name'} value={name} commit={(name) => name && runWithCommands(engine, { cmd: 'renameDesign', index, name })} />
       {master ? (
         <Tools>
-          <IconButton label="Duplicate" onClick={() => engine.run({ cmd: 'copyMaster', index })}>
+          <IconButton label="Duplicate" onClick={() => runWithCommands(engine, { cmd: 'copyMaster', index })}>
             <Copy size={15} />
           </IconButton>
-          <IconButton label="Move up" disabled={placeOfMaster(engine, index) === 0} onClick={() => engine.run({ cmd: 'moveMaster', index, to: placeOfMaster(engine, index) - 1 })}>
+          <IconButton label="Move up" disabled={placeOfMaster(engine, index) === 0} onClick={() => runWithCommands(engine, { cmd: 'moveMaster', index, to: placeOfMaster(engine, index) - 1 })}>
             <ArrowUpToLine size={15} />
           </IconButton>
-          <IconButton label="Move down" disabled={placeOfMaster(engine, index) >= masterCount(engine) - 1} onClick={() => engine.run({ cmd: 'moveMaster', index, to: placeOfMaster(engine, index) + 1 })}>
+          <IconButton label="Move down" disabled={placeOfMaster(engine, index) >= masterCount(engine) - 1} onClick={() => runWithCommands(engine, { cmd: 'moveMaster', index, to: placeOfMaster(engine, index) + 1 })}>
             <ArrowDownToLine size={15} />
           </IconButton>
-          <IconButton label={slides ? 'Slides use this master' : 'Delete'} disabled={slides > 0 || masterCount(engine) < 2} onClick={() => engine.run({ cmd: 'deleteMaster', index })}>
+          <IconButton label={slides ? 'Slides use this master' : 'Delete'} disabled={slides > 0 || masterCount(engine) < 2} onClick={() => runWithCommands(engine, { cmd: 'deleteMaster', index })}>
             <Trash2 size={15} />
           </IconButton>
         </Tools>
       ) : (
         <Tools>
-          <IconButton label="Duplicate" onClick={() => engine.run({ cmd: 'addLayout', index, copy: true })}>
+          <IconButton label="Duplicate" onClick={() => runWithCommands(engine, { cmd: 'addLayout', index, copy: true })}>
             <Copy size={15} />
           </IconButton>
-          <IconButton label="Move up" disabled={at === 0} onClick={() => engine.run({ cmd: 'moveLayout', index, to: at - 1 })}>
+          <IconButton label="Move up" disabled={at === 0} onClick={() => runWithCommands(engine, { cmd: 'moveLayout', index, to: at - 1 })}>
             <ArrowUpToLine size={15} />
           </IconButton>
-          <IconButton label="Move down" disabled={at >= count - 1} onClick={() => engine.run({ cmd: 'moveLayout', index, to: at + 1 })}>
+          <IconButton label="Move down" disabled={at >= count - 1} onClick={() => runWithCommands(engine, { cmd: 'moveLayout', index, to: at + 1 })}>
             <ArrowDownToLine size={15} />
           </IconButton>
-          <IconButton label={slides ? 'Slides use this layout' : 'Delete'} disabled={slides > 0 || count < 2} onClick={() => engine.run({ cmd: 'deleteLayout', index })}>
+          <IconButton label={slides ? 'Slides use this layout' : 'Delete'} disabled={slides > 0 || count < 2} onClick={() => runWithCommands(engine, { cmd: 'deleteLayout', index })}>
             <Trash2 size={15} />
           </IconButton>
         </Tools>
       )}
-      <BackgroundFields key={index} engine={engine} indexes={[index]} fixed={master} />
+      <Suspense fallback={null}>
+        <BackgroundFields key={index} engine={engine} indexes={[index]} fixed={master} />
+      </Suspense>
       <ActGrid columns={1}>
-        <Act icon={<Plus size={15} />} label="New layout" onClick={() => engine.run({ cmd: 'addLayout', index, copy: false })} />
+        <Act icon={<Plus size={15} />} label="New layout" onClick={() => runWithCommands(engine, { cmd: 'addLayout', index, copy: false })} />
         {master && <Act icon={<Plus size={15} />} label="New master" onClick={() => addMaster(engine)} />}
       </ActGrid>
     </Section>
@@ -673,7 +698,7 @@ export function tableLooks(deck: Deck): TableLook[] {
   return theme ? [theme, ...TABLE_LOOKS] : TABLE_LOOKS
 }
 
-function TableSection({ deck, el, cells }: { deck: Deck; el: Element; cells: CellsLook | null }) {
+function TableSection({ deck, el }: { deck: Deck; el: Element }) {
   const { engine } = deck
   const data = el.table
   const looks = tableLooks(deck)
@@ -725,7 +750,9 @@ function TableSection({ deck, el, cells }: { deck: Deck; el: Element; cells: Cel
         <Stepper label="Rows" value={data.rows} min={1} max={50} onChange={(n) => void resize('rows', n)} />
         <Stepper label="Columns" value={data.columns} min={1} max={20} onChange={(n) => void resize('columns', n)} />
       </div>
-      <TableCells engine={engine} look={cells} />
+      <Suspense fallback={null}>
+        <TableCells engine={engine} />
+      </Suspense>
     </Section>
   )
 }
@@ -763,7 +790,7 @@ const LINE_SPACINGS = [1, 1.15, 1.5, 2]
 
 /** Text styling for the words or cells being edited, or everything selected that holds text (one undo step). */
 const TextSection = memo(function TextSection({ engine, count }: { engine: SlidesEngine; count: number }) {
-  const json = useEngineSelector(engine, (e) => e.doc.selectedText(), 'null')
+  const json = useEngineSelector(engine, (e) => e.selectedTextJson(), 'null')
   const style = useMemo(() => JSON.parse(json) as SelectedText | null, [json])
   const theme = useThemeColors(engine)
   const [highlighting, setHighlighting] = useState(false)
@@ -842,40 +869,6 @@ const TextSection = memo(function TextSection({ engine, count }: { engine: Slide
             {style.columns !== 1 && <NumberField label="Gap" suffix="pt" value={style.columnGap ?? null} min={0} max={1584} precision={1} onCommit={(gap) => engine.run({ cmd: 'textColumns', count: null, gap })} />}
           </div>
         )}
-      </Section>
-    </>
-  )
-})
-
-/** The fill, line and effects of everything selected. */
-const LooksSections = memo(function LooksSections({ engine, elements }: { engine: SlidesEngine; elements: Element[] }) {
-  const json = useEngineSelector(engine, (e) => e.looksJson(), '')
-  const looks = useMemo(() => (json ? (JSON.parse(json) as Looks) : null), [json])
-  const theme = useThemeColors(engine)
-  if (!looks) return null
-  const accent = engine.themeAt(engine.state.active).colors.accent1
-  const run = (patch: LooksPatch) => engine.run({ cmd: 'looks', patch })
-  const lines = elements.every((el) => el.type === 'connector')
-  // What has ends for an arrowhead.
-  const ends = elements.some((el) => el.type === 'connector' || /^arc$|brac/i.test(el.preset ?? ''))
-  const { effects } = looks
-  return (
-    <>
-      <Section title={lines ? 'Line' : 'Fill & line'} actions={elements.length > 1 ? <Count n={elements.length} /> : undefined}>
-        {!lines && (
-          <FillFields
-            label="Fill"
-            look={looks.fill}
-            accent={accent}
-            pickPicture={() => pickPicture(engine)}
-            onChange={(fill) => run({ fill })}
-            theme={theme}
-          />
-        )}
-        <LineFields look={looks.line} ends={ends} accent={accent} theme={theme} onChange={(line) => run({ line })} />
-      </Section>
-      <Section title="Effects" collapsible defaultOpen={!!effects && Object.values(effects).some(Boolean)}>
-        <EffectFields look={effects} accent={accent} theme={theme} onChange={(effects) => run({ effects })} />
       </Section>
     </>
   )
@@ -982,10 +975,11 @@ const CLICKS = [
 /** How a video or sound plays in the slideshow. */
 function ClipSection({ engine, id, clip, onPlay }: { engine: SlidesEngine; id: string; clip: SlideClip; onPlay: (id: string) => void }) {
   const { auto, loops, muted, length } = clip
-  const set = (by: Partial<ClipPlaying>) => engine.run({ cmd: 'playClip', id: Number(id), how: { auto, loops, muted, length, ...by } })
+  const set = (by: Partial<ClipPlaying>) => runWithCommands(engine, { cmd: 'playClip', id: Number(id), how: { auto, loops, muted, length, ...by } })
   const poster = async () => {
+    const [{ pickPicture }] = await Promise.all([import('./LooksSections'), engine.loadCommands()])
     const media = await pickPicture(engine)
-    if (media) engine.run({ cmd: 'poster', id: Number(id), media })
+    if (media && !engine.disposed) engine.run({ cmd: 'poster', id: Number(id), media })
   }
   return (
     <Section title={clip.video ? 'Video' : 'Sound'}>
@@ -1160,6 +1154,8 @@ async function resizeSlides(engine: SlidesEngine, width: number, height: number)
     if (answer === 'cancel' || engine.disposed) return
     fill = answer === 'fill'
   }
+  await engine.loadCommands()
+  if (engine.disposed) return
   engine.run({ cmd: 'slideSize', width: Math.round(width * EMU_PER_PIXEL), height: Math.round(height * EMU_PER_PIXEL), fill })
 }
 
@@ -1272,170 +1268,5 @@ function TransitionSection({ deck, indexes }: { deck: Deck; indexes: readonly nu
         <Act icon={<Copy size={15} />} label="Use on every slide" disabled={slides.length < 2} onClick={() => set(() => current, slides.map((_, i) => i))} />
       </ActGrid>
     </Section>
-  )
-}
-
-const LEGENDS = [
-  { value: 'none', label: 'None' },
-  { value: 'bottom', label: 'Bottom' },
-  { value: 'right', label: 'Right' },
-  { value: 'top', label: 'Top' },
-  { value: 'left', label: 'Left' },
-]
-
-function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number; chart: ChartInfo }) {
-  const [selected, setSelected] = useState(0)
-  const series = Math.min(selected, chart.series.length - 1)
-  const current = chart.series[series]
-  const [page, setPage] = useState(0)
-  const size = 50
-  const pages = Math.ceil(current.values.length / size)
-  const start = Math.max(0, Math.min(page, pages - 1)) * size
-  const edit = (field: string, value: string, point = 0) => engine.run({ cmd: 'editChart', id, edit: { series, field, value, point } })
-  const setTable = (change: (table: ChartTable) => ChartTable) => engine.run({ cmd: 'editChart', id, edit: { field: 'table', value: JSON.stringify(change(tableOf(chart))) } })
-  const hasLabels = current.categories.length > 0
-  const groups = chart.groups ?? []
-  const bubbles = current.sizes.length > 0
-  const kind = CHART_KINDS.findIndex((k) => k.kind === chart.kind && k.grouping === chart.grouping)
-  /** Cells copied from a spreadsheet go in from the one they're pasted in on. */
-  const paste = (row: number, what: DataCell['what'] = 'value') => (e: React.ClipboardEvent) => {
-    const text = e.clipboardData.getData('text/plain')
-    if (!chart.grows || !/[\t\n]/.test(text.trim())) return
-    e.preventDefault()
-    const next = pasted(tableOf(chart), { row, what, series }, text, current.numeric, chart.growsSeries)
-    if (next) setTable(() => next)
-    else void showError('Some of what was copied isn’t a number.', 'Couldn’t paste')
-  }
-  return (
-    <Section title="Chart">
-      {chart.grows && !chart.newer && (
-        <SelectField
-          label="Type"
-          value={kind < 0 ? null : String(kind)}
-          options={CHART_KINDS.map((k, i) => ({ value: String(i), label: k.label }))}
-          onChange={(value) => setTable((table) => ({ ...table, kind: CHART_KINDS[Number(value)].kind, grouping: CHART_KINDS[Number(value)].grouping }))}
-        />
-      )}
-      <TextEntry label="Chart title" value={chart.title} commit={(value) => edit('title', value)} />
-      {chart.axes && (
-        <div className="grid-2">
-          <TextEntry label={chart.kind === 'scatter' ? 'X axis title' : 'Category axis title'} value={chart.axes[0]} commit={(value) => edit('categoryTitle', value)} />
-          <TextEntry label={chart.kind === 'scatter' ? 'Y axis title' : 'Value axis title'} value={chart.axes[1]} commit={(value) => edit('valueTitle', value)} />
-        </div>
-      )}
-      {chart.kind && <SelectField label="Legend" value={chart.legend ?? 'none'} options={LEGENDS} onChange={(value) => edit('legend', value)} />}
-      {chart.series.length > 1 && (
-        <SelectField
-          label="Series"
-          value={String(series)}
-          options={chart.series.map((s, i) => ({ value: String(i), label: s.name || `Series ${i + 1}` }))}
-          onChange={(value) => { setSelected(Number(value)); setPage(0) }}
-        />
-      )}
-      <div className="grid-2" key={series}>
-        <TextEntry label="Series name" value={current.name} commit={(value) => edit('name', value)} onPaste={paste(-1)} />
-        <ColorField label="Series color" value={current.color} onChange={(hex) => edit('color', hex)} />
-      </div>
-      {chart.growsSeries && (
-        <ActGrid>
-          <Act
-            icon={<Plus size={15} />}
-            label="Add series"
-            onClick={() => {
-              setTable(withSeries)
-              setSelected(chart.series.length)
-            }}
-          />
-          <Act icon={<Trash2 size={15} />} label="Delete series" disabled={chart.series.length < 2} onClick={() => setTable((t) => ({ ...t, series: t.series.filter((_, i) => i !== series) }))} />
-        </ActGrid>
-      )}
-      {pages > 1 && (
-        <SelectField
-          label="Points"
-          value={String(start / size)}
-          options={Array.from({ length: pages }, (_, i) => ({
-            value: String(i),
-            label: `${i * size + 1} to ${Math.min(current.values.length, (i + 1) * size)}`,
-          }))}
-          onChange={(value) => setPage(Number(value))}
-        />
-      )}
-      <div className="pptx-chart-data" key={`data${series}-${start}`}>
-        <div className="row faint">
-          {groups.map((_, g) => <span key={g}>Group</span>)}
-          <span>{hasLabels ? (current.numeric ? 'X' : 'Category') : 'Point'}</span>
-          <span>{current.numeric ? 'Y' : 'Value'}</span>
-          {bubbles && <span>Size</span>}
-          {!!current.colors.length && <span className="pptx-point-color" />}
-          {chart.grows && <span className="pptx-point-delete" />}
-        </div>
-        {current.values.slice(start, start + size).map((v, index) => {
-          const i = start + index
-          return (
-            <div key={i} className="row">
-              {groups.map((group, g) => !chart.grows ? <span key={g}>{group[i] ?? ''}</span> : (
-                <TextEntry key={g} label={`Group ${i + 1}`} value={group[i] ?? ''} commit={(text) => setTable((t) => ({ ...t, groups: t.groups?.map((was, n) => (n === g ? was.map((old, r) => (r === i ? text : old)) : was)) }))} />
-              ))}
-              {i < current.categories.length ? (
-                <TextEntry label={`Category ${i + 1}`} numeric={current.numeric} value={current.categories[i]} commit={(text) => edit('category', text, i)} onPaste={paste(i, 'x')} />
-              ) : <span>{i + 1}</span>}
-              <TextEntry label={`Value ${i + 1}`} numeric value={String(v ?? '')} commit={(text) => edit('value', text, i)} onPaste={paste(i)} />
-              {bubbles && <TextEntry label={`Size ${i + 1}`} numeric value={current.sizes[i] ?? ''} commit={(text) => edit('size', text, i)} onPaste={paste(i, 'size')} />}
-              {current.colors[i] && (
-                <PickDot label={`Point ${i + 1} color`} title={current.colors[i]} picked={false} value={current.colors[i].replace('#', '')} onChange={(hex) => edit('pointColor', `#${hex}`, i)} />
-              )}
-              {chart.grows && (
-                <IconButton
-                  label={`Delete row ${i + 1}`}
-                  size="sm"
-                  disabled={current.values.length < 2}
-                  onClick={() => setTable((t) => withoutRow(t, i))}
-                >
-                  <Trash2 size={13} />
-                </IconButton>
-              )}
-            </div>
-          )
-        })}
-      </div>
-      {chart.grows && (
-        <ActGrid columns={1}>
-          <Act
-            icon={<Plus size={15} />}
-            label="Add row"
-            onClick={() => {
-              setTable((t) => withRow(t, current.numeric))
-              setPage(Math.floor(current.values.length / size))
-            }}
-          />
-        </ActGrid>
-      )}
-    </Section>
-  )
-}
-
-/** A text field that commits on Enter or when it's left. A `caption` shows in it, before the text. */
-function TextEntry({ label, caption, value, numeric, commit, onPaste }: { label: string; caption?: string; value: string; numeric?: boolean; commit: (text: string) => void; onPaste?: (e: React.ClipboardEvent) => void }) {
-  const [draft, setDraft] = useState(value)
-  useEffect(() => setDraft(value), [value])
-  return (
-    <TextField
-      aria-label={label}
-      label={caption}
-      placeholder={numeric || caption ? '' : label}
-      value={draft}
-      inputMode={numeric ? 'decimal' : undefined}
-      onPaste={onPaste}
-      onChange={(e) => setDraft(e.currentTarget.value)}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') e.currentTarget.value = value
-        if (e.key === 'Enter' || e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.key === 's')) e.currentTarget.blur()
-      }}
-      onBlur={(e) => {
-        const next = numeric ? e.currentTarget.value.trim() : e.currentTarget.value
-        setDraft(value)
-        if (next !== value && (!numeric || !next || Number.isFinite(Number(next)))) commit(next)
-      }}
-    />
   )
 }

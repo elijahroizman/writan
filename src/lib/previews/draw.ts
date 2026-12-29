@@ -30,7 +30,9 @@ export async function wordPreview(e: WordEngine): Promise<HTMLCanvasElement | nu
 /** PowerPoint: the first slide. */
 export async function slidesPreview(e: SlidesEngine): Promise<HTMLCanvasElement | null> {
   if (!e.slides.length || !e.width) return null
-  return draw({ width: e.width, height: e.height, items: e.paintItems(0), styles: e.styles, media: e.media }, PREVIEW_WIDTH / e.width)
+  let items = e.paintItems(0)
+  if (!(await e.drewWhole().catch(() => true))) items = e.paintItems(0)
+  return draw({ width: e.width, height: e.height, items, styles: e.styles, media: e.media }, PREVIEW_WIDTH / e.width)
 }
 
 /** Excel and CSV: the top left of the sheet on show, with light grid lines, as a 3:2 picture. */

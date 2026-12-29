@@ -224,7 +224,7 @@ impl SlidesView {
             self.apply(step, false);
         }
         if self.put_design_slide(&after) {
-            steps.push(SStep::Template { before: Box::new(before), after: Box::new(after) });
+            steps.push(SStep::Template { before: Arc::new(before), after: Arc::new(after) });
         }
         steps.extend(self.follow_given(given));
         self.record(steps, sel, kind);
@@ -256,7 +256,7 @@ impl SlidesView {
             for f in out.frames.iter_mut().filter(|f| loses(s, f)) {
                 f.shape.xfrm = crate::resolve_xfrm(&self.doc, s, f);
             }
-            (out != *s).then(|| (Box::new(s.clone()), Box::new(out)))
+            (out != *s).then(|| (Arc::new(s.clone()), Arc::new(out)))
         };
         let on = |s: &Slide| match master {
             true => crate::template(&self.doc, s.layout.as_deref()).is_some_and(|l| l.master.as_deref() == Some(part)),
@@ -366,7 +366,7 @@ impl SlidesView {
             SStep::Template { before, after } => {
                 for s in [before, after] {
                     if let Some(new) = self.resized_design(s, change, exact) {
-                        **s = new;
+                        *s = Arc::new(new);
                     }
                 }
             }
@@ -798,7 +798,7 @@ impl SlidesView {
         let live = self.template_slide(part)?.clone();
         if let Some(after) = step.get("whole") {
             let after = take_content(&(), after)?;
-            return self.put_design_slide(&after).then(|| SStep::Template { before: Box::new(live), after: Box::new(after) });
+            return self.put_design_slide(&after).then(|| SStep::Template { before: Arc::new(live), after: Arc::new(after) });
         }
         let was = step["before"].as_str()?;
         let is = |s: &Slide| s.part.as_deref() == Some(part) && fingerprint(s) == was;
@@ -829,7 +829,7 @@ impl SlidesView {
             None if is(&live) => resize(take_content(&live, &step["after"])?)?,
             None => return None,
         };
-        self.put_design_slide(&after).then(|| SStep::Template { before: Box::new(live), after: Box::new(after) })
+        self.put_design_slide(&after).then(|| SStep::Template { before: Arc::new(live), after: Arc::new(after) })
     }
 
     pub(super) fn template_back(&mut self, before: &Slide, after: &Slide, whole: bool) -> Back<SStep> {
@@ -841,7 +841,7 @@ impl SlidesView {
         };
         match to {
             Some(to) if merge::same(&to, &live) => Back::Gone,
-            Some(to) if self.put_design_slide(&to) => Back::Done(SStep::Template { before: Box::new(live), after: Box::new(to) }),
+            Some(to) if self.put_design_slide(&to) => Back::Done(SStep::Template { before: Arc::new(live), after: Arc::new(to) }),
             _ => Back::Stays,
         }
     }
