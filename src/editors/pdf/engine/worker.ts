@@ -1788,6 +1788,9 @@ function withPageObjects(pagePtr: number, tp: number, g: PageGlyphs, [ox, oy, ax
   }
 }
 
+/** Whether a character shows as something, rather than a space or a control character. */
+const isMark = (code: number) => code > 0x20 && code !== 0xfeff && code !== 0xfffe && code !== 0xfffd && !(code >= 0x7f && code < 0xa0)
+
 function statsForIndex(index: number, searchKey?: number, checkLayout = false): PageTextStats {
   const pc = ctx().acquirePage(index)
   try {
@@ -1795,8 +1798,7 @@ function statsForIndex(index: number, searchKey?: number, checkLayout = false): 
     const count = mod.FPDFText_CountChars(tp)
     let nonWhitespaceCount = 0
     for (let i = 0; i < count; i++) {
-      const code = mod.FPDFText_GetUnicode(tp, i)
-      if (code > 0x20 && code !== 0xfeff && code !== 0xfffe && code !== 0xfffd && !(code >= 0x7f && code < 0xa0)) {
+      if (isMark(mod.FPDFText_GetUnicode(tp, i))) {
         nonWhitespaceCount++
         if (nonWhitespaceCount >= 1500) break
       }
@@ -1808,6 +1810,7 @@ function statsForIndex(index: number, searchKey?: number, checkLayout = false): 
     const textCoverage = imageCoverage >= 0.3 && nonWhitespaceCount >= 10 ? textArea(tp, count, pc.pagePtr) : 0
     if (searchKey !== undefined) rememberForSearch(searchKey, pc, tp, count)
     const stats: PageTextStats = { index, charCount: count, nonWhitespaceCount, imageCoverage, textCoverage }
+    if (imageCoverage >= 0.3 && hasTextLayer(tp, count)) stats.textLayer = true
     if (checkLayout) checkWordLayout(pc.pagePtr, stats)
     // While the page is open: what the Attached files section lists.
     const files = markedFiles(info(doc!.pages[index]).key, pc.pagePtr)
@@ -1816,6 +1819,16 @@ function statsForIndex(index: number, searchKey?: number, checkLayout = false): 
   } finally {
     pc.release()
   }
+}
+
+/** Whether the page has the invisible text put over a scan once it's been read, however few words that is. */
+function hasTextLayer(tp: number, count: number): boolean {
+  for (let i = 0; i < count; i++) {
+    if (!isMark(mod.FPDFText_GetUnicode(tp, i))) continue
+    const object = mod.FPDFText_GetTextObject(tp, i)
+    if (object && mod.FPDFTextObj_GetTextRenderMode(object) === 3 /* invisible */) return true
+  }
+  return false
 }
 
 /** Share of the page (0–1) covered by the boxes of its characters. */
