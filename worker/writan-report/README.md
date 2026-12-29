@@ -1,10 +1,10 @@
 # writan-report
 
-Cloudflare Worker receiving consented rendering reports. For architecture, R2 storage, Durable Object deduplication/rate limiting, Linear filing, retention, and free-tier caps, see [docs/internals/render-reports.md](../../docs/internals/render-reports.md) and `src/index.js`.
+Receives the rendering reports people choose to send, and files them in Linear. Why it works the way it does, and its privacy rules, are in [rendering reports](../../docs/internals/render-reports.md).
 
 ## Deploying
 
-The worker runs on the maintainer's Cloudflare account next to `writan-join`, at https://writan-report.floral-bird-5f7a.workers.dev, with a Cloudflare budget alert for any charge above $0.01. It needs a Linear personal API key that can create issues, comments and labels in the `WRI` team.
+It runs on the maintainer's Cloudflare account at https://writan-report.floral-bird-5f7a.workers.dev, with a budget alert for any charge above $0.01. It needs a Linear personal API key that can create issues, comments and labels in the `WRI` team.
 
 ```sh
 cd worker/writan-report
@@ -15,4 +15,12 @@ openssl rand -hex 32 | npx wrangler secret put IP_HASH_KEY   # nobody needs to k
 npx wrangler deploy
 ```
 
-The worker creates the `Rendering report` label the first time it files a report. To send reports to another team, change `LINEAR_TEAM_KEY` in `wrangler.toml` and deploy.
+It makes the `Rendering report` label with the first report. To file in another team, change `LINEAR_TEAM_KEY` in `wrangler.toml` and deploy.
+
+## Test
+
+From the repository's root:
+
+```sh
+node --test worker/writan-report/test/index.test.js
+```

@@ -256,7 +256,7 @@ export interface DirEntry {
   isDir: boolean
 }
 
-/** Test builds can fake a file system for the folder sidebar (see docs/internals/development.md). */
+/** Test builds can fake a file system for the folder sidebar (see docs/internals/testing.md). */
 type FsFake = { list(path: string): DirEntry[]; isDir(path: string): boolean }
 const fsFake = () => (window as unknown as { __fsFake?: FsFake }).__fsFake
 

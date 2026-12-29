@@ -1,34 +1,30 @@
-# Writan stress regression suite
+# Stress tests
 
-Tests target data loss first, then malformed inputs and visual fidelity.
+Tests that try to lose data first, then malformed files, then how documents look. [Testing](../../docs/internals/testing.md) says how to run them and which changes need which.
 
-- `ui/` and `native/`: browser regressions (`npm run test:browser`; see [native/README.md](native/README.md) for manual PDF/native checks).
-- `samples/` and `gen/`: small committed reproductions and generators (`hostile.py` builds the large malformed set).
-- `harness/`: native Rust driver outside the `crates/` workspace (`cargo build --release --manifest-path tests/stress/harness/Cargo.toml`; run via `run-drive.sh`, `fuzz-loop.sh`).
-- `corpus/`: [real published documents](corpus/README.md), fetched by SHA-256.
-- `perf/`: `npm run perf` corpus.
-- `convert/`: [`score.py`](convert/score.py) compares converted files with the originals, both drawn by LibreOffice.
+| Folder | What's in it |
+| --- | --- |
+| `ui/`, `native/` | Browser tests, run by `npm run test:browser`. `native/` also has [checks to do by hand](native/README.md). |
+| `samples/` | [Small files](samples/README.md), most made for one bug |
+| `gen/` | Scripts that make larger sets. `hostile.py` makes the malformed files. |
+| `corpus/` | [Real published documents](corpus/README.md), downloaded and checked by hash |
+| `harness/` | A Rust program that opens, edits and saves many files outside the app |
+| `perf/` | The files and scenarios of the performance comparison |
+| `convert/` | `score.py` compares converted files with the originals, both drawn by LibreOffice |
 
-Commit only small reproductions under `samples/`. Generate large cases on demand or list third-party URLs and hashes in `corpus/manifest.tsv`.
+Commit only small files, under `samples/`. Make large ones when needed, or list their address and hash in `corpus/manifest.tsv`.
 
-## Run the checks
+## The Rust harness
 
-See [docs/internals/development.md](../../docs/internals/development.md#ci-and-browser-tests) for browser test setup and running `npm run test:browser`, and `scripts/test-browser.mjs` for the curated list. The signed-PDF check (`native/pdf-unchanged.mjs`) is manual; see [native/README.md](native/README.md).
+Build it with `cargo build --release --manifest-path tests/stress/harness/Cargo.toml`. `run-drive.sh` runs it over a list of files, one process each, and `fuzz-loop.sh` runs the fuzzer and keeps the inputs that hang or crash it. Both limit memory to 8 GB a process.
 
-To see what a browser test does on a busy computer, slow its page down instead of loading yours: `SLOWDOWN=6 node tests/stress/ui/<test>.mjs` (Chromium only).
+## What the browser tests don't cover
 
-Native browser scripts fake Tauri IPC for saves; PDF scripts use the real PDF worker. Opening without an exception is not a fidelity pass.
+- The Dock and logging out on a Mac, locked files and file associations on Windows, and more than one screen.
+- Installers, upgrades, and the real update feeds and repositories.
+- Real cloud sync.
+- A disk that's really full. A unit test covers a write that stops halfway. The tests on a real full disk are ignored by default because they mount a file system.
 
-## Coverage limits
+A document that opens without an error can still look wrong. Compare it with the original before you call it a pass.
 
-Browser tests do not cover macOS Dock/logout behavior, Windows file locks/associations, real cloud sync, physical displays, installer upgrades, or live updater feeds/package repositories. Full-disk cleanup has a deterministic partial-write unit test; real mounted-ENOSPC tests stay `#[ignore]`d because they need user-namespace mounts. Unsupported rendering and crash recovery are findings, not passes.
-
-When copying sources from a machine with an earlier clock, refresh Rust source mtimes before building; `scripts/engine.mjs` skips rebuilds by mtime, so pass `--force` (`npm run engine`) for final regression builds.
-
-## Performance corpus
-
-After `VITE_TEST_HOOKS=1 npm run build`, run `npm run perf` (or `node scripts/perf.mjs --webkit`) — see `scripts/perf.mjs`. `PERF_BUDGET_*` thresholds are opt-in because browser timings are machine-sensitive.
-
-To compare two builds, build each with `VITE_TEST_HOOKS=1`, then run `node scripts/perf-compare.mjs <main's dist> <this dist>`. It runs each scenario in alternating pairs on both builds on the same machine and reports what got slower, introduced main-thread stalls, or uses more retained or peak memory. Add `--webkit` to run WebKit instead of Chromium, or `--shard=k/n` to run one balanced shard. CI runs it on every pull request that changes the app, split across Chromium and WebKit jobs, all on Linux.
-
-A scenario that loads only files that are the same code in both builds runs once, to see that it still works, and isn't compared; `--all` compares it anyway.
+If you copy the sources from a computer whose clock is behind, build with `npm run engine`. The other builds compare file times, and would keep an old engine.

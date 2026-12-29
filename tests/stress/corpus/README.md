@@ -1,7 +1,9 @@
-# Real document corpus
+# Real documents
 
-`manifest.tsv` lists real-file fixtures (filename, URL, SHA-256, redistribution note, category, bytes). Categories: `published` (public document/template), `regression` (LibreOffice or PDF.js fixture), `derivative` (modified IRS form).
+`manifest.tsv` lists each file's address, SHA-256 and category: `published` (a public document or template), `regression` (a LibreOffice or PDF.js test file) or `derivative` (a changed IRS form).
 
-`fetch.sh [destination]` downloads into `~/stress-corpus-files` by default and rejects hash mismatches. Mutable URLs may drift; never update a hash just to make a download pass. Symlink the folder to `dist/dev-samples` to open files via `?open=/dev-samples/<name>`.
+`fetch.sh [folder]` downloads them, into `~/stress-corpus-files` unless you name a folder, and refuses a file whose hash is different. Never update a hash just to make a download pass: the file at that address has changed, and the test may no longer mean anything.
 
-Commit only `files/irs-fw9-password.pdf` (a password-protected copy of public-domain [IRS Form W-9](https://www.irs.gov/pub/irs-pdf/fw9.pdf), password `corpus`, used by `ui/offline-ocr.mjs`); other inputs stay out of git because redistribution rights aren't established.
+To open them in a test build, link the folder to `dist/dev-samples` and use `?open=/dev-samples/<name>`.
+
+Only `files/irs-fw9-password.pdf` is in git. It's a copy of [IRS Form W-9](https://www.irs.gov/pub/irs-pdf/fw9.pdf), which is in the public domain, with the password `corpus`. Keep the others out, since we may not have the right to share them.

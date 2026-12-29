@@ -1,32 +1,33 @@
 # The web build
 
-Someone you share a document with can edit it in their browser, with nothing to install. The Share panel's **Copy link** gives a link such as `https://v1-0-1-n202611300930.writan.pages.dev/#482913`. Opening it asks for a name and about usage data, then joins the document the way the app's Join does. Opened without a code, the page takes the six digits too. This page is about how that works.
+Someone you share a document with can edit it in their browser. **Copy link** in the Share panel gives a link such as `https://v1-0-1-n202611300930.writan.pages.dev/#482913`. The code after `#` never reaches the web server.
 
-## What it is
-
-The same frontend as the app, built with `npm run build:web`. Its shell is `src/web/WebApp.tsx` in place of `App` (the `virtual:app-shell` alias in `vite.config.ts`). It has the editors (`components/EditorSlot.tsx`), the engine in WebAssembly, the share button and the people in the document. It doesn't have tabs, Home, Settings, new files, version history or AI agents. One link is one document, and each browser tab joins its own. The bar at the top has **Download a copy** and **Download Writan**, which opens the GitHub releases page.
-
-The onboarding keeps the name and the usage-data answer in cookies shared by every version's build (`src/web/cookies.ts`), so nobody is asked twice. The name is the same one the app keeps for comments, tracked changes and sharing (`src/state/name.ts`); only where it's stored differs. Its analytics are in [analytics](analytics.md#the-web-build).
-
-## Joining
-
-The link's hash is the code the person sharing sees. The page joins with it through the same stack as the app ([editing together](collaboration.md#over-the-internet)), except that a browser has no UDP, so it always dials the host through n0's relays, with the guest's half of `p2p.rs` compiled to WebAssembly (`crates/collab-wasm`, loaded from `src/collab/webJoin.ts`).
-
-The host's app does nothing new for the first join: a browser guest asks to be let in, with [two words](collaboration.md#two-words) to compare, and shows in the share panel like anyone else. A browser has no agents, so the seat the host gives it is instead its way back in: after a connection drop the page connects again with the same client id and `resume` in its `Join`, which needs no new approval. The relay treats the same client id as a replacement. Its hello carries `since`, the last change this copy has, so the relay answers with only the changes after it. `session.ts` applies only what this copy hasn't seen, sends again the changes the relay never took, then sends what was typed while offline.
+It's the app's own frontend built with `npm run build:web`, with `src/web/WebApp.tsx` in place of `App` (the `virtual:app-shell` alias in `vite.config.ts`). It leaves out tabs, Home, Settings, new files, LaTeX and AI agents. One link is one document, and each browser tab joins its own.
 
 ## One build per version
 
-Each copy applies the others' changes with its own engine, so a guest's engine has to be the sharer's. Each release's web build stays at its own address on Cloudflare Pages, in the project `writan`, a branch per version (`webAlias` in `src/collab/webLink.ts`). The app's link names its own version, so it opens the build that matches. `https://writan.pages.dev` is the latest stable release's build. Opened without a code, it offers to type one.
+A guest's engine has to be the sharer's ([one engine for everyone](collaboration.md#one-engine-for-everyone)). So each release's build stays at its own address on Cloudflare Pages, and the app's link names its own version. Two things follow:
 
-A code typed there can be from any version, so the page checks the sharer's engine first ([one engine for everyone](collaboration.md#one-engine-for-everyone)). When it isn't this build's, the page offers the sharer's version's build instead, if that's published. Each build has an `engine.json` that says which engine it has, and `scripts/deploy-web.mjs` lets the app and the other builds read it. Pages answers a file that isn't there with the page itself and a 200, so only an `engine.json` with the right id counts.
+- **`webAlias` in `src/collab/webLink.ts` and `alias` in `scripts/deploy-web.mjs` have to agree.** Pages cuts an address to 28 characters, hence the short form for nightlies.
+- **A release isn't published when its web build fails**, since the app's links would lead nowhere. `.github/workflows/web.yml` lists the secrets it needs.
 
-`.github/workflows/web.yml` builds and publishes it; its header lists the secrets it needs. A link from a copy you built yourself names a version that may not have a build.
+`https://writan.pages.dev` is the latest stable build. A code typed there can be from any version, so the page compares engines first and offers the sharer's version's build. Each build has an `engine.json` for that. Pages answers a missing file with the page itself and a 200, so only an `engine.json` with the right id counts. A copy someone built themselves names a version that may have no build, or one with another engine.
+
+## Joining
+
+The page looks the code up and dials the host like the app does, with the guest's half of the code in WebAssembly (`crates/collab-wasm`, `src/collab/webJoin.ts`). The host needs nothing extra: it asks about a browser guest with [two words](collaboration-connections.md#two-words) like about anyone else. [Reconnecting](collaboration-connections.md#when-the-connection-drops) is the same too.
+
+A browser has no UDP, so it always goes through n0's relays. Codes for the local network don't work in it.
+
+The name and the answer about usage data are cookies for the parent domain (`src/web/cookies.ts`), because every version has its own subdomain, and local storage is per subdomain. Without that, people would be asked again for each version.
 
 ## Building and testing
 
-`npm run build:web` also builds `crates/collab-wasm`, which needs a C compiler that targets WebAssembly (`scripts/engine.mjs` says which). The rest of the app builds without it. `tests/stress/ui/web-p2p.mjs` tests the web build over the internet. It needs the relay running, so CI doesn't run it, and it says at the top how to run it.
+`crates/collab-wasm` has C code in its crypto library, so it needs a C compiler that targets WebAssembly. `scripts/engine.mjs` says which. The rest of the app builds without it.
+
+`tests/stress/ui/web-p2p.mjs` tests joining over the internet and says at the top how to run it. CI doesn't run it, because it needs the internet and a second build.
 
 ## Known gaps
 
-- Pages keeps every nightly's build. Nothing removes old ones yet.
-- Safari and Firefox haven't been tried. Chromium has.
+- Pages keeps every nightly's build. Nothing removes old ones.
+- Nobody has recorded trying it in Safari or Firefox themselves.
