@@ -918,6 +918,12 @@ impl WordView {
         }
     }
 
+    /// The pictures put in since the file was opened that a copy beside the text has in the part `name`.
+    pub(super) fn copies_in_text(&self, name: &str) -> Vec<String> {
+        let new = self.doc.media.iter().filter(|m| !matches!(m.data, MediaData::InPackage));
+        new.filter(|m| self.picture_part(&m.id).as_deref() == Some(name)).map(|m| m.id.clone()).collect()
+    }
+
     /// Where the pictures are that show `media` beside the text.
     pub(super) fn pictures_beside(&self, media: &str) -> Vec<(StoryId, DrawingId)> {
         let Some(name) = self.picture_part(media) else { return Vec::new() };
@@ -947,7 +953,7 @@ impl WordView {
             let part = drawings::story_part(&self.doc, *story)?;
             let relation = self.relate_picture(&part, media)?;
             self.story = *story;
-            self.edit_drawing(id, &|drawing| {
+            self.edit_drawing(id, |drawing| {
                 if let Some(blip) = super::commands::find_mut(drawing, ns::A, "blip") {
                     blip.set_attr(ns::R, "embed", relation.clone());
                     // Word would go on showing the file it's linked to, or its drawing in SVG.

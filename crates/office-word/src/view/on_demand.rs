@@ -282,6 +282,12 @@ on_demand! {
         view.pictures_beside(media)
     }
 
+    /// What pictures in the text go by that show the part `media`, as one beside it does.
+    fn copies_in_text(view: &WordView, media: &str) -> Vec<String>, else Vec::new();
+    {
+        view.copies_in_text(media)
+    }
+
     fn swap_beside(view: &mut WordView, found: &[(StoryId, DrawingId)], id: &str, reshape: Option<f64>) -> Option<String>, else None;
     {
         view.swap_beside(found, id, reshape)

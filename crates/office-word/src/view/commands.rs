@@ -3023,9 +3023,10 @@ impl WordView {
             stories.extend((0..w.headers.len()).map(StoryId::Story));
             stories.extend((0..w.notes.len()).map(StoryId::Note));
         }
+        let copies = super::on_demand::copies_in_text(self, media);
         let found: Vec<(StoryId, Vec<(Path, usize)>)> = stories
             .into_iter()
-            .map(|story| (story, find_all_images(self.blocks(story), &|img| img.media == media)))
+            .map(|story| (story, find_all_images(self.blocks(story), &|img| img.media == media || copies.contains(&img.media))))
             .filter(|(_, found)| !found.is_empty())
             .collect();
         let beside = super::on_demand::pictures_beside(self, media);
