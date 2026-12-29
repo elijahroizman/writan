@@ -5,8 +5,8 @@ import { track } from './analytics'
 
 /**
  * The open folder, like a VS Code workspace: its files in a sidebar beside the tabs. One folder
- * at a time; the last few are offered again on Home. Reopens at launch with the folders you'd
- * expanded.
+ * at a time; the last few are offered again on Home. Quitting closes it. After a crash, a reload or
+ * an update's restart it reopens with the folders you'd expanded.
  */
 interface FolderState {
   root: string | null
@@ -67,8 +67,17 @@ function load() {
   }
 }
 
+let quitting = false
+/** Quitting closes the folder for the next launch only: the window still shows it until it goes, or
+ * goes on with it when quitting fails (`false`). */
+export function closeFolderOnQuit(on: boolean) {
+  quitting = on
+  persist()
+}
+
 const persist = () => {
-  const { root, expanded, visible, showAll, recent } = useFolder.getState()
+  const { visible, showAll, recent, ...open } = useFolder.getState()
+  const { root, expanded } = quitting ? { root: null, expanded: [] } : open
   localStorage.setItem(KEY, JSON.stringify({ root, expanded, visible, showAll, recent }))
 }
 

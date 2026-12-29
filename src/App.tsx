@@ -52,7 +52,7 @@ import { useTex } from './state/tex'
 import { syncMenu } from './state/shortcuts'
 import { listenForShortcuts } from './state/keyboard'
 import type { DocTab } from './state/workspace'
-import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, savedOrDiscarded, SPLIT_KINDS, stripEntries, tabOpenedFrom, useWorkspace } from './state/workspace'
+import { closeOnQuit, collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, reopenAfterQuit, restoreSession, savedOrDiscarded, SPLIT_KINDS, stripEntries, tabOpenedFrom, useWorkspace } from './state/workspace'
 import { preloadable } from './lib/preloadable'
 
 const CommandPalette = preloadable(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })))
@@ -764,8 +764,11 @@ let restarting = false
  * moment, and what the person discarded mustn't be kept after all. */
 async function leave(go: () => Promise<void>): Promise<void> {
   try {
-    await installUpdate({ restart: false })
+    // As late as it can be, so a crash until then still brings everything back.
+    // The installer on Windows ends Writan.
+    await installUpdate({ restart: false, keep: () => closeOnQuit().then(() => true) })
     await flushAnalytics({ final: true })
+    await closeOnQuit()
     await go()
   } catch (err) {
     stayed()
@@ -830,6 +833,7 @@ async function confirmDiscardAll(): Promise<boolean> {
     quitCalledOff = goOnSharing
     stayed = () => {
       sessionFrozen = false
+      reopenAfterQuit()
       for (const go of resume) go()
       void import('./lib/recoveryQuit').then((m) => m.resumeRecovery())
     }
@@ -945,7 +949,7 @@ export default function App() {
   /** The last session is open again: opens from Finder or the command line can go ahead. */
   const restored = useRef(false)
 
-  // Startup: restore last session, then open anything Finder handed us.
+  // Startup: restore the last session if Writan didn't quit, then open anything Finder handed us.
   useEffect(() => {
     const unlisteners: Promise<() => void>[] = []
     const drainPending = async () => {
