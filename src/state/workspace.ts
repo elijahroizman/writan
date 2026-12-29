@@ -1041,10 +1041,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const failures: string[] = []
       const toRead: { path: string; kind: DocKind }[] = []
       const needLatex: string[] = []
+      const deferInactive = opts?.lazyExcept !== undefined
       for (const path of paths) {
         const existing = get().tabs.find((t) => t.path === path)
         if (existing) {
           get().activate(existing.id)
+          if (!deferInactive) addRecents([{ path, kind: existing.kind }], true)
           continue
         }
         const kind = kindFromPath(path)
@@ -1067,7 +1069,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         if (toRead.some((t) => t.path === path)) continue
         toRead.push({ path, kind })
       }
-      const deferInactive = opts?.lazyExcept !== undefined
       // Start loading the editor + engine for the tab that will appear in front right away,
       // overlapping it with disk reads (without touching deferred background tabs' formats).
       const activeToRead = deferInactive

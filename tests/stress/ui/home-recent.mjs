@@ -19,7 +19,6 @@ const home = () => page.evaluate(() => window.__workspace.useWorkspace.getState(
 const cards = async () => (await page.locator('.recent-name').allTextContents()).join()
 const filter = (name) => page.locator('.home-recents-header').getByRole('tab', { name, exact: true }).click()
 const closeFolder = () => page.evaluate(() => window.__fake.emit('menu', 'close-folder'))
-const closeTabs = () => page.evaluate(() => window.__workspace.useWorkspace.getState().closeAll())
 
 try {
   await start(page)
@@ -45,10 +44,9 @@ try {
   const after = (await cards()).split(',').sort().join()
   check('they stay in the folder after a restart', after === 'Before.md,Elsewhere.md,work', after)
 
-  await closeTabs()
   await open(page, '/work/One.md')
   await home()
-  check('a file opened again on its own is listed', (await cards()).split(',')[0] === 'One.md', await cards())
+  check('a file opened again on its own is listed, though its tab was open', (await cards()).split(',')[0] === 'One.md', await cards())
 
   await open(page, '/work')
   await open(page, Array.from({ length: 35 }, (_, i) => `/work/Many ${i}.md`))
