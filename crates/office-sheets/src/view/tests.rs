@@ -1941,9 +1941,12 @@ fn a_new_chart_keeps_its_id_in_the_file() {
     v.set_chart(0, 0, &crate::view::ChartPatch { alt: Some(office_core::drawing::AltText::new(None, true)), ..Default::default() });
     let mut read = SheetsView::open(&v.save().unwrap(), "book.xlsx").unwrap();
     read.set_chart(0, 0, &crate::view::ChartPatch { title: Some("Revenue".into()), ..Default::default() });
-    let charts = SheetsView::open(&read.save().unwrap(), "book.xlsx").unwrap().charts(0);
-    assert_eq!((charts[0].id.as_deref(), charts[0].title.as_deref()), (Some(id), Some("Revenue")));
-    assert!(charts[0].alt.decorative && charts[0].number.is_some() && charts[0].cells == "Sheet1!$A$2", "{:?}", charts[0]);
+    // Logs for crash recovery from before there were ids check charts by their whole content.
+    assert!(!serde_json::to_string(&read.sheets()[0].charts).unwrap().contains(id));
+    let read = SheetsView::open(&read.save().unwrap(), "book.xlsx").unwrap();
+    let known = &read.known_charts(0)[0];
+    assert_eq!((known.id.as_deref(), known.title.as_deref()), (Some(id), Some("Revenue")));
+    assert!(known.number.is_some() && known.cells == "Sheet1!$A$2" && read.sheets()[0].charts[0].alt.decorative, "{known:?}");
 }
 
 #[test]

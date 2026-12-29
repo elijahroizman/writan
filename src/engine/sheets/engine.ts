@@ -672,10 +672,6 @@ export interface ChartView {
   /** Whether it plots a PivotTable, which a scatter chart can't. */
   pivot: boolean
   alt: AltText
-  /** What a link knows it by: its own id, its number in the file's drawing, and the first cell each series plots. */
-  id?: string
-  number?: number
-  cells: string
   x: number
   y: number
   w: number
@@ -781,6 +777,17 @@ export interface SeriesInk {
   labels?: [number, string, string | null][]
   /** The label of the slice that stands for a pie's second one. */
   other?: [string, string | null]
+}
+
+/** What a link finds a chart by. */
+export interface KnownChart {
+  title: string | null
+  /** Its own, which it keeps. Only some files have them. */
+  id?: string
+  /** Its number in the file's drawing. */
+  number?: number
+  /** The first cell each series plots. */
+  cells: string
 }
 
 export interface SheetState {
@@ -1631,6 +1638,11 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     const charts = JSON.parse(this.doc.charts(sheet)) as ChartView[]
     this.chartCache.set(sheet, { revision: this.revision, charts })
     return charts
+  }
+
+  /** What links find each of a sheet's charts by, in the order of `chartsOf`. */
+  knownCharts(sheet: number): KnownChart[] {
+    return JSON.parse(this.doc.knownCharts(sheet)) as KnownChart[]
   }
 
   /** Evaluated display text and basic styling for `rangeA1` on `sheet`, for linked tables. */

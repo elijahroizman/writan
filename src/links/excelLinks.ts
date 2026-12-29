@@ -198,12 +198,12 @@ export async function resolveExcelLink(link: ExcelLink): Promise<ResolvedLinkDat
         if (!snap || !snap.rows.length) throw new LinkProblem(`${linkLabel(link)} isn’t a range Writan can read. ${AGAIN}`)
         return { kind: 'range', range: snap, resolvedSheet: snap.sheet }
       }
-      const charts = engine.chartsOf(sheetIdx)
-      const at = findLinkedChart(charts, link)
+      const known = engine.knownCharts(sheetIdx)
+      const at = findLinkedChart(known, link)
       if (at === null) throw new LinkProblem(`Writan can’t find the chart “${linkLabel(link)}” on “${link.sheet}”. It was deleted, or changed so much that it isn’t clear which one it is. ${AGAIN}`)
       const { renderChartToPng } = await import('./chartImage')
-      const rendered = await renderChartToPng(charts[at])
-      return { kind: 'chart', chart: { ...rendered, is: rememberChart(charts[at], at) }, resolvedSheet: link.sheet }
+      const rendered = await renderChartToPng(engine.chartsOf(sheetIdx)[at])
+      return { kind: 'chart', chart: { ...rendered, is: rememberChart(known[at], at) }, resolvedSheet: link.sheet }
     })
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err)
@@ -211,9 +211,8 @@ export async function resolveExcelLink(link: ExcelLink): Promise<ResolvedLinkDat
   }
 }
 
-/** A link once the document shows `data`. */
-const updated = (link: ExcelLink, data: ResolvedLinkData): ExcelLink => ({
-  ...link,
+/** What changes in a link once the document shows `data`. */
+const shown = (data: ResolvedLinkData): Partial<ExcelLink> => ({
   lastUpdatedAt: Date.now(),
   sheet: data.resolvedSheet,
   ...(data.range && { range: data.range.range, cut: data.range.cut }),
@@ -372,14 +371,14 @@ export function useExcelLinks(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dep])
 
-  /** Puts what a link shows now in the document. The link as it is then, or why it can't be updated. */
-  const refresh = useCallback(async (link: ExcelLink): Promise<{ data: ResolvedLinkData } | { problem: string }> => {
+  /** Puts what a link shows now in the document. What changes in the link then, or why it can't be updated. */
+  const refresh = useCallback(async (link: ExcelLink): Promise<{ now: Partial<ExcelLink> } | { problem: string }> => {
     const data = await resolveExcelLink(link)
     if ('problem' in data) return data
     const tag = linkTagFor(link.id)
     const t = targetRef.current
     const done = data.range ? t?.updateLinkedTable(tag, data.range.rows) : data.chart && t?.updateLinkedImage(tag, data.chart.bytes, 'image/png')
-    return done ? { data } : { problem: `The linked ${link.kind === 'range' ? 'table' : 'picture'} isn’t in this document anymore.` }
+    return done ? { now: shown(data) } : { problem: `The linked ${link.kind === 'range' ? 'table' : 'picture'} isn’t in this document anymore.` }
   }, [])
 
   const updateLink = useCallback(
@@ -393,7 +392,7 @@ export function useExcelLinks(
           void showMessage(out.problem, 'Can’t update this link')
           return false
         }
-        setLinks((prev) => prev.map((l) => (l.id === id ? updated(l, out.data) : l)))
+        setLinks((prev) => prev.map((l) => (l.id === id ? { ...l, ...out.now } : l)))
         onMutatedRef.current?.()
         return true
       } finally {
@@ -429,21 +428,18 @@ export function useExcelLinks(
     try {
       const presentTags = new Set(targetRef.current.linkedTags())
       const activeLinks = currentLinks.filter((l) => presentTags.has(linkTagFor(l.id)))
-      const updates = new Map<string, ResolvedLinkData>()
+      const updates = new Map<string, Partial<ExcelLink>>()
       const problems: string[] = []
       for (const link of activeLinks) {
         const out = await refresh(link)
         if ('problem' in out) problems.push(`${linkLabel(link)}: ${out.problem}`)
-        else updates.set(link.id, out.data)
+        else updates.set(link.id, out.now)
       }
       if (updates.size > 0 || activeLinks.length !== linksRef.current.length) {
         setLinks((prev) =>
           prev
             .filter((l) => presentTags.has(linkTagFor(l.id)))
-            .map((l) => {
-              const data = updates.get(l.id)
-              return data ? updated(l, data) : l
-            }),
+            .map((l) => ({ ...l, ...updates.get(l.id) })),
         )
         if (updates.size > 0) onMutatedRef.current?.()
       }
@@ -471,18 +467,13 @@ export function useExcelLinks(
         return open != null && (tabs.length === 0 || tabs.includes(open.tabId))
       })
       if (!matching.length) return
-      const updates = new Map<string, ResolvedLinkData>()
+      const updates = new Map<string, Partial<ExcelLink>>()
       for (const link of matching) {
         const out = await refresh(link)
-        if ('data' in out) updates.set(link.id, out.data)
+        if ('now' in out) updates.set(link.id, out.now)
       }
       if (updates.size) {
-        setLinks((prev) =>
-          prev.map((l) => {
-            const data = updates.get(l.id)
-            return data ? updated(l, data) : l
-          }),
-        )
+        setLinks((prev) => prev.map((l) => ({ ...l, ...updates.get(l.id) })))
         onMutatedRef.current?.()
       }
     }
@@ -578,7 +569,7 @@ export function useExcelLinks(
         workbookPath: workbook.path,
         workbookTabId: workbook.tabId,
         sheet: workbook.engine.sheets[sheetIdx]?.name ?? sheet,
-        ...rememberChart(chart, chartIndex),
+        ...rememberChart(workbook.engine.knownCharts(sheetIdx)[chartIndex], chartIndex),
         autoUpdate,
         lastUpdatedAt: Date.now(),
       }

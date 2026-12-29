@@ -6,7 +6,7 @@
 //! made again and keeps what fits of the rest (`chart_plots.rs`). A new chart is written with Excel's
 //! defaults. Pictures and shapes are in the same drawing, which is put together here (`shapes.rs`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::chart_look::{read_look, strokes};
 use super::chart_plots::{self, grouping_code, BEFORE_TRENDS};
@@ -40,19 +40,17 @@ pub(super) fn read_charts(pkg: &Package, sheet_part: &str) -> Result<Vec<Chart>>
         let rels = PartRels::new(pkg, &drawing)?;
         for anchor in doc.root.elements() {
             let Some(at) = read_anchor(anchor) else { continue };
-            for Shown { part, within, alt, id, number } in charts_in(anchor, &rels) {
+            for Shown { part, within, alt, .. } in charts_in(anchor, &rels) {
                 let Ok(xml) = pkg.xml(&part) else { continue };
                 let Some(mut chart) = read_chart(&xml.root) else { continue };
                 chart_plots::read_plots(&xml.root, &mut chart);
                 chart.anchor = at;
                 chart.alt = alt;
-                chart.id = id;
                 chart.pivot = xml.root.child(ns::C, "pivotSource").and_then(|p| pivot_cell(pkg, &p.child(ns::C, "name")?.text()));
                 chart.source = Some(ChartSource {
                     drawing: drawing.clone(),
                     part,
                     read_as: Box::new(chart.clone()),
-                    number,
                     refs: part_refs(&xml.root),
                     within,
                 });
@@ -250,6 +248,24 @@ pub(super) fn charts_in(anchor: &Element, rels: &PartRels) -> Vec<Shown> {
     let mut out = Vec::new();
     visit(anchor, rels, None, 0, &mut out);
     out
+}
+
+/// What links find each chart by: the `creationId` that no other chart gets and it keeps whatever changes, which files
+/// from before Excel 2016 and from other apps don't have, and its shape's number, which a new chart can get once it's free.
+pub fn known_by(charts: &[Chart], pkg: Option<&Package>) -> Vec<(Option<String>, Option<u32>)> {
+    let mut drawings: HashMap<&str, Vec<Shown>> = HashMap::new();
+    let read = |drawing: &str| {
+        let (pkg, xml) = pkg.and_then(|p| Some((p, p.xml_shared(drawing).ok()?)))?;
+        let rels = PartRels::new(pkg, drawing).ok()?;
+        Some(xml.root.elements().flat_map(|a| charts_in(a, &rels)).collect())
+    };
+    let known = charts.iter().map(|c| {
+        let Some(source) = &c.source else { return (c.id.clone(), None) };
+        let shown = drawings.entry(&source.drawing).or_insert_with(|| read(&source.drawing).unwrap_or_default());
+        let frame = shown.iter().find(|s| s.part == source.part);
+        (frame.and_then(|s| s.id.clone()), frame.map(|s| s.number).filter(|n| *n > 0))
+    });
+    known.collect()
 }
 
 /// The relationship of the chart a frame shows.

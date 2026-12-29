@@ -883,6 +883,12 @@ impl SheetsDoc {
         self.view.paste_as(sheet, cells(r0, c0, r1, c1), text, clipboard, kind)
     }
 
+    /// What links find each of a sheet's charts by.
+    #[wasm_bindgen(js_name = knownCharts)]
+    pub fn known_charts(&self, sheet: usize) -> String {
+        json(&self.view.known_charts(sheet))
+    }
+
     /// Evaluated display text and styling for a range (e.g. `A1:C5`) on `sheet`, for linked tables.
     #[wasm_bindgen(js_name = rangeSnapshot)]
     pub fn range_snapshot(&self, sheet: usize, range_a1: &str) -> String {

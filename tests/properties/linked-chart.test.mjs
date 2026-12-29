@@ -16,8 +16,8 @@ test('a chart with an id is found whatever happened to it, and no other is', () 
   const renamed = { ...a, title: 'Revenue', cells: 'S!$F$9' }
   assert.equal(finds([chart('Sales', 'S!$B$2', 4, '{C}'), b, renamed], [a, b], 0), 2, 'renamed, moved, and another took its title and cells')
   assert.equal(finds([chart('Sales', 'S!$B$2', 2, '{C}'), b], [a, b], 0), null, 'deleted, and another is just like it')
-  assert.equal(finds([chart('Costs', 'S!$C$2', 1), chart('Revenue', 'S!$B$2', 2)], [a, b], 0), 1, 'an app saved it without the ids')
-  assert.equal(finds([a, { ...renamed, id: '{A}' }], [a, b], 0), 0, 'an app copied the id along')
+  assert.equal(finds([chart('Sales', 'S!$B$2', 2)], [a, b], 0), null, 'deleted, and one without an id is just like it')
+  assert.equal(finds([a, renamed], [a, b], 0), null, 'another app copied the id along')
 })
 
 test('without an id, two of its number, title and cells have to be the same', () => {
@@ -25,7 +25,7 @@ test('without an id, two of its number, title and cells have to be the same', ()
   const was = [a, b, c]
   assert.equal(finds([b, { ...a, title: 'Revenue' }], was, 0), 1, 'renamed')
   assert.equal(finds([{ ...a, title: 'Revenue', id: '{A}' }], was, 0), 0, 'renamed in Excel, which gives it an id')
-  assert.equal(finds([chart('Sales', 'S!$B$2', 5), { ...a, title: 'Revenue' }], was, 0), 1, 'renamed, and another took its title and cells')
+  assert.equal(finds([chart('Sales', 'S!$B$2', 5), { ...a, title: 'Revenue' }], was, 0), null, 'renamed, and another took its title and cells')
   assert.equal(finds([chart('Rent', 'S!$C$9', 2), b], was, 0), null, 'deleted, and a new one got its number')
   assert.equal(finds([{ ...b, number: 2 }, { ...c, number: 3 }], was, 1), 0, 'another app numbered them again')
   assert.equal(finds([chart(null, 'S!$E$2', 4)], was, 2), null, 'neither has a title, which says nothing')
