@@ -40,7 +40,7 @@ Pairing with words is `writan/pair/2` in iroh. A computer that only knows `writa
 
 Agents there use that computer's own MCP server. While its own Writan page isn't open, calls go to an app elsewhere that has files open from it, over a `bridge` the app opened.
 
-- A bridge exists only while the page has a tab from that computer. So an app with nothing open from there doesn't take the calls.
+- A bridge exists only while the page has a tab from that computer and lets agents in. So an app with nothing open from there doesn't take the calls.
 - With several, the one opened last gets them.
 - The agent sees only documents opened from its own computer and those it opened itself. A path it gives means a path there.
 
