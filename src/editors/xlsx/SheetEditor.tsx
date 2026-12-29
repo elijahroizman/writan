@@ -1514,9 +1514,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       const drops = engine.mergeDrops(sheet, range)
       // Someone else can have merged or emptied them meanwhile, and merging again would unmerge them.
       if (agreed && !drops.length) return
-      const asks = drops.length ? JSON.stringify([sheet, range, engine.copy(sheet, range)]) : ''
+      const asks = drops.length ? JSON.stringify([sheet, range, drops]) : ''
       if (asks === agreed) return run({ cmd: 'merge', sheet, range })
-      const what = drops.length === 1 ? `what’s in ${a1(drops[0], drops[0])}` : `what’s in the ${drops.length} other cells that aren’t empty`
+      const what = drops.length === 1 ? `what’s in ${a1([drops[0][0], drops[0][1]], [drops[0][0], drops[0][1]])}` : `what’s in the ${drops.length} other cells that aren’t empty`
       if (!(await confirmDialog(`Only the top-left cell keeps its content. Merging deletes ${what}.`, { title: 'Merge these cells?', okLabel: 'Merge' })) || engine.disposed) return
       // What someone else puts in them meanwhile is asked about too.
       agreed = asks

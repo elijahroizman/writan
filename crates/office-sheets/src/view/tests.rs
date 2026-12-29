@@ -1498,6 +1498,7 @@ fn lightweight_steps_round_trip_undo_redo_and_preserve_calc() {
     let calc_ptr_before_merge = v.calc.as_ref().unwrap() as *const crate::calc::CalcEngine;
     assert_eq!(v.merge_drops(0, Range::parse("G1:I2").unwrap()), [CellRef::parse("H1").unwrap(), CellRef::parse("I1").unwrap()]);
     assert_eq!(v.merge_drops(0, Range::parse("I1:J3").unwrap()), []);
+    assert_eq!(v.stored(0, CellRef::parse("H1").unwrap()), "=G1*2");
     v.toggle_merge(0, Range::parse("G1:H1").unwrap());
     assert_eq!(v.merge_drops(0, Range::parse("G1:I1").unwrap()), []); // It would unmerge them.
     assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr_before_merge));
