@@ -6,7 +6,7 @@
 //!
 //! When another copy changed the same slide first, the two changes merge ([`merge_slide`]):
 //! frames by id, so two people editing different shapes both keep their changes, and text
-//! typed in one shape by both merges by paragraph. Two copies changing the list of slides at
+//! typed in one shape by both merges by paragraph, and a table by cell. Two copies changing the list of slides at
 //! once merge the same way, slides by part. What can't merge is dropped, and the copy that
 //! made it can put it back ([`SlidesView::collab_restore`]).
 //!
@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use office_core::drawing::shape::SP_PR;
 use office_core::drawing::{ShapeProps, Xfrm};
-use office_core::model::{Document, Frame, FrameContent, Origin, Paragraph, Slide};
+use office_core::model::{Block, Cell, Document, Frame, FrameContent, Origin, Paragraph, Row, Slide};
 use office_core::units::Emu;
 use office_core::xml::{ns, Element, Node};
 use office_engine::collab::{self, fingerprint, send_content, take_content, Back, Lost, Replica, Shared, Stays};
@@ -1050,8 +1050,8 @@ fn moved(index: usize, since: &[&SStep]) -> Option<usize> {
 }
 
 /// Merges two changes to one slide. Its own settings merge as a whole, its comments and animations one by
-/// one, and its frames by id, each frame as a whole except the text in a shape, which merges paragraph by paragraph. Frames
-/// both copies added under the same id stay apart: theirs gets a new id.
+/// one, and its frames by id, each frame as a whole except the text in a shape, which merges paragraph by paragraph, and a
+/// table, which merges cell by cell. Frames both copies added under the same id stay apart: theirs gets a new id.
 pub(crate) fn merge_slide(base: &Slide, ours: &Slide, theirs: &Slide, prefer: bool) -> Option<Slide> {
     // Moved to another section, whatever else changed.
     let section = if theirs.section == base.section { &ours.section } else { &theirs.section };
@@ -1109,10 +1109,13 @@ fn apart(base: &Slide, ours: &Slide, theirs: &Slide) -> Vec<Frame> {
     frames
 }
 
-/// Merges two changes to one frame: whole, or the text in a shape by paragraph when that's all
-/// both changed and neither added or removed paragraphs.
+/// Merges two changes to one frame: whole, a table by cell ([`table_of_both`]), or the text in a shape by
+/// paragraph when that's all both changed and neither added or removed paragraphs.
 fn merge_frame(base: &Frame, ours: &Frame, theirs: &Frame, prefer: bool) -> Option<Frame> {
     if let Some(f) = merge::pick(base, ours, theirs, false) {
+        return Some(f);
+    }
+    if let Some(f) = table_of_both(base, ours, theirs, prefer) {
         return Some(f);
     }
     let paras = |f: &Frame| match &f.content {
@@ -1162,6 +1165,60 @@ fn merge_frame(base: &Frame, ours: &Frame, theirs: &Frame, prefer: bool) -> Opti
         Some(merged)
     };
     text().or_else(|| prefer.then(|| theirs.clone()))
+}
+
+/// A table with two changes to it, when neither added, removed, merged or split any of its cells: each cell, and
+/// what each row and the table itself say besides, as the one who changed that has it.
+fn table_of_both(base: &Frame, ours: &Frame, theirs: &Frame, prefer: bool) -> Option<Frame> {
+    /// The frame without its table's rows, and those.
+    fn parts(f: &Frame) -> Option<(Frame, Vec<Row>)> {
+        let mut f = f.clone();
+        let FrameContent::Table { table } = &mut f.content else { return None };
+        let rows = std::mem::take(&mut table.rows);
+        Some((f, rows))
+    }
+    fn grid(rows: &[Row]) -> Vec<Vec<(u32, u32, bool)>> {
+        rows.iter().map(|r| r.cells.iter().map(|c| (c.row_span, c.col_span, c.covered)).collect()).collect()
+    }
+    let ((b, b_rows), (o, o_rows), (t, t_rows)) = (parts(base)?, parts(ours)?, parts(theirs)?);
+    if grid(&o_rows) != grid(&b_rows) || grid(&t_rows) != grid(&b_rows) {
+        return None;
+    }
+    let bare = |r: &Row| Row { cells: Vec::new(), ..r.clone() };
+    let row = |((b, o), t): ((&Row, &Row), &Row)| {
+        let cells = b.cells.iter().zip(&o.cells).zip(&t.cells).map(|((b, o), t)| cell_of_both(b, o, t, prefer));
+        Some(Row { cells: cells.collect::<Option<_>>()?, ..merge::pick(&bare(b), &bare(o), &bare(t), prefer)? })
+    };
+    let rows = b_rows.iter().zip(&o_rows).zip(&t_rows).map(row).collect::<Option<_>>()?;
+    let mut merged = merge::pick(&b, &o, &t, prefer)?;
+    if let FrameContent::Table { table } = &mut merged.content {
+        table.rows = rows;
+    }
+    Some(merged)
+}
+
+/// A table's cell with two changes to it: whole, or its text paragraph by paragraph apart from its look.
+fn cell_of_both(base: &Cell, ours: &Cell, theirs: &Cell, prefer: bool) -> Option<Cell> {
+    if let Some(cell) = merge::pick(base, ours, theirs, false) {
+        return Some(cell);
+    }
+    let bare = |c: &Cell| Cell { blocks: Vec::new(), ..c.clone() };
+    let text = || {
+        let (b, o, t) = (&base.blocks, &ours.blocks, &theirs.blocks);
+        if let Some(blocks) = merge::pick(b, o, t, false) {
+            return Some(blocks);
+        }
+        if b.len() != o.len() || b.len() != t.len() {
+            return None;
+        }
+        let paragraph = |((b, o), t): ((&Block, &Block), &Block)| match (b, o, t) {
+            (Block::Paragraph(b), Block::Paragraph(o), Block::Paragraph(t)) => merge::paragraph(b, o, t).map(Block::Paragraph),
+            _ => None,
+        };
+        b.iter().zip(o).zip(t).map(paragraph).collect()
+    };
+    let blocks = text().or_else(|| prefer.then(|| theirs.blocks.clone()))?;
+    Some(Cell { blocks, ..merge::pick(&bare(base), &bare(ours), &bare(theirs), prefer)? })
 }
 
 /// What a shape's text says besides its paragraphs: its `a:bodyPr` and list styles.
@@ -1553,6 +1610,64 @@ mod tests {
             let f = f.unwrap();
             assert_eq!((f.paragraphs()[0].plain_text(), f.shape.xfrm.as_ref()), ("Same A".into(), set.shape.xfrm.as_ref()));
         }
+    }
+
+    #[test]
+    fn two_people_changing_one_table_both_keep_what_they_did_to_different_cells() {
+        fn type_at(v: &mut SlidesView, table: u32, (r, c): (u32, u32), offset: u32, s: &str) {
+            v.set_active(0);
+            assert!(v.select_text(table, Selection::caret(Pos::new(Path(vec![0, r, c, 0]), offset))));
+            v.insert_text(s);
+        }
+        let mut room = Room::new(&[&["Title"]], 2);
+        let id = room.views[0].insert_table(2, 2);
+        room.sync();
+        let cells = |room: &Room| room.agree()[0].split('\n').skip(1).map(str::to_string).collect::<Vec<_>>();
+        let lost = |room: &Room| [0, 1].map(|i: usize| room.views[i].collab_lost().as_array().unwrap().len());
+
+        // Different cells, one of them with a new paragraph, and then the same one.
+        type_at(&mut room.views[0], id, (0, 0), 0, "Ada");
+        room.views[0].enter();
+        type_at(&mut room.views[1], id, (1, 1), 0, "Bo");
+        room.sync();
+        assert_eq!(cells(&room), ["Ada", "", "", "", "Bo"]);
+        type_at(&mut room.views[0], id, (1, 1), 0, "Hi ");
+        type_at(&mut room.views[1], id, (1, 1), 2, "!");
+        room.sync();
+        assert_eq!((cells(&room)[4].as_str(), lost(&room)), ("Hi Bo!", [0, 0]));
+
+        // One moves the table and turns its bands off while the other types.
+        let x = |v: &SlidesView| v.frame(id).unwrap().shape.xfrm.as_ref().unwrap().x.0;
+        let was = x(&room.views[1]);
+        room.views[0].select_frames(vec![id]);
+        room.views[0].table_op("banded", None);
+        room.views[0].move_frames(&mut office_engine::measure::FixedMeasurer::default(), &[id], 10.0, 0.0);
+        type_at(&mut room.views[1], id, (0, 1), 0, "Cy");
+        room.sync();
+        assert_eq!((cells(&room)[2].as_str(), x(&room.views[1]) - was, lost(&room)), ("Cy", 95_250, [0, 0]));
+
+        // Two ways to say one word: the second is lost, and putting it back takes only its own cells.
+        let word = |v: &mut SlidesView, s: &str| {
+            let at = |offset| Pos::new(Path(vec![0, 0, 1, 0]), offset);
+            assert!(v.select_text(id, Selection { anchor: at(0), focus: at(2) }));
+            v.insert_text(s);
+        };
+        word(&mut room.views[0], "Di");
+        type_at(&mut room.views[0], id, (1, 0), 0, "Ed");
+        word(&mut room.views[1], "Flo");
+        room.sync();
+        assert_eq!((cells(&room)[2..4].to_vec(), lost(&room)), (vec!["Di".to_string(), "Ed".into()], [0, 1]));
+        let id_lost = room.views[1].collab_lost()[0]["id"].as_u64().unwrap();
+        assert!(room.views[1].collab_restore(id_lost));
+        room.sync();
+        assert_eq!(cells(&room)[2..4], ["Flo", "Ed"]);
+
+        // A row less for one: the other's typing there can't be kept.
+        room.views[0].select_frames(vec![id]);
+        room.views[0].table_op("rows", Some("1"));
+        type_at(&mut room.views[1], id, (1, 0), 2, "die");
+        room.sync();
+        assert_eq!((cells(&room).len(), lost(&room)), (3, [0, 1]));
     }
 
     #[test]
