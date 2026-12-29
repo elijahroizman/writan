@@ -27,7 +27,7 @@ const TARGETS_BY_KIND: Record<string, ConvertFormat[]> = {
   docx: ['pdf'],
   pptx: ['pdf'],
   xlsx: ['pdf', 'csv'],
-  csv: ['xlsx'],
+  csv: ['pdf', 'xlsx'],
   md: ['pdf', 'docx'],
   txt: ['pdf', 'docx'],
   pdf: ['docx'],

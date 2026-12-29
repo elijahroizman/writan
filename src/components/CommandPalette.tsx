@@ -95,7 +95,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { commandAvailable, runCommand } from '../App'
 import { usePaletteSourceRev } from '../lib/folderFiles'
 import { KINDS } from '../lib/kinds'
-import { dirname, isDevCopy, tildify } from '../lib/platform'
+import { dirname, isDevCopy, isTauri, tildify } from '../lib/platform'
 import { useRemote } from '../lib/remote'
 import { usePalette, sourceItems, type PaletteItem } from '../state/modals'
 import { enabledKinds } from '../state/latex'
@@ -243,7 +243,7 @@ const HIDDEN = new Set(['command-palette', 'tab-number', 'fullscreen-mac'])
 const COMMAND_KEYWORDS: Record<string, string> = {
   open: 'file folder',
   'open-from-computer': 'server ssh remote files',
-  'zoom-reset': 'zoom actual size',
+  'zoom-reset': 'zoom actual size fit to window 100%',
   'docx.footnote': 'note citation reference',
   'docx.endnote': 'note citation reference',
   'docx.section-break': 'landscape page layout columns next continuous',
@@ -320,6 +320,8 @@ const SETTINGS_PAGES: { page: SettingsPage; label: string }[] = [
   { page: 'history', label: 'Version history' },
   { page: 'ocr', label: 'Scanned PDFs' },
   { page: 'ai', label: 'AI agents' },
+  // The app reaches them, so the browser has no page for them.
+  ...(isTauri ? [{ page: 'computers' as const, label: 'Other computers' }] : []),
   { page: 'labs', label: 'Labs' },
   { page: 'updates', label: 'Updates' },
   { page: 'about', label: 'About' },
@@ -451,11 +453,11 @@ function commandItems(): PaletteItem[] {
   for (const { set, on, ...t } of toggles) items.push({ ...t, on, group: 'Commands', section: 'Settings', run: () => set(!on) })
   items.push({
     id: 'settings:sidebars',
-    label: 'Customise sidebars',
+    label: 'Customize sidebars',
     group: 'Commands',
     section: 'Settings',
     icon: <PanelRight size={14} />,
-    keywords: 'settings sidebars customize inspector blocks panels order hide show preferences options',
+    keywords: 'settings sidebars customise inspector blocks panels order hide show preferences options',
     run: () => useSettings.getState().setOpen(true, 'sidebars'),
   })
   for (const { page, label } of SETTINGS_PAGES) {

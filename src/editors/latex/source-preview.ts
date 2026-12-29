@@ -12,6 +12,7 @@ import type { Extension } from '@codemirror/state'
 import { EditorState } from '@codemirror/state'
 import { drawSelection, EditorView, highlightActiveLine, keymap, lineNumbers, placeholder } from '@codemirror/view'
 import type { ViewMode } from '../../components/ViewSwitch'
+import { focusReplace } from '../../lib/codemirror'
 import { TextFile, type TextEncoding } from '../../lib/textcodec'
 import './source-preview.css'
 import type { LatexContext } from './types'
@@ -46,8 +47,10 @@ export interface SourcePreview {
   getBytes(): Uint8Array
   encoding: TextEncoding
   setView(view: ViewMode): void
-  /** CodeMirror's search panel (find in the source). */
+  /** CodeMirror's search panel (find in the source, which has to be showing). */
   find(): void
+  /** The same panel, at its replace field. */
+  replace(): void
   /** Put the cursor on a line (1-based) and show it. */
   goToLine(line: number, column?: number): void
   /** Render now rather than after the pause. */
@@ -122,10 +125,8 @@ export function mountSourcePreview(options: SourcePreviewOptions): SourcePreview
       // Something typed in source-only view shows when the preview comes back.
       if (view !== 'write') render()
     },
-    find: () => {
-      if (api.view === 'read') api.setView('split')
-      openSearchPanel(source)
-    },
+    find: () => void openSearchPanel(source),
+    replace: () => focusReplace(source),
     goToLine(line, column = 0) {
       if (api.view === 'read') api.setView('split')
       const target = source.state.doc.line(Math.max(1, Math.min(line, source.state.doc.lines)))

@@ -517,6 +517,7 @@ export function mountEditor(element: HTMLElement, context: LatexContext): LatexI
     },
     goToLine: (line) => kit.goToLine(line),
     find: () => kit.find(),
+    replace: () => kit.replace(),
     zoom: (direction) => pdfView.zoom(direction),
     destroy() {
       destroyed = true

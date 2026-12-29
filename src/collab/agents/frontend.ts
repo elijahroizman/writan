@@ -97,7 +97,7 @@ export function frontendGuide(status: FrontendStatus) {
     '- Settings, open files and unsaved changes are shared with Writan’s own interface. Don’t change how they’re stored.',
     '- A badge in the window’s corner says the interface is changed. Keep it visible.',
     '- After Writan updates, it goes back to its own interface. Get the new version’s source and build again to use yours.',
-    '- To undo: set_app_frontend with own: true. Your person can also choose View › Use Writan’s Own Interface (macOS and Windows), click the badge, hold Shift while Writan starts, or run writan --default-frontend.',
+    '- To undo: set_app_frontend with own: true. Your person can also choose View › Use Writan’s Own Interface (macOS), click the badge, hold Shift while Writan starts, or run writan --default-frontend.',
   ].join('\n')
 }
 
