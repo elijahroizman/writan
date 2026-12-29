@@ -1,7 +1,7 @@
 // The inspector's part for what's drawn in a Word document: how text goes around it, its fill, line and effects, and
 // the gallery for new shapes.
 
-import { PenLine, Shapes as ShapesIcon, Type } from 'lucide-react'
+import { PenLine, Type } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Section, SelectField } from '../../components/ui'
 import type { Looks, LooksPatch } from '../../engine/looks'
@@ -13,7 +13,6 @@ import { Act, ActGrid } from '../blocks'
 import { EffectFields, FillFields, LineFields } from '../shapes/LookFields'
 import { ShapeMenu } from '../shapes/ShapeMenu'
 import { LINES, SHAPE_GROUPS } from '../shapes/shapes'
-import { useCommands } from './useCommands'
 
 type Wrap = 'inline' | 'square' | 'tight' | 'through' | 'topAndBottom' | 'behind' | 'inFront'
 
@@ -60,7 +59,7 @@ export function ShapeSections() {
 
 function Sections() {
   const editor = useDocxEditor()
-  const packed = useWordSelector((e) => e.doc.shapeInfo() ?? '', '')
+  const packed = useWordSelector((e) => e.shapeInfoRaw(), '')
   const info = useMemo(() => (packed ? (JSON.parse(packed) as ShapeInfo) : null), [packed])
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   const theme = useThemeColors()
@@ -121,36 +120,25 @@ const below = (e: React.MouseEvent) => {
   return { x: left, y: bottom + 4 }
 }
 
-/** The buttons for a new shape and a new text box. */
-export function NewShapes({ editor }: { editor: WordEngine | null }) {
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
-  const ready = useCommands('Writan couldn’t add the shape')
-  const insert = (draft: { preset?: string; square?: boolean; ends?: [boolean, boolean] }) => {
-    editor?.runAndReveal({ cmd: 'shape', draft: { do: 'insert', ...draft } })
-    editor?.focus()
-  }
+/** Lazy-loaded shape menu for `NewShapes` so `ShapeMenu` and `shapes.ts` stay out of the main bundle. */
+export function InsertShapeMenu({
+  anchor,
+  editor,
+  onPick,
+  onClose,
+}: {
+  anchor: { x: number; y: number }
+  editor: WordEngine
+  onPick: (draft: { preset?: string; square?: boolean; ends?: [boolean, boolean] }) => void
+  onClose: () => void
+}) {
   return (
-    <>
-      <Act
-        icon={<ShapesIcon size={15} />}
-        label="Shape"
-        disabled={!editor}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={(e) => {
-          const at = below(e)
-          ready(() => setMenu(at))
-        }}
-      />
-      <Act icon={<Type size={15} />} label="Text box" disabled={!editor} onMouseDown={(e) => e.preventDefault()} onClick={() => ready(() => insert({}))} />
-      {menu && editor && (
-        <ShapeMenu
-          anchor={menu}
-          groups={[LINES, ...SHAPE_GROUPS]}
-          draw={(w, h) => editor.doc.shapeOutlines(w, h) ?? '{}'}
-          onPick={({ preset, ends }, { square }) => insert({ preset, square, ends })}
-          onClose={() => setMenu(null)}
-        />
-      )}
-    </>
+    <ShapeMenu
+      anchor={anchor}
+      groups={[LINES, ...SHAPE_GROUPS]}
+      draw={(w, h) => editor.doc.shapeOutlines(w, h) ?? '{}'}
+      onPick={({ preset, ends }, { square }) => onPick({ preset, square, ends })}
+      onClose={onClose}
+    />
   )
 }

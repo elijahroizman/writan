@@ -67,7 +67,6 @@ import { commentEditor } from '../../engine/word/comments'
 import type { ControlKind, Restriction, WordEngine } from '../../engine/word/engine'
 import { wordPdfSnapshot } from '../../engine/word/pdf'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
-import { LinkExcelModal } from '../../links/LinkExcelModal'
 import { LinkedExcelSection } from '../../links/LinkedExcelSection'
 import type { ExcelLink, ExcelLinksController, LinkedDocumentTarget } from '../../links/excelLinks'
 import { findOpenWorkbook, useExcelLinks } from '../../links/excelLinks'
@@ -76,8 +75,20 @@ const ControlChoices = lazy(() => import('./Controls').then((m) => ({ default: m
 const WatermarkDialog = lazy(() => import('./WatermarkDialog').then((m) => ({ default: m.WatermarkDialog })))
 const ReferenceDialogs = lazy(() => import('./References').then((m) => ({ default: m.ReferenceDialogs })))
 const LatexMathModal = lazy(() => import('../../math/LatexMathModal').then((m) => ({ default: m.LatexMathModal })))
+const LinkExcelModal = lazy(() => import('../../links/LinkExcelModal').then((m) => ({ default: m.LinkExcelModal })))
+const MathInspectorSection = lazy(() => import('../../math/MathInspectorSection').then((m) => ({ default: m.MathInspectorSection })))
+const ShapeSections = lazy(() => import('./Shapes').then((m) => ({ default: m.ShapeSections })))
+const TableStyles = lazy(() => import('./TableStyles').then((m) => ({ default: m.TableStyles })))
+const TableCells = lazy(() => import('./TableCells').then((m) => ({ default: m.TableCells })))
+const TrackedChanges = lazy(() => import('./TrackedChanges').then((m) => ({ default: m.TrackedChanges })))
+const PageSection = lazy(() => import('./PageLayout').then((m) => ({ default: m.PageSection })))
+const HeaderFooterSection = lazy(() => import('./PageLayout').then((m) => ({ default: m.HeaderFooterSection })))
+const ParagraphFormat = lazy(() => import('./ParagraphFormat').then((m) => ({ default: m.ParagraphFormat })))
+const CommentsSection = lazy(() => import('./Comments').then((m) => ({ default: m.CommentsSection })))
+const CommentPeek = lazy(() => import('./Comments').then((m) => ({ default: m.CommentPeek })))
 
-import { MathInspectorSection } from '../../math/MathInspectorSection'
+const TRACKING_NEEDS_NAME = 'Your tracked changes are signed with it.'
+
 import type { LatexMathSpec } from '../../math/latexTag'
 import { encodeLatexTag, normalizeHexColor, parseLatexTag } from '../../math/latexTag'
 import { itemsHtml } from '../../engine/paint'
@@ -112,19 +123,15 @@ import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { useShared } from '../../collab/useShared'
 import { noteLeft, useCollab } from '../../collab/state'
 import { followSharedEdits } from '../../lib/partHistory'
-import { CommentPeek, CommentStore, CommentsSection } from './Comments'
+import { CommentStore } from './commentStore'
 import { askName, personName, useName } from '../../state/name'
 import { CONTROLS } from './controlKinds'
-import { TableCells } from './TableCells'
-import { TableStyles } from './TableStyles'
 import { changeLayout, useCommands, withCommands } from './useCommands'
-import { TrackedChanges, TRACKING_NEEDS_NAME } from './TrackedChanges'
 import { IndentFields, LetterSpacing } from './fields'
 import { ListMenu } from './ListMenu'
-import { BreakMenu, HeaderFooterSection, PageSection } from './PageLayout'
-import { ParagraphFormat } from './ParagraphFormat'
+import { BreakMenu } from './BreakMenu'
 import type { ReferenceDialog } from './References'
-import { NewShapes, ShapeSections } from './Shapes'
+import { NewShapes } from './NewShapes'
 import { sortStyles, StyleMenu } from './StyleMenu'
 import './docx.css'
 
@@ -620,9 +627,17 @@ function DocxWorkbench({
           <DocxEditor.Content />
         </DocxEditor.Viewport>
       </div>
-      {peek && <CommentPeek store={comments} id={peek.id} at={peek.at} />}
+      {peek && (
+        <Suspense fallback={null}>
+          <CommentPeek store={comments} id={peek.id} at={peek.at} />
+        </Suspense>
+      )}
       {crop && <CropOverlay src={crop.src} frame={crop.frame} image={crop.image} onDone={endCrop} onCancel={() => endCrop()} />}
-      <LinkExcelModal open={excelModalOpen} onClose={() => setExcelModalOpen(false)} controller={excelLinks} targetLabel="Word" />
+      {excelModalOpen && (
+        <Suspense fallback={null}>
+          <LinkExcelModal open={excelModalOpen} onClose={() => setExcelModalOpen(false)} controller={excelLinks} targetLabel="Word" />
+        </Suspense>
+      )}
       {choices && editor && (
         <Suspense fallback={null}>
           <ControlChoices editor={editor} anchor={choices} onClose={() => setChoices(null)} />
@@ -943,6 +958,7 @@ function Inspector({
   const headerFooter = useHeaderFooterState()
   const canComment = useWordSelector((e) => !['readOnly', 'forms'].includes(e.state.restriction?.kind ?? ''), true)
   const inControl = useWordSelector((e) => !!e.state.control, false)
+  const drawn = useWordSelector((e) => !!(e.state.image || e.state.drawing || e.state.textBox), false)
   const mathTag = useEditorState((s) => s.mathTag)
   const indents = useParaIndents()
   const letters = useEditorValueCommand('text.spacing')
@@ -1107,7 +1123,9 @@ function Inspector({
         spacing: (
           <Section title="Indents and spacing">
             <IndentFields value={editor ? indents.value : null} set={indents.set} onEnter={backToDocument} />
-            <ParagraphFormat />
+            <Suspense fallback={null}>
+              <ParagraphFormat />
+            </Suspense>
           </Section>
         ),
         insert: (
@@ -1172,12 +1190,24 @@ function Inspector({
             <ReferenceActions canInsert={pageBreak.isEnabled} onReference={onReference} />
           </Section>
         ),
-        'header-footer': headerFooter?.editing && <HeaderFooterSection position={headerFooter.editing} />,
-        equation: <MathInspectorSection mathTag={mathTag} onEdit={onEditMathModal} />,
+        'header-footer': headerFooter?.editing && (
+          <Suspense fallback={null}>
+            <HeaderFooterSection position={headerFooter.editing} />
+          </Suspense>
+        ),
+        equation: mathTag && (
+          <Suspense fallback={null}>
+            <MathInspectorSection mathTag={mathTag} onEdit={onEditMathModal} />
+          </Suspense>
+        ),
         image: (
           <>
             <ImageSection onCrop={onCrop} onEdit={onEditImage} />
-            <ShapeSections />
+            {drawn && (
+              <Suspense fallback={null}>
+                <ShapeSections />
+              </Suspense>
+            )}
             {!ofTable && altText}
           </>
         ),
@@ -1188,9 +1218,13 @@ function Inspector({
           </>
         ),
         comments: (
-          <CommentsSection store={comments} editor={host} canAdd={hasSelection} canComment={canComment}>
-            <TrackedChanges />
-          </CommentsSection>
+          <Suspense fallback={null}>
+            <CommentsSection store={comments} editor={host} canAdd={hasSelection} canComment={canComment}>
+              <Suspense fallback={null}>
+                <TrackedChanges />
+              </Suspense>
+            </CommentsSection>
+          </Suspense>
         ),
         'linked-excel': (excelLinks.links.length > 0 || !!editor?.state.linkTag) && (
           <Section title="Linked Excel" collapsible>
@@ -1202,7 +1236,11 @@ function Inspector({
             />
           </Section>
         ),
-        page: <PageSection onWatermark={onWatermark} />,
+        page: (
+          <Suspense fallback={null}>
+            <PageSection onWatermark={onWatermark} />
+          </Suspense>
+        ),
         check: editor && <CheckSection doc={{ kind: 'docx', engine: editor }} />,
         file: (
           <Section title="File" collapsible defaultOpen={false}>
@@ -1433,7 +1471,9 @@ function TableSection() {
   )
   return (
     <Section title="Table" actions={<span className="block-count">{`${table.rows} × ${table.columns}`}</span>}>
-      <TableStyles table={table} />
+      <Suspense fallback={null}>
+        <TableStyles table={table} />
+      </Suspense>
       <Tools label="Rows">
         {button('insertRowAbove', 'Insert row above', <ArrowUpToLine size={15} />)}
         {button('insertRowBelow', 'Insert row below', <ArrowDownToLine size={15} />)}
@@ -1444,7 +1484,9 @@ function TableSection() {
         {button('insertColumnRight', 'Insert column right', <ArrowRightToLine size={15} />)}
         {button('deleteColumn', 'Delete column', <Minus size={15} />)}
       </Tools>
-      <TableCells table={table} />
+      <Suspense fallback={null}>
+        <TableCells table={table} />
+      </Suspense>
       <div className="color-dots" role="group" aria-label="Cell shading">
         {CELL_FILLS.map((c) => (
           <button

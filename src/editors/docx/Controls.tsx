@@ -22,7 +22,7 @@ export default function ControlSections() {
   useEffect(() => {
     if (!ready) editor?.loadCommands().then(() => setReady(true), () => {})
   }, [editor, ready])
-  const packed = useWordSelector((e) => (ready ? (e.doc.controls(false) ?? '') : ''), '')
+  const packed = useWordSelector((e) => (ready ? e.controlInfoRaw() : ''), '')
   const info = useMemo(() => (packed ? (JSON.parse(packed) as ControlInfo) : null), [packed])
   // (What's typed in the fields of one isn't for the next.)
   return editor && info ? <Fields key={info.key} editor={editor} info={info} /> : null

@@ -701,7 +701,7 @@ export interface PageSetup {
 
 export function usePageSetup() {
   const engine = useDocxEditor()
-  const pageSetupRaw = useWordSelector((e) => e.doc.pageSetup(), null)
+  const pageSetupRaw = useWordSelector((e) => e.pageSetupRaw(), null)
   const pageSetup = useMemo(() => (pageSetupRaw ? (JSON.parse(pageSetupRaw) as PageSetup) : null), [pageSetupRaw])
   // Page setup belongs to the body's sections, so it waits while a header or footer is edited.
   const inBody = useWordSelector((e) => !e.state.headerFooter, false)

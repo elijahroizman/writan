@@ -281,19 +281,21 @@ impl WordView {
             ..Default::default()
         };
         let Some(p) = pos::para(blocks, &from.path) else { return st };
-        // Formatting: the runs the selection covers, resolved through styles. A toggle is on
-        // only if it's on for all of them.
+        // Formatting: accumulate toggle & uniformity flags in a single pass over the runs the
+        // selection covers (up to 2,000), avoiding cloning every RunProps into a Vec or doing
+        // int -> String -> parse round-trips for size and spacing.
+        let theme = self.doc.theme.as_ref();
         let in_table = |path: &pos::Path| super::resolve::table_run(&self.extras, blocks, path);
         let resolve = |table: &Option<RunProps>, para: &office_core::model::Paragraph, direct: &RunProps| match word(&self.doc) {
-            Some(w) => w.styles.resolve_run_in(table.as_ref(), &para.props, direct, self.doc.theme.as_ref()),
+            Some(w) => w.styles.resolve_run_in(table.as_ref(), &para.props, direct, theme),
             None => direct.clone(),
         };
-        let mut runs: Vec<RunProps> = Vec::new();
+        let mut acc = RunAccum::new(theme);
         if self.sel.is_collapsed() {
             let direct = self.pending.clone().unwrap_or_else(|| text::props_at(p, from.offset));
-            runs.push(resolve(&in_table(&from.path), p, &direct));
+            acc.push(&resolve(&in_table(&from.path), p, &direct));
         } else {
-            for path in pos::paras_between(blocks, &from.path, &to.path) {
+            'runs: for path in pos::paras_between(blocks, &from.path, &to.path) {
                 let Some(q) = pos::para(blocks, &path) else { continue };
                 let a = if path == from.path { from.offset } else { 0 };
                 let b = if path == to.path { to.offset } else { text::len(q) };
@@ -303,56 +305,20 @@ impl WordView {
                     let (s, e) = flat.spans[i];
                     if let Inline::Text(r) = inline {
                         if e > a && s < b {
-                            runs.push(resolve(&table, q, &r.props));
+                            acc.push(&resolve(&table, q, &r.props));
                         }
                     }
                 }
-                if runs.len() > 2000 {
-                    break;
+                if acc.count > 2000 {
+                    break 'runs;
                 }
             }
-            if runs.is_empty() {
-                runs.push(resolve(&in_table(&from.path), p, &text::props_at(p, from.offset)));
+            if acc.count == 0 {
+                acc.push(&resolve(&in_table(&from.path), p, &text::props_at(p, from.offset)));
             }
         }
-        // Right-to-left runs show Word's complex-script formatting, as Word's toolbar does.
-        for r in &mut runs {
-            if r.rtl == Some(true) {
-                let c = super::resolve::complex_props(r);
-                (r.font, r.size, r.bold, r.italic) = (c.font, c.size, c.bold, c.italic);
-            }
-        }
-        let all = |f: &dyn Fn(&RunProps) -> bool| runs.iter().all(f);
-        st.bold = all(&|r| r.bold == Some(true));
-        st.italic = all(&|r| r.italic == Some(true));
-        st.underline = all(&|r| r.underline.as_deref().is_some_and(|u| u != "none"));
-        st.strike = all(&|r| r.strike.is_some_and(|s| s != Strike::None));
-        st.small_caps = all(&|r| r.small_caps == Some(true) && r.caps != Some(true));
-        st.superscript = all(&|r| r.baseline == Some(Baseline::Superscript));
-        st.subscript = all(&|r| r.baseline == Some(Baseline::Subscript));
-        let same = |f: &dyn Fn(&RunProps) -> Option<String>| {
-            let first = f(&runs[0]);
-            runs.iter().all(|r| f(r) == first).then_some(first).flatten()
-        };
-        st.font = same(&|r| Some(r.font.clone().unwrap_or_else(|| super::resolve::DEFAULT_FONT.to_string())));
-        st.size = same(&|r| r.size.map(|s| s.half_points().to_string()))
-            .and_then(|s| s.parse().ok())
-            .or_else(|| runs[0].size.is_none().then_some(20));
-        st.spacing = same(&|r| Some(r.spacing.map_or(0, Emu::twips).to_string())).and_then(|s| s.parse().ok());
-        st.text_style = same(&|r| r.style.clone())
-            .filter(|id| id != super::controls::PROMPT_STYLE && word(&self.doc).is_some_and(|w| w.styles.get(id).is_some()));
+        acc.finish(word(&self.doc), &mut st);
         st.styles_version = self.styles_version;
-        let theme = self.doc.theme.as_ref();
-        st.color = same(&|r| r.color.as_ref().map(|c| super::resolve::say_color(theme, c)))
-            // The same color, though only some of it is the theme's.
-            .or_else(|| same(&|r| r.color.as_ref().map(|c| super::resolve::paint_color(theme, c).rgb.hex())));
-        st.highlight = same(&|r| {
-            r.highlight.as_ref().map(|c| match &c.base {
-                ColorBase::Preset { name } => name.clone(),
-                ColorBase::Rgb { value } => value.hex(),
-                _ => String::new(),
-            })
-        });
         let para = match word(&self.doc) {
             Some(w) => w.styles.resolve_para(&p.props),
             None => p.props.clone(),
@@ -369,7 +335,18 @@ impl WordView {
             Some(LineSpacing::Multiple(m)) => Some((m.fraction() * 100.0).round() / 100.0),
             _ => None,
         };
-        st.indents = self.indents_between(&from.path, &to.path);
+        st.indents = if from.path == to.path {
+            let one = self.indents_of_resolved(&from.path, p, para);
+            ParaIndents {
+                left: Some(one.left),
+                right: Some(one.right),
+                first_line: Some(one.first_line),
+                before: Some(one.before),
+                after: Some(one.after),
+            }
+        } else {
+            self.indents_between(&from.path, &to.path)
+        };
         if self.story == StoryId::Body {
             if let Some((num, _)) = crate::list_of(&self.doc, p).filter(|(n, _)| n != "0") {
                 let bullet =
@@ -445,6 +422,29 @@ impl WordView {
             }
         }
         st
+    }
+
+    /// Fast-path indent computation reusing an already-resolved base `ParaProps`.
+    fn indents_of_resolved(&self, path: &pos::Path, p: &office_core::model::Paragraph, mut r: ParaProps) -> ParaIndents<i64> {
+        let blocks = self.blocks(self.story);
+        if let Some(w) = word(&self.doc) {
+            if let Some(table) = super::resolve::table_para(&self.extras, blocks, path) {
+                let mut own = ParaProps::default();
+                for style in r.style.as_deref().map(|id| w.styles.chain(id)).unwrap_or_default() {
+                    own.overlay(&style.para);
+                }
+                own.overlay(&p.props);
+                r.space_before = own.space_before.or(table.space_before).or(r.space_before);
+                r.space_after = own.space_after.or(table.space_after).or(r.space_after);
+                r.line_spacing = own.line_spacing.or(table.line_spacing).or(r.line_spacing);
+                r.align = own.align.or(table.align).or(r.align);
+            }
+        }
+        let list = crate::list_of(&self.doc, p).filter(|(n, _)| n != "0");
+        let level = list.and_then(|(n, l)| self.extras.levels.get(&n)?.get(l as usize));
+        let start = p.props.indent_start.or(level.and_then(|l| l.indent_start)).or(r.indent_start);
+        let first_line = p.props.indent_first_line.or(level.and_then(|l| l.first_line)).or(r.indent_first_line);
+        ParaIndents::of(&ParaProps { indent_start: start, indent_first_line: first_line, ..r })
     }
 
     /// A paragraph's indents and spacing, from itself, its list and its style. The spacing takes in
@@ -686,6 +686,166 @@ pub struct DirectLook {
     pub chars: usize,
     pub fonts: Vec<(Option<String>, usize)>,
     pub sizes: Vec<(Option<u32>, usize)>,
+}
+
+/// Single-pass accumulator for run formatting across a selection, avoiding `Vec<RunProps>`
+/// cloning, multi-pass scanning, and integer-to-string-to-parse round-trips.
+struct RunAccum<'a> {
+    theme: Option<&'a office_core::drawing::Theme>,
+    count: usize,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+    small_caps: bool,
+    superscript: bool,
+    subscript: bool,
+    font_same: bool,
+    font: Option<String>,
+    size_same: bool,
+    size: Option<u32>,
+    first_size_none: bool,
+    spacing_same: bool,
+    spacing: i64,
+    text_style_same: bool,
+    text_style: Option<String>,
+    color_say_same: bool,
+    color_say: Option<String>,
+    first_color: Option<office_core::drawing::Color>,
+    color_hex_same: bool,
+    color_hex: Option<String>,
+    highlight_same: bool,
+    highlight: Option<String>,
+}
+
+impl<'a> RunAccum<'a> {
+    fn new(theme: Option<&'a office_core::drawing::Theme>) -> Self {
+        Self {
+            theme,
+            count: 0,
+            bold: true,
+            italic: true,
+            underline: true,
+            strike: true,
+            small_caps: true,
+            superscript: true,
+            subscript: true,
+            font_same: true,
+            font: None,
+            size_same: true,
+            size: None,
+            first_size_none: false,
+            spacing_same: true,
+            spacing: 0,
+            text_style_same: true,
+            text_style: None,
+            color_say_same: true,
+            color_say: None,
+            first_color: None,
+            color_hex_same: true,
+            color_hex: None,
+            highlight_same: true,
+            highlight: None,
+        }
+    }
+
+    fn highlight_str(r: &RunProps) -> Option<String> {
+        r.highlight.as_ref().map(|c| match &c.base {
+            ColorBase::Preset { name } => name.clone(),
+            ColorBase::Rgb { value } => value.hex(),
+            _ => String::new(),
+        })
+    }
+
+    fn push(&mut self, r: &RunProps) {
+        // Right-to-left runs show Word's complex-script formatting, as Word's toolbar does.
+        let complex = (r.rtl == Some(true)).then(|| super::resolve::complex_props(r));
+        let bold = complex.as_ref().map_or(r.bold, |c| c.bold) == Some(true);
+        let italic = complex.as_ref().map_or(r.italic, |c| c.italic) == Some(true);
+        let font = complex.as_ref().map_or(r.font.as_deref(), |c| c.font.as_deref()).unwrap_or(super::resolve::DEFAULT_FONT);
+        let size = complex.as_ref().map_or(r.size, |c| c.size).map(|s| s.half_points());
+        let spacing = r.spacing.map_or(0, Emu::twips);
+
+        self.bold &= bold;
+        self.italic &= italic;
+        self.underline &= r.underline.as_deref().is_some_and(|u| u != "none");
+        self.strike &= r.strike.is_some_and(|s| s != Strike::None);
+        self.small_caps &= r.small_caps == Some(true) && r.caps != Some(true);
+        self.superscript &= r.baseline == Some(Baseline::Superscript);
+        self.subscript &= r.baseline == Some(Baseline::Subscript);
+
+        if self.count == 0 {
+            self.font = Some(font.to_string());
+            self.size = size;
+            self.first_size_none = size.is_none();
+            self.spacing = spacing;
+            self.text_style = r.style.clone();
+            self.color_say = r.color.as_ref().map(|c| super::resolve::say_color(self.theme, c));
+            self.first_color = r.color.clone();
+            self.highlight = Self::highlight_str(r);
+        } else {
+            if self.font_same && self.font.as_deref() != Some(font) {
+                self.font_same = false;
+            }
+            if self.size_same && self.size != size {
+                self.size_same = false;
+            }
+            if self.spacing_same && self.spacing != spacing {
+                self.spacing_same = false;
+            }
+            if self.text_style_same && self.text_style.as_deref() != r.style.as_deref() {
+                self.text_style_same = false;
+            }
+            if self.color_say_same {
+                let say = r.color.as_ref().map(|c| super::resolve::say_color(self.theme, c));
+                if say != self.color_say {
+                    self.color_say_same = false;
+                    let first_hex = self.first_color.as_ref().map(|c| super::resolve::paint_color(self.theme, c).rgb.hex());
+                    let cur_hex = r.color.as_ref().map(|c| super::resolve::paint_color(self.theme, c).rgb.hex());
+                    if cur_hex == first_hex {
+                        self.color_hex = first_hex;
+                    } else {
+                        self.color_hex_same = false;
+                    }
+                }
+            } else if self.color_hex_same {
+                let cur_hex = r.color.as_ref().map(|c| super::resolve::paint_color(self.theme, c).rgb.hex());
+                if cur_hex != self.color_hex {
+                    self.color_hex_same = false;
+                }
+            }
+            if self.highlight_same && Self::highlight_str(r) != self.highlight {
+                self.highlight_same = false;
+            }
+        }
+        self.count += 1;
+    }
+
+    fn finish(self, w: Option<&crate::Word>, st: &mut WordState) {
+        st.bold = self.bold;
+        st.italic = self.italic;
+        st.underline = self.underline;
+        st.strike = self.strike;
+        st.small_caps = self.small_caps;
+        st.superscript = self.superscript;
+        st.subscript = self.subscript;
+        st.font = self.font_same.then_some(self.font).flatten();
+        st.size = self.size_same.then_some(self.size).flatten().or_else(|| self.first_size_none.then_some(20));
+        st.spacing = self.spacing_same.then_some(self.spacing);
+        st.text_style = self
+            .text_style_same
+            .then_some(self.text_style)
+            .flatten()
+            .filter(|id| id != super::controls::PROMPT_STYLE && w.is_some_and(|w| w.styles.get(id).is_some()));
+        st.color = if self.color_say_same {
+            self.color_say
+        } else if self.color_hex_same {
+            self.color_hex
+        } else {
+            None
+        };
+        st.highlight = self.highlight_same.then_some(self.highlight).flatten();
+    }
 }
 
 pub(super) fn add_count<T: PartialEq>(counts: &mut Vec<(T, usize)>, value: T, n: usize) {

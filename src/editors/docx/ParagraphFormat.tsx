@@ -47,7 +47,7 @@ export function ParagraphFormat() {
 
 function Open({ panel }: { panel: Panel }) {
   const editor = useDocxEditor()
-  const packed = useWordSelector((e) => e.doc.paraFormat() ?? '', '')
+  const packed = useWordSelector((e) => e.paraFormatRaw(), '')
   const format = useMemo(() => (packed ? (JSON.parse(packed) as ParaFormat) : null), [packed])
   if (!format) return null
   const set = (set: Partial<ParaFormat>) => void editor?.run({ cmd: 'paraFormat', set })

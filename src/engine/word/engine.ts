@@ -551,6 +551,15 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   private markWindow: { key: string; from: number; to: number; marks: OverlayMark[] } | null = null
   private allMarksCache: { key: string; marks: OverlayMark[] } | null = null
   private readonly readAllMarks = (): OverlayMark[] | undefined => this.allMarks()
+  /** Monotonic versions for secondary inspector queries; plain text typing skips redundant bumps. */
+  private paraFormatVersion = 0
+  private shapeInfoVersion = 0
+  private controlInfoVersion = 0
+  private pageSetupVersion = 0
+  private cachedParaFormat: { version: number; raw: string } | null = null
+  private cachedShapeInfo: { version: number; raw: string } | null = null
+  private cachedControlInfo: { version: number; raw: string } | null = null
+  private cachedPageSetup: { version: number; raw: string; sections: number } | null = null
 
   /** Lays the document out again once the math font arrives. */
   private readonly mathFontArrived = () => {
@@ -698,7 +707,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     if (!overlayOnly) this.finishProgressive()
     if (cmd.cmd === 'insertText' && typeof cmd.text === 'string' && !/[\uD800-\uDFFF]/.test(cmd.text)) {
       this.doc.insertText(cmd.text)
-      this.refresh()
+      this.refresh(false, undefined, !cmd.text.includes('\n') && !cmd.text.includes('\r'))
       return null as T
     }
     const out = JSON.parse(this.doc.command(JSON.stringify(cmd))) as T
@@ -832,9 +841,49 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     return this.runAndReveal<boolean>({ cmd: 'selectRevision', index })
   }
 
+  /** Cached `doc.paraFormat()` JSON; skips WASM round-trips during plain single-line typing. */
+  paraFormatRaw(): string {
+    if (this.disposed) return ''
+    if (this.cachedParaFormat?.version === this.paraFormatVersion) return this.cachedParaFormat.raw
+    const raw = this.doc.paraFormat() ?? ''
+    if (raw) this.cachedParaFormat = { version: this.paraFormatVersion, raw }
+    return raw
+  }
+
+  /** Cached `doc.shapeInfo()` JSON; skips WASM round-trips while typing inside a text box. */
+  shapeInfoRaw(): string {
+    if (this.disposed) return ''
+    if (this.cachedShapeInfo?.version === this.shapeInfoVersion) return this.cachedShapeInfo.raw
+    const raw = this.doc.shapeInfo() ?? ''
+    if (raw) this.cachedShapeInfo = { version: this.shapeInfoVersion, raw }
+    return raw
+  }
+
+  /** Cached `doc.controls(false)` JSON; skips WASM round-trips while typing inside a text control. */
+  controlInfoRaw(): string {
+    if (this.disposed) return ''
+    if (this.cachedControlInfo?.version === this.controlInfoVersion) return this.cachedControlInfo.raw
+    const raw = this.doc.controls(false) ?? ''
+    if (raw) this.cachedControlInfo = { version: this.controlInfoVersion, raw }
+    return raw
+  }
+
+  /** Cached `doc.pageSetup()` JSON; skips WASM round-trips during plain typing in single-section docs. */
+  pageSetupRaw(): string | null {
+    if (this.disposed) return null
+    if (this.cachedPageSetup?.version === this.pageSetupVersion) return this.cachedPageSetup.raw
+    const raw = this.doc.pageSetup()
+    let sections = 2
+    const m = /"sections"\s*:\s*(\d+)/.exec(raw)
+    if (m) sections = Number(m[1]) || 1
+    this.cachedPageSetup = { version: this.pageSetupVersion, raw, sections }
+    return raw
+  }
+
   /** Brings layout, overlay and state up to date and tells subscribers. */
-  refresh(force = false, sizesOverride?: string) {
+  refresh(force = false, sizesOverride?: string, plainInsert = false) {
     if (this.disposed) return
+    const prevState = this.state
     const before = this.revision
     if (sizesOverride !== undefined) {
       this.sizes = JSON.parse(sizesOverride)
@@ -865,6 +914,26 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     const page = this.overlay.caret?.[0] ?? this.overlay.image?.[0] ?? this.overlay.drawing?.[0] ?? this.overlay.rects[0]?.[0] ?? this.state.page.current - 1
     state.page = { current: Math.min(page, state.pages - 1) + 1, total: state.pages }
     this.state = state
+    if (!plainInsert || force) {
+      this.paraFormatVersion++
+      this.shapeInfoVersion++
+      this.controlInfoVersion++
+      this.pageSetupVersion++
+    } else {
+      if (prevState.textBox !== state.textBox || prevState.drawing !== state.drawing || prevState.image !== state.image) {
+        this.shapeInfoVersion++
+      }
+      if (
+        prevState.control?.key !== state.control?.key ||
+        prevState.control?.kind !== state.control?.kind ||
+        (state.control && state.control.kind !== 'text' && state.control.kind !== 'other')
+      ) {
+        this.controlInfoVersion++
+      }
+      if (prevState.headerFooter !== state.headerFooter || !this.cachedPageSetup || this.cachedPageSetup.sections > 1) {
+        this.pageSetupVersion++
+      }
+    }
     const maxPage = Math.max(1, state.pages)
     if (this.visiblePage > maxPage) {
       this.visiblePage = maxPage

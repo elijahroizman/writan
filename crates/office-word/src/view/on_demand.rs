@@ -610,10 +610,17 @@ fn draws(el: &Element) -> bool {
     let this = match el.local.as_str() {
         "graphicData" => diagram::is_diagram(el),
         "wsp" | "wgp" | "wpc" | "chart" | "pict" | "object" | "oMath" | "oMathPara" => true,
-        // A picture's border, its shadow, or a shape it's cut to.
-        "ln" => el.child(ns::A, "solidFill").is_some(),
+        // Plain solid rectangular picture borders are painted directly by the base module
+        // (`drawings::simple_picture_border`), so only fancy lines, effects, or non-rect
+        // clip geometries require loading `office_word_on_demand.wasm` on open.
+        "ln" => {
+            (el.child(ns::A, "solidFill").is_some() && !super::drawings::is_simple_solid_ln(el))
+                || el.child(ns::A, "gradFill").is_some()
+                || el.child(ns::A, "pattFill").is_some()
+        }
         "outerShdw" | "prstShdw" | "innerShdw" | "glow" | "softEdge" | "reflection" => el.in_ns(ns::A),
         "prstGeom" => el.attr("prst").is_some_and(|p| p != "rect"),
+        "custGeom" => el.in_ns(ns::A),
         _ => false,
     };
     this || el.elements().any(draws)
