@@ -604,7 +604,11 @@ async function runOn(session: AgentSession, copy: Copy, engine: Engine, name: st
         copy.kind === 'docx'
           ? await wordTool(engine as WordEngine, name, args, local, copy.history)
           : copy.kind === 'pptx'
-            ? await slidesTool(engine as SlidesEngine, name, args, local, session.who.name)
+            ? await slidesTool(engine as SlidesEngine, name, args, local, session.who.name, async (document) => {
+                const { copy: other, engine } = await session.copy(document)
+                if (other.kind !== 'pptx') throw new ToolError(`${document} isn’t a presentation.`)
+                return engine as SlidesEngine
+              })
             : name === 'add_picture'
               ? await addPictureTo(engine as SheetsEngine, args, local)
               : name === 'edit_sheet_shape' || name === 'add_sheet_shape'
@@ -834,15 +838,12 @@ function replaceText(e: WordEngine | SlidesEngine, find: string, by: string, mat
   }
   // Presentations find text whatever its case.
   if (matchCase) throw new ToolError('In a presentation, replace_text can’t match case. Leave match_case out, or use set_shape_text.')
-  const found = e.run<{ slide: number; id: string }[]>({ cmd: 'find', query: find })
+  const found = e.run<{ slide: number; id: string | null }[]>({ cmd: 'find', query: find })
   if (!found.length) return `“${find}” isn’t in the presentation.`
-  // The presentation says how many shapes it changed: a match whose formatting changes partway
-  // through it is left.
-  const { matched, changed } = e.run<{ matched: number; changed: number }>({ cmd: 'replaceAll', text: by })
-  const left = matched - changed
-  return left
-    ? `Replaced in ${changed} shape${changed === 1 ? '' : 's'}. In ${left} more, the text’s formatting changes partway through it, so it wasn’t replaced there; use set_shape_text.`
-    : `Replaced in ${changed} shape${changed === 1 ? '' : 's'}.`
+  e.run({ cmd: 'replaceAll', text: by })
+  const shapes = found.filter((m) => m.id).length
+  const notes = found.length - shapes
+  return `Replaced in ${[shapes && plural(shapes, 'shape'), notes && `the notes of ${plural(notes, 'slide')}`].filter(Boolean).join(' and ')}.`
 }
 
 // ── Where everyone is

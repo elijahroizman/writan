@@ -31,7 +31,7 @@ pub fn each_case<T: Copy + Send + Sync + Debug>(cases: impl IntoIterator<Item = 
 /// another app opens it. It needs `dotnet`, so the tests that call this are ignored by default:
 /// `cargo test -- --ignored fit_offices_formats`.
 pub fn fits_office(name: &str, bytes: &[u8]) {
-    let dir = std::env::temp_dir().join(format!("office-validator-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("office-validator-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join(name);
     std::fs::write(&file, bytes).unwrap();

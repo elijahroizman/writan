@@ -26,11 +26,18 @@ use std::sync::Arc;
 pub const NEW: &str = "new";
 
 pub fn edited(pkg: &Package, target: &str, edits: &[ChartEdit]) -> Option<Arc<XmlDoc>> {
-    let mut xml = if target == NEW { Arc::new(XmlDoc::new(Element::new(C, "chartSpace"))) } else { pkg.xml_shared(target).ok()? };
-    if !edits.is_empty() {
-        patch(&mut Arc::make_mut(&mut xml).root, edits)?;
+    if edits.is_empty() {
+        return if target == NEW { Some(Arc::new(XmlDoc::new(Element::new(C, "chartSpace")))) } else { pkg.xml_shared(target).ok() };
     }
-    Some(xml)
+    let mut xml = if target == NEW {
+        XmlDoc::new(Element::new(C, "chartSpace"))
+    } else if let Some(cached) = pkg.xml_cached(target) {
+        (*cached).clone()
+    } else {
+        pkg.xml(target).ok()?
+    };
+    patch(&mut xml.root, edits)?;
+    Some(Arc::new(xml))
 }
 
 pub(super) struct CellChange {

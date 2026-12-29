@@ -353,7 +353,7 @@ pub fn write(doc: &Document) -> Result<Package> {
                 let part = out.pkg.unused_name("xl/worksheets/sheet{}.xml");
                 if let Some(source) = copy_of {
                     let source_pkg = doc.package.as_ref().unwrap();
-                    out.pkg.put(&part, source_pkg.part(source)?.to_vec(), types::XLSX_SHEET);
+                    out.pkg.put(&part, source_pkg.xml_bytes_uncached(source)?.into_owned(), types::XLSX_SHEET);
                     let rels = source_pkg.rels(source)?;
                     out.pkg.put_rels(&part, &rels);
                 }

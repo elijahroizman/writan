@@ -10,6 +10,8 @@
 //! Text is measured by the app (`Host`), with the same fonts the page draws in, so what the
 //! engine lays out is exactly what shows.
 
+pub mod command;
+
 use office_engine::measure::{Font, Measurer, Metrics};
 use wasm_bindgen::prelude::*;
 
@@ -167,7 +169,8 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn width(this: &Host, font: &str, text: &str) -> f64;
 
-    /// The font's ascent, descent and line gap, as `[ascent, descent, gap]`.
+    /// The font's ascent, descent and line gap, as `[ascent, descent, gap]`, and the ascent the page draws it with
+    /// when that's another.
     #[wasm_bindgen(method)]
     fn metrics(this: &Host, font: &str) -> Vec<f64>;
 
@@ -198,10 +201,12 @@ impl Measurer for JsMeasurer<'_> {
 
     fn metrics(&mut self, font: &Font) -> Metrics {
         let m = self.0.metrics(&font.css());
+        let ascent = m.first().copied().unwrap_or(font.px() * 0.8);
         Metrics {
-            ascent: m.first().copied().unwrap_or(font.px() * 0.8),
+            ascent,
             descent: m.get(1).copied().unwrap_or(font.px() * 0.2),
             gap: m.get(2).copied().unwrap_or(0.0),
+            drawn: m.get(3).copied().unwrap_or(ascent),
         }
     }
 

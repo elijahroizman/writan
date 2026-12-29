@@ -14,8 +14,8 @@ use office_wasm::{byte_array, byte_offset, err, json, resolve_media, shared_byte
 pub struct SlidesDoc {
     view: SlidesView,
     host: Host,
-    /// The last find's matches: (slide, frame id).
-    matches: Vec<(usize, u32)>,
+    /// The last find's matches: the slide's id, as it can move meanwhile, and the frame's, or none for speaker notes.
+    matches: Vec<(Option<String>, Option<u32>)>,
     query: String,
 }
 
@@ -53,6 +53,7 @@ enum Cmd {
     Jump { id: u32, place: Option<String>, slide: Option<usize> },
     AltText { id: u32, alt: office_core::drawing::AltText },
     Bullets { kind: String },
+    ListLevel { by: i8 },
     InsertClip { clip: office_slides::view::NewClip },
     PlayClip { id: u32, how: office_slides::timing::Playing },
     Poster { id: u32, media: String },
@@ -107,11 +108,14 @@ enum Cmd {
     TextDrag { x: f64, y: f64 },
     InsertText { text: String },
     PasteText { text: String },
+    PasteRich { rich: Vec<office_engine::rich::RichPara>, text: Option<serde_json::Value> },
     Backspace { word: bool },
     DeleteText { word: bool },
     Enter,
     LineBreak,
     Tab { shift: bool },
+    PickEquation { id: u32, x: f64, y: f64 },
+    UpdateEquation { was: String, omml: String, display: bool },
     SelectAllText,
     MoveCaret { to: String, extend: bool },
     Undo,
@@ -453,10 +457,31 @@ impl SlidesDoc {
         self.view.copy_frames()
     }
 
+    /// The slides at `indexes`, as bytes for `pasteSlides` here or in another presentation.
+    #[wasm_bindgen(js_name = copySlides)]
+    pub fn copy_slides(&self, indexes: Vec<u32>) -> Option<Vec<u8>> {
+        self.view.copy_slides(&indexes.into_iter().map(|i| i as usize).collect::<Vec<_>>())
+    }
+
+    /// Puts copied slides after the one at `after`, and shows the first. Returns how many there are.
+    #[wasm_bindgen(js_name = pasteSlides)]
+    pub fn paste_slides(&mut self, copy: &js_sys::Uint8Array, after: usize) -> Option<usize> {
+        let count = self.view.paste_slides(shared_bytes(copy), after);
+        self.view.sync_caret();
+        count
+    }
+
     /// The selected text while editing.
     #[wasm_bindgen(js_name = copyText)]
     pub fn copy_text(&self) -> String {
         self.view.copy_text()
+    }
+
+    /// The selected text, or all of it in the shapes picked, with how it looks: `{ rich, text }`, or `""` for none.
+    /// `rich` is for other documents and apps (src/lib/richText.ts), and `text` for `pasteRich` on a slide.
+    #[wasm_bindgen(js_name = copyRich)]
+    pub fn copy_rich(&self) -> String {
+        self.view.copy_rich().map(|c| json(&c)).unwrap_or_default()
     }
 
     /// Puts a picture in the middle of the active slide.
@@ -535,6 +560,12 @@ impl SlidesDoc {
     #[wasm_bindgen(js_name = updateMath)]
     pub fn update_math(&mut self, id: u32, tag: &str, omml_xml: &str, fallback_text: &str, width: f64, height: f64) -> bool {
         self.view.update_math(id, tag, omml_xml, fallback_text, width, height)
+    }
+
+    /// The LaTeX tag of the equation in text that's picked, or nothing.
+    #[wasm_bindgen(js_name = selectedEquation)]
+    pub fn selected_equation(&self) -> String {
+        self.view.selected_equation().unwrap_or_default()
     }
 
     pub fn dirty(&self) -> bool {
@@ -652,10 +683,14 @@ impl SlidesDoc {
             Cmd::TextDrag { x, y } => v.text_drag(&mut m, x, y),
             Cmd::InsertText { text } => v.insert_text(&text),
             Cmd::PasteText { text } => v.paste_text(&mut m, &text),
+            Cmd::PasteRich { rich, text } => v.paste_rich(&mut m, &rich, text.as_ref()),
             Cmd::Backspace { word } => v.backspace(word),
             Cmd::DeleteText { word } => v.delete_forward(word),
             Cmd::Enter => v.enter(),
             Cmd::LineBreak => v.line_break(),
+            Cmd::PickEquation { id, x, y } => out = serde_json::json!(v.pick_equation(&mut m, id, x, y)),
+            Cmd::UpdateEquation { was, omml, display } => out = serde_json::json!(v.update_equation(&was, &omml, display)),
+            Cmd::ListLevel { by } => v.change_level(by),
             Cmd::Tab { shift } => v.tab(shift),
             Cmd::SelectAllText => v.select_all_text(),
             Cmd::MoveCaret { to, extend } => v.move_caret(&mut m, &to, extend),
@@ -679,21 +714,19 @@ impl SlidesDoc {
                 out = serde_json::json!(v.replace_text(id, conv(anchor), conv(focus), &text));
             }
             Cmd::Find { query } => {
-                self.matches = v.find(&query);
+                let found = v.find(&query);
+                self.matches = found.iter().map(|&(slide, frame)| (v.slide_id(slide), frame)).collect();
                 self.query = query;
-                out = serde_json::json!(self
-                    .matches
-                    .iter()
-                    .map(|(s, f)| serde_json::json!({ "slide": s, "id": f.to_string() }))
-                    .collect::<Vec<_>>());
+                out = found.iter().map(|(s, f)| serde_json::json!({ "slide": s, "id": f.map(|id| id.to_string()) })).collect();
             }
             Cmd::ReplaceMatch { index, text } => {
-                if let Some(mt) = self.matches.get(index).copied() {
-                    v.replace(&[mt], &self.query, &text);
-                }
+                // Nothing when the slide is gone, or is a new one that changed: then only another Find can tell which it is.
+                let slide = |id: &Option<String>| (0..v.slides().len()).find(|&i| v.slide_id(i) == *id);
+                let now = self.matches.get(index).and_then(|(id, frame)| Some((slide(id)?, *frame)));
+                out = serde_json::json!(now.map_or(0, |m| v.replace(&[m], &self.query, &text)));
             }
             Cmd::ReplaceAll { text } => {
-                let all = self.matches.clone();
+                let all = v.find(&self.query);
                 out = serde_json::json!({ "matched": all.len(), "changed": v.replace(&all, &self.query, &text) });
             }
         }

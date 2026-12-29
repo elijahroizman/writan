@@ -2264,10 +2264,10 @@ button.section-title:hover {
   opacity: 1;
 }
 
-/* Sidebars, a slide's speaker notes and a sheet's formula bar go too: cells still edit in place. */
+/* Sidebars, a slide's speaker notes (unless Find is at something in them) and a sheet's formula bar go too: cells still edit in place. */
 .app[data-focus] .pane,
 .app[data-focus] .split-head,
-.app[data-focus] .notes-pane,
+.app[data-focus] .notes-pane:not([data-found]),
 .app[data-focus] .formula-bar {
   display: none;
 }

@@ -234,6 +234,30 @@ try {
   check('delete_slide deletes it', !gone.error, gone.text)
   await waitFor((k) => window.__slides.slides.length === k, before)
 
+  // One from another open presentation, which the page's own engine isn't mixed up with.
+  const other = await a.page.evaluate(() => {
+    window.__deck = window.__slides
+    const w = window.__workspace.useWorkspace
+    const was = w.getState().activeId
+    w.getState().newDocument('pptx')
+    return { id: w.getState().activeId, was }
+  })
+  await a.page.waitForFunction(() => window.__slides !== window.__deck && window.__slides?.slides.length === 2)
+  await a.page.evaluate((was) => {
+    window.__slides.run({ cmd: 'notes', index: 1, text: 'From elsewhere' })
+    window.__slides = window.__deck
+    window.__workspace.useWorkspace.getState().activate(was)
+  }, other.was)
+  const brought = await codex.call('add_slide', { document: deck, copy: 2, from: other.id, after: 0 })
+  // Letting the agent in there opened it again.
+  await a.page.evaluate(() => (window.__slides = window.__deck) && null)
+  await waitFor((k) => window.__slides.slides.length === k, before + 1)
+  check('add_slide copies a slide of another presentation', !brought.error && (await a.page.evaluate(() => window.__slides.slides[0].notes)) === 'From elsewhere', brought.text)
+  const mixed = await codex.call('add_slide', { document: deck, copy: 2, from: other.id, title: 'No' })
+  check('and says what can’t go with that', mixed.error && mixed.text.includes('title'), mixed.text)
+  await codex.call('delete_slide', { document: deck, slide: 1 })
+  await waitFor((k) => window.__slides.slides.length === k, before)
+
   const tinted = await codex.call('edit_slide', { document: deck, slide: n, background: '#E8EEF4' })
   check('edit_slide sets a background', !tinted.error && /background #?E8EEF4/i.test(tinted.text), tinted.text)
   const untinted = await codex.call('edit_slide', { document: deck, slide: n, background: 'none' })
@@ -514,6 +538,9 @@ try {
     check('edit_picture has text go around a picture', !wrapped.error && /at x 400, y 300 on page 1/.test(wrapped.text), wrapped.text)
     const smaller = await codex.call('edit_picture', { document: docId, paragraph: 3, width: 75 })
     check('…which can still be resized', !smaller.error && /is 75 × 75 pixels/.test(smaller.text), smaller.text)
+    const cropped = await codex.call('edit_picture', { document: docId, paragraph: 3, top: 0.2 })
+    check('…and cropped, where it is', !cropped.error && /is 75 × 60 pixels at x 400, y 315 .*cropped 20% top, 50% right/.test(cropped.text), cropped.text)
+    await codex.call('undo', { document: docId })
     const textBox = await codex.call('insert_shape', { document: docId, paragraph: 1, text: 'Closed on\nMondays', bold: true, fill: '#FFF2CC', x: 480, y: 110, width: 160 })
     check('insert_shape adds a text box', !textBox.error && /is 160 × \d+ pixels at x 480, y 110/.test(textBox.text), textBox.text)
     await codex.call('undo', { document: docId })

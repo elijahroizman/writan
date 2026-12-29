@@ -18,6 +18,8 @@ import {
   FlipVertical2,
   Group,
   Highlighter,
+  IndentDecrease,
+  IndentIncrease,
   Image as ImageIcon,
   LayoutTemplate,
   List,
@@ -168,7 +170,7 @@ export function Inspector({
               design={design}
             />
           ),
-          equation: count === 1 && el ? <MathInspectorSection mathTag={el.mathTag} onEdit={() => onEditMathModal(el.id)} /> : null,
+          equation: count === 1 && el ? <EquationSection engine={engine} el={el} onEdit={() => onEditMathModal(el.id)} /> : null,
           chart:
             el && chart ? (
               <ChartSection key={`${activeIndex}:${el.id}`} engine={engine} id={Number(el.id)} chart={chart} />
@@ -743,6 +745,12 @@ function Stepper({ label, value, min, max, onChange }: { label: string; value: n
   )
 }
 
+/** The equation that's selected, one of Writan's or in text as PowerPoint makes them. */
+const EquationSection = memo(function EquationSection({ engine, el, onEdit }: { engine: SlidesEngine; el: Element; onEdit: () => void }) {
+  const inText = useEngineSelector(engine, (e) => e.doc.selectedEquation(), '')
+  return <MathInspectorSection mathTag={el.mathTag ?? inText} onEdit={onEdit} />
+})
+
 /** Highlighter pens' colors. */
 const HIGHLIGHTS = [
   { hex: 'FFFF00', name: 'Yellow' },
@@ -798,6 +806,12 @@ const TextSection = memo(function TextSection({ engine, count }: { engine: Slide
               </IconButton>
               <IconButton label="Numbered list" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'numbered' })}>
                 <ListOrdered size={15} />
+              </IconButton>
+              <IconButton label="Decrease indent" disabled={style.level === 0} onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'listLevel', by: -1 })}>
+                <IndentDecrease size={15} />
+              </IconButton>
+              <IconButton label="Increase indent" disabled={style.level === 8} onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'listLevel', by: 1 })}>
+                <IndentIncrease size={15} />
               </IconButton>
             </>
           }

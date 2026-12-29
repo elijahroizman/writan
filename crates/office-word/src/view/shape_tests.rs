@@ -455,7 +455,7 @@ fn any_act(v: &mut WordView, next: &mut dyn FnMut(u32) -> u32) -> String {
     let text = office_engine::text::flat(p).text;
     let drawn: Vec<usize> = text.match_indices('\u{FFFC}').map(|(i, _)| i).collect();
     let at = |o: usize| Pos::new(Path::top(block), o as u32);
-    let what = next(12);
+    let what = next(14);
     if what > 5 && !drawn.is_empty() {
         let o = drawn[next(drawn.len() as u32) as usize];
         v.set_selection(Selection { anchor: at(o), focus: at(o + 3) });
@@ -485,6 +485,13 @@ fn any_act(v: &mut WordView, next: &mut dyn FnMut(u32) -> u32) -> String {
             act(v, json!({ "do": "looks", "patch": patch }));
         }
         10 => _ = act(v, json!({ "do": "change", "preset": (["star5", "rect"][next(2) as usize]) })),
+        11 => v.crop_picture(&mut host, [f64::from(next(3) * 10), 0.0, 0.0, 0.0], (50 * 9525, 40 * 9525), (i64::from(next(3)) * 9525, 0)),
+        12 => {
+            if let Some(img) = v.state().image {
+                let edited = [PNG, &[next(3) as u8]].concat();
+                v.replace_media(&img.media, edited, "image/png", [None, Some(0.8)][next(2) as usize]);
+            }
+        }
         _ if act(v, json!({ "do": "text" })) => v.insert_text("in"),
         _ => v.nudge_drawing(&mut host, 5.0, 3.0),
     }
@@ -690,5 +697,246 @@ fn typing_in_a_group_stops_when_someone_else_deletes_that_shape() {
         room.views[0].insert_text("y");
         let xml = body(&mut room.views[0]);
         assert!(xml.contains(if typed == taken { ">In<" } else { ">Iny<" }), "{xml}");
+    }
+}
+
+fn crop_of(v: &WordView) -> [f64; 4] {
+    let c = v.state().image.expect("a picture is selected").crop;
+    [c.left, c.top, c.right, c.bottom]
+}
+
+#[test]
+fn a_picture_beside_the_text_is_cropped_and_sized() {
+    for to in ["square", "tight", "topAndBottom", "behind", "inFront"] {
+        let mut v = with_picture();
+        let mut host = FixedMeasurer::default();
+        assert!(act(&mut v, wrap(to)));
+        let DrawingBox(_, x, y, ..) = frame(&mut v).unwrap();
+        let before = body(&mut v);
+        // A quarter off the left: what's left of it stays where it was.
+        v.crop_picture(&mut host, [25.0, 0.0, 0.0, 0.0], (60 * 9525, 40 * 9525), (20 * 9525, 0));
+        assert_eq!(crop_of(&v), [25.0, 0.0, 0.0, 0.0], "{to}");
+        let DrawingBox(_, nx, ny, w, h, ..) = frame(&mut v).unwrap();
+        assert!(close([nx, ny, w, h], [x + 20.0, y, 60.0, 40.0]), "{to}: {nx} {ny} {w} {h} from {x} {y}");
+
+        // The same in the file, where it can be cropped again and has its own size back.
+        let mut again = WordView::open(&v.save().unwrap()).unwrap();
+        again.layout(&mut host);
+        again.set_selection(v.selection().clone());
+        again.pick_anchored(0);
+        assert_eq!(crop_of(&again), [25.0, 0.0, 0.0, 0.0], "{to}");
+        again.crop_picture(&mut host, [25.0, 50.0, 0.0, 0.0], (60 * 9525, 20 * 9525), (0, 20 * 9525));
+        assert_eq!(crop_of(&again), [25.0, 50.0, 0.0, 0.0], "{to}");
+        let xml = body(&mut again);
+        assert!(xml.contains(r#"<a:srcRect l="25000" t="50000"/><a:stretch>"#), "{xml}");
+        assert_eq!(xml.matches(r#"cx="571500" cy="190500""#).count(), 2, "{xml}");
+        again.set_image_size(100 * 9525, 50 * 9525);
+        assert_eq!(again.state().image.unwrap().width_emu, 100 * 9525);
+        again.reset_image_size();
+        assert_eq!(again.state().image.unwrap().width_emu, 9525, "its own size is one pixel");
+
+        // Undo takes the whole crop back at once.
+        v.undo();
+        assert_eq!(body(&mut v), before, "{to}");
+    }
+}
+
+#[test]
+fn whats_left_of_an_aligned_picture_stays_where_it_is() {
+    let to = |axis: &str, from: &str, to: &str| {
+        format!(r#"<wp:position{axis} relativeFrom="{from}"><wp:align>{to}</wp:align></wp:position{axis}>"#)
+    };
+    let body = anchored(OVER, &(to("H", "margin", "right") + &to("V", "margin", "bottom")), (80, 40), super::drawing_tests::PICTURE);
+    let (mut v, mut host) = open(&body);
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+    v.pick_anchored(0);
+    let DrawingBox(_, x, y, ..) = frame(&mut v).unwrap();
+    v.crop_picture(&mut host, [0.0, 0.0, 50.0, 50.0], (40 * 9525, 20 * 9525), (0, 0));
+    let DrawingBox(_, nx, ny, w, h, ..) = frame(&mut v).unwrap();
+    assert!(close([nx, ny, w, h], [x, y, 40.0, 20.0]), "{nx} {ny} {w} {h} from {x} {y}");
+}
+
+#[test]
+fn a_picture_beside_the_text_takes_an_edited_one() {
+    let edited = |n: u8| [PNG, &[n]].concat();
+    let shown = |v: &mut WordView| {
+        let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+        let id = xml.split("r:embed=\"").nth(1).unwrap().split('"').next().unwrap();
+        let part = pkg.target("word/document.xml", pkg.rels("word/document.xml").unwrap().get(id).unwrap()).unwrap();
+        pkg.part(&part).unwrap().to_vec()
+    };
+    let mut v = with_picture();
+    let in_text = v.state().image.unwrap().media;
+    assert!(act(&mut v, wrap("square")));
+    v.crop_picture(&mut FixedMeasurer::default(), [25.0, 0.0, 0.0, 0.0], (60 * 9525, 40 * 9525), (0, 0));
+    // Its editor was opened while it was in the text, and it's turned there: a new shape, without the old crop.
+    let first = v.replace_media(&in_text, edited(1), "image/png", Some(2.0)).expect("it's found by the name it had");
+    let now = v.state().image.expect("still selected");
+    assert_eq!((now.media.as_str(), now.width_emu, now.height_emu), (first.as_str(), 60 * 9525, 120 * 9525));
+    assert_eq!(crop_of(&v), [0.0; 4]);
+    assert_eq!(shown(&mut v), edited(1));
+    v.undo();
+    assert_eq!(crop_of(&v), [25.0, 0.0, 0.0, 0.0]);
+    assert_eq!(shown(&mut v), PNG);
+    v.redo();
+
+    // Saved again from the same editor, after going back into the text and after the file is opened again.
+    assert!(act(&mut v, wrap("inline")));
+    let second = v.replace_media(&first, edited(2), "image/png", None).expect("in the text it goes by the same name");
+    assert_eq!(shown(&mut v), edited(2));
+    assert!(act(&mut v, wrap("behind")));
+    assert!(v.replace_media(&second, edited(3), "image/png", None).is_some());
+    let mut again = WordView::open(&v.save().unwrap()).unwrap();
+    again.layout(&mut FixedMeasurer::default());
+    again.set_selection(v.selection().clone());
+    again.pick_anchored(0);
+    let media = again.state().image.unwrap().media;
+    assert!(again.replace_media(&media, edited(4), "image/png", None).is_some());
+    assert_eq!(shown(&mut again), edited(4));
+    assert!(again.replace_media("word/media/none.png", edited(5), "image/png", None).is_none());
+
+    // A copy in the text shows the same picture, so it takes the edited one too, whichever was picked.
+    let mut v = with_picture();
+    let copied = v.copy();
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 0)));
+    v.paste(&copied.0, Some(&copied.1));
+    let pictures = |v: &WordView, media: &str| {
+        super::commands::find_inlines(v.body(), &|i| matches!(i, Inline::Image(img) if img.media == media)).len()
+    };
+    let end = |o| Pos::new(Path::top(0), o);
+    v.set_selection(Selection { anchor: end(5), focus: end(8) });
+    assert!(act(&mut v, wrap("square")));
+    assert_eq!(pictures(&v, &in_text), 1);
+    let beside = v.state().image.unwrap().media;
+    let new = v.replace_media(&beside, edited(6), "image/png", None).unwrap();
+    assert_eq!((pictures(&v, &new), shown(&mut v)), (1, edited(6)));
+}
+
+#[test]
+fn a_picture_in_a_header_takes_an_edited_one_and_a_flipped_one_isnt_cropped() {
+    let pic = anchored(OVER, &at(("page", 20), ("page", 20)), (80, 40), super::drawing_tests::PICTURE);
+    let mut v =
+        WordView::open(&doc(&pic.replace("</pic:blipFill>", r#"</pic:blipFill><pic:spPr><a:xfrm flipH="1"/></pic:spPr>"#), &pic)).unwrap();
+    let mut host = FixedMeasurer::default();
+    v.layout(&mut host);
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+    v.pick_anchored(0);
+    let img = v.state().image.unwrap();
+    assert_eq!((img.media.as_str(), img.can_crop), ("word/media/p.png", false));
+    let before = v.save().unwrap();
+    assert!(v.replace_media("word/media/p.png", PNG, "image/png", Some(1.0)).is_some());
+    let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    for part in ["word/document.xml", "word/header1.xml"] {
+        let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+        let id = xml.split("r:embed=\"").nth(1).unwrap().split('"').next().unwrap();
+        let to = pkg.target(part, pkg.rels(part).unwrap().get(id).unwrap()).unwrap();
+        assert_eq!(pkg.part(&to).unwrap(), PNG, "{part}");
+        assert!(xml.contains(r#"cx="762000" cy="762000""#), "{xml}");
+    }
+    v.undo();
+    let was = |bytes: &[u8]| office_core::opc::Package::read(bytes).unwrap().part("word/header1.xml").unwrap().to_vec();
+    assert_eq!(was(&v.save().unwrap()), was(&before), "one undo takes back both");
+}
+
+#[test]
+fn a_picture_in_a_header_footer_or_note_is_picked_and_cropped() {
+    // Low enough for a page that is mostly margins: the footer's picture reaches above the bottom one.
+    for place in ["header", "footer", "footnote", "endnote"] {
+        let (mut v, mut host) = open(&para("Some text"));
+        v.set_selection(Selection::caret(Pos::new(Path::top(0), 4)));
+        match place {
+            "header" => assert!(v.edit_header_footer(0, crate::StoryKind::Header)),
+            "footer" => assert!(v.edit_header_footer(0, crate::StoryKind::Footer)),
+            "footnote" => assert!(v.insert_note(&mut host, crate::NoteKind::Footnote)),
+            _ => assert!(v.insert_note(&mut host, crate::NoteKind::Endnote)),
+        }
+        v.insert_image(PNG, "image/png", 120.0, 110.0);
+        let to = v.selection().focus.clone();
+        v.set_selection(Selection { anchor: Pos::new(to.path.clone(), to.offset - 3), focus: to });
+        let (page, x, y, w, h) = v.overlay_core(&mut host).image.unwrap_or_else(|| panic!("{place}: no box around it"));
+        let drawn = pictures_on(&mut v, page);
+        assert!(
+            drawn.iter().any(|d| close([d.0, d.1, d.2, d.3], [x, y, w, h])),
+            "{place}: {x} {y} {w} {h} isn't where it's drawn: {drawn:?}"
+        );
+        if place.starts_with(['h', 'f']) && !place.ends_with("note") {
+            assert!(v.in_header_footer(page, y + 5.0).is_some(), "{place}: a click at the picture's top leaves it");
+        }
+
+        // A click anywhere on it picks it.
+        for down in [5.0, h - 5.0] {
+            let end = v.selection().focus.clone();
+            v.set_selection(Selection::caret(end));
+            v.click(&mut host, page, x + w / 2.0, y + down, false, 1);
+            assert!(v.state().image.is_some(), "{place}: a click {down} down it");
+        }
+        v.crop_picture(&mut host, [50.0, 0.0, 0.0, 0.0], (60 * 9525, 110 * 9525), (0, 0));
+        assert_eq!(crop_of(&v), [50.0, 0.0, 0.0, 0.0], "{place}");
+        assert_eq!(v.overlay_core(&mut host).image.map(|b| b.3), Some(60.0), "{place}");
+    }
+}
+
+#[test]
+fn a_footers_picture_is_picked_on_whichever_page_its_clicked() {
+    let (mut v, mut host) = open(&(para("One") + r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"# + &para("Two")));
+    assert!(v.page_count() == 2 && v.edit_header_footer(0, crate::StoryKind::Footer));
+    v.insert_image(PNG, "image/png", 120.0, 110.0);
+    v.layout(&mut host);
+    for page in [1, 0] {
+        let (x, y, w, h) = pictures_on(&mut v, page)[0];
+        v.click(&mut host, page, x + w / 2.0, y + h / 2.0, false, 1);
+        let picked = v.overlay_core(&mut host).image.unwrap_or_else(|| panic!("page {page}: it isn't picked"));
+        assert!(picked.0 == page && close([picked.1, picked.2, picked.3, picked.4], [x, y, w, h]), "page {page}: {picked:?}");
+    }
+}
+
+#[test]
+fn a_picture_in_a_low_cell_is_picked_anywhere_on_it() {
+    let (mut v, mut host) = open(&para("Some text"));
+    assert!(v.edit_header_footer(0, crate::StoryKind::Header));
+    v.insert_table(4, 2);
+    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 3, 1, 0]), 0)));
+    v.insert_image(PNG, "image/png", 60.0, 40.0);
+    v.layout(&mut host);
+    let (x, y, w, h) = pictures_on(&mut v, 0)[0];
+    for down in [2.0, h - 2.0] {
+        v.set_selection(Selection::caret(Pos::new(Path(vec![0, 0, 0, 0]), 0)));
+        v.click(&mut host, 0, x + w / 2.0, y + down, false, 1);
+        assert!(v.state().image.is_some(), "a click {down} down it");
+    }
+}
+
+fn pictures_on(v: &mut WordView, page: usize) -> Vec<(f64, f64, f64, f64)> {
+    super::drawing_tests::pictures(&v.paint(&mut FixedMeasurer::default(), page).items)
+}
+
+#[test]
+fn an_edited_picture_loses_its_drawing_in_svg() {
+    let twin = r#"<a:extLst><a:ext uri="{28A0092B-C50C-407E-A947-70E740481C1C}"/><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rIdPic"/></a:ext></a:extLst>"#;
+    let picture = super::drawing_tests::PICTURE
+        .replace(r#"<a:blip r:embed="rIdPic"/>"#, &format!(r#"<a:blip r:embed="rIdPic" r:link="rIdPic">{twin}</a:blip>"#));
+    let floats = anchored(OVER, &at(("column", 0), ("paragraph", 0)), (80, 40), &picture);
+    let inline = format!(
+        r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="762000" cy="381000"/><a:graphic>{picture}</a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+    );
+    for markup in [inline, floats] {
+        // Untouched, it keeps it, also when another relationship to the picture comes first.
+        let mut pkg = office_core::opc::Package::read(&doc(&markup, "<w:p/>")).unwrap();
+        let mut rels = pkg.rels("word/document.xml").unwrap();
+        let own = rels.0.iter().find(|r| r.target.ends_with("p.png")).unwrap().clone();
+        rels.0.insert(0, office_core::opc::rels::Relationship { id: "rIdFirst".into(), ..own });
+        pkg.put_rels("word/document.xml", &rels);
+        let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+        v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+        v.insert_text("a");
+        assert!(body(&mut v).contains("svgBlip"));
+
+        let new = v.replace_media("word/media/p.png", PNG, "image/png", None);
+        assert!(new.is_some());
+        let xml = body(&mut v);
+        assert!(!xml.contains("svgBlip") && !xml.contains("r:link=") && xml.contains("{28A0092B-C50C-407E-A947-70E740481C1C}"), "{xml}");
+        v.undo();
+        assert!(body(&mut v).contains("svgBlip"), "undo brings back both");
     }
 }

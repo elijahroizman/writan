@@ -53,10 +53,11 @@ In Markdown and LaTeX, ⌘E goes to the next view. ⌥⌘1 is **Read**, ⌥⌘2 
 | --- | --- |
 | Undo / redo | ⌘Z / ⇧⌘Z |
 | Cut / copy / paste / select all | ⌘X / ⌘C / ⌘V / ⌘A |
+| Paste without formatting (Word, PowerPoint) | ⇧⌘V |
 | Ask an agent at the selection (Word, PowerPoint, Excel) | ⌘J |
 | Bold / italic / underline (Word, PowerPoint) | ⌘B / ⌘I / ⌘U |
 | Copy / paste formatting (Word, PowerPoint, Excel) | ⌥⌘C / ⌥⌘V |
-| Add comment (Word, PowerPoint, Excel) | ⌥⌘A (Ctrl+Alt+M on Windows and Linux) |
+| Add comment (Word, PowerPoint, Excel, PDF) | ⌥⌘A (Ctrl+Alt+M on Windows and Linux) |
 | Insert LaTeX math (Word, PowerPoint) | ⌥= |
 
 ## Word

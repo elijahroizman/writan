@@ -196,6 +196,7 @@ const COMMAND_ICONS: Record<string, LucideIcon> = {
   'docx.link': Link,
   'docx.comment': MessageSquarePlus,
   'xlsx.comment': MessageSquarePlus,
+  'pdf.comment': MessageSquarePlus,
   'xlsx.note': MessageSquarePlus,
   'xlsx.link': Link,
   'docx.header': PanelTop,
