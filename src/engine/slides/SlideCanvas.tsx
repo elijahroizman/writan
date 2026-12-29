@@ -521,10 +521,9 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
       return
     }
     const text = e.clipboardData.getData('text/plain')
-    if (text && st.editing) {
-      e.preventDefault()
-      run({ cmd: 'insertText', text: text.replace(/\r\n?/g, '\n') })
-    }
+    if (!text) return
+    e.preventDefault()
+    run({ cmd: 'pasteText', text: text.replace(/\r\n?/g, '\n') })
   }
 
   // ── Overlay
