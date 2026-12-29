@@ -205,11 +205,6 @@ impl Layer for Sheets {
                     sheet.size = Some(size);
                 }
             }
-            for sheet in sheets.iter_mut() {
-                if let Some(root) = sheet.origin.get().and_then(rules::with_marks) {
-                    sheet.origin = Origin::new(root);
-                }
-            }
         }
         let styles = styles.unwrap_or_else(StyleSheet::new_default);
         let date_order = date_order_of(&styles);
@@ -226,6 +221,9 @@ impl Layer for Sheets {
         }
         let Body::Workbook { sheets } = &doc.body else { return false };
         for sheet in sheets {
+            if sheet.origin.get().and_then(rules::with_marks).is_some() {
+                return true;
+            }
             for row in &sheet.rows {
                 for cell in &row.cells {
                     if let Some(f) = &cell.formula {
@@ -251,6 +249,9 @@ impl Layer for Sheets {
             if let Body::Workbook { sheets } = &mut doc.body {
                 let tables = doc.package.as_ref().map(|pkg| Table::read(pkg, sheets)).unwrap_or_default();
                 for (index, sheet) in sheets.iter_mut().enumerate() {
+                    if let Some(root) = sheet.origin.get().and_then(rules::with_marks) {
+                        sheet.origin = Origin::new(root);
+                    }
                     for row in &mut sheet.rows {
                         for cell in &mut row.cells {
                             if let Some(f) = &mut cell.formula {
