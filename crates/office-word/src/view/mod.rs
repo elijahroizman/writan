@@ -1048,6 +1048,7 @@ impl WordView {
         // Each paragraph keeps an id from save to save, for version history (history.rs).
         self.assign_para_ids();
         self.order_note_ids();
+        crate::word_mut(&mut self.doc).keep_pictures = self.replica.is_some();
         let unmarked = self.mark_comments();
         let bytes = Compiler::new().with_layer(Words).write_as::<Docx>(&self.doc);
         self.unmark_comments(unmarked);

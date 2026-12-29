@@ -316,7 +316,7 @@ export interface LinkedDocumentTarget {
   insertLinkedTable(tag: string, rows: RangeCellSnapshot[][], name: string): void
   updateLinkedTable(tag: string, rows: RangeCellSnapshot[][]): boolean
   insertLinkedImage(tag: string, bytes: Uint8Array, contentType: string, width: number, height: number, name: string): void
-  updateLinkedImage(tag: string, bytes: Uint8Array, contentType: string): boolean
+  updateLinkedImage(tag: string, bytes: Uint8Array, contentType: string): boolean | Promise<boolean>
   clearLinkTag(tag: string): boolean
   linkedTags(): string[]
   /** Hears about every change to the document. */
@@ -385,8 +385,12 @@ export function useExcelLinks(
     const data = await resolveExcelLink(link)
     if ('problem' in data) return data
     const t = targetRef.current
-    const done = data.range ? t?.updateLinkedTable(tag, data.range.rows) : data.chart && t?.updateLinkedImage(tag, data.chart.bytes, 'image/png')
-    return done ? { now: shown(data) } : gone
+    try {
+      const done = data.range ? t?.updateLinkedTable(tag, data.range.rows) : data.chart && (await t?.updateLinkedImage(tag, data.chart.bytes, 'image/png'))
+      return done ? { now: shown(data) } : gone
+    } catch {
+      return { problem: 'Writan couldn’t load what it needs to update this. Check your internet connection and try again.' }
+    }
   }, [])
 
   /** [`put`], which the link then says the outcome of. */
