@@ -396,18 +396,54 @@ fn what_loads_on_demand_is_known_of_on_opening_and_moves_no_text() {
 #[test]
 fn plain_solid_bordered_picture_renders_without_on_demand_and_fancy_ones_trigger_it() {
     let mut host = FixedMeasurer::default();
-    let plain = PICTURE.replace(
+    // Explicit unit-suffixed width (`w="4pt"` -> 5.33 px) and omitted `w` (default 1.0 px) must
+    // match `Line::parse` + `office_slides::view::draw::line_css`.
+    let four_pt = PICTURE.replace(
         "</pic:pic>",
-        r#"<pic:spPr><a:prstGeom prst="rect"/><a:ln w="12700"><a:solidFill><a:srgbClr val="336699"/></a:solidFill></a:ln></pic:spPr></pic:pic>"#,
+        r#"<pic:spPr><a:prstGeom prst="rect"/><a:ln w="4pt"><a:solidFill><a:srgbClr val="336699"/></a:solidFill></a:ln></pic:spPr></pic:pic>"#,
     );
-    let bytes = doc(&anchored(OVER, &at(("column", 10), ("paragraph", 5)), (120, 60), &plain), "<w:p/>");
+    let bytes = doc(&anchored(OVER, &at(("column", 10), ("paragraph", 5)), (120, 60), &four_pt), "<w:p/>");
     let mut v = WordView::open(&bytes).unwrap();
     assert!(!on_demand::needed(&v.doc));
     on_demand::set_here(false);
-    let json = serde_json::to_string(&v.paint(&mut host, 0).items).unwrap().to_lowercase();
+    let items = v.paint(&mut host, 0).items;
+    let json = serde_json::to_string(&items).unwrap().to_lowercase();
     assert!(!on_demand::wanted(), "plain solid bordered picture must not request on_demand");
-    assert!(json.contains("#336699"), "plain solid border color must be painted directly: {json}");
+    assert!(json.contains("#336699") && json.contains("\"sw\":5.33"), "4pt border must paint at 5.33 px: {json}");
     on_demand::set_here(true);
+
+    let default_w = PICTURE.replace(
+        "</pic:pic>",
+        r#"<pic:spPr><a:prstGeom prst="rect"/><a:ln><a:solidFill><a:srgbClr val="112233"/></a:solidFill></a:ln></pic:spPr></pic:pic>"#,
+    );
+    let default_bytes = doc(&anchored(OVER, &at(("column", 10), ("paragraph", 5)), (120, 60), &default_w), "<w:p/>");
+    let mut default_view = WordView::open(&default_bytes).unwrap();
+    assert!(!on_demand::needed(&default_view.doc));
+    on_demand::set_here(false);
+    let default_json = serde_json::to_string(&default_view.paint(&mut host, 0).items).unwrap().to_lowercase();
+    assert!(default_json.contains("#112233") && default_json.contains("\"sw\":1.0"), "omitted width must default to 1 px: {default_json}");
+    on_demand::set_here(true);
+
+    // Any non-empty effect list (such as `a:blur`) routes through `cut_out`, so `on_demand::needed`
+    // must agree and return true.
+    let blurred = PICTURE.replace(
+        "</pic:pic>",
+        r#"<pic:spPr><a:prstGeom prst="rect"/><a:ln w="9525"><a:solidFill><a:srgbClr val="336699"/></a:solidFill></a:ln><a:effectLst><a:blur rad="50800"/></a:effectLst></pic:spPr></pic:pic>"#,
+    );
+    let blurred_bytes = doc(&anchored(OVER, &at(("column", 10), ("paragraph", 5)), (120, 60), &blurred), "<w:p/>");
+    let blurred_view = WordView::open(&blurred_bytes).unwrap();
+    assert!(on_demand::needed(&blurred_view.doc), "a:blur on a solid-bordered picture requires on_demand");
+
+    // Inline pictures (`Inline::Image`) must also agree between `on_demand::needed` and `framed`.
+    let inline_pic = |pic: &str| {
+        format!(
+            r#"<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><wp:extent cx="1143000" cy="571500"/><wp:docPr id="1" name="Pic"/><a:graphic>{pic}</a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+        )
+    };
+    let inline_plain = WordView::open(&doc(&inline_pic(&default_w), "<w:p/>")).unwrap();
+    assert!(!on_demand::needed(&inline_plain.doc), "inline plain solid-bordered image does not need on_demand");
+    let inline_blurred = WordView::open(&doc(&inline_pic(&blurred), "<w:p/>")).unwrap();
+    assert!(on_demand::needed(&inline_blurred.doc), "inline image with a:blur requires on_demand");
 
     let oval = PICTURE.replace("</pic:pic>", r#"<pic:spPr><a:prstGeom prst="ellipse"/></pic:spPr></pic:pic>"#);
     let oval_bytes = doc(&anchored(OVER, &at(("column", 10), ("paragraph", 5)), (120, 60), &oval), "<w:p/>");

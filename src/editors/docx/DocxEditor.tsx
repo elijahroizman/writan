@@ -78,16 +78,7 @@ const LatexMathModal = lazy(() => import('../../math/LatexMathModal').then((m) =
 const LinkExcelModal = lazy(() => import('../../links/LinkExcelModal').then((m) => ({ default: m.LinkExcelModal })))
 const MathInspectorSection = lazy(() => import('../../math/MathInspectorSection').then((m) => ({ default: m.MathInspectorSection })))
 const ShapeSections = lazy(() => import('./Shapes').then((m) => ({ default: m.ShapeSections })))
-const TableStyles = lazy(() => import('./TableStyles').then((m) => ({ default: m.TableStyles })))
 const TableCells = lazy(() => import('./TableCells').then((m) => ({ default: m.TableCells })))
-const TrackedChanges = lazy(() => import('./TrackedChanges').then((m) => ({ default: m.TrackedChanges })))
-const PageSection = lazy(() => import('./PageLayout').then((m) => ({ default: m.PageSection })))
-const HeaderFooterSection = lazy(() => import('./PageLayout').then((m) => ({ default: m.HeaderFooterSection })))
-const ParagraphFormat = lazy(() => import('./ParagraphFormat').then((m) => ({ default: m.ParagraphFormat })))
-const CommentsSection = lazy(() => import('./Comments').then((m) => ({ default: m.CommentsSection })))
-const CommentPeek = lazy(() => import('./Comments').then((m) => ({ default: m.CommentPeek })))
-
-const TRACKING_NEEDS_NAME = 'Your tracked changes are signed with it.'
 
 import type { LatexMathSpec } from '../../math/latexTag'
 import { encodeLatexTag, normalizeHexColor, parseLatexTag } from '../../math/latexTag'
@@ -123,16 +114,19 @@ import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { useShared } from '../../collab/useShared'
 import { noteLeft, useCollab } from '../../collab/state'
 import { followSharedEdits } from '../../lib/partHistory'
-import { CommentStore } from './commentStore'
+import { CommentPeek, CommentsSection, CommentStore } from './Comments'
 import { askName, personName, useName } from '../../state/name'
 import { CONTROLS } from './controlKinds'
 import { changeLayout, useCommands, withCommands } from './useCommands'
 import { IndentFields, LetterSpacing } from './fields'
 import { ListMenu } from './ListMenu'
-import { BreakMenu } from './BreakMenu'
+import { BreakMenu, HeaderFooterSection, PageSection } from './PageLayout'
+import { ParagraphFormat } from './ParagraphFormat'
 import type { ReferenceDialog } from './References'
 import { NewShapes } from './NewShapes'
 import { sortStyles, StyleMenu } from './StyleMenu'
+import { TableStyles } from './TableStyles'
+import { TrackedChanges, TRACKING_NEEDS_NAME } from './TrackedChanges'
 import './docx.css'
 
 // The link popover; the page view shows it beside the pages.
@@ -627,11 +621,7 @@ function DocxWorkbench({
           <DocxEditor.Content />
         </DocxEditor.Viewport>
       </div>
-      {peek && (
-        <Suspense fallback={null}>
-          <CommentPeek store={comments} id={peek.id} at={peek.at} />
-        </Suspense>
-      )}
+      {peek && <CommentPeek store={comments} id={peek.id} at={peek.at} />}
       {crop && <CropOverlay src={crop.src} frame={crop.frame} image={crop.image} onDone={endCrop} onCancel={() => endCrop()} />}
       {excelModalOpen && (
         <Suspense fallback={null}>
@@ -1123,9 +1113,7 @@ function Inspector({
         spacing: (
           <Section title="Indents and spacing">
             <IndentFields value={editor ? indents.value : null} set={indents.set} onEnter={backToDocument} />
-            <Suspense fallback={null}>
-              <ParagraphFormat />
-            </Suspense>
+            <ParagraphFormat />
           </Section>
         ),
         insert: (
@@ -1190,11 +1178,7 @@ function Inspector({
             <ReferenceActions canInsert={pageBreak.isEnabled} onReference={onReference} />
           </Section>
         ),
-        'header-footer': headerFooter?.editing && (
-          <Suspense fallback={null}>
-            <HeaderFooterSection position={headerFooter.editing} />
-          </Suspense>
-        ),
+        'header-footer': headerFooter?.editing && <HeaderFooterSection position={headerFooter.editing} />,
         equation: mathTag && (
           <Suspense fallback={null}>
             <MathInspectorSection mathTag={mathTag} onEdit={onEditMathModal} />
@@ -1218,13 +1202,9 @@ function Inspector({
           </>
         ),
         comments: (
-          <Suspense fallback={null}>
-            <CommentsSection store={comments} editor={host} canAdd={hasSelection} canComment={canComment}>
-              <Suspense fallback={null}>
-                <TrackedChanges />
-              </Suspense>
-            </CommentsSection>
-          </Suspense>
+          <CommentsSection store={comments} editor={host} canAdd={hasSelection} canComment={canComment}>
+            <TrackedChanges />
+          </CommentsSection>
         ),
         'linked-excel': (excelLinks.links.length > 0 || !!editor?.state.linkTag) && (
           <Section title="Linked Excel" collapsible>
@@ -1236,11 +1216,7 @@ function Inspector({
             />
           </Section>
         ),
-        page: (
-          <Suspense fallback={null}>
-            <PageSection onWatermark={onWatermark} />
-          </Suspense>
-        ),
+        page: <PageSection onWatermark={onWatermark} />,
         check: editor && <CheckSection doc={{ kind: 'docx', engine: editor }} />,
         file: (
           <Section title="File" collapsible defaultOpen={false}>
@@ -1471,9 +1447,7 @@ function TableSection() {
   )
   return (
     <Section title="Table" actions={<span className="block-count">{`${table.rows} × ${table.columns}`}</span>}>
-      <Suspense fallback={null}>
-        <TableStyles table={table} />
-      </Suspense>
+      <TableStyles table={table} />
       <Tools label="Rows">
         {button('insertRowAbove', 'Insert row above', <ArrowUpToLine size={15} />)}
         {button('insertRowBelow', 'Insert row below', <ArrowDownToLine size={15} />)}
