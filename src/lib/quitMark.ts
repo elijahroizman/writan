@@ -23,5 +23,6 @@ async function store<T>(mode: IDBTransactionMode, use: (store: IDBObjectStore) =
   }
 }
 
-export const markQuit = (session: string) => store('readwrite', (s) => s.put(session, 'session'))
-export const lastQuit = () => store<string | undefined>('readonly', (s) => s.get('session'))
+/** `null` when quitting failed. */
+export const markQuit = (session: string | null) => store('readwrite', (s) => s.put(session, 'session'))
+export const lastQuit = () => store<string | null | undefined>('readonly', (s) => s.get('session'))

@@ -1802,13 +1802,13 @@ export async function closeOnQuit() {
   await markQuit(sessionId).catch((err) => console.error('Failed to mark the quit:', err))
 }
 
-/** Quitting failed, so it's all remembered again, as a session that quit didn't close. */
+/** Quitting failed, so it's all remembered again. */
 export function reopenAfterQuit() {
   quitting = false
-  sessionId = newId()
+  void markQuit(null).catch(() => {})
   closeFolderOnQuit(false)
   if (sessionRestored) persistSession()
-  else localStorage.setItem(STORAGE.session, JSON.stringify({ ...initialSession, id: sessionId }))
+  else localStorage.setItem(STORAGE.session, JSON.stringify(initialSession))
 }
 
 /** The session to restore: none when quitting closed it. */
