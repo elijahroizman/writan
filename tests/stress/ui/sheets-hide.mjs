@@ -48,8 +48,8 @@ try {
 
   // B and C, and 3 to 5, are hidden.
   await page.evaluate(() => {
-    window.__sheets.run({ cmd: 'protect', sheet: 0, draft: { on: true, allows: [], password: null } })
     window.__sheets.run({ cmd: 'select', sheet: 0, anchor: [0, 0], focus: [6, 6] })
+    window.__sheets.run({ cmd: 'protect', sheet: 0, draft: { on: true, allows: [], password: null } })
   })
   const dialog = page.locator('.dialog')
   for (const what of ['Hide rows', 'Hide columns', 'Show rows', 'Show columns']) {
