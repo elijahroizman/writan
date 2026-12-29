@@ -7,7 +7,7 @@ import { convertedFrom, newName } from '../lib/oldFormats'
 import { asFileType, isProtected, isTemplate, ownCopy, saveExtensions } from '../lib/officeTypes'
 import * as platform from '../lib/platform'
 import { isOffline, isRemotePath, isServerPath } from '../lib/remote'
-import { useFolder } from './folder'
+import { openFolderOf, useFolder } from './folder'
 import { kindEnabled, turnOnLatex } from './latex'
 import { useSettings } from './settings'
 import { track } from './analytics'
@@ -183,6 +183,8 @@ export interface RecentFile {
   path: string
   kind: DocKind
   openedAt: number
+  /** The folder that was open around it when it was opened. Home shows that instead of the file. */
+  folder?: string
 }
 
 /** What every editor exposes to the shell (save, find, zoom, print). */
@@ -792,6 +794,7 @@ interface WorkspaceState {
   /** Open a second, independent tab on the same file (e.g. a textbook's questions and answers side by side). */
   duplicateTab(id?: string): Promise<void>
   closeOthers(id: string): Promise<void>
+  /** Takes a file off the recent files, or every file opened from a folder. */
   removeRecent(path: string): void
   clearRecents(): void
   /** Show or hide a kind's sidebar; in split view only that pane's (`tabId`, or the focused one). */
@@ -879,18 +882,28 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     return get().tabs.find((t) => t.id === tabId)
   }
 
-  const addRecents = (items: { path: string; kind: DocKind }[]) => {
+  /** `opened` when someone opened them just now, rather than saved them or got them back at launch:
+   * only that changes whether a file counts as opened from a folder. */
+  const addRecents = (items: { path: string; kind: DocKind }[], opened = false) => {
     const valid = items.filter((item) => !item.path.startsWith('browser:'))
     if (!valid.length) return
     let recents = get().recents
+    const folders = new Set<string>()
     const now = Date.now()
     for (const item of valid) {
-      recents = [{ path: item.path, kind: item.kind, openedAt: now }, ...recents.filter((r) => r.path !== item.path)]
+      const had = recents.find((r) => r.path === item.path)
+      const folder = had && !opened ? had.folder : openFolderOf(item.path)
+      if (folder) folders.add(folder)
+      recents = [{ path: item.path, kind: item.kind, openedAt: now, folder }, ...recents.filter((r) => r !== had)]
     }
-    forgetPreviews(recents.slice(30).map((r) => r.path))
-    recents = recents.slice(0, 30)
-    set({ recents })
-    localStorage.setItem(STORAGE.recents, JSON.stringify(recents))
+    // Counted apart, so going through a folder doesn't push out the files Home lists.
+    const room = { own: 30, inFolder: 30 }
+    const kept = recents.filter((r) => room[r.folder ? 'inFolder' : 'own']-- > 0)
+    forgetPreviews(recents.filter((r) => !kept.includes(r)).map((r) => r.path))
+    set({ recents: kept })
+    localStorage.setItem(STORAGE.recents, JSON.stringify(kept))
+    // A folder stands for its files on Home, so it's as recent as they are.
+    for (const folder of folders) useFolder.getState().used(folder)
   }
 
   const addRecent = (path: string, kind: DocKind) => addRecents([{ path, kind }])
@@ -1118,7 +1131,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         addTabs(toAdd, false)
         // Pictures opened together start at the first one, as a PDF starts at its first page.
         if (!deferInactive) get().activate((toAdd.find((t) => t.group) ?? toAdd[toAdd.length - 1]).id)
-        addRecents(recentsToAdd)
+        addRecents(recentsToAdd, !deferInactive)
         const { activeId } = get()
         for (const tab of toAdd) {
           if (!tab.bytes) continue
@@ -1168,7 +1181,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         warmEditor(activeTab.kind)
         addTabs(grouped, false)
         get().activate(activeTab.id)
-        addRecents(recentsToAdd)
+        addRecents(recentsToAdd, true)
       } else if (existingToActivate) {
         get().activate(existingToActivate)
       }
@@ -1643,10 +1656,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     },
 
     removeRecent: (path) => {
-      const recents = get().recents.filter((r) => r.path !== path)
+      const gone = get().recents.filter((r) => r.path === path || r.folder === path)
+      const recents = get().recents.filter((r) => !gone.includes(r))
       set({ recents })
       localStorage.setItem(STORAGE.recents, JSON.stringify(recents))
-      forgetPreviews([path])
+      forgetPreviews(gone.map((r) => r.path))
     },
 
     clearRecents: () => {

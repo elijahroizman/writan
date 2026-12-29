@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { basename, pickFolder } from '../lib/platform'
+import { basename, isIn, pickFolder } from '../lib/platform'
 import { isOthersHome, machineName, parseRemotePath } from '../lib/remote'
 import { track } from './analytics'
 
@@ -21,6 +21,8 @@ interface FolderState {
   /** Bumped to make the tree read the disk again. */
   rev: number
   open(path: string): void
+  /** Move a folder to the top of `recent`: it, or a file in it, was just opened. */
+  used(path: string): void
   close(): void
   toggleVisible(): void
   toggleDir(path: string, open?: boolean): void
@@ -80,9 +82,12 @@ export const useFolder = create<FolderState>((set, get) => ({
       root: path,
       visible: true,
       expanded: same ? get().expanded : [],
-      recent: [{ path, openedAt: Date.now() }, ...get().recent.filter((r) => r.path !== path)].slice(0, 8),
       rev: get().rev + 1,
     })
+    get().used(path)
+  },
+  used: (path) => {
+    set({ recent: [{ path, openedAt: Date.now() }, ...get().recent.filter((r) => r.path !== path)].slice(0, 8) })
     persist()
   },
   close: () => {
@@ -120,6 +125,12 @@ export const useFolder = create<FolderState>((set, get) => ({
     persist()
   },
 }))
+
+/** The open folder, when `path` is a file in it. */
+export function openFolderOf(path: string): string | undefined {
+  const { root } = useFolder.getState()
+  return root && isIn(path, root.replace(/[\\/]+$/, '')) ? root : undefined
+}
 
 /** Ask for a folder and open it. */
 export async function chooseFolder() {

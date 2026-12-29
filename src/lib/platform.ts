@@ -51,6 +51,9 @@ export function tildify(path: string): string {
   return path.replace(/^\/Users\/[^/]+/, '~').replace(/^\/home\/[^/]+/, '~').replace(/^[A-Z]:\\Users\\[^\\]+/i, '~')
 }
 
+/** Whether `path` is somewhere under the folder `base`, which has no slash at its end. */
+export const isIn = (path: string, base: string) => path.startsWith(base) && /[\\/]/.test(path[base.length] ?? '')
+
 export function dirname(path: string): string {
   const i = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
   return i <= 0 ? path.slice(0, i + 1) : path.slice(0, i)
