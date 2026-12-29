@@ -4397,8 +4397,13 @@ async function addComment(key: number, annot: PdfAnnotationObject, note: NewRepl
   await createAnnotation(key, { ...annot, id: note.id }, null)
   return withMarks(key, (marks, pagePtr) => {
     const { annot: mark, num } = findMark(marks, { id: note.id })
-    writeNote(mark, note)
-    if (note.contents) addPopup(pagePtr, mark)
+    try {
+      writeNote(mark, note)
+      if (note.contents) addPopup(pagePtr, mark)
+    } catch (err) {
+      mod.FPDFPage_RemoveAnnot(pagePtr, mod.FPDFPage_GetAnnotIndex(pagePtr, mark))
+      throw err
+    }
     return { id: note.id, num }
   })
 }
