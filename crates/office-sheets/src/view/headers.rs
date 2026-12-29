@@ -6,14 +6,14 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use office_core::formats::xlsx::{escape, unescape};
-use office_core::model::{CellRef, Range, Sheet, SheetCell, Value};
+use office_core::model::{CellRef, Document, Kind, Origin, Range, Sheet, SheetCell, Value};
 use office_core::xml::{ns, Element, Node, XmlDoc};
 
 use super::commands::{cell_changes_values, is_table_formula, new_cell, rewrite_formula_nodes, rewrite_sheet_formulas, set_formula_markup};
 use super::rules::{put_part, same_name, TABLE_TYPE};
 use super::{CStep, SheetsView};
 use crate::formula::rename_columns;
-use crate::tables;
+use crate::{tables, DefinedName};
 
 /// The most characters Excel lets a column's name have.
 const MAX_NAME: usize = 255;
@@ -95,6 +95,20 @@ impl Renamed {
     /// The same, for the table where it is now.
     pub fn at(self, range: Range) -> Renamed {
         Renamed { range, ..self }
+    }
+
+    pub fn range(&self) -> Range {
+        self.range
+    }
+
+    /// The workbook's names, with its markup, that say the new names.
+    pub fn names(&self, names: &(Vec<DefinedName>, Origin)) -> (Vec<DefinedName>, Origin) {
+        let mut doc = Document::new(Kind::Sheets);
+        doc.origin = names.1.clone();
+        crate::excel_mut(&mut doc).names = names.0.clone();
+        let mut v = SheetsView::scratch(doc, Kind::Sheets);
+        v.rewrite_names(|_, f| self.formula(f, false).unwrap_or_else(|| f.to_string()));
+        (crate::names(&v.doc).to_vec(), v.doc.origin.clone())
     }
 
     pub fn covers(&self, at: CellRef) -> bool {
@@ -445,7 +459,6 @@ fn free(text: &str, others: &BTreeMap<u32, String>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use office_core::model::Kind;
     use office_core::opc::Package;
     use office_engine::measure::FixedMeasurer;
 
