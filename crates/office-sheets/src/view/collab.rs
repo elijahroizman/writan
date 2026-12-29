@@ -564,7 +564,9 @@ impl SheetsView {
                 self.cells_changed(*sheet, &at);
             }
         }
+        let new: Vec<_> = steps.iter().filter_map(|s| Some((step_sheet(s)?, s))).map(|(on, s)| (on, super::grow::filled(s, on))).collect();
         self.record(steps, before);
+        new.iter().for_each(|(sheet, new)| self.grow_tables(*sheet, new, false));
         true
     }
 
@@ -648,7 +650,13 @@ impl SheetsView {
             CStep::Names { .. } | CStep::Part { .. } => !renames.is_empty(),
             _ => false,
         };
-        for step in lost.steps.iter().filter(|s| !goes(s)) {
+        // What a table did about what was typed isn't what's put back.
+        let mut grew = 0;
+        let typed = lost.steps.iter().enumerate().filter(|(i, _)| {
+            grew = grew.max(i + growth_steps(&lost.steps, *i));
+            *i >= grew
+        });
+        for (_, step) in typed.filter(|(_, s)| !goes(s)) {
             let CStep::Cells { sheet, cells } = step else { return None };
             let written = *sheet;
             let sheet = &self.map_sheet(written, &since)?;
@@ -790,9 +798,10 @@ impl SheetsView {
     /// What stays because someone else changed it since is noted (`undo_stays`).
     pub(crate) fn shared_replay(&mut self, mut steps: Vec<CStep>, made: &[CStep], whole: bool, mixed: bool) -> Vec<CStep> {
         // It holds the sheets as they were, and nothing it did is left to take back.
-        steps.retain(|s| !moves_none(s));
+        steps.retain(|s| !moves_none(s) && !matches!(s, CStep::Follow { names, rules, .. } if names.is_empty() && rules.is_empty()));
         Self::without_following(&mut steps);
         main_first(&mut steps);
+        self.shrink_anew(&mut steps);
         let (mut done, mut stays) = (Vec::new(), true);
         if !mixed || self.refit(&mut steps, made, whole) {
             collab::Replayed { done, stays } = collab::replay(self, &steps, whole);
@@ -825,7 +834,7 @@ impl SheetsView {
         // A table that has columns back finds their headers as others left them, and one that keeps its columns those that
         // were typed before.
         let wider = done.iter().filter_map(|s| match s {
-            CStep::Grow(growth) if !growth.undone && growth.cols > 0 => Some((growth.part.clone(), growth.cols)),
+            CStep::Grow(growth) if !growth.undone && !growth.cols.is_empty() => Some((growth.part.clone(), growth.cols.len() as u32)),
             _ => None,
         });
         for (part, n) in wider.collect::<Vec<_>>() {
@@ -1584,7 +1593,7 @@ impl SheetsView {
         };
         let mut was: Vec<Option<Option<SheetCell>>> = now.iter().enumerate().map(from_live).collect();
         // One that someone else changed meanwhile may still take this as well: if only one of the two is more than its format,
-        // or theirs is a formula that came with a table's new row.
+        // or theirs is a formula that came with a table's new row or column.
         let mut beside: HashMap<CellRef, bool> = HashMap::new();
         for (i, was) in was.iter_mut().enumerate().filter(|(_, was)| was.is_none() && moves.is_empty()) {
             let at = now[i].0;
@@ -1593,10 +1602,9 @@ impl SheetsView {
                 _ => None,
             });
             let Some((k, (_, old, put))) = theirs.into_iter().find(|(_, c)| is(i, c.1.as_ref())) else { continue };
-            let grew = |s: &CStep| matches!(s, CStep::Grow(growth) if !growth.undone);
             let filled = put.as_ref().is_some_and(crate::cell_has_formula)
                 && super::agents::same_content(put.as_ref(), live.cell(at))
-                && k.checked_sub(2).is_some_and(|k| grew(since[k].1));
+                && came_with_table(since, k);
             *was = Some(old.clone());
             beside.insert(at, filled);
         }
@@ -1818,6 +1826,22 @@ impl SheetsView {
     }
 
     /// Cells merged or taken apart beside the ones someone else has changed since.
+    /// Whether a table or PivotTable that a part just put on a sheet is on no other table, which can have grown there. It's
+    /// taken back if it is.
+    fn apart_on_sheet(&mut self, done: &CStep) -> bool {
+        let CStep::Part { name, .. } = done else { return true };
+        let of = |s: &Sheet| s.part.as_deref().is_some_and(|p| office_core::opc::names::rels_part(p) == *name);
+        let Some(sheet) = self.sheets().iter().position(of) else { return true };
+        let tables: Vec<Range> = self.tables(sheet).iter().filter_map(|t| Range::parse(&t.range)).collect();
+        let pivots = crate::pivots::on_sheet(&self.doc, sheet).concat();
+        let on = |a: &Range, b: &Range| super::commands::overlaps(a, b);
+        let clear = tables.iter().enumerate().all(|(i, t)| !tables[..i].iter().chain(&pivots).any(|other| on(t, other)));
+        if !clear {
+            self.apply(done, true);
+        }
+        clear
+    }
+
     /// Whether merged cells just put in are on no table, which can have grown there. They're taken back if they are.
     fn off_tables(&mut self, done: &CStep) -> bool {
         let CStep::Merges { sheet, before, after } = done else { return true };
@@ -2410,7 +2434,15 @@ impl SheetsView {
         // Someone wrote a formula with what this calls something else, which it doesn't know of.
         let on = self.table_sheet(&name);
         if let Some(renamed) = Renamed::of(&before, &after) {
-            if written_now(since).iter().any(|s| renamed.missed_by(s, on)) {
+            // What came with a table's new rows says it as the cells over it do, and follows with those (`rename_filled`).
+            let (grown, typed): (Vec<_>, Vec<_>) = since.iter().copied().enumerate().partition(|(k, _)| came_with_table(since, *k));
+            let typed: Vec<_> = typed.into_iter().map(|(_, s)| s).collect();
+            let known = |s: &CStep| {
+                let CStep::Cells { cells, .. } = s else { return true };
+                on.is_some_and(|on| self.says_elsewhere(on, &renamed, cells.len()))
+            };
+            let lost = grown.iter().any(|(_, (_, s))| renamed.missed_by(s, on) && !known(s));
+            if lost || written_now(&typed).iter().any(|s| renamed.missed_by(s, on)) {
                 return None;
             }
         }
@@ -2438,6 +2470,35 @@ impl SheetsView {
         from.is_some_and(|from| super::grow::strips(from, to).all(|r| self.free_of_others(sheet, r)))
     }
 
+    /// Whether more than `n` formulas in the table say what `renamed` calls something else.
+    fn says_elsewhere(&self, sheet: usize, renamed: &Renamed, n: usize) -> bool {
+        let rows = self.sheets()[sheet].rows.iter().flat_map(|r| r.cells.iter().map(|c| (CellRef::new(r.index, c.col), c)));
+        let says = rows.filter(|(at, c)| renamed.covers(*at) && c.formula.as_deref().is_some_and(|f| renamed.misses(f, true)));
+        says.take(n + 1).count() > n
+    }
+
+    /// Makes undoing a growth in `steps` go by the table as it is now, as others can have had it grow too. What they typed over
+    /// in the cells it filled stays.
+    fn shrink_anew(&self, steps: &mut [CStep]) {
+        let Some(at) = steps.iter().position(|s| matches!(s, CStep::Grow(growth) if growth.undone)) else { return };
+        let CStep::Grow(growth) = steps[at].clone() else { return };
+        let Some(live) = self.doc.package.as_ref().and_then(|pkg| Some(pkg.part(&growth.part).ok()?.to_vec())) else { return };
+        for step in &mut steps[..at] {
+            match step {
+                CStep::Part { name, before, after } => {
+                    if let Some(shrunk) = super::grow::without(&live, before, &growth) {
+                        (*name, *before, *after) = (growth.part.clone(), live.clone(), shrunk);
+                    }
+                }
+                CStep::Cells { sheet, cells } => {
+                    let Some(s) = self.sheets().get(*sheet) else { continue };
+                    cells.retain(|(at, was, to)| super::agents::cell_back(was.as_ref(), s.cell(*at), to.as_ref()).is_some());
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Makes a change to a table that has it grow anew from what's here now: as far as that still goes, which can be not at
     /// all. The part comes first, and the steps after it go by what this leaves in `growing`.
     fn take_growth(&mut self, step: &Value, growth: Growth, since: &[(bool, &CStep)]) -> Option<CStep> {
@@ -2453,24 +2514,25 @@ impl SheetsView {
             if growth.rows > 0 {
                 end.row = end.row.max(sent.end.row);
             }
-            // Unless someone else gave it others meanwhile.
-            if growth.cols > 0 && from.cols() + growth.cols == sent.cols() {
-                end.col = sent.end.col;
+            let new = |c: &Element| growth.cols.iter().find(|new| c.attr("id") == Some(&new.0)).map(|new| new.1.clone());
+            let names = (sent.start.col..).zip(headers::columns(&made)).filter_map(|(col, c)| Some((col, new(c)?)));
+            let names: std::collections::BTreeMap<u32, Option<String>> = names.collect();
+            // Unless someone took out those before them.
+            let mut past = names.keys().copied().filter(|col| *col > from.end.col);
+            if past.clone().next() == Some(from.end.col + 1) {
+                end.col = past.next_back().unwrap_or(end.col);
             }
-            let columns: Vec<&Element> = headers::columns(&made).collect();
             let filled = |c: &Element| growth.fills.iter().any(|id| c.attr("id") == Some(id));
-            let fills = (sent.start.col..=end.col).zip(&columns).filter(|(_, c)| filled(c)).map(|(col, _)| col).collect();
-            let names = columns[columns.len().saturating_sub(growth.cols as usize)..].iter().map(|c| headers::named(c)).collect();
+            let columns = (sent.start.col..=end.col).zip(headers::columns(&made));
+            let fills = columns.filter(|(_, c)| filled(c)).map(|(col, _)| col).collect();
             let to = Range { start: sent.start, end };
-            let planned = self.planned(self.table_sheet(&name)?, xml, Wanted { to, fills, names });
-            Some((planned, sent.end.row))
+            let rows = super::grow::new_rows(&xml, to);
+            let (xml, put) = self.planned(self.table_sheet(&name)?, xml, Wanted { to, fills, names: Some(names) })?;
+            Some((xml.to_bytes(), put, rows))
         };
-        let (planned, end) = planned().map_or((None, None), |(planned, end)| (planned, Some(end)));
-        let (after, put) = planned.map_or((live, None), |(xml, put)| (xml.to_bytes(), Some(put)));
+        let (after, put, rows) = planned().map_or((live, None, None), |(after, put, rows)| (after, Some(put), rows));
         let done = self.put_table(&name, &after);
-        let now = office_core::xml::parse(&after).ok().and_then(|xml| crate::tables::range(&xml.root));
-        let reaches = growth.rows > 0 && now.zip(end).is_some_and(|(now, end)| now.end.row >= end);
-        self.growing = Some(Growing::Cells(name, put, reaches));
+        self.growing = Some(Growing::Cells(name, put, rows));
         Some(done)
     }
 
@@ -2478,15 +2540,19 @@ impl SheetsView {
     fn take_grown(&mut self, growing: Growing, step: &Value, since: &[(bool, &CStep)]) -> Option<CStep> {
         match growing {
             Growing::Part(growth) => self.take_growth(step, growth, since),
-            Growing::Cells(part, put, reaches) => {
+            Growing::Cells(part, put, rows) => {
                 let others: Vec<&CStep> = since.iter().filter(|(own, _)| !own).map(|(_, s)| *s).collect();
                 let sheet = self.table_sheet(&part).or_else(|| self.map_sheet(step["sheet"].as_u64()? as usize, &others))?;
                 let done = put.map(|put| self.put_cells(sheet, put));
-                self.growing = Some(Growing::Rules(reaches));
+                // (Hidden ones it made are sent.)
+                self.hidden_rows.clear();
+                self.growing = Some(Growing::Rules(part, rows));
                 Some(done.unwrap_or(CStep::Cells { sheet, cells: Vec::new() }))
             }
-            Growing::Rules(true) => self.take_follow(step, since, false),
-            Growing::Rules(false) => Some(following(Vec::new(), Vec::new())),
+            Growing::Rules(part, rows) => {
+                let done = self.table_sheet(&part).zip(rows).map(|(sheet, rows)| self.lengthen_rules(sheet, rows));
+                Some(done.unwrap_or_else(|| following(Vec::new(), Vec::new())))
+            }
         }
     }
 
@@ -2697,7 +2763,7 @@ pub(crate) enum Moved {
     Columns(Option<usize>, Arc<Renamed>),
 }
 
-fn following(names: Vec<NameMove>, rules: Vec<RuleMove>) -> CStep {
+pub(super) fn following(names: Vec<NameMove>, rules: Vec<RuleMove>) -> CStep {
     CStep::Follow { names, rules, whole: Default::default() }
 }
 
@@ -2813,6 +2879,20 @@ fn own_moving(since: &[(bool, &CStep)]) -> Vec<CStep> {
         s => (*s).clone(),
     })
     .collect()
+}
+
+/// Whether the `k`th step of `since` is the cells that came as someone else had a table grow.
+fn came_with_table(since: &[(bool, &CStep)], k: usize) -> bool {
+    let (own, CStep::Cells { .. }) = since[k] else { return false };
+    let before = since[..k].iter().rev().find(|(_, s)| !matches!(s, CStep::Part { .. } | CStep::Rows { .. }));
+    !own && before.is_some_and(|(own, s)| !own && matches!(s, CStep::Grow(growth) if !growth.undone))
+}
+
+/// How many steps of `steps` from `at` have a table grow: none when that isn't what's there.
+fn growth_steps(steps: &[CStep], at: usize) -> usize {
+    let Some(CStep::Grow(growth)) = steps.get(at).filter(|s| !matches!(s, CStep::Grow(growth) if growth.undone)) else { return 0 };
+    let rows = usize::from(matches!(steps.get(at + 2), Some(CStep::Rows { .. })));
+    3 + rows + usize::from(growth.rows > 0)
 }
 
 /// What others in `since` wrote in cells, names and parts, where it is now: past what they moved after it, and what the
@@ -4054,7 +4134,12 @@ impl Shared for SheetsView {
         let then = Arc::clone(&self.made.moves);
         let after = goes.then_some(then.as_slice());
         // Has a table grow. That's made anew from what's here, which says what everything is called now.
-        let growing = self.growing.take().filter(|g| step["k"] == g.next());
+        let mut growing = self.growing.take();
+        if step["k"] == "rows" {
+            // One that was hidden comes before its cells.
+            self.growing = growing.take();
+        }
+        let growing = growing.filter(|g| step["k"] == g.next());
         let grows = growing.is_some();
         let renames = if matches!(step["k"].as_str(), Some("cells" | "names")) { self.renames(all) } else { Vec::new() };
         let s = match step["k"].as_str()? {
@@ -4092,7 +4177,7 @@ impl Shared for SheetsView {
             "part" => {
                 let done = self.take_part(step, all, after);
                 self.renaming = done.as_ref().and_then(Renamed::in_part);
-                done
+                done.filter(|done| self.apart_on_sheet(done))
             }
             _ => None,
         };
@@ -4181,6 +4266,20 @@ impl Shared for SheetsView {
     fn history_past(&mut self, others: &[CStep], own: &[CStep], was: &[CStep]) {
         self.history.others_changed();
         let again = if own.len() == was.len() { self.deletions(was) } else { Vec::new() };
+        // Tables that grew, which are made anew past what others did: undo takes back what that came to.
+        let mut grown = Vec::new();
+        for i in 0..if own.len() == was.len() { was.len() } else { 0 } {
+            let n = growth_steps(was, i);
+            let part = |s: Option<&CStep>| matches!((s, was.get(i + 1)), (Some(CStep::Part { after: a, .. }), Some(CStep::Part { after: b, .. })) if a == b);
+            if n > 0 && growth_steps(own, i) == n {
+                let entries = self.history.to_undo().enumerate();
+                let mut found = entries.filter_map(|(entry, steps)| {
+                    let at = (0..steps.len()).find(|at| growth_steps(steps, *at) == n && part(steps.get(at + 1)))?;
+                    (at + n <= steps.len()).then_some((entry, at))
+                });
+                grown.extend(found.next_back().map(|(entry, at)| (entry, at, i, n)));
+            }
+        }
         let since: Vec<(bool, &CStep)> = others.iter().map(|s| (false, s)).chain(was.iter().map(|s| (true, s))).collect();
         for by in self.moves(&since) {
             self.move_places(&by);
@@ -4192,6 +4291,11 @@ impl Shared for SheetsView {
                 Moved::Columns(on, r) => Moved::Columns(on, Arc::new((*r).clone().past(steps, done))).past_entry(steps, done),
                 by => by.past_entry(steps, done),
             });
+        }
+        for (entry, at, i, n) in grown {
+            if let Some(steps) = self.history.to_undo().nth(entry) {
+                steps[at..at + n].clone_from_slice(&own[i..i + n]);
+            }
         }
         // Undoing one of those deletions brings back what's in it now, which others may have changed.
         for (i, deletion) in again.into_iter().enumerate() {
@@ -8301,6 +8405,28 @@ mod tests {
         room.sync();
         range_of(&room);
         assert_eq!(headers(&room)[3], shows(&room.views[1], "F3"));
+        // Someone else's header for it counts if it's first. If not, it's as when two people type in one cell.
+        for typed in ["Tax", "=40+2"] {
+            let says = if typed == "Tax" { "Tax" } else { "42" };
+            for first in [0, 1] {
+                let mut room = growing(2);
+                room.views[0].set_input(0, at("F5"), "x");
+                room.views[1].set_input(0, at("F3"), typed);
+                room.send(first);
+                room.sync();
+                range_of(&room);
+                assert_eq!((headers(&room)[3].as_str(), shows(&room.views[0], "F5").as_str()), (["Column1", says][first], "x"));
+                let lost = room.views[1].collab_lost();
+                assert_eq!(lost.as_array().map(Vec::len), Some(1 - first), "{lost}");
+                if first == 0 {
+                    assert_eq!((&lost[0]["at"], &lost[0]["restore"]), (&json!("F3"), &json!(true)));
+                    assert!(room.views[1].collab_restore(lost[0]["id"].as_u64().unwrap()));
+                    room.sync();
+                    range_of(&room);
+                    assert_eq!(headers(&room)[3], says);
+                }
+            }
+        }
     }
 
     #[test]
@@ -8331,6 +8457,19 @@ mod tests {
             assert_eq!(room.views[1].sheets()[1].value(at("A5")).display(), "after");
             apart(&room);
         }
+        // A PivotTable made there as it grew is refused.
+        let mut room = growing(2);
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        room.views[1].set_input(1, at("A1"), "Who");
+        room.views[1].set_input(1, at("A2"), "Bo");
+        room.sync();
+        let made = room.views[1].pivot(&mut host, r#"{"ask":"create","sheet":0,"source":"Sheet2!A1:A2","to":[0,8,3]}"#);
+        assert!(made.contains("name"), "{made}");
+        room.views[0].set_input(0, at("C9"), "Ann");
+        room.send(0);
+        room.sync();
+        assert_eq!(range_of(&room), "C3:E9");
+        assert!(room.views.iter().all(|v| crate::pivots::on_sheet(&v.doc, 0).is_empty()));
         // Beside it, no header is left over either.
         let mut room = growing(2);
         room.views[1].toggle_merge(0, Range::parse("F6:G6").unwrap());
@@ -8340,6 +8479,78 @@ mod tests {
         assert_eq!(
             (range_of(&room).as_str(), shows(&room.views[1], "F5").as_str(), shows(&room.views[1], "F3").as_str()),
             ("C3:E8", "x", "")
+        );
+    }
+
+    #[test]
+    fn a_column_renamed_as_a_row_brings_its_formula_is_renamed_there_too() {
+        at_once(
+            |v| v.set_input(0, at("C9"), "Ann"),
+            |v| v.set_input(0, at("D3"), "new"),
+            |room| {
+                assert_eq!(room.views[0].cell_info(0, at("E9")).input, "=ROWS(Table1[head0])&[@new]");
+                assert_eq!(in_part(room).1[2].1.as_deref(), Some("ROWS(Table1[head0])&Table1[[#This Row],[new]]"));
+            },
+        );
+    }
+
+    #[test]
+    fn a_rule_put_on_as_the_table_grows_is_on_the_new_row() {
+        let list: crate::rules::ValidationSpec = serde_json::from_str(r#"{ "kind": "list", "value1": "1,2" }"#).unwrap();
+        for first in [0, 1] {
+            let mut room = growing(2);
+            room.views[0].set_input(0, at("C9"), "Ann");
+            room.views[1].set_validation(0, Range::parse("C8").unwrap(), &list).unwrap();
+            room.send(first);
+            room.sync();
+            range_of(&room);
+            let on = |cell: &str| crate::validation::at(&room.views[1].doc, 0, at(cell)).is_some();
+            assert!(on("C8") && (first == 0 || on("C9")), "{first}");
+        }
+    }
+
+    #[test]
+    fn undo_takes_a_column_back_after_someone_else_adds_a_row() {
+        // While it's on its way, and once it's there.
+        for (first, settled) in [(0, false), (1, false), (0, true)] {
+            let mut room = growing(2);
+            room.views[0].set_input(0, at("F4"), "=[@head1]&1");
+            if settled {
+                room.sync();
+            }
+            room.views[1].set_input(0, at("C9"), "Ann");
+            room.send(first);
+            room.sync();
+            assert_eq!(range_of(&room), "C3:F9");
+            assert!(room.views[0].undo());
+            room.sync();
+            assert_eq!(range_of(&room), "C3:E9", "{first} {settled}");
+            headers(&room);
+            assert_eq!(room.views[1].cell_info(0, at("F4")).input, "=Table1[@head1]&1");
+            assert_eq!([shows(&room.views[1], "C9"), shows(&room.views[1], "F5"), shows(&room.views[1], "F3")], ["Ann", "", ""]);
+        }
+        // A row of a table with nothing to give it, too.
+        for sent in [false, true] {
+            let mut room = with_table(2);
+            room.views[1].set_input(0, at("C3"), "typed over");
+            room.views[1].set_input(0, at("C9"), "under");
+            if sent {
+                room.sync();
+            }
+            assert!(room.views[1].undo());
+            room.sync();
+            assert_eq!((range_of(&room).as_str(), shows(&room.views[0], "C9").as_str()), ("C3:E8", "under"), "{sent}");
+        }
+        // What someone typed over a filled cell stays.
+        let mut room = growing(2);
+        room.views[0].set_input(0, at("F4"), "=[@head1]&1");
+        room.sync();
+        set(&mut room, 1, "F6", "mine");
+        assert!(room.views[0].undo());
+        room.sync();
+        assert_eq!(
+            (range_of(&room).as_str(), shows(&room.views[1], "F6").as_str(), shows(&room.views[1], "F5").as_str()),
+            ("C3:E8", "mine", "")
         );
     }
 

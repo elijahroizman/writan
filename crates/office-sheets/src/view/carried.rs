@@ -236,7 +236,23 @@ impl SheetsView {
     /// Takes what `places` says off the cells of `parts`, and puts copies of others on cells there. Gives whether
     /// all of those are there now.
     pub(super) fn carry(&mut self, sheet: usize, parts: &[Range], places: &[Place], put: &[(Place, Vec<Range>, &Element)]) -> bool {
-        let Some(s) = self.sheets().get(sheet) else { return false };
+        let before = self.sel;
+        let (step, all) = self.carry_step(sheet, parts, places, put);
+        if let Some(step) = step {
+            self.record(vec![step], before);
+        }
+        all
+    }
+
+    /// [`Self::carry`], as a step already done.
+    pub(super) fn carry_step(
+        &mut self,
+        sheet: usize,
+        parts: &[Range],
+        places: &[Place],
+        put: &[(Place, Vec<Range>, &Element)],
+    ) -> (Option<CStep>, bool) {
+        let Some(s) = self.sheets().get(sheet) else { return (None, false) };
         let mut came = 0;
         let merges = s.merges.clone();
         let origin = s.origin.clone();
@@ -353,13 +369,11 @@ impl SheetsView {
             came += 1;
         }
         if rules.is_empty() {
-            return came == put.len();
+            return (None, came == put.len());
         }
-        let before = self.sel;
         let step = self.followed(&[], &rules);
         self.changed(Some(sheet));
-        self.record(vec![step], before);
-        came == put.len()
+        (Some(step), came == put.len())
     }
 
     /// Merges the cells of `new`, and takes apart the ones that were merged on the cells of `parts`.
