@@ -284,7 +284,8 @@ fn installer() -> (bool, Option<String>) {
 }
 
 /// The command for a distribution without apt, from its /etc/os-release: about what
-/// `apt_packages` installs. RHEL and its rebuilds say they're like Fedora but lack these packages.
+/// `apt_packages` installs. RHEL and its rebuilds say they're like Fedora but lack these packages,
+/// and SteamOS says it's like Arch but is read-only.
 #[cfg(target_os = "linux")]
 fn distribution_command(os_release: &str) -> Option<&'static str> {
     let ids: Vec<&str> = os_release
@@ -292,7 +293,7 @@ fn distribution_command(os_release: &str) -> Option<&'static str> {
         .filter_map(|l| l.strip_prefix("ID=").or(l.strip_prefix("ID_LIKE=")))
         .flat_map(|v| v.trim().trim_matches(['"', '\'']).split_whitespace())
         .collect();
-    if ids.contains(&"arch") {
+    if ids.contains(&"arch") && !ids.contains(&"steamos") {
         Some("sudo pacman -S --needed texlive-latexextra texlive-fontsrecommended texlive-xetex texlive-luatex texlive-bibtexextra biber")
     } else if ids.contains(&"fedora") && !ids.contains(&"rhel") {
         Some("sudo dnf install texlive-scheme-basic texlive-collection-latexrecommended texlive-collection-latexextra texlive-collection-fontsrecommended texlive-collection-xetex texlive-collection-luatex texlive-biblatex biber")
@@ -2119,6 +2120,7 @@ mod tests {
         for other in [
             "ID=ubuntu\nID_LIKE=debian\n",
             "ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\n",
+            "ID=steamos\nID_LIKE=arch\n",
             "ID=void\n",
             "",
         ] {

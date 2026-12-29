@@ -103,9 +103,11 @@ export function CopyButton({ text, label = 'Copy' }: { text: string; label?: str
   return (
     <Button
       onClick={() => {
-        void navigator.clipboard.writeText(text).catch(() => {})
-        setCopied(true)
-        window.setTimeout(() => setCopied(false), 1500)
+        const done = () => {
+          setCopied(true)
+          window.setTimeout(() => setCopied(false), 1500)
+        }
+        void navigator.clipboard.writeText(text).then(done, () => {})
       }}
     >
       {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? 'Copied' : label}
