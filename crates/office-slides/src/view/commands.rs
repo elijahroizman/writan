@@ -4144,7 +4144,7 @@ pub(crate) fn frame_math_tag(f: &Frame) -> Option<&str> {
             }
         }
         let typed = inlines().any(|i| matches!(i, Inline::Text(r) if !r.text.trim().is_empty()));
-        if typed || live().any(|xml| super::equations::changed_since(xml, &spec)) {
+        if typed || live().any(|xml| super::on_demand::equation_changed_since(xml, &spec)) {
             return None;
         }
     }

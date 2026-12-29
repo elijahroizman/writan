@@ -29,6 +29,37 @@ use serde_json::Value;
 
 pub use office_engine::on_demand::{arrived, is_here, wanted};
 
+thread_local! {
+    /// Whether any drawing call since the last `reset_draw_fallback` used an on-demand fallback.
+    static DRAW_FALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether a paragraph flow cached an unloaded equation (so later paints may skip `math_place`).
+    static CACHED_MATH_FALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn draw_fallback<T>(value: T) -> T {
+    DRAW_FALLBACK.set(true);
+    value
+}
+
+fn math_draw_fallback<T>(value: T) -> T {
+    DRAW_FALLBACK.set(true);
+    CACHED_MATH_FALLBACK.set(true);
+    value
+}
+
+pub fn reset_draw_fallback() {
+    DRAW_FALLBACK.set(false);
+}
+
+pub fn had_draw_fallback() -> bool {
+    DRAW_FALLBACK.get() || (!is_here() && CACHED_MATH_FALLBACK.get())
+}
+
+pub fn clear_cached_fallbacks() {
+    DRAW_FALLBACK.set(false);
+    CACHED_MATH_FALLBACK.set(false);
+}
+
 use super::art::{Art, ArtSet};
 use super::clips::{self, Clip, NewClip};
 use super::comments::{self, CommentOp, CommentView};
@@ -266,7 +297,7 @@ mod tests {
 on_demand! {
     // ---- Geometry, shape gallery, handles & connectors ----
 
-    fn full_geometry(geom: &Element, w: f64, h: f64) -> Option<Geometry>, else Some(rect_geometry(w, h));
+    fn full_geometry(geom: &Element, w: f64, h: f64) -> Option<Geometry>, else draw_fallback(Some(rect_geometry(w, h)));
     {
         match geometry::of(geom, w, h) {
             None if geom.is(ns::A, "prstGeom") => geometry::preset("rect", w, h, &[]),
@@ -306,12 +337,12 @@ on_demand! {
 
     // ---- 3-D shapes ----
 
-    fn solid_parse(paint: &Paint, scene: Option<&Element>, look: Option<&Element>, with: Option<&Color>) -> Option<Solid>, else None;
+    fn solid_parse(paint: &Paint, scene: Option<&Element>, look: Option<&Element>, with: Option<&Color>) -> Option<Solid>, else draw_fallback(None);
     {
         Solid::parse(paint, scene, look, with)
     }
 
-    fn solid_draw(solid: &Solid, drawn: Drawn, fill: Option<Rgba>, b: &Boxed, styles: &Styles) -> Drawn, else drawn;
+    fn solid_draw(solid: &Solid, drawn: Drawn, fill: Option<Rgba>, b: &Boxed, styles: &Styles) -> Drawn, else draw_fallback(drawn);
     {
         let size = |s| styles.get(StyleId(s)).font.size as f64 / 100.0;
         solid.draw(drawn, fill, b, &size)
@@ -319,12 +350,12 @@ on_demand! {
 
     // ---- WordArt ----
 
-    fn wordart_draw(ctx: &mut Ctx, flow: &TextFlow, warp: &Warp, w: f64, h: f64, outlines: &mut Outlines) -> Option<Bent>, else None;
+    fn wordart_draw(ctx: &mut Ctx, flow: &TextFlow, warp: &Warp, w: f64, h: f64, outlines: &mut Outlines) -> Option<Bent>, else draw_fallback(None);
     {
         crate::view::wordart::draw(ctx, flow, warp, w, h, outlines)
     }
 
-    fn wordart_dressed(d: &mut Drawer, bent: Bent, part: Option<&str>, space: &Boxed) -> Vec<(usize, Item)>, else Vec::new();
+    fn wordart_dressed(d: &mut Drawer, bent: Bent, part: Option<&str>, space: &Boxed) -> Vec<(usize, Item)>, else draw_fallback(Vec::new());
     {
         d.dressed_inner(bent, part, space)
     }
@@ -339,7 +370,7 @@ on_demand! {
         picture: bool,
         b: Boxed,
         build: Option<Build>,
-    ) -> Option<Item>, else Some(placeholder(b.w, b.h));
+    ) -> Option<Item>, else draw_fallback(Some(placeholder(b.w, b.h)));
     {
         crate::view::chart::draw(ctx, doc, paint, source, picture, b, build)
     }
@@ -380,7 +411,7 @@ on_demand! {
         size: (Emu, Emu),
         b: &Boxed,
         built: bool,
-    ) -> Option<Vec<Item>>, else Some(vec![placeholder(b.w, b.h)]);
+    ) -> Option<Vec<Item>>, else draw_fallback(Some(vec![placeholder(b.w, b.h)]));
     {
         let pkg = d.doc.package.as_ref()?;
         let frames = d.graphics.diagram(pkg, part, data, size);
@@ -404,19 +435,30 @@ on_demand! {
 
     // ---- Office Math ----
 
-    fn math_place(paint: &Paint, para: &Path, inline: u32, eq: &Element, px: f64, room: f64, color: Rgba) -> Option<(Placed, (f64, f64, f64))>, else None;
+    fn math_place(paint: &Paint, para: &Path, inline: u32, eq: &Element, px: f64, room: f64, color: Rgba) -> Option<(Placed, (f64, f64, f64))>, else math_draw_fallback(None);
     {
         crate::view::math::place_inner(paint, (para, inline), eq, px, room, color)
     }
 
-    fn math_paths(key: u64, scale: f64, layout: &office_math::Layout) -> office_math::CachedPaths, else Rc::new([]);
+    fn math_paths(key: u64, scale: f64, layout: &office_math::Layout) -> office_math::CachedPaths, else draw_fallback(Rc::new([]));
     {
         office_math::cached_paths(key, scale, layout)
     }
 
-    fn paint_math(tag: &str, w: f64, h: f64) -> Vec<Item>, else vec![placeholder(w, h)];
+    fn paint_math(tag: &str, w: f64, h: f64) -> Vec<Item>, else draw_fallback(vec![placeholder(w, h)]);
     {
         crate::view::commands::paint_math_inner(tag, w, h)
+    }
+
+    fn equation_tex(eq: &Element) -> Option<(String, bool)>, else None;
+    {
+        let math = office_math::omml::read(eq)?;
+        Some((office_math::omml::to_tex(&math), math.display))
+    }
+
+    fn equation_changed_since(live: &Element, spec: &Value) -> bool, else false;
+    {
+        crate::view::equations::changed_since(live, spec)
     }
 
     fn math_font(bytes: Vec<u8>) -> bool, else false;
