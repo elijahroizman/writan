@@ -236,8 +236,8 @@ const commandIcon = (id: string) => {
 
 const THEME_ICONS = { light: <Sun size={14} />, dark: <Moon size={14} />, system: <Monitor size={14} /> }
 
-/** Commands that make no sense in a list you pick from (they're keys, or they're this, or Open… does it too). */
-const HIDDEN = new Set(['command-palette', 'tab-number', 'fullscreen-mac', 'open-folder'])
+/** Commands that make no sense in a list you pick from (they're keys, or they're this). */
+const HIDDEN = new Set(['command-palette', 'tab-number', 'fullscreen-mac'])
 
 /** Other words people search for a command by. */
 const COMMAND_KEYWORDS: Record<string, string> = {
