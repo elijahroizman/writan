@@ -397,6 +397,23 @@ impl Package {
         self.put(name, doc.to_bytes(), media_type);
     }
 
+    /// Adds the parts `other` got since it was read that `is` says to and that this one hasn't, without copying their bytes.
+    pub fn add_from(&mut self, other: &Package, is: impl Fn(&str) -> bool) {
+        for part in other.parts.iter().filter(|p| p.entry.is_none() && is(&p.name)) {
+            for part in std::iter::once(part).chain(other.find(&names::rels_part(&part.name)).map(|i| &other.parts[i])) {
+                if self.has(&part.name) || part.entry.is_some() {
+                    continue;
+                }
+                self.index.entry(name_hash(&part.name)).or_default().push(self.parts.len());
+                self.parts.push(part.clone());
+                if let Some(media_type) = other.content_type(&part.name).filter(|t| self.content_types.get(&part.name) != Some(t)) {
+                    self.content_types.set(&part.name, media_type);
+                    self.content_types_entry = None;
+                }
+            }
+        }
+    }
+
     /// Replaces a part's bytes, keeping its media type. For parts the package already has.
     pub fn replace(&mut self, name: &str, data: Vec<u8>) -> Result<()> {
         let i = self.find(name).ok_or_else(|| Error::MissingPart(name.into()))?;

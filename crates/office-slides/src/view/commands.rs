@@ -3166,31 +3166,36 @@ fn strip_rel_attrs(el: &mut Element) {
 /// Removes `r:*` relationship attributes from raw XML inside a copied frame (except chart parts
 /// already validated by `visit_clipboard_charts`).
 pub(super) fn strip_raw_rel_attrs(f: &mut Frame) {
-    fn para(p: &mut Paragraph) {
+    for_each_raw(f, &mut strip_rel_attrs);
+}
+
+/// Everything in a frame that's kept as markup, besides the origins ([`for_each_origin`]).
+pub(super) fn for_each_raw(f: &mut Frame, cb: &mut dyn FnMut(&mut Element)) {
+    fn para(p: &mut Paragraph, cb: &mut dyn FnMut(&mut Element)) {
         for i in &mut p.content {
             if let Inline::Raw { xml } = i {
-                strip_rel_attrs(xml);
+                cb(xml);
             }
         }
     }
-    fn table(t: &mut Table) {
+    fn table(t: &mut Table, cb: &mut dyn FnMut(&mut Element)) {
         for row in &mut t.rows {
             for cell in &mut row.cells {
                 for b in &mut cell.blocks {
                     match b {
-                        Block::Paragraph(p) => para(p),
-                        Block::Table(t) => table(t),
-                        Block::Raw { xml, .. } => strip_rel_attrs(xml),
+                        Block::Paragraph(p) => para(p, cb),
+                        Block::Table(t) => table(t, cb),
+                        Block::Raw { xml, .. } => cb(xml),
                     }
                 }
             }
         }
     }
     match &mut f.content {
-        FrameContent::Shape { text: Some(body), .. } => body.paragraphs.iter_mut().for_each(para),
-        FrameContent::Table { table: t } => table(t),
-        FrameContent::Group { frames } => frames.iter_mut().for_each(strip_raw_rel_attrs),
-        FrameContent::Raw { xml, .. } => strip_rel_attrs(xml),
+        FrameContent::Shape { text: Some(body), .. } => body.paragraphs.iter_mut().for_each(|p| para(p, cb)),
+        FrameContent::Table { table: t } => table(t, cb),
+        FrameContent::Group { frames } => frames.iter_mut().for_each(|f| for_each_raw(f, cb)),
+        FrameContent::Raw { xml, .. } => cb(xml),
         FrameContent::Shape { text: None, .. } | FrameContent::Picture { .. } => {}
     }
 }

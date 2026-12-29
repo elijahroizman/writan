@@ -455,6 +455,20 @@ impl SlidesDoc {
         self.view.copy_frames()
     }
 
+    /// The slides at `indexes`, as bytes for `pasteSlides` here or in another presentation.
+    #[wasm_bindgen(js_name = copySlides)]
+    pub fn copy_slides(&self, indexes: Vec<u32>) -> Option<Vec<u8>> {
+        self.view.copy_slides(&indexes.into_iter().map(|i| i as usize).collect::<Vec<_>>())
+    }
+
+    /// Puts copied slides after the one at `after`, and shows the first. Returns how many there are.
+    #[wasm_bindgen(js_name = pasteSlides)]
+    pub fn paste_slides(&mut self, copy: &js_sys::Uint8Array, after: usize) -> Option<usize> {
+        let count = self.view.paste_slides(shared_bytes(copy), after);
+        self.view.sync_caret();
+        count
+    }
+
     /// The selected text while editing.
     #[wasm_bindgen(js_name = copyText)]
     pub fn copy_text(&self) -> String {

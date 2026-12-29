@@ -9,6 +9,7 @@ import { transitionLabel } from './transitions'
 import { webKit } from '../../engine/host'
 import type { SectionInfo, SlideInfo, SlidesEngine } from '../../engine/slides/engine'
 import { undoKey } from '../../engine/slides/SlideCanvas'
+import { copySlides, keepCut } from '../../engine/slides/slideClipboard'
 import { SlideImage } from '../../engine/slides/SlideImage'
 
 /** How a click picks slides: on its own, added to or taken from the picked ones, or a run from the last pick. */
@@ -204,6 +205,23 @@ export const SlideStrip = memo(function SlideStrip({
   }, [activeIndex, measured, collapsed])
 
   useEffect(() => () => dragCleanupRef.current?.(), [])
+
+  // WebKit asks before it sends the clipboard's events, since nothing on the page is selected.
+  useEffect(() => {
+    const list = listRef.current!
+    const allow = (e: Event) => e.target === list && e.preventDefault()
+    const asked = ['beforecopy', 'beforecut', 'beforepaste']
+    asked.forEach((type) => list.addEventListener(type, allow))
+    return () => asked.forEach((type) => list.removeEventListener(type, allow))
+  }, [])
+  const onCopy = (e: React.ClipboardEvent, cut: boolean) => {
+    // Not from a section's name being typed.
+    if (e.target !== listRef.current || !copySlides(engine, selected, e.clipboardData)) return
+    e.preventDefault()
+    if (!cut) return
+    keepCut()
+    onDelete()
+  }
 
   // The slide itself shows first, with its own thumbnail, which is the same drawing. The other
   // thumbnails in view are drawn a frame after it, and the ones just past them a frame later.
@@ -442,6 +460,8 @@ export const SlideStrip = memo(function SlideStrip({
       aria-label="Slides"
       aria-multiselectable
       tabIndex={0}
+      onCopy={(e) => onCopy(e, false)}
+      onCut={(e) => onCopy(e, true)}
       onKeyDown={(e) => {
         if (e.key === 'Delete' || e.key === 'Backspace') onDelete()
         else if (['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft'].includes(e.key)) {
