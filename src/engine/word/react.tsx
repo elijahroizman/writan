@@ -353,11 +353,13 @@ function Content() {
 }
 
 /** The link popover: an address field while editing, the address with edit and remove buttons for a link. */
-function HyperLink() {
+function HyperLink({ onApply, onOpen }: { onApply: () => void; onOpen: (url: string) => void }) {
   const { link } = useCtx()
   const state = useSyncExternalStore(link.subscribe, link.get)
   const field = useRef<HTMLDivElement>(null)
+  const preview = useRef<HTMLAnchorElement>(null)
   useEffect(() => {
+    if (state.mode === 'preview') preview.current?.focus({ preventScroll: true })
     if (state.mode === 'editing') {
       const input = field.current?.querySelector('input')
       input?.focus({ preventScroll: true })
@@ -376,23 +378,31 @@ function HyperLink() {
               placeholder="Paste or type a link"
               onChange={(e) => link.setUrl(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Escape') {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                   e.preventDefault()
-                  link.close()
+                  if (state.url.trim()) onApply()
                 }
               }}
             />
           </div>
           <div className="docx-hyperlink-popup__actions">
             <Button onClick={link.close}>Cancel</Button>
-            <Button variant="primary" className="docx-hyperlink-popup__apply" disabled={!state.url.trim()}>
+            <Button variant="primary" onClick={onApply} disabled={!state.url.trim()}>
               Apply
             </Button>
           </div>
         </>
       ) : (
         <>
-          <a className="docx-hyperlink-popup__url" href={state.url} onClick={(e) => e.preventDefault()}>
+          <a
+            ref={preview}
+            className="docx-hyperlink-popup__url"
+            href={state.url}
+            onClick={(e) => {
+              e.preventDefault()
+              onOpen(state.url)
+            }}
+          >
             {state.url}
           </a>
           <div className="docx-hyperlink-popup__actions">
