@@ -12,7 +12,7 @@ Show your slides full screen, with or without your notes in front of you.
 
 The play button in the bar at the bottom also starts from this slide. For buttons in the inspector, right-click it and turn on **Present**.
 
-Hidden slides are skipped.
+Hidden slides are skipped. If you start from one, the show begins at the next slide that isn't hidden, or at the one before when there's none after it.
 
 ## Move through the slides
 

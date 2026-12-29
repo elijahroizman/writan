@@ -291,7 +291,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     const url = el?.link?.url
     const video = url ? parseVideoLink(url) : null
     const slide = engine.slideAt(engine.state.active)?.id
-    if (!url || !video || video.provider === 'other' || !slide || engine.state.frames.join() !== id) return false
+    if (!url || !video || !slide || engine.state.frames.join() !== id) return false
     setPlaying({ slide, id, url, embed: video.embedUrl })
     return true
   }
@@ -430,7 +430,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const insertVideo = async (raw: string) => {
     const link = parseVideoLink(raw)
     if (!link) {
-      await platform.showError('That doesn’t look like a video link. Paste a YouTube or Vimeo address.')
+      await platform.showError('Paste the link of a YouTube or Vimeo video. For a video from anywhere else, download it and add it with “Video or sound file”.', 'Writan can’t play that link on a slide')
       return false
     }
     const poster = await videoPoster(link)
