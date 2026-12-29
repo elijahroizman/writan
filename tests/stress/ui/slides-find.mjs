@@ -71,6 +71,19 @@ try {
   check('all are replaced', left === 'No plan here' && (await count()) === 'No results', left)
   await run({ cmd: 'undo' })
   check('and one undo takes back one', (await page.evaluate(() => window.__slides.slides.map((s) => s.notes.includes('budget')))).join() === 'false,true')
+
+  // Two new slides with the same ids on them.
+  await run({ cmd: 'addSlide', after: 1, layout: null })
+  await run({ cmd: 'insertTextBox' })
+  await run({ cmd: 'insertText', text: 'Quarter' })
+  await run({ cmd: 'endEdit' })
+  await run({ cmd: 'duplicateSlides', indexes: [2] })
+  await page.getByRole('textbox', { name: 'Find', exact: true }).fill('quarter')
+  await page.getByRole('button', { name: /^Next \(/ }).click()
+  await run({ cmd: 'moveSlide', from: 3, to: 2 })
+  await replace.click()
+  const which = await page.evaluate(() => [2, 3].map((i) => JSON.parse(window.__slides.doc.elements(i)).at(-1).text).join())
+  check('of a new slide and its copy, the one the match was on changes', which === 'plan,Quarter', which)
 } finally {
   await done(browser, logs)
 }

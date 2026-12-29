@@ -806,8 +806,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     if (!m || !findQuery.current) return
     // Before it changes: a new slide's id does too.
     const skip = { slide: slideOf(m), id: m.id }
-    engine.run({ cmd: 'replaceMatch', index: matchIndex, text: by })
-    runFind(findQuery.current, { index: matchIndex, skip })
+    const changed = engine.run<number>({ cmd: 'replaceMatch', index: matchIndex, text: by })
+    runFind(findQuery.current, { index: matchIndex, skip: changed ? skip : undefined })
   }
   const replaceAll = (by: string) => {
     if (!matches.length || !findQuery.current) return
