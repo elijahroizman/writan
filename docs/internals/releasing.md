@@ -62,17 +62,27 @@ A scheduled agent makes one each night if the app changed. Otherwise, only make 
    git switch --detach origin/main
    ```
 
-2. See what changed: `node scripts/nightly.mjs changes`. If it says nothing in the app has changed, stop. There's no nightly to make.
-3. Check that `ci` passed on that commit. If it's still running, wait for it. If it failed, stop and say what failed.
-4. Write [the highlights](#nightly-highlights) in a file outside the repository, and read the whole text once with `node scripts/nightly.mjs notes <file>`. It refuses highlights that are too many or too long.
-5. Start it, and follow the run to its end:
+2. See what changed since the last nightly:
 
    ```sh
-   gh workflow run nightly.yml --ref main -F notes=@<file>
-   gh run list --workflow nightly.yml --limit 1
+   export STABLE_RELEASES="$(gh api --paginate 'repos/elijahroizman/writan/releases?per_page=100' \
+     --jq '.[] | select((.draft | not) and (.prerelease | not)) | .tag_name')"
+   node scripts/nightly.mjs changes
    ```
 
-6. If a job fails, rerun the failed jobs once: `gh run rerun <id> --failed`. If it fails again, stop and say which job and why. The nightly stays a draft until every platform's files are on it, so nobody gets half of one. Don't publish or edit the draft by hand.
+   If it says nothing in the app has changed, stop. There's no nightly to make.
+3. Check that `ci` passed on that commit. If it's still running, wait for it. If it failed, stop and say what failed.
+4. Write [the highlights](#nightly-highlights) in a file outside the repository, and read the whole text once with `node scripts/nightly.mjs notes <file>`. It refuses highlights that are too many or too long.
+5. Start it for the commit you read and checked, and find its run. It can take a few seconds to be listed:
+
+   ```sh
+   commit="$(git rev-parse HEAD)"
+   gh workflow run nightly.yml --ref main -F notes=@<file> -f commit="$commit"
+   gh run list --workflow nightly.yml --commit "$commit" --limit 1
+   ```
+
+   The run stops before it builds if `main` has moved on, or if another nightly already has these changes. If `main` moved on, start again from step 1, at most three times.
+6. Follow that run to its end by its id. If a build job fails, rerun the failed jobs once: `gh run rerun <id> --failed`. If it fails again, stop and say which job and why. The nightly stays a draft until every platform's files are on it, so nobody gets half of one. Don't publish or edit the draft by hand.
 
 `-f publish=false` only builds, and also works on another branch.
 

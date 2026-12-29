@@ -162,7 +162,7 @@ test('highlights that are too many, too long or in another form stop the nightly
   git('tag', 'v1.0.0')
   commit('feat: second')
   const long = `- **Long.** ${'word '.repeat(40)}`
-  for (const [notes, why] of [[Array(7).fill(HIGHLIGHT).join('\n'), /7 highlights/], [long, /At most 35 words/], [`Try this:\n${HIGHLIGHT}`, /this one doesn't: Try this:/]]) {
+  for (const [notes, why] of [[Array(7).fill(HIGHLIGHT).join('\n'), /7 highlights/], [long, /At most 35 words/], [`Try this:\n${HIGHLIGHT}`, /this one doesn't: Try this:/], [`${HIGHLIGHT}\rAnd this.`, /this one doesn't: And this\./]]) {
     const r = run(['notes'], { STABLE_RELEASES: 'v1.0.0', NOTES: notes })
     assert.equal(r.status, 1)
     assert.match(r.stderr, why)

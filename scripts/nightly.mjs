@@ -160,7 +160,10 @@ export function highlightsProblem(text) {
 }
 
 /** What the app is built from. A nightly with changes only elsewhere would be the same app again. */
-const APP = ['src', 'crates', 'src-tauri', 'public', 'index.html', 'headless.html', 'package-lock.json', 'vite.config.ts']
+const APP = [
+  ...['src', 'crates', 'src-tauri', 'public', 'assets', 'index.html', 'headless.html', 'vite.config.ts', 'package.json', 'package-lock.json'],
+  ...['engine', 'wasm-tools', 'licenses'].map((script) => `scripts/${script}.mjs`),
+]
 
 /**
  * Where a nightly's list of changes starts: the newest earlier nightly this commit has since the
@@ -210,7 +213,8 @@ function notes(file) {
   const { since, label } = notesBaseline(latestStable())
   const commits = commitsSince(since)
   const repo = process.env.GITHUB_REPOSITORY || 'elijahroizman/writan'
-  const highlights = (file ? readFileSync(file, 'utf8') : process.env.NOTES || '').trim()
+  // Markdown ends a line at a lone carriage return too.
+  const highlights = (file ? readFileSync(file, 'utf8') : process.env.NOTES || '').replace(/\r\n?/g, '\n').trim()
   const problem = highlights && highlightsProblem(highlights)
   if (problem) throw new Error(problem)
   const out = highlights ? [highlights] : []

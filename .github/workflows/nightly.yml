@@ -16,7 +16,7 @@ name: Nightly
 #
 # docs/internals/releasing.md says when to run it and how to write its highlights:
 #
-#   gh workflow run nightly.yml --ref main -F notes=@highlights.md
+#   gh workflow run nightly.yml --ref main -F notes=@highlights.md -f commit=<the commit they're for>
 #
 # It publishes a GitHub pre-release with that tag holding the installers, the update bundles
 # and the Linux packages, with notes giving the "notes" input, a count of the fixes and a link to
@@ -34,6 +34,10 @@ on:
     inputs:
       notes:
         description: The highlights, at most 6 lines like "- **Name.** What it does." (docs/internals/releasing.md)
+        type: string
+        default: ''
+      commit:
+        description: Only build if main is still at this commit, and the app changed since the last nightly
         type: string
         default: ''
       publish:
@@ -76,6 +80,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NOTES: ${{ inputs.notes }}
+          COMMIT: ${{ inputs.commit }}
         run: |
           set -euo pipefail
           # The published stable releases, which the version follows: a stable tag whose release
@@ -83,6 +88,15 @@ jobs:
           STABLE_RELEASES="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '.[] | select((.draft | not) and (.prerelease | not)) | .tag_name')"
           export STABLE_RELEASES
+          # Whoever wrote the highlights read the changes up to one commit, and checked its CI. Another
+          # nightly may have been published while this run waited its turn, too.
+          if [ -n "$COMMIT" ]; then
+            if [ "$COMMIT" != "$GITHUB_SHA" ]; then
+              echo "::error::main has moved on from $COMMIT to $GITHUB_SHA. Start again from what's new."
+              exit 1
+            fi
+            node scripts/nightly.mjs changes
+          fi
           # version, tag, label and title, all from the same minute.
           node scripts/nightly.mjs names > "$RUNNER_TEMP/names"
           cat "$RUNNER_TEMP/names"
