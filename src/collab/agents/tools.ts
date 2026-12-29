@@ -834,15 +834,12 @@ function replaceText(e: WordEngine | SlidesEngine, find: string, by: string, mat
   }
   // Presentations find text whatever its case.
   if (matchCase) throw new ToolError('In a presentation, replace_text can’t match case. Leave match_case out, or use set_shape_text.')
-  const found = e.run<{ slide: number; id: string }[]>({ cmd: 'find', query: find })
+  const found = e.run<{ slide: number; id: string | null }[]>({ cmd: 'find', query: find })
   if (!found.length) return `“${find}” isn’t in the presentation.`
-  // The presentation says how many shapes it changed: a match whose formatting changes partway
-  // through it is left.
-  const { matched, changed } = e.run<{ matched: number; changed: number }>({ cmd: 'replaceAll', text: by })
-  const left = matched - changed
-  return left
-    ? `Replaced in ${changed} shape${changed === 1 ? '' : 's'}. In ${left} more, the text’s formatting changes partway through it, so it wasn’t replaced there; use set_shape_text.`
-    : `Replaced in ${changed} shape${changed === 1 ? '' : 's'}.`
+  e.run({ cmd: 'replaceAll', text: by })
+  const shapes = found.filter((m) => m.id).length
+  const notes = found.length - shapes
+  return `Replaced in ${[shapes && plural(shapes, 'shape'), notes && `the notes of ${plural(notes, 'slide')}`].filter(Boolean).join(' and ')}.`
 }
 
 // ── Where everyone is

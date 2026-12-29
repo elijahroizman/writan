@@ -14,8 +14,8 @@ use office_wasm::{byte_array, byte_offset, err, json, resolve_media, shared_byte
 pub struct SlidesDoc {
     view: SlidesView,
     host: Host,
-    /// The last find's matches: (slide, frame id).
-    matches: Vec<(usize, u32)>,
+    /// The last find's matches: (slide, frame id), without one for speaker notes.
+    matches: Vec<(usize, Option<u32>)>,
     query: String,
 }
 
@@ -684,7 +684,7 @@ impl SlidesDoc {
                 out = serde_json::json!(self
                     .matches
                     .iter()
-                    .map(|(s, f)| serde_json::json!({ "slide": s, "id": f.to_string() }))
+                    .map(|(s, f)| serde_json::json!({ "slide": s, "id": f.map(|id| id.to_string()) }))
                     .collect::<Vec<_>>());
             }
             Cmd::ReplaceMatch { index, text } => {
