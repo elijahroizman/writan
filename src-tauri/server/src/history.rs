@@ -4,8 +4,9 @@
 //! (`history/objects/ab/cdef…`), so saving an unchanged file or two files with the same content
 //! costs nothing. Each file has a log (`history/logs/<sha256 of its path>.json`) listing its
 //! versions newest first. Older versions are thinned out the way Time Machine does it: every save
-//! from the last hour, then one per 10 minutes for a day, one a day for a month, one a week after
-//! that. Versions with a name are always kept.
+//! from the last hour (of a big file, only the newest [`RECENT_BYTES`] of them), then one per 10
+//! minutes for a day, one a day for a month, one a week after that. Versions with a name are always
+//! kept.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -172,6 +173,11 @@ pub const MAX_VERSIONS: usize = 300;
 /// Maximum unnamed `"outside"` versions kept per document so external sync tools cannot grow
 /// version history unboundedly (while `"original"` and user-labeled versions always stay).
 pub const MAX_OUTSIDE_VERSIONS: usize = 30;
+/// Every save from the last hour is kept until they come to this much, and past that one per 10
+/// minutes: autosave can write hundreds an hour, each a whole copy of the file's pictures.
+pub const RECENT_BYTES: u64 = 100 * 1024 * 1024;
+/// This many are kept however big they are.
+pub const RECENT_SAVES: usize = 5;
 const MINUTE: u64 = 60_000;
 const HOUR: u64 = 60 * MINUTE;
 const DAY: u64 = 24 * HOUR;
@@ -492,12 +498,19 @@ pub fn thin(mut versions: Vec<Version>, now: u64) -> Vec<Version> {
 /// Thin newest first, returning just the dropped hashes for garbage collection.
 fn thin_in_place(versions: &mut Vec<Version>, now: u64) -> Vec<String> {
     let mut protected = 0;
+    let (mut recent, mut recent_bytes) = (0, 0u64);
     // The bucket of the last kept version, per age band, so each bucket keeps its newest.
     let mut last_bucket: Option<(u8, u64)> = None;
     let mut removed: Vec<_> = versions
         .extract_if(.., |v| {
             let age = now.saturating_sub(v.time);
-            let bucket = if age < HOUR {
+            let pinned = v.label.is_some() || v.source != "save";
+            if !pinned {
+                recent += 1;
+                recent_bytes = recent_bytes.saturating_add(v.size);
+            }
+            let all = recent <= RECENT_SAVES || recent_bytes <= RECENT_BYTES;
+            let bucket = if age < HOUR && all {
                 None
             } else if age < DAY {
                 Some((1, v.time / (10 * MINUTE)))
@@ -506,7 +519,6 @@ fn thin_in_place(versions: &mut Vec<Version>, now: u64) -> Vec<String> {
             } else {
                 Some((3, v.time / (7 * DAY)))
             };
-            let pinned = v.label.is_some() || v.source != "save";
             if pinned {
                 protected += 1;
             }
@@ -996,6 +1008,35 @@ mod tests {
         let kept = thin(versions, now);
         assert_eq!(kept.len(), 2);
         assert!(kept.iter().any(|x| x.label.as_deref() == Some("Draft 1")));
+    }
+
+    #[test]
+    fn big_files_keep_fewer_of_the_last_hours_saves() {
+        // An hour of saves, 12 seconds apart, thinned after each as they are when saving.
+        let hour = |size: u64| {
+            let mut kept = Vec::new();
+            for i in 0..300 {
+                let now = 100 * DAY + i * 12_000;
+                kept.insert(
+                    0,
+                    Version {
+                        size,
+                        ..v(now, None)
+                    },
+                );
+                thin_in_place(&mut kept, now);
+            }
+            kept
+        };
+        let mb = 1024 * 1024;
+        assert_eq!(hour(mb / 4).len(), 300);
+        // The newest 25, and one for each 10 minutes before them.
+        let kept = hour(4 * mb);
+        assert_eq!(kept.len(), 25 + 6);
+        assert!(kept
+            .windows(2)
+            .all(|w| w[0].time - w[1].time <= 10 * MINUTE));
+        assert_eq!(hour(200 * mb).len(), RECENT_SAVES + 6);
     }
 
     #[test]
