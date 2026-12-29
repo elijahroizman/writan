@@ -1981,5 +1981,23 @@ fn a_rules_newer_functions_are_marked_in_the_file() {
     pkg.replace("xl/worksheets/sheet1.xml", xml.replace("_xlfn.", "").into_bytes()).unwrap();
     let mut old = SheetsView::open(&pkg.to_bytes().unwrap(), "Book.xlsx").unwrap();
     assert!(old.conditional_rules(0).iter().any(|r| r.spec.icons.as_ref().is_some_and(|i| i.from[0].value == "IFNA(5,1)")));
-    assert_eq!(sheet_xml(&old.save().unwrap(), "xl/worksheets/sheet1.xml").matches("_xlfn.").count(), 3);
+    let marks = |bytes: &[u8]| sheet_xml(bytes, "xl/worksheets/sheet1.xml").matches("_xlfn.").count();
+    let old_bytes = pkg.to_bytes().unwrap();
+    let saved = old.save().unwrap();
+    assert_eq!(marks(&saved), 3);
+
+    // Edits kept for recovery go back on the file as it was, and on the one that was saved.
+    let widen = |v: &mut SheetsView, width: f64| {
+        v.recovery_start();
+        v.set_column_width(0, 0, Some(width));
+        let office_engine::collab::JournalTake::Delta(op) = v.recovery_take() else { panic!("no edits kept") };
+        op
+    };
+    let mut fresh = SheetsView::open(&old_bytes, "Book.xlsx").unwrap();
+    for (bytes, op) in [(&old_bytes, widen(&mut fresh, 20.0)), (&saved, widen(&mut old, 30.0))] {
+        let mut back = SheetsView::open(bytes, "Book.xlsx").unwrap();
+        back.recovery_start();
+        assert!(back.recovery_apply(&op));
+        assert_eq!(marks(&back.save().unwrap()), 3);
+    }
 }

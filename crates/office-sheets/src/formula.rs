@@ -231,7 +231,9 @@ pub fn file_text(src: &str) -> String {
         match tok {
             Tok::Ident(name) => {
                 let called = next == Some(&Tok::Open);
-                let prefix = if name.get(..3).is_some_and(|marker| marker.eq_ignore_ascii_case("_xl")) {
+                // Marked already. A name of one's own can start like that, but a dot can't be in it.
+                let marked = name.contains('.') && name.get(..3).is_some_and(|start| start.eq_ignore_ascii_case("_xl"));
+                let prefix = if marked {
                     None
                 } else if local[i] == Local::Name {
                     Some("_xlpm.")
@@ -1971,7 +1973,7 @@ mod tests {
             "_xlfn.PERCENTILE.EXC(A1:A9,0.25)+SUM(_xlfn._xlws.SORT(A1:A9))"
         );
         assert_eq!(display_text("_xlfn._xlws.SORT(A1:A9)"), "SORT(A1:A9)");
-        assert_eq!(file_text("LAMBDA(_price,_price*2)"), "_xlfn.LAMBDA(_xlpm._price,_xlpm._price*2)");
+        assert_eq!(file_text("LAMBDA(_a,_xlB,_a*_xlB)"), "_xlfn.LAMBDA(_xlpm._a,_xlpm._xlB,_xlpm._a*_xlpm._xlB)");
         for (typed, stored) in [
             ("[@Qty]*Sales[@Price]", "Sales[[#This Row],[Qty]]*Sales[[#This Row],[Price]]"),
             ("[@[Unit price '#1]]", "Sales[[#This Row],[Unit price '#1]]"),
