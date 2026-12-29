@@ -577,8 +577,9 @@ impl WordView {
     fn on_text(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> bool {
         let Some(at) = self.hit(host, page, x, y) else { return false };
         let Some((pb, _, _)) = self.find_box(host, &at.path) else { return false };
+        let story = matches!(self.story, StoryId::Story(_)).then(|| self.box_page_origin(host, &at.path, 0.0));
         pb.layout.lines.iter().any(|l| {
-            let (on, _, top) = self.box_page_origin(&at.path, pb.y + l.top + l.height / 2.0);
+            let (on, _, top) = story.unwrap_or_else(|| self.box_page_origin(host, &at.path, pb.y + l.top + l.height / 2.0));
             let y = y - top - pb.y - l.top;
             on == page && !l.frags.is_empty() && (0.0..l.height).contains(&y)
         })
@@ -635,8 +636,8 @@ impl WordView {
                 let (pb, _, dy) = self.find_box(host, &id.path)?;
                 let p = pos::para(self.blocks(self.story), &id.path)?;
                 let line = pb.layout.line_of(text::flat(p).spans.get(id.inline)?.0, false);
-                let page = |v: &Self, line: usize| v.box_page_origin(&id.path, dy + pb.y + pb.layout.lines[line].top).0;
-                (page(self, 0), page(self, line))
+                let mut page = |line: usize| self.box_page_origin(host, &id.path, dy + pb.y + pb.layout.lines[line].top).0;
+                (page(0), page(line))
             }
         };
         // Text that went around it can have gone on to a later page, as far as from where its paragraph starts.

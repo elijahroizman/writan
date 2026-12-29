@@ -840,6 +840,78 @@ fn a_picture_in_a_header_takes_an_edited_one_and_a_flipped_one_isnt_cropped() {
 }
 
 #[test]
+fn a_picture_in_a_header_footer_or_note_is_picked_and_cropped() {
+    // Low enough for a page that is mostly margins: the footer's picture reaches above the bottom one.
+    for place in ["header", "footer", "footnote", "endnote"] {
+        let (mut v, mut host) = open(&para("Some text"));
+        v.set_selection(Selection::caret(Pos::new(Path::top(0), 4)));
+        match place {
+            "header" => assert!(v.edit_header_footer(0, crate::StoryKind::Header)),
+            "footer" => assert!(v.edit_header_footer(0, crate::StoryKind::Footer)),
+            "footnote" => assert!(v.insert_note(&mut host, crate::NoteKind::Footnote)),
+            _ => assert!(v.insert_note(&mut host, crate::NoteKind::Endnote)),
+        }
+        v.insert_image(PNG, "image/png", 120.0, 110.0);
+        let to = v.selection().focus.clone();
+        v.set_selection(Selection { anchor: Pos::new(to.path.clone(), to.offset - 3), focus: to });
+        let (page, x, y, w, h) = v.overlay_core(&mut host).image.unwrap_or_else(|| panic!("{place}: no box around it"));
+        let drawn = pictures_on(&mut v, page);
+        assert!(
+            drawn.iter().any(|d| close([d.0, d.1, d.2, d.3], [x, y, w, h])),
+            "{place}: {x} {y} {w} {h} isn't where it's drawn: {drawn:?}"
+        );
+        if place.starts_with(['h', 'f']) && !place.ends_with("note") {
+            assert!(v.in_header_footer(page, y + 5.0).is_some(), "{place}: a click at the picture's top leaves it");
+        }
+
+        // A click anywhere on it picks it.
+        for down in [5.0, h - 5.0] {
+            let end = v.selection().focus.clone();
+            v.set_selection(Selection::caret(end));
+            v.click(&mut host, page, x + w / 2.0, y + down, false, 1);
+            assert!(v.state().image.is_some(), "{place}: a click {down} down it");
+        }
+        v.crop_picture(&mut host, [50.0, 0.0, 0.0, 0.0], (60 * 9525, 110 * 9525), (0, 0));
+        assert_eq!(crop_of(&v), [50.0, 0.0, 0.0, 0.0], "{place}");
+        assert_eq!(v.overlay_core(&mut host).image.map(|b| b.3), Some(60.0), "{place}");
+    }
+}
+
+#[test]
+fn a_footers_picture_is_picked_on_whichever_page_its_clicked() {
+    let (mut v, mut host) = open(&(para("One") + r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"# + &para("Two")));
+    assert!(v.page_count() == 2 && v.edit_header_footer(0, crate::StoryKind::Footer));
+    v.insert_image(PNG, "image/png", 120.0, 110.0);
+    v.layout(&mut host);
+    for page in [1, 0] {
+        let (x, y, w, h) = pictures_on(&mut v, page)[0];
+        v.click(&mut host, page, x + w / 2.0, y + h / 2.0, false, 1);
+        let picked = v.overlay_core(&mut host).image.unwrap_or_else(|| panic!("page {page}: it isn't picked"));
+        assert!(picked.0 == page && close([picked.1, picked.2, picked.3, picked.4], [x, y, w, h]), "page {page}: {picked:?}");
+    }
+}
+
+#[test]
+fn a_picture_in_a_low_cell_is_picked_anywhere_on_it() {
+    let (mut v, mut host) = open(&para("Some text"));
+    assert!(v.edit_header_footer(0, crate::StoryKind::Header));
+    v.insert_table(4, 2);
+    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 3, 1, 0]), 0)));
+    v.insert_image(PNG, "image/png", 60.0, 40.0);
+    v.layout(&mut host);
+    let (x, y, w, h) = pictures_on(&mut v, 0)[0];
+    for down in [2.0, h - 2.0] {
+        v.set_selection(Selection::caret(Pos::new(Path(vec![0, 0, 0, 0]), 0)));
+        v.click(&mut host, 0, x + w / 2.0, y + down, false, 1);
+        assert!(v.state().image.is_some(), "a click {down} down it");
+    }
+}
+
+fn pictures_on(v: &mut WordView, page: usize) -> Vec<(f64, f64, f64, f64)> {
+    super::drawing_tests::pictures(&v.paint(&mut FixedMeasurer::default(), page).items)
+}
+
+#[test]
 fn an_edited_picture_loses_its_drawing_in_svg() {
     let twin = r#"<a:extLst><a:ext uri="{28A0092B-C50C-407E-A947-70E740481C1C}"/><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rIdPic"/></a:ext></a:extLst>"#;
     let picture = super::drawing_tests::PICTURE
