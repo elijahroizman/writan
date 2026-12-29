@@ -1829,9 +1829,17 @@ impl SheetsView {
     /// Whether a table or PivotTable that a part just put on a sheet is on no other table, which can have grown there. It's
     /// taken back if it is.
     fn apart_on_sheet(&mut self, done: &CStep) -> bool {
-        let CStep::Part { name, .. } = done else { return true };
-        let of = |s: &Sheet| s.part.as_deref().is_some_and(|p| office_core::opc::names::rels_part(p) == *name);
-        let Some(sheet) = self.sheets().iter().position(of) else { return true };
+        let list = |s: &Sheet| s.origin.get().and_then(|o| o.child(ns::X, "tableParts")).map(Element::to_xml_string);
+        let sheet = match done {
+            CStep::Part { name, .. } => {
+                let of = |s: &Sheet| s.part.as_deref().is_some_and(|p| office_core::opc::names::rels_part(p) == *name);
+                self.sheets().iter().position(of)
+            }
+            // Its list of tables comes with the sheet.
+            CStep::Sheet { sheet, before, after, .. } if list(before) != list(after) => Some(*sheet),
+            _ => None,
+        };
+        let Some(sheet) = sheet else { return true };
         let tables: Vec<Range> = self.tables(sheet).iter().filter_map(|t| Range::parse(&t.range)).collect();
         let pivots = crate::pivots::on_sheet(&self.doc, sheet).concat();
         let on = |a: &Range, b: &Range| super::commands::overlaps(a, b);
@@ -2439,7 +2447,7 @@ impl SheetsView {
             let typed: Vec<_> = typed.into_iter().map(|(_, s)| s).collect();
             let known = |s: &CStep| {
                 let CStep::Cells { cells, .. } = s else { return true };
-                on.is_some_and(|on| self.says_elsewhere(on, &renamed, cells.len()))
+                on.is_some_and(|on| self.says_elsewhere(on, &renamed, cells))
             };
             let lost = grown.iter().any(|(_, (_, s))| renamed.missed_by(s, on) && !known(s));
             if lost || written_now(&typed).iter().any(|s| renamed.missed_by(s, on)) {
@@ -2470,11 +2478,11 @@ impl SheetsView {
         from.is_some_and(|from| super::grow::strips(from, to).all(|r| self.free_of_others(sheet, r)))
     }
 
-    /// Whether more than `n` formulas in the table say what `renamed` calls something else.
-    fn says_elsewhere(&self, sheet: usize, renamed: &Renamed, n: usize) -> bool {
-        let rows = self.sheets()[sheet].rows.iter().flat_map(|r| r.cells.iter().map(|c| (CellRef::new(r.index, c.col), c)));
-        let says = rows.filter(|(at, c)| renamed.covers(*at) && c.formula.as_deref().is_some_and(|f| renamed.misses(f, true)));
-        says.take(n + 1).count() > n
+    /// Whether a formula in the table that isn't among `cells` says what `renamed` calls something else.
+    fn says_elsewhere(&self, sheet: usize, renamed: &Renamed, cells: &[CellChange]) -> bool {
+        let but: std::collections::HashSet<CellRef> = cells.iter().map(|c| c.0).collect();
+        let mut rows = self.sheets()[sheet].rows.iter().flat_map(|r| r.cells.iter().map(|c| (CellRef::new(r.index, c.col), c)));
+        rows.any(|(at, c)| renamed.covers(at) && !but.contains(&at) && c.formula.as_deref().is_some_and(|f| renamed.misses(f, true)))
     }
 
     /// Makes undoing a growth in `steps` go by the table as it is now, as others can have had it grow too. What they typed over
@@ -2486,7 +2494,9 @@ impl SheetsView {
         for step in &mut steps[..at] {
             match step {
                 CStep::Part { name, before, after } => {
-                    if let Some(shrunk) = super::grow::without(&live, before, &growth) {
+                    // As it was, to the byte, if nobody has changed it.
+                    let shrunk = if *before == live { Some(after.clone()) } else { super::grow::without(&live, before, after) };
+                    if let Some(shrunk) = shrunk {
                         (*name, *before, *after) = (growth.part.clone(), live.clone(), shrunk);
                     }
                 }
@@ -2516,7 +2526,7 @@ impl SheetsView {
             }
             let new = |c: &Element| growth.cols.iter().find(|new| c.attr("id") == Some(&new.0)).map(|new| new.1.clone());
             let names = (sent.start.col..).zip(headers::columns(&made)).filter_map(|(col, c)| Some((col, new(c)?)));
-            let names: std::collections::BTreeMap<u32, Option<String>> = names.collect();
+            let names: std::collections::BTreeMap<u32, Option<super::grow::HeaderFormula>> = names.collect();
             // Unless someone took out those before them.
             let mut past = names.keys().copied().filter(|col| *col > from.end.col);
             if past.clone().next() == Some(from.end.col + 1) {
@@ -4167,7 +4177,7 @@ impl Shared for SheetsView {
             "moveSheet" => self.take_move_sheet(step, since),
             "hideSheet" => self.take_hide_sheet(step, since),
             "renameSheet" => self.take_rename_sheet(step, all, since),
-            "sheet" => self.take_sheet(step, all),
+            "sheet" => self.take_sheet(step, all).filter(|done| self.apart_on_sheet(done)),
             "book" => self.take_book(step, all),
             "charts" => self.take_charts(step, all, after),
             "shapes" => self.take_shapes(step, all, alone),
@@ -8457,6 +8467,19 @@ mod tests {
             assert_eq!(room.views[1].sheets()[1].value(at("A5")).display(), "after");
             apart(&room);
         }
+        // One made where it grew in between is refused.
+        let mut room = with_table(2);
+        room.views[0].set_input(0, at("C9"), "Ann");
+        room.views[0].collab_stage();
+        let typed = room.views[0].collab_take().unwrap();
+        room.seq += 1;
+        let op = json!({ "seq": room.seq, "client": "c0", "id": typed["id"], "base": typed["base"], "steps": typed["steps"] });
+        room.views.iter_mut().for_each(|v| _ = v.collab_receive(&op));
+        room.views[1].create_table(0, Range::parse("E9:F10").unwrap()).unwrap();
+        room.send(0);
+        room.sync();
+        range_of(&room);
+        apart(&room);
         // A PivotTable made there as it grew is refused.
         let mut room = growing(2);
         let mut host = office_engine::measure::FixedMeasurer::default();
@@ -8541,6 +8564,16 @@ mod tests {
             room.sync();
             assert_eq!((range_of(&room).as_str(), shows(&room.views[0], "C9").as_str()), ("C3:E8", "under"), "{sent}");
         }
+        // Someone else had it grow by one of the two rows first.
+        let mut room = with_table(2);
+        room.views[0].paste(0, Range::parse("C9").unwrap(), "a\nb", None);
+        room.views[1].set_input(0, at("D9"), "Ann");
+        room.send(1);
+        room.sync();
+        assert_eq!(range_of(&room), "C3:E10");
+        assert!(room.views[0].undo());
+        room.sync();
+        assert_eq!((range_of(&room).as_str(), shows(&room.views[1], "D9").as_str()), ("C3:E9", "Ann"));
         // What someone typed over a filled cell stays.
         let mut room = growing(2);
         room.views[0].set_input(0, at("F4"), "=[@head1]&1");
