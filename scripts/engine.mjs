@@ -251,7 +251,7 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
         '*::WordView>::copy*',
         '*::WordView>::insert_table*',
         '*::WordView>::table_op*',
-        '*::WordView>::crop_image*',
+        '*::WordView>::crop_*',
         '*::WordView>::insert_paragraphs*',
         '*::WordView>::delete_blocks*',
         '*::WordView>::replace*',

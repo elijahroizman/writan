@@ -558,7 +558,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   private pageSetupVersion = 0
   private cachedParaFormat: { version: number; raw: string } | null = null
   private cachedShapeInfo: { version: number; raw: string } | null = null
-  private cachedControlInfo: { version: number; raw: string } | null = null
+  private cachedControlSettings: { version: number; raw: string } | null = null
   private cachedPageSetup: { version: number; raw: string; sections: number } | null = null
 
   /** Lays the document out again once the math font arrives. */
@@ -706,8 +706,10 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     const overlayOnly = cmd.cmd === 'setMarks' || cmd.cmd === 'patchMarks'
     if (!overlayOnly) this.finishProgressive()
     if (cmd.cmd === 'insertText' && typeof cmd.text === 'string' && !/[\uD800-\uDFFF]/.test(cmd.text)) {
+      const collapsedText =
+        !this.state.hasSelection && !this.overlay.rects.length && !this.state.image && !this.state.drawing
       this.doc.insertText(cmd.text)
-      this.refresh(false, undefined, !cmd.text.includes('\n') && !cmd.text.includes('\r'))
+      this.refresh(false, undefined, collapsedText && !cmd.text.includes('\n') && !cmd.text.includes('\r'))
       return null as T
     }
     const out = JSON.parse(this.doc.command(JSON.stringify(cmd))) as T
@@ -859,13 +861,26 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     return raw
   }
 
-  /** Cached `doc.controls(false)` JSON; skips WASM round-trips while typing inside a text control. */
-  controlInfoRaw(): string {
+  /**
+   * Cached `doc.controls(false)` JSON for the inspector; skips WASM round-trips while typing
+   * inside `'text'` / `'other'` content controls. Because `text`/`empty` are not kept up to date
+   * across plain typing in those controls, those two fields are stripped for `'text'` / `'other'`
+   * so callers cannot observe stale text-control content.
+   */
+  controlSettingsRaw(): string {
     if (this.disposed) return ''
-    if (this.cachedControlInfo?.version === this.controlInfoVersion) return this.cachedControlInfo.raw
+    if (this.cachedControlSettings?.version === this.controlInfoVersion) return this.cachedControlSettings.raw
     const raw = this.doc.controls(false) ?? ''
-    if (raw) this.cachedControlInfo = { version: this.controlInfoVersion, raw }
-    return raw
+    if (!raw) return ''
+    let stored = raw
+    if (this.state.control?.kind === 'text' || this.state.control?.kind === 'other') {
+      const parsed = JSON.parse(raw) as ControlInfo
+      parsed.text = ''
+      parsed.empty = false
+      stored = JSON.stringify(parsed)
+    }
+    this.cachedControlSettings = { version: this.controlInfoVersion, raw: stored }
+    return stored
   }
 
   /** Cached `doc.pageSetup()` JSON; skips WASM round-trips during plain typing in single-section docs. */
@@ -1083,5 +1098,9 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     this.markWindow = null
     this.allMarksCache = null
     this.revisionList = null
+    this.cachedParaFormat = null
+    this.cachedShapeInfo = null
+    this.cachedControlSettings = null
+    this.cachedPageSetup = null
   }
 }

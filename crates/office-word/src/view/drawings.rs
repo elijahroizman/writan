@@ -981,9 +981,10 @@ pub(super) fn simple_picture_border(doc: &Document, props: &Element) -> Option<(
     let solid = ln.child(ns::A, "solidFill")?;
     let color = office_core::drawing::Color::in_drawingml(solid)?;
     let css = super::resolve::paint_color(doc.theme.as_ref(), &color).css();
-    // Office defaults `<a:ln>` width to 1 pt (12,700 EMU) when `w` is omitted.
-    let width = ln.attr("w").and_then(|w| w.parse::<i64>().ok()).map(Emu).unwrap_or(Emu(12_700));
-    Some((css, emu_px(width).max(0.5)))
+    // Match `office_core::drawing::shape::Line::parse` + `office_slides::view::draw::line_css`:
+    // unit-suffixed lengths parse via `Emu::parse(w, 1)` and omitted `w` defaults to 1 px.
+    let width = ln.attr("w").and_then(|w| Emu::parse(w, 1)).map(emu_px).unwrap_or(1.0).max(0.5);
+    Some((css, width))
 }
 
 /// Whether a picture needs the on-demand shape renderer: cut to a non-rectangular outline,
