@@ -11,7 +11,7 @@ import type { MenuEntry } from '../../components/ui'
 import { PopoverMenu } from '../../components/ui'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { isMac } from '../../lib/platform'
-import { putRich, richIn, type RichPara } from '../../lib/richText'
+import { pastesPlain, putRich, richIn, type RichPara } from '../../lib/richText'
 import { spellingMenu } from '../../lib/spelling'
 import { isPainting, paintSelection, usePainter, usePainting } from '../painter'
 import { useEngineSelector } from '../selector'
@@ -84,8 +84,6 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
   const dragRef = useRef<Drag | null>(null)
   dragRef.current = drag
   const composing = useRef(false)
-  /** Set by the shortcut for pasting plain text, for the paste event that follows it. */
-  const pastePlain = useRef(false)
   const [spelling, setSpelling] = useState<SlideSpelling | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
 
@@ -402,7 +400,6 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (composing.current || e.nativeEvent.isComposing) return
     const mod = isMac ? e.metaKey : e.ctrlKey
-    pastePlain.current = mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'v'
     if (st.editing) {
       const does = textKey(e)
       if (does) run(does)
@@ -530,14 +527,14 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
   }
 
   const onPaste = (e: React.ClipboardEvent) => {
+    const text = e.clipboardData.getData('text/plain')
+    const plain = pastesPlain() && !!text
     const frames = e.clipboardData.getData(SLIDES_CLIPBOARD)
-    if (frames && !st.editing) {
+    if (frames && !st.editing && !plain) {
       e.preventDefault()
       void engine.pasteFrames(frames)
       return
     }
-    const plain = pastePlain.current
-    pastePlain.current = false
     const rich = plain ? null : richIn(e.clipboardData)
     if (rich) {
       e.preventDefault()
@@ -545,7 +542,6 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
       run({ cmd: 'pasteRich', rich, text: own ? JSON.parse(own) : null })
       return
     }
-    const text = e.clipboardData.getData('text/plain')
     if (!text) return
     e.preventDefault()
     run({ cmd: 'pasteText', text: text.replace(/\r\n?/g, '\n') })

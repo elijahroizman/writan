@@ -51,11 +51,7 @@ impl SlidesView {
             let blocks = frame_blocks(f);
             let (from, to) = e.sel.ordered();
             let cells = pos::cells_between(&blocks, &e.sel.anchor.path, &e.sel.focus.path);
-            let within = |path: &Path| match (&cells, path.cell()) {
-                (Some([a, b]), Some((_, r, c))) => (a.1..=b.1).contains(&(r as usize)) && (a.2..=b.2).contains(&(c as usize)),
-                _ => true,
-            };
-            let paths = pos::paras_between(&blocks, &from.path, &to.path).into_iter().filter(within);
+            let paths = pos::paras_between(&blocks, &from.path, &to.path).into_iter();
             self.take(
                 slide,
                 f,
@@ -212,8 +208,8 @@ fn paragraph_of(rich: &RichPara) -> Paragraph {
 fn insert_paragraphs(blocks: &mut Vec<Block>, sel: &Selection, mut paragraphs: Vec<Paragraph>) -> Edit {
     let mut e = delete_text(blocks, sel);
     let at = e.selection.as_ref().map_or_else(|| sel.focus.clone(), |s| s.focus.clone());
-    let Some(p) = pos::para(blocks, &at.path) else { return e };
-    let (head, tail) = text::split(p, at.offset);
+    let Some(p) = pos::para(blocks, &at.path).cloned() else { return e };
+    let (head, tail) = text::split(&p, at.offset);
     let (before, after) = (text::len(&head) > 0, text::len(&tail) > 0);
     let Some(mut last) = paragraphs.pop() else { return e };
     let alone = paragraphs.is_empty();
@@ -221,18 +217,18 @@ fn insert_paragraphs(blocks: &mut Vec<Block>, sel: &Selection, mut paragraphs: V
     // What the line's own paragraph says stays when there's text of it left.
     let dressed = |like: &Paragraph, content: Vec<Inline>| Paragraph { content, ..like.clone() };
     if after && !(alone && before) {
-        last = dressed(&tail, last.content);
+        last = dressed(&p, last.content);
     }
     if alone && before {
         offset += text::len(&head);
-        last = dressed(&head, [head.content.clone(), last.content].concat());
+        last = dressed(&p, [head.content.clone(), last.content].concat());
     }
     last.content.extend(tail.content.iter().cloned());
     if last.mark.is_none() {
         last.mark.clone_from(&tail.mark);
     }
     if let Some(first) = paragraphs.first_mut().filter(|_| before) {
-        *first = dressed(&head, [head.content.clone(), std::mem::take(&mut first.content)].concat());
+        *first = dressed(&p, [head.content.clone(), std::mem::take(&mut first.content)].concat());
     }
     let n = paragraphs.len() as u32;
     let all = paragraphs.into_iter().chain([last]).map(Block::Paragraph).collect();
