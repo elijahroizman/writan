@@ -1127,6 +1127,30 @@ fn typed_in(body: &str, xfrm: &str, para: &str, typed: &str) -> (SlidesView, Box
     (v, b)
 }
 
+#[test]
+fn pasted_text_goes_in_the_selected_shape_or_a_box_of_its_own() {
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&deck(&[&["Title"]])).unwrap();
+    let count = v.slides()[0].frames.len();
+    let text = |v: &SlidesView, id| v.frame(id).unwrap().paragraphs().iter().map(|p| p.plain_text()).collect::<Vec<_>>();
+    v.paste_text(&mut host, "One\nTwo");
+    let id = v.sel.frames[0];
+    assert_eq!((v.slides()[0].frames.len(), text(&v, id)), (count + 1, vec!["One".to_string(), "Two".into()]));
+    assert!(v.sel.editing.is_none(), "it's selected, not being typed in");
+    assert!(slide_xml(&v.save().unwrap(), 0).contains(r#"<a:bodyPr wrap="square"><a:spAutoFit/></a:bodyPr><a:lstStyle/><a:p>"#));
+    // At the end of the shape that's selected.
+    v.paste_text(&mut host, "!");
+    assert_eq!(text(&v, id), ["One", "Two!"]);
+    assert!(v.undo());
+    assert_eq!(text(&v, id), ["One", "Two"]);
+    assert!(v.undo());
+    assert_eq!(v.slides()[0].frames.len(), count);
+    // A table can't take it as a whole.
+    let table = v.insert_table(2, 2);
+    v.paste_text(&mut host, "Beside");
+    assert!(v.sel.frames[0] != table && text(&v, v.sel.frames[0]) == ["Beside"]);
+}
+
 /// Answers for the outlines a view asks for: each letter a square an em wide and 0.7 em tall.
 pub(super) fn give_square_letters(v: &mut SlidesView) -> usize {
     let wanted = v.take_wanted_outlines();

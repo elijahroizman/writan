@@ -1817,11 +1817,19 @@ impl SlidesView {
 
     /// A text box in the middle of the slide, ready to type in.
     pub fn insert_text_box(&mut self) -> u32 {
+        self.add_text_box(Origin::default())
+    }
+
+    /// Does [`Self::insert_text_box`], with the markup of the text's `body`.
+    fn add_text_box(&mut self, body: Origin) -> u32 {
         let (w, h) = self.size();
         let (bw, bh) = (w * 0.4, 60.0);
         let xf = Xfrm { x: px_emu((w - bw) / 2.0), y: px_emu((h - bh) / 2.0), width: px_emu(bw), height: px_emu(bh), ..Default::default() };
         let mut f = Frame::text_box(0, xf, vec![Paragraph::default()]);
         f.name = String::new();
+        if let FrameContent::Shape { text: Some(text), .. } = &mut f.content {
+            text.origin = body;
+        }
         let id = self.insert_frame(f);
         self.sel.editing = Some(Editing { frame: id, cell: None, sel: Selection::caret(Pos::start()) });
         id
@@ -2538,6 +2546,39 @@ impl SlidesView {
         let typing = s.chars().count() == 1;
         let s = s.to_string();
         self.edit_text(if typing { Some("typing") } else { None }, |blocks, sel| type_over(blocks, sel, &s, props.as_ref()));
+    }
+
+    /// Pastes text where the caret is. With no text being edited it goes at the end of the one shape that's selected,
+    /// as in PowerPoint, or else in a new text box in the middle of the slide, as tall as the text.
+    pub fn paste_text(&mut self, host: &mut dyn Measurer, s: &str) {
+        if self.sel.editing.is_some() {
+            return self.insert_text(s);
+        }
+        // Not in an equation's box, which `begin_edit` doesn't open either.
+        let is_math = |f: &Frame| f.description.as_deref().is_some_and(|d| d.starts_with(LATEX_MATH_PREFIX));
+        let holds_text = |f: &&Frame| matches!(f.content, FrameContent::Shape { connector: false, .. }) && !is_math(f);
+        let into = if let [id] = self.sel.frames[..] { self.frame(id).filter(holds_text).map(|f| f.id) } else { None };
+        self.begin_group();
+        let id = into.unwrap_or_else(|| {
+            let fits = Element::new(ns::A, "bodyPr").with_attr("", "wrap", "square").with_child(Element::new(ns::A, "spAutoFit"));
+            self.add_text_box(Origin::new(Element::new(ns::P, "txBody").with_child(fits).with_child(Element::new(ns::A, "lstStyle"))))
+        });
+        let end = self.frame(id).and_then(|f| pos::story_end(&frame_blocks(f))).unwrap_or(Pos::start());
+        self.pending = None;
+        self.sel.editing = Some(Editing { frame: id, cell: None, sel: Selection::caret(end) });
+        self.insert_text(s);
+        if into.is_none() {
+            self.fit_text(host);
+            let height = px_emu(self.size().1).0;
+            self.change_slide(self.sel.active, None, |s| {
+                if let Some(x) = find_frame_mut(&mut s.frames, id).and_then(|f| f.shape.xfrm.as_mut()) {
+                    x.y = Emu(((height - x.height.0) / 2).max(0));
+                }
+            });
+        }
+        self.end_edit();
+        self.history.group_goes_to(self.sel.clone());
+        self.end_group();
     }
 
     pub fn backspace(&mut self, word: bool) {
