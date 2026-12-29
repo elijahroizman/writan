@@ -9,6 +9,7 @@ const XLSX = fileURLToPath(new URL('../samples/L1-layout-check.xlsx', import.met
 
 const { browser, page, logs } = await launch({
   init: () => {
+    localStorage.getItem('workspace.folder') || localStorage.setItem('workspace.folder', JSON.stringify({ root: '/work', visible: true, expanded: [], recent: [] }))
     localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false, delay: 1, kinds: {} } }))
     const real = window.__TAURI_INTERNALS__.invoke
     window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
@@ -87,6 +88,9 @@ try {
     check(`${how}, which fails: it says so`, /can’t close/.test(await dialog.textContent()))
     await dialog.getByRole('button', { name: 'OK', exact: true }).click()
     check(`${how}, which fails: what's still unsaved is kept again, before anything is typed`, await kept(3), JSON.stringify(await rows()))
+    const next = await page.evaluate(() => ['session', 'folder'].map((k) => JSON.parse(localStorage.getItem(`workspace.${k}`))))
+    if (how === 'Quit') check(`${how}, which fails: the tabs and the folder are remembered again`, next[0].paths.length === 3 && next[1].root === '/work', JSON.stringify(next))
+    else check(`${how}, which fails: the tabs are remembered again`, next[0].paths.length === 3, JSON.stringify(next))
     await edit('LATER')
     await page.waitForTimeout(2500)
     await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('md'))
