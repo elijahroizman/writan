@@ -9,8 +9,11 @@ The inspector changes with what's selected. Click an empty part of the slide to 
 - **Add one:** click **+** above the slide list and pick a layout, or press ⇧⌘N (Ctrl+M on Windows and Linux) for a slide with the same layout as the current one.
 - **Move one:** drag it in the slide list.
 - **Pick several:** ⌘-click them, or ⇧-click for all in between. The inspector then changes them together.
+- **Copy to another presentation:** pick the slides, copy them, then click a slide in the other presentation and paste. They go after it.
 - **Duplicate, hide or delete:** right-click a slide. A hidden slide stays in the file, and is left out of the slideshow, print and PDFs.
 - **See older versions of one slide:** right-click it and pick **History**.
+
+Pasted slides take on the look of the presentation they're pasted in, on the layout with the same name or else the closest one. Everything on them comes along, with their notes, animations and transitions. A link to another slide goes along if that slide was copied too.
 
 To give a slide another layout, choose it from the list under **Slide** in the inspector.
 
@@ -30,6 +33,8 @@ Right-click the heading to rename or remove the section. **Remove section** keep
 In a list, Tab at the start of an item moves it a level in, and ⇧Tab a level out. **Increase indent** and **Decrease indent** in the inspector do the same from anywhere in it.
 
 Text you paste on a slide gets a text box of its own. If a shape or text box is selected, it goes at the end of the text there instead.
+
+It keeps its formatting, from another slide, a Word document, a web page or another app: bold, italic, underline, color, size, font, lists and links. Between slides, whatever wasn't set on the text itself follows the box you paste in. Press ⇧⌘V (Ctrl+Shift+V) to paste only the words.
 
 **Text** in the inspector formats the selected words, or all the text of the selected objects. **Spacing and columns** below it has line spacing, space between paragraphs, and columns for a text box.
 
@@ -59,8 +64,11 @@ Tables, charts and groups can only open a web address. For ready-made buttons, u
 
 ## Limits
 
-- Slides can't be copied to another presentation. Copy what's on them instead: press ⌘A on the slide, copy, and paste in the other presentation. The layout and background don't come along.
-- Text copied from a slide or pasted into one loses its formatting.
+- Pasted slides can't keep the look of the presentation they're from.
+- Slides can be copied between presentations open in Writan, not to or from PowerPoint.
+- Only the words of speaker notes are copied with a slide, not pictures added on its notes page in PowerPoint.
+- More than 16 MB of copied slides, such as ones with a long video, can only be pasted while their presentation is open.
+- A table pasted from a web page or another app becomes text with tabs between the cells. Pictures in the text are left out.
 - Text in a group can't be edited until you ungroup it.
 - Only whole objects can be given a link. Links on words from PowerPoint are kept and work in the slideshow, but can't be added or changed.
 - Reactions and assigned tasks from PowerPoint show on comments, but can't be added or changed.

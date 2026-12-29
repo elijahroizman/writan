@@ -955,12 +955,7 @@ impl WordView {
             self.story = *story;
             self.edit_drawing(id, |drawing| {
                 if let Some(blip) = super::commands::find_mut(drawing, ns::A, "blip") {
-                    blip.set_attr(ns::R, "embed", relation.clone());
-                    // Word would go on showing the file it's linked to, or its drawing in SVG.
-                    blip.remove_attr(ns::R, "link");
-                    if let Some(more) = blip.child_mut(ns::A, "extLst") {
-                        more.children.retain(|n| !matches!(n, Node::Element(e) if e.elements().any(|s| s.local == "svgBlip")));
-                    }
+                    office_core::formats::dml::show_picture(blip, &relation);
                 }
                 let Some(ratio) = reshape else { return };
                 let (w, _) = size_of(drawing);

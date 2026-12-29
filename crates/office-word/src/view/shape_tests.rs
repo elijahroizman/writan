@@ -891,6 +891,52 @@ fn a_footers_picture_is_picked_on_whichever_page_its_clicked() {
     }
 }
 
+#[test]
+fn a_picture_in_a_low_cell_is_picked_anywhere_on_it() {
+    let (mut v, mut host) = open(&para("Some text"));
+    assert!(v.edit_header_footer(0, crate::StoryKind::Header));
+    v.insert_table(4, 2);
+    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 3, 1, 0]), 0)));
+    v.insert_image(PNG, "image/png", 60.0, 40.0);
+    v.layout(&mut host);
+    let (x, y, w, h) = pictures_on(&mut v, 0)[0];
+    for down in [2.0, h - 2.0] {
+        v.set_selection(Selection::caret(Pos::new(Path(vec![0, 0, 0, 0]), 0)));
+        v.click(&mut host, 0, x + w / 2.0, y + down, false, 1);
+        assert!(v.state().image.is_some(), "a click {down} down it");
+    }
+}
+
 fn pictures_on(v: &mut WordView, page: usize) -> Vec<(f64, f64, f64, f64)> {
     super::drawing_tests::pictures(&v.paint(&mut FixedMeasurer::default(), page).items)
+}
+
+#[test]
+fn an_edited_picture_loses_its_drawing_in_svg() {
+    let twin = r#"<a:extLst><a:ext uri="{28A0092B-C50C-407E-A947-70E740481C1C}"/><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rIdPic"/></a:ext></a:extLst>"#;
+    let picture = super::drawing_tests::PICTURE
+        .replace(r#"<a:blip r:embed="rIdPic"/>"#, &format!(r#"<a:blip r:embed="rIdPic" r:link="rIdPic">{twin}</a:blip>"#));
+    let floats = anchored(OVER, &at(("column", 0), ("paragraph", 0)), (80, 40), &picture);
+    let inline = format!(
+        r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="762000" cy="381000"/><a:graphic>{picture}</a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+    );
+    for markup in [inline, floats] {
+        // Untouched, it keeps it, also when another relationship to the picture comes first.
+        let mut pkg = office_core::opc::Package::read(&doc(&markup, "<w:p/>")).unwrap();
+        let mut rels = pkg.rels("word/document.xml").unwrap();
+        let own = rels.0.iter().find(|r| r.target.ends_with("p.png")).unwrap().clone();
+        rels.0.insert(0, office_core::opc::rels::Relationship { id: "rIdFirst".into(), ..own });
+        pkg.put_rels("word/document.xml", &rels);
+        let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+        v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+        v.insert_text("a");
+        assert!(body(&mut v).contains("svgBlip"));
+
+        let new = v.replace_media("word/media/p.png", PNG, "image/png", None);
+        assert!(new.is_some());
+        let xml = body(&mut v);
+        assert!(!xml.contains("svgBlip") && !xml.contains("r:link=") && xml.contains("{28A0092B-C50C-407E-A947-70E740481C1C}"), "{xml}");
+        v.undo();
+        assert!(body(&mut v).contains("svgBlip"), "undo brings back both");
+    }
 }

@@ -975,6 +975,9 @@ impl Shared for SlidesView {
 
     fn take_extra(&mut self, extra: &Value) {
         for e in extra.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            if e["parts"].is_array() {
+                self.take_parts(e);
+            }
             if let Some(part) = e["notes"].as_str() {
                 let paras: Option<Vec<Paragraph>> = take_content(&Vec::<Paragraph>::new(), &e["after"]);
                 if let Some(paras) = paras {

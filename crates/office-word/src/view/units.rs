@@ -12,7 +12,7 @@ use office_engine::cuts::Stop;
 use office_engine::floats::{self, below, Across, Column};
 use office_engine::flow::{cap_beside, BlockBox, Cache, CellBox, FlowLayout, Keep, ParaBox, TableBox};
 use office_engine::measure::Measurer;
-use office_engine::para::{Ctx, Gap, LineEnd};
+use office_engine::para::{Ctx, Gap, LineEnd, Spacing};
 use office_engine::pos::Path;
 
 use super::drawings::{self, Paper};
@@ -29,6 +29,8 @@ pub(super) struct Unit {
     pub(super) sub: usize,
     pub(super) top: f64,
     pub(super) bottom: f64,
+    /// How much of that is only line spacing below its text, which can go past the end of the page, as in Word.
+    pub(super) spare: f64,
     /// Which of its paragraph's units it is (0 for a row). The floats a line moved down past are a
     /// unit of their own before it.
     pub(super) line: usize,
@@ -89,6 +91,18 @@ pub(super) fn block_notes(blocks: &[Block], local: &str, ids: &HashMap<String, u
     }
 }
 
+/// How much of line `i` is only spacing below what's on it: not inside the paragraph's borders, nor beside a
+/// drawing that goes down into it.
+pub(super) fn spare(p: &ParaBox, i: usize) -> f64 {
+    let l = &p.layout.lines[i];
+    match p.spec.spacing {
+        Spacing::Multiple(m) if m > 1.0 && p.spec.frame.is_none() => {
+            (l.top + l.height - p.line_reach(i)).clamp(0.0, l.height * (1.0 - 1.0 / m))
+        }
+        _ => 0.0,
+    }
+}
+
 pub(super) fn push_block_units(
     block: &BlockBox,
     block_idx: usize,
@@ -133,6 +147,7 @@ pub(super) fn push_block_units(
                     notes,
                     top: y + p.y + from,
                     bottom: y + p.y + to,
+                    spare: spare(p, i),
                     line: 0,
                     text: (i, n),
                     keep: p.keep,
@@ -145,6 +160,7 @@ pub(super) fn push_block_units(
                 if text_top > unit.top + 0.01 && !l.frags.is_empty() && !p.spec.floats {
                     out.push(Unit {
                         bottom: y + p.y + p.line_reach(i),
+                        spare: 0.0,
                         notes: Vec::new(),
                         break_after: false,
                         col_break: false,
@@ -173,6 +189,7 @@ pub(super) fn push_block_units(
                 notes,
                 top: y + at,
                 bottom: y + bottom,
+                spare: 0.0,
                 line: 0,
                 text: (0, 1),
                 keep,
@@ -201,6 +218,7 @@ pub(super) fn push_block_units(
                         notes,
                         top: y + t.y + top,
                         bottom: y + t.y + bottom,
+                        spare: 0.0,
                         line: 0,
                         text: (0, 1),
                         keep: Keep::default(),
@@ -1766,7 +1784,7 @@ pub(super) fn notes_of(units: &[Unit]) -> Vec<usize> {
 
 /// The least room a page starting with `unit` has to have for it: for a row that's cut, not all of it.
 pub(super) fn least_height(view: &mut WordView, si: usize, unit: &Unit) -> f64 {
-    let mut least = unit.bottom - unit.top;
+    let mut least = unit.bottom - unit.spare - unit.top;
     if let Some(r) = unit.row {
         let block = &mut view.sections[si].flow.blocks[unit.block];
         let y0 = block.top_y();
