@@ -31,7 +31,7 @@ Text you paste on a slide gets a text box of its own. If a shape or text box is 
 
 **Text** in the inspector formats the selected words, or all the text of the selected objects. **Spacing and columns** below it has line spacing, space between paragraphs, and columns for a text box.
 
-You can also use the [format painter](format-painter.md), [insert equations](equations.md), and [find and replace](find-and-replace.md) text on all slides.
+You can also use the [format painter](format-painter.md), [insert equations](equations.md), and [find and replace](find-and-replace.md) text on all slides and in their notes.
 
 ## Speaker notes
 

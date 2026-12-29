@@ -123,6 +123,12 @@ export default function PptxEditor({ tab, active }: EditorProps) {
   return <DeckEditor tab={tab} active={active} engine={engine} />
 }
 
+/** Something Find found: an object on a slide, or without an id its speaker notes. */
+interface Match {
+  slide: number
+  id: string | null
+}
+
 function endTextEditing(engine: SlidesEngine) {
   if (engine.state.editing) engine.run({ cmd: 'endEdit' })
 }
@@ -144,7 +150,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const [mathModal, setMathModal] = useState<{ mode: 'insert' | 'edit'; frameId?: number; initialSpec: LatexMathSpec } | null>(null)
   const [presenting, setPresenting] = useState<{ from: number; presenter: boolean; audience: Audience | null } | null>(null)
   const [findOpen, setFindOpen] = useState<false | 'find' | 'replace'>(false)
-  const [matches, setMatches] = useState<{ slide: number; id: string }[]>([])
+  const [matches, setMatches] = useState<Match[]>([])
   const [matchIndex, setMatchIndex] = useState(0)
   const [scale, setScale] = useState(1)
   const scaleRef = useRef(scale)
@@ -777,16 +783,16 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const toggleNotesRef = useRef(toggleNotes)
   toggleNotesRef.current = toggleNotes
 
-  // ── Find across every slide's text.
+  // ── Find across every slide's text and notes.
   const findQuery = useRef('')
-  const runFind = (query: string, from?: { index: number; skip: string }) => {
+  const runFind = (query: string, from?: { index: number; skip?: Match }) => {
     findQuery.current = query.trim()
-    const found = findQuery.current ? engine.run<{ slide: number; id: string }[]>({ cmd: 'find', query: findQuery.current }) : []
-    // After a replace, carry on from the same place, past the object just changed.
+    const found = findQuery.current ? engine.run<Match[]>({ cmd: 'find', query: findQuery.current }) : []
+    // After a replace, carry on from the same place, past what was just changed.
     let index = 0
     if (from) {
       index = Math.min(from.index, found.length)
-      if (found[index]?.id === from.skip) index++
+      if (from.skip && found[index]?.slide === from.skip.slide && found[index].id === from.skip.id) index++
       if (index >= found.length) index = 0
     }
     setMatches(found)
@@ -797,17 +803,22 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     const m = matches[matchIndex]
     if (!m || !findQuery.current) return
     engine.run({ cmd: 'replaceMatch', index: matchIndex, text: by })
-    runFind(findQuery.current, { index: matchIndex, skip: m.id })
+    runFind(findQuery.current, { index: matchIndex, skip: m })
   }
   const replaceAll = (by: string) => {
     if (!matches.length || !findQuery.current) return
     engine.run({ cmd: 'replaceAll', text: by })
-    runFind(findQuery.current, { index: 0, skip: '' })
+    runFind(findQuery.current, { index: 0 })
   }
-  const goToMatch = (m: { slide: number; id: string }) => {
+  const goToMatch = (m: Match) => {
     go(m.slide)
-    engine.run({ cmd: 'selectFrames', ids: [Number(m.id)] })
+    engine.run({ cmd: 'selectFrames', ids: m.id ? [Number(m.id)] : [] })
+    if (!m.id && !notesOpen) toggleNotes()
   }
+  const foundInNotes = useMemo(() => {
+    const m = findOpen ? matches[matchIndex] : undefined
+    return m && !m.id ? { slide: m.slide, query: findQuery.current } : null
+  }, [findOpen, matches, matchIndex])
   const stepFind = (delta: number) => {
     if (!matches.length) return
     const next = (matchIndex + delta + matches.length) % matches.length
@@ -1039,7 +1050,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           over={!onDesigns && (animated || animatingNow.drawing) ? overSlide : undefined}
         />
       </div>
-      {notesOpen && !onDesigns && <DeckNotesPane engine={engine} finish={finishNotes} />}
+      {notesOpen && !onDesigns && <DeckNotesPane engine={engine} finish={finishNotes} found={foundInNotes} />}
       <FindBar
         open={!!findOpen}
         replacing={findOpen === 'replace'}
@@ -1118,7 +1129,7 @@ const DeckFooterCount = memo(function DeckFooterCount({ engine }: { engine: Slid
   return <span>{count === 1 ? '1 slide' : `${count} slides`}</span>
 })
 
-const DeckNotesPane = memo(function DeckNotesPane({ engine, finish }: { engine: SlidesEngine; finish: MutableRefObject<() => void> }) {
+const DeckNotesPane = memo(function DeckNotesPane({ engine, finish, found }: { engine: SlidesEngine; finish: MutableRefObject<() => void>; found: { slide: number; query: string } | null }) {
   const snap = useEngineSelector(
     engine,
     (e) => {
@@ -1128,7 +1139,7 @@ const DeckNotesPane = memo(function DeckNotesPane({ engine, finish }: { engine: 
     null,
   )
   if (!snap) return null
-  return <NotesPane key={snap.id} slide={snap} onChange={(text) => engine.run({ cmd: 'notes', index: snap.activeIndex, text })} finish={finish} />
+  return <NotesPane key={snap.id} slide={snap} onChange={(text) => engine.run({ cmd: 'notes', index: snap.activeIndex, text })} finish={finish} found={found?.slide === snap.activeIndex ? found : null} />
 })
 
 interface DeckCanvasBarCallbacks {
