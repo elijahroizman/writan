@@ -265,11 +265,11 @@ export class RoomDirectory extends DurableObject {
   }
 
   // Moves the alarm earlier if there are create events it would keep too long. They're few: only
-  // those of the last minutes. Never sets one for right now, which would replace a retry Cloudflare
-  // has pending.
+  // those of the last minutes. Never sets one for the past: a retry Cloudflare has pending is
+  // stored with the time its alarm was due, and stays.
   scheduleEvents() {
     const event = this.oldest("rate_limits", "ts");
-    if (event !== null) this.setAlarmAt(Math.max(eventAlarm(event), Date.now() + EVENT_ROUND_MS));
+    if (event !== null) this.setAlarmAt(Math.max(eventAlarm(event), Date.now()));
   }
 
   // Cloudflare retries a failed alarm up to six times, then drops it.
@@ -307,6 +307,8 @@ export class RoomDirectory extends DurableObject {
       .then((stored) => {
         if (stored !== null) {
           this.alarmAt = stored;
+          // One still to come isn't a retry, so nothing is wrong with it.
+          if (stored > Date.now()) this.alarmFailed = false;
           // The write that failed may have been the one for the create events.
           this.scheduleEvents();
           return;
