@@ -2,12 +2,13 @@
 //! without defining): each part of a table (the whole, banded rows, header row…) with its fill,
 //! borders and text, laid under the cells' own formatting.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use office_core::drawing::{Color, Fill, Rgb};
 use office_core::formats::pptx::TC_PR;
 use office_core::model::{Cell, Document, Table};
+use office_core::opc::Package;
 use office_core::units::parse_bool;
 use office_core::xml::{ns, Element};
 use office_engine::flow::{BorderLine, CellLook, TableLook};
@@ -41,6 +42,48 @@ impl TableStyles {
         out.part = part;
         out
     }
+}
+
+/// The part table styles are in, and its type.
+const PART: (&str, &str) = ("ppt/tableStyles.xml", "application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml");
+
+fn styles_part(pkg: &Package) -> Option<String> {
+    pkg.part_names().find(|p| p.ends_with("tableStyles.xml")).map(str::to_string)
+}
+
+/// The markup of every table style a package defines.
+pub(super) fn all_markup(pkg: &Package) -> Vec<Element> {
+    let xml = styles_part(pkg).and_then(|part| pkg.xml_shared(&part).ok());
+    xml.iter().flat_map(|x| x.root.children_named(ns::A, "tblStyle")).cloned().collect()
+}
+
+/// The markup of the table styles `ids` that a package defines, in its order.
+pub(super) fn style_markup(pkg: &Package, ids: &HashSet<String>) -> Vec<Element> {
+    all_markup(pkg).into_iter().filter(|s| s.attr("styleId").is_some_and(|id| ids.contains(id))).collect()
+}
+
+/// Defines table styles in a package that it doesn't yet. Returns whether there were any.
+pub(super) fn add_styles(pkg: &mut Package, styles: &[Element]) -> bool {
+    let there: HashSet<String> = all_markup(pkg).iter().filter_map(|s| s.attr("styleId").map(str::to_string)).collect();
+    let new: Vec<&Element> = styles.iter().filter(|s| s.attr("styleId").is_some_and(|id| !there.contains(id))).collect();
+    if new.is_empty() {
+        return false;
+    }
+    let part = styles_part(pkg);
+    let xml = part.as_ref().and_then(|p| pkg.xml(p).ok());
+    let mut xml = xml.unwrap_or_else(|| {
+        let root = Element::new(ns::A, "tblStyleLst").with_attr("", "def", format!("{{{}}}", BUILT_IN[6][1]));
+        office_core::xml::XmlDoc::new(root)
+    });
+    xml.root.children.extend(new.into_iter().cloned().map(office_core::xml::Node::Element));
+    if part.is_none() {
+        let related = pkg.main_part().and_then(|main| pkg.relate(&main, "tableStyles", PART.0));
+        if related.is_err() {
+            return false;
+        }
+    }
+    pkg.put_xml(part.as_deref().unwrap_or(PART.0), &xml, PART.1);
+    true
 }
 
 /// A table's style, resolved: its parts by name (`wholeTbl`, `firstRow`, `band1H`…).
