@@ -617,6 +617,11 @@ mod tests {
         assert_eq!([input(&back, 0, "C2"), input(&back, 0, "C3")], ["=[@Amount]*2", "=SUM(Table1[Amount])+[@Amount]"]);
         assert_eq!(back.cell_info(0, at("C3")).display, "11");
 
+        // So does one that also reads another workbook.
+        let mut other = sales();
+        other.set_input(0, at("C2"), "=IFNA([@Amount]*[1]Rates!$B$2,0)");
+        assert_eq!(in_file(&other.save().unwrap())[0], "_xlfn.IFNA(Table1[[#This Row],[Amount]]*[1]Rates!$B$2,0)");
+
         // One that fills more cells is still marked as one that does.
         let mut fills = sales();
         fills.set_input(0, at("E2"), "=SEQUENCE(Table1[@Amount])");
