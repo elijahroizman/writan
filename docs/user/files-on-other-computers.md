@@ -30,7 +30,7 @@ The computer with the files has to be on, with its owner logged in, but Writan d
 
 ## Let an agent help
 
-An [AI agent](ai-agents.md) on the computer with the files can work in the documents you have open from it. On that computer, connect the agent and turn on **Run MCP in the background**. While Writan is closed there, the agent works in your window instead, and only in documents from its own computer.
+An [AI agent](ai-agents.md) on the computer with the files can work in the documents you have open from it. On that computer, connect the agent and turn on **Run MCP in the background**. While Writan is closed there, the agent works in your window instead, and only in documents from its own computer. Both computers need **Let agents into your documents** turned on in **Settings › AI agents**.
 
 ## Stop access
 

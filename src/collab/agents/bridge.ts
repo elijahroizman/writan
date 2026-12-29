@@ -43,8 +43,11 @@ interface Call {
   params: { name?: string; arguments?: Record<string, unknown> } | null
 }
 
-async function answer(call: Call): Promise<unknown> {
+/** Runs a call and gives its answer. `open` says whether agents are still let in the way it came. */
+async function answer(call: Call, open: () => boolean): Promise<unknown> {
   const [{ AgentSession, RENAMED, runTool, ToolError, TOOLS }, { agentFrom }] = await Promise.all([loadTools(), loadIdentity()])
+  // Turned off while those loaded: a new session now would be one nothing ends.
+  if (!open()) return { content: [{ type: 'text', text: 'Agents aren’t let in any more.' }], isError: true }
   if (call.method === 'tools/list') return { tools: TOOLS }
   // Another computer's agents start their own sessions, which can't share an id with this one's.
   const key = call.machine ? `${call.machine}/${call.session}` : call.session
@@ -73,7 +76,7 @@ async function answer(call: Call): Promise<unknown> {
 }
 
 /** A message from the relay's server, answered on the connection it came on. */
-function onMessage(data: string, from: () => Pick<Transport, 'send'> | null, machine?: string) {
+function onMessage(data: string, from: () => Pick<Transport, 'send'> | null, open: () => boolean, machine?: string) {
   let msg: Call | { t: 'end'; session: string }
   try {
     msg = JSON.parse(data)
@@ -89,7 +92,7 @@ function onMessage(data: string, from: () => Pick<Transport, 'send'> | null, mac
   if (msg.t !== 'call') return
   // Only the channel says which computer a call came from.
   const call: Call = machine ? { ...msg, machine } : { ...msg, machine: undefined }
-  void answer(call).then((result) => from()?.send(JSON.stringify({ t: 'result', id: call.id, result })))
+  void answer(call, open).then((result) => from()?.send(JSON.stringify({ t: 'result', id: call.id, result })))
 }
 
 /** Tells the server which tools there are, for agents that ask while Writan is closed. */
@@ -129,7 +132,7 @@ export async function startAgents(token: string, background = false): Promise<vo
     }
     let t: Transport | null = null
     t = await connect(`ws://${base}/bridge/${key}`, {
-      message: (data) => onMessage(data, () => t),
+      message: (data) => onMessage(data, () => t, () => mine === generation),
       closed: (reason) => {
         // Only the connection in use: one that a newer start replaced closes quietly.
         if (!t || bridge !== t) return
@@ -208,12 +211,21 @@ export function followAiSettings(settings: { getState(): Followed; subscribe(f: 
 
 // ── Agents on the person's other computers
 
+let bridgeCalls: Promise<unknown> = Promise.resolve()
+
+/** Tells the app about bridges, one call at a time in the order the page asked, so that after a quick
+ * switch off and on it has what was said last. */
+function tellBridges(cmd: 'remote_bridge' | 'remote_bridge_machines', args: Record<string, unknown>) {
+  bridgeCalls = bridgeCalls.then(async () => (await import('@tauri-apps/api/core')).invoke(cmd, args)).catch(() => {})
+}
+
 /**
  * Lets agents on servers and paired computers (lib/remote.ts) into the documents opened from those computers.
  * Their calls reach this page through the app (`remote_bridge`), each with the machine it came
  * from, and the answers go back with `remote_bridge_send`. Only computers this page has tabs
  * from get a bridge (`remote_bridge_machines`), so their agents reach the app that has their
- * files open. `refresh` asks the app to reach them again, after a new one is added.
+ * files open. `refresh` asks the app to reach them again, after a new one is added. `stop` turns
+ * those agents away at once, and has the app close the bridges.
  */
 export function startRemoteBridge(): { refresh(): void; stop(): void } {
   let stopped = false
@@ -236,13 +248,14 @@ export function startRemoteBridge(): { refresh(): void; stop(): void } {
         // That computer lists these tools to its agents.
         void loadTools().then(({ TOOLS }) => reply(m.machine).send(JSON.stringify({ t: 'tools', tools: TOOLS })))
       }
-      onMessage(m.data, () => reply(m.machine), m.machine)
+      onMessage(m.data, () => reply(m.machine), () => !stopped, m.machine)
     })
-    const again = () => void invoke('remote_bridge', { events }).catch(() => {})
+    const again = () => tellBridges('remote_bridge', { events })
     if (stopped) return null
     again()
     // The computers this page has tabs from, restored ones included, told again when they change.
-    let told = ''
+    // Told once even without any: a page before this one may have had some.
+    let told: string | null = null
     let seen: unknown = null
     const tell = () => {
       const tabs = useWorkspace.getState().tabs
@@ -251,13 +264,13 @@ export function startRemoteBridge(): { refresh(): void; stop(): void } {
       const machines = [...new Set(tabs.flatMap((t) => parseRemotePath(t.path ?? '')?.id ?? []))].sort()
       if (stopped || machines.join() === told) return
       told = machines.join()
-      void invoke('remote_bridge_machines', { machines }).catch(() => {})
+      tellBridges('remote_bridge_machines', { machines })
     }
     tell()
     unwatch = useWorkspace.subscribe(tell)
     // A computer paired again was forgotten in between, and the app dropped it from the set.
     retell = () => {
-      told = ''
+      told = null
       seen = null
       tell()
     }
@@ -281,6 +294,7 @@ export function startRemoteBridge(): { refresh(): void; stop(): void } {
         s.end()
         sessions.delete(key)
       }
+      tellBridges('remote_bridge_machines', { machines: [] })
     },
   }
 }

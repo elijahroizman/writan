@@ -115,6 +115,8 @@ pub struct Mcp {
     /// (`remote/host.rs`). Calls go to the newest while this computer's own page isn't open,
     /// since an older one may belong to a computer that went away without closing.
     remote: Vec<(u64, UnboundedSender<Cmd>)>,
+    /// Whether to take what Tailscale passes on, asked for each such request.
+    on_tailnet: fn() -> bool,
     /// What an agent is told when no page is open and Writan can't be opened.
     closed: &'static str,
     sessions: HashMap<String, Session>,
@@ -140,6 +142,7 @@ impl Mcp {
             bridge_key: bridge_key.to_owned(),
             bridge: None,
             remote: Vec::new(),
+            on_tailnet: || true,
             closed: CLOSED,
             sessions: HashMap::new(),
             calls: HashMap::new(),
@@ -164,6 +167,10 @@ impl Mcp {
     /// What agents are told while no page is open, on a computer without the app (`writan serve`).
     pub fn set_closed_message(&mut self, message: &'static str) {
         self.closed = message;
+    }
+
+    pub fn set_on_tailnet(&mut self, on: fn() -> bool) {
+        self.on_tailnet = on;
     }
 
     /// Where calls go: this computer's page, or else a paired computer's. With the bridge's id.
@@ -416,10 +423,10 @@ fn read_request(stream: &TcpStream, mcp: &SharedMcp) -> Result<Request, &'static
     req.parse(&head).map_err(|_| "400 Bad Request")?;
     let target = req.path.ok_or("400 Bad Request")?.to_owned();
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
-    let (generation, check_host) = {
+    let (generation, check_host, on_tailnet) = {
         let guard = mcp.lock().unwrap();
         match guard.as_ref() {
-            Some(m) if m.serves(path) => (m.generation, m.token.is_none()),
+            Some(m) if m.serves(path) => (m.generation, m.token.is_none(), m.on_tailnet),
             _ => return Err("404 Not Found"),
         }
     };
@@ -439,6 +446,11 @@ fn read_request(stream: &TcpStream, mcp: &SharedMcp) -> Result<Request, &'static
         let mut hosts = named("host").map(|h| std::str::from_utf8(h.value).ok());
         let host = hosts.next().flatten();
         if hosts.next().is_some() || !host_allowed(host, super::tailnet::is_this_device) {
+            return Err("403 Forbidden");
+        }
+        // Tailscale may still pass requests on when it couldn't be told to stop.
+        let forwarded = FORWARDED.iter().any(|h| named(h).next().is_some());
+        if forwarded && !on_tailnet() {
             return Err("403 Forbidden");
         }
     }
@@ -728,16 +740,18 @@ fn post(stream: &TcpStream, mcp: &SharedMcp, req: &Request) {
     );
 }
 
+/// Headers a request has when something passed it on.
+const FORWARDED: [&str; 5] = [
+    "forwarded",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "tailscale-user-login",
+    "tailscale-headers-info",
+];
+
 /// Whether a request came from an agent on this computer. One from another device on the tailnet
 /// arrives from Tailscale on 127.0.0.1 too (`tailnet.rs`), with the headers Tailscale adds.
 fn from_this_computer(stream: &TcpStream, req: &Request) -> bool {
-    const FORWARDED: [&str; 5] = [
-        "forwarded",
-        "x-forwarded-for",
-        "x-forwarded-host",
-        "tailscale-user-login",
-        "tailscale-headers-info",
-    ];
     stream.peer_addr().is_ok_and(|a| a.ip().is_loopback())
         && !FORWARDED.iter().any(|h| req.header(h).is_some())
 }
@@ -924,6 +938,24 @@ mod tests {
             assert!(!host_allowed(Some(host), device), "{host}");
         }
         assert!(!host_allowed(None, device));
+    }
+
+    #[test]
+    fn what_tailscale_still_passes_on_is_refused_once_agents_were_turned_off() {
+        let status = |on_tailnet: fn() -> bool, header: &str| {
+            let mut m = Mcp::new(None, "k");
+            m.set_on_tailnet(on_tailnet);
+            let mcp: SharedMcp = Arc::new(Mutex::new(Some(m)));
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut agent = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let head = format!("DELETE /mcp HTTP/1.1\r\nHost: localhost\r\n{header}\r\n");
+            agent.write_all(head.as_bytes()).unwrap();
+            read_request(&listener.accept().unwrap().0, &mcp).err()
+        };
+        let passed_on = "X-Forwarded-For: 100.64.0.2\r\n";
+        assert_eq!(status(|| true, passed_on), None);
+        assert_eq!(status(|| false, passed_on), Some("403 Forbidden"));
+        assert_eq!(status(|| false, ""), None);
     }
 
     #[test]

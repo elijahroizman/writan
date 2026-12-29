@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::collab::{background, tailnet};
+use crate::collab::background;
 use crate::identity::{APP, COMMAND};
 
 /// Set by the Mac script, so the executable knows a terminal ran it.
@@ -458,7 +458,7 @@ fn status(json: bool) -> i32 {
         .as_ref()
         .and_then(|c| background::running(c).filter(|h| h.mcp.unwrap_or(c.enabled)));
     let tailnet_url = match (&config, &health) {
-        (Some(c), Some(_)) => tailnet::status(c.port).url.map(|u| format!("{u}/mcp")),
+        (Some(_), Some(_)) => background::tailnet_status().url.map(|u| format!("{u}/mcp")),
         _ => None,
     };
     let s = Status {

@@ -732,7 +732,7 @@ pub async fn agents_set_background(on: bool) -> Result<(), String> {
 /// Whether agents on the person's other devices can reach the MCP server through Tailscale.
 #[tauri::command]
 pub async fn agents_tailnet() -> tailnet::Tailnet {
-    tauri::async_runtime::spawn_blocking(|| tailnet::status(background::port()))
+    tauri::async_runtime::spawn_blocking(background::tailnet_status)
         .await
         .unwrap_or_default()
 }
@@ -745,7 +745,7 @@ pub async fn agents_tailnet_set<R: Runtime>(
     on: bool,
 ) -> Result<tailnet::Tailnet, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        tailnet::set(background::port(), on, |link| {
+        background::share_on_tailnet(on, |link| {
             use tauri_plugin_opener::OpenerExt;
             let _ = app.opener().open_url(link, None::<&str>);
         })

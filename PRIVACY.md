@@ -147,7 +147,7 @@ When you [let another computer open your files](docs/user/files-on-other-compute
 If you choose **Share on Tailscale**, devices on your tailnet can also read and change the documents you have open. [Who can reach your documents](docs/user/ai-agents.md#who-can-reach-your-documents) has the details.
 
 - By default, Writan stops listening when you quit. **Run MCP in the background** keeps the server running after you quit, starts it at login and lets agents open Writan.
-- An agent on a server or another computer you open files from can work in the documents you have open from there, also when agents aren't let in on this computer.
+- An agent on a server or another computer you open files from can work in the documents you have open from there, while agents are let in on this computer.
 - **Ask at the caret** gives the agent you pick your request, the document's name and what you selected.
 - An agent can ask Writan to download a picture from a web address to put in a document.
 
