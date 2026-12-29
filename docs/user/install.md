@@ -54,7 +54,7 @@ Right-click a file or folder and pick **Open in Writan**. On a PDF there's also 
 - **GNOME Files**: install `python3-nautilus` (Debian, Ubuntu) or `nautilus-python` (Fedora, Arch) first.
 - **Other Linux file managers**: use **Open With**.
 
-Some file types don't get **Open in Writan**, such as text files on a Mac and `.doc` files on Linux. Use **Open With** for those.
+A few file types don't get **Open in Writan**: text files on a Mac, and in Dolphin and Nemo, and `.tex`, `.emf` and `.wmf` files on a Mac. Use **Open With** for those.
 
 ## Use it from a terminal
 
