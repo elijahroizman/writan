@@ -1,6 +1,7 @@
 //! Word documents in the app, as WebAssembly: `WordDoc` opens bytes, draws pages as display
 //! lists (JSON), takes editing commands and saves. Only Word's reader and writer are linked.
 
+#[cfg(test)]
 mod command;
 
 use office_engine::pos::{Path, Pos, Selection};
@@ -1111,7 +1112,7 @@ impl WordDoc {
 
     /// Runs an editing command (JSON); returns its result as JSON (`null` for most).
     pub fn command(&mut self, cmd: &str) -> Result<String, JsError> {
-        let cmd: Cmd = command::read(cmd).map_err(err)?;
+        let cmd: Cmd = office_wasm::command::read(cmd).map_err(err)?;
         // Overlay-only marks do not move text and must not force a progressively opened
         // document through a complete layout just to underline spelling or comments.
         if !matches!(cmd, Cmd::SetMarks { .. } | Cmd::PatchMarks { .. }) {

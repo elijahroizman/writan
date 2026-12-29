@@ -36,6 +36,7 @@ import { descendants, pageMemoryMb, withEnv } from '../tests/stress/perf/pss.mjs
 import { sameCode } from './perf-same.mjs'
 import { cost, jobsFor, likelyChanged } from './perf-size.mjs'
 import { compare, settled } from './perf-verdict.mjs'
+import { compareWasmBuilds } from './perf-wasm.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const args = process.argv.slice(2)
@@ -220,10 +221,10 @@ const ALL_SCENARIOS = [
   { name: 'sort, filter, copy and paste a 5,000-row list', type: 'xlsx-list', seconds: [14, 12], metrics: [ms('sortMs', 10), ms('filterMs', 4), ms('selectMs', 2), ms('copyMs', 10), ms('pasteMs', 10), ms('columnFormatMs', 5), ...mt, ...mem] },
   { name: 'hide and fold a 5,000-row list', type: 'xlsx-outline', seconds: [11, 11], metrics: [ms('hideMs', 10), ms('foldMs', 10), ...mt, ...mem] },
   { name: 'type beside charts of a 5,000-row list', type: 'xlsx-charts', seconds: [25, 21], metrics: [ms('editMs', 3), ms('filteredEditMs', 3), ...mt, ...mem] },
-  { name: 'type beside a combo chart with a trendline, a radar, a surface and bubbles', type: 'xlsx-chart-kinds', seconds: [9, 9], metrics: [ms('kindsMs', 6), ...mt].map((m) => ({ ...m, mainCannot: noChartKinds })) },
-  { name: 'make sparklines for 1,000 rows and type beside them', type: 'xlsx-sparklines', seconds: [9, 9], metrics: [ms('sparksMs', 15), ms('recolorMs', 10), ms('sparkEditMs', 3), ...mt].map((m) => ({ ...m, mainCannot: noSparklines })) },
-  { name: 'move and color text boxes on a sheet', type: 'xlsx-shape-edits', file: 'shapes-sheet.xlsx', seconds: [10, 10], metrics: [ms('moveMs', 6), ms('colorMs', 10), ...mt].map((m) => ({ ...m, mainCannot: noShapeEdits })) },
-  { name: 'pivot a 5,000-row list', type: 'xlsx-pivot', seconds: [24, 22], metrics: [ms('editMs', 3), { ...ms('changeMs', 10), mainCannot: noPivots }, { ...ms('refreshMs', 15), mainCannot: noPivots }] },
+  { name: 'type beside a combo chart with a trendline, a radar, a surface and bubbles', type: 'xlsx-chart-kinds', seconds: [9, 9], metrics: [ms('kindsMs', 6), ...mt, ...mem].map((m) => ({ ...m, mainCannot: noChartKinds })) },
+  { name: 'make sparklines for 1,000 rows and type beside them', type: 'xlsx-sparklines', seconds: [9, 9], metrics: [ms('sparksMs', 15), ms('recolorMs', 10), ms('sparkEditMs', 3), ...mt, ...mem].map((m) => ({ ...m, mainCannot: noSparklines })) },
+  { name: 'move and color text boxes on a sheet', type: 'xlsx-shape-edits', file: 'shapes-sheet.xlsx', seconds: [10, 10], metrics: [ms('moveMs', 6), ms('colorMs', 10), ...mt, ...mem].map((m) => ({ ...m, mainCannot: noShapeEdits })) },
+  { name: 'pivot a 5,000-row list', type: 'xlsx-pivot', seconds: [24, 22], metrics: [ms('editMs', 3), { ...ms('changeMs', 10), mainCannot: noPivots }, { ...ms('refreshMs', 15), mainCannot: noPivots }, ...mt, ...mem] },
   { name: 'type beside the slicers of a 5,000-row table', type: 'xlsx-slicers', seconds: [19, 18], metrics: [{ ...ms('editMs', 3), mainCannot: noSlicers }, { ...ms('filterMs', 6), mainCannot: noSlicers }, ...mt, ...mem] },
   { name: 'pick in a slicer of a 5,000-row table', type: 'xlsx-slicer-picks', seconds: [11, 11], metrics: [ms('pickMs', 6), ...(mem.length ? [{ ...mem[1], key: 'picksPeakMb' }] : []), ...mt].map((m) => ({ ...m, mainCannot: noPicking })) },
   { name: 'type, add rows, comment and copy in a list with 400 comments and 500 links', type: 'xlsx-comments', seconds: [12, 12], metrics: [ms('editMs', 3), ms('rowMs', 6), ms('saveMs', 20), { ...ms('addMs', 6), mainCannot: noComments }, { ...ms('commentSaveMs', 30), mainCannot: noComments }, { ...ms('copyMs', 30), mainCannot: noCopies }, ...(mem.length ? [{ ...mem[1], key: 'commentsPeakMb', mainCannot: noComments }] : []), ...mt] },
@@ -268,8 +269,8 @@ const ALL_SCENARIOS = [
   { name: 'replace text in 1,000 slide frames', type: 'pptx-replace', seconds: [12, 21], metrics: [ms('replaceMs', 5), ms('undoMs', 5), ...mt, ...mem] },
   { name: 'large deck', type: 'pptx', seconds: [16, 23], metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'edit text beside charts and SmartArt', type: 'pptx-charts', seconds: [16, 58], metrics: [ms('editMedianMs', 0.5, 1.25), ms('editP90Ms', 1, 1.35), ...mt, ...mem] },
-  { name: 'animate, type and save in a deck with five animations a slide', type: 'pptx-animations', file: 'normal-deck.pptx', seconds: [10, 14], metrics: [ms('typeMs', 1), ms('saveMs', 8), ...['addMs', 'animatedTypeMs'].map((m) => ({ ...ms(m, 1), mainCannot: noAnimations })), ...['animatedSaveMs', 'playMs'].map((m) => ({ ...ms(m, 8), mainCannot: noAnimations }))] },
-  { name: 'type and save in a deck with five comments a slide', type: 'pptx-comments', file: 'normal-deck.pptx', seconds: [10, 14], metrics: [ms('typeMs', 1), { ...ms('addMs', 1), mainCannot: noComments }, ms('saveMs', 8), { ...ms('commentSaveMs', 8), mainCannot: noComments }] },
+  { name: 'animate, type and save in a deck with five animations a slide', type: 'pptx-animations', file: 'normal-deck.pptx', seconds: [10, 14], metrics: [ms('typeMs', 1), ms('saveMs', 8), ...['addMs', 'animatedTypeMs'].map((m) => ({ ...ms(m, 1), mainCannot: noAnimations })), ...['animatedSaveMs', 'playMs'].map((m) => ({ ...ms(m, 8), mainCannot: noAnimations })), ...mt, ...mem] },
+  { name: 'type and save in a deck with five comments a slide', type: 'pptx-comments', file: 'normal-deck.pptx', seconds: [10, 14], metrics: [ms('typeMs', 1), { ...ms('addMs', 1), mainCannot: noComments }, ms('saveMs', 8), { ...ms('commentSaveMs', 8), mainCannot: noComments }, ...mt, ...mem] },
   { name: 'copy and paste ten slides', type: 'pptx-copy-slides', file: 'normal-deck.pptx', seconds: [10, 14], metrics: [ms('saveMs', 8), ...[ms('copyMs', 8), ms('pasteMs', 8), ms('pastedSaveMs', 8)].map((m) => ({ ...m, mainCannot: noCopiedSlides }))] },
   { name: 'jump to first and last slides', type: 'pptx-navigation', seconds: [11, 26], metrics: [ms('jumpMedianMs', 6), ...mem] },
   { name: 'play the slideshow', type: 'pptx-present', file: 'normal-deck.pptx', seconds: [20, 34], metrics: [ms('presentMs', 6), ms('turnMedianMs', 4), ...mem] },
@@ -591,6 +592,14 @@ try {
     }
   }
   lines.push('', 'Change is the median change across pairs.' + (mem.length ? ' retainedMb is what the page’s renderer processes hold after full collections at the end. peakMb is their peak, sampled every 50 ms.' : ''), '')
+  // Deterministic WASM bundle-size and max-single-function check (once per Chromium comparison).
+  if (!webkit && (!shard || shard.index === 1)) {
+    const wasm = compareWasmBuilds(dirs[0], dirs[1])
+    if (wasm.rows.length) {
+      lines.push(wasm.report)
+      regressions.push(...wasm.regressions)
+    }
+  }
   const unchanged = results.filter((r) => r.unchanged)
   if (unchanged.length) lines.push(`${unchanged.length} of ${results.length} scenarios ran only code that main has too, so they ran once and weren’t compared: ${unchanged.map((r) => r.name).join(', ')}.`, '')
   if (outlived.length) failures.push(`processes of ${outlived.length} runs were still there after cleanup`)
