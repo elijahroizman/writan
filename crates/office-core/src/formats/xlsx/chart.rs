@@ -259,12 +259,14 @@ pub fn known_by(charts: &[Chart], pkg: Option<&Package>) -> Vec<(Option<String>,
         let rels = PartRels::new(pkg, drawing).ok()?;
         Some(xml.root.elements().flat_map(|a| charts_in(a, &rels)).collect())
     };
-    let known = charts.iter().map(|c| {
+    let known = charts.iter().enumerate().map(|(i, c)| {
         let Some(source) = &c.source else { return (c.id.clone(), None) };
         let shown = drawings.entry(&source.drawing).or_insert_with(|| read(&source.drawing).unwrap_or_default());
-        // Nothing says which of two frames with one chart it is.
-        let mut frames = shown.iter().filter(|s| s.part == source.part);
-        let frame = frames.next().filter(|_| frames.next().is_none());
+        // Frames that share a part are in the order of their charts, while they all have one.
+        let frames: Vec<_> = shown.iter().filter(|s| s.part == source.part).collect();
+        let shares = |c: &&Chart| c.source.as_ref().is_some_and(|s| (&s.drawing, &s.part) == (&source.drawing, &source.part));
+        let all = charts.iter().filter(shares).count() == frames.len();
+        let frame = frames.get(charts[..i].iter().filter(shares).count()).filter(|_| all);
         (frame.and_then(|s| s.id.clone()), frame.map(|s| s.number).filter(|n| *n > 0))
     });
     known.collect()

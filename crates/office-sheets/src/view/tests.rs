@@ -1947,6 +1947,19 @@ fn a_new_chart_keeps_its_id_in_the_file() {
     let known = &read.known_charts(0)[0];
     assert_eq!((known.id.as_deref(), known.title.as_deref()), (Some(id), Some("Revenue")));
     assert!(known.number.is_some() && known.cells == "Sheet1!$A$2" && read.sheets()[0].charts[0].alt.decorative, "{known:?}");
+
+    // Two frames that share a chart are told apart, until one goes.
+    let bytes = v.save().unwrap();
+    let drawing = sheet_xml(&bytes, "xl/drawings/drawing1.xml");
+    let (from, to) = (drawing.find("<xdr:twoCellAnchor").unwrap(), drawing.rfind("</xdr:wsDr>").unwrap());
+    let other = drawing[from..to].replace(id, "{2}").replace(r#"id="1""#, r#"id="7""#);
+    let mut pkg = Package::read(&bytes).unwrap();
+    pkg.replace("xl/drawings/drawing1.xml", format!("{}{other}</xdr:wsDr>", &drawing[..to]).into_bytes()).unwrap();
+    let mut both = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
+    let ids = |v: &SheetsView| v.known_charts(0).into_iter().map(|c| (c.id, c.number)).collect::<Vec<_>>();
+    assert_eq!(ids(&both), [(Some(id.into()), Some(1)), (Some("{2}".into()), Some(7))]);
+    both.delete_chart(0, 0);
+    assert_eq!(ids(&both), [(None, None)]);
 }
 
 #[test]
