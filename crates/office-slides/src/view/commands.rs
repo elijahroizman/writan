@@ -2389,7 +2389,7 @@ impl SlidesView {
                 return false;
             }
             // Native OMML equation frames are edited through the LaTeX modal, never raw text editing.
-            if f.description.as_deref().is_some_and(|d| d.starts_with(LATEX_MATH_PREFIX)) {
+            if frame_math_tag(f).is_some() {
                 return false;
             }
             (frame_blocks(f), matches!(f.content, FrameContent::Table { .. }))

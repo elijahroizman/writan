@@ -1887,7 +1887,7 @@ fn a_new_decks_shapes_are_written_in_schema_order() {
 }
 /// A deck whose slide has a text box as PowerPoint writes one with an equation: wrapped, beside a
 /// picture of it for older versions.
-fn deck_with_equation(math: &str) -> Vec<u8> {
+pub(super) fn deck_with_equation(math: &str) -> Vec<u8> {
     let part = "ppt/slides/slide1.xml";
     let mut pkg = office_core::opc::Package::read(&deck(&[&["Title"], &["Other"]])).unwrap();
     pkg.put("ppt/media/image9.png", CLIPBOARD_PNG.to_vec(), "image/png");
@@ -1913,7 +1913,7 @@ fn deck_with_equation(math: &str) -> Vec<u8> {
 }
 
 /// `x` squared, 40 points big, the `x` in the theme's first accent color.
-fn x_squared() -> String {
+pub(super) fn x_squared() -> String {
     let run = |fill: &str, t: &str| format!(r#"<m:r><a:rPr sz="4000">{fill}</a:rPr><m:t>{t}</m:t></m:r>"#);
     let accent = r#"<a:solidFill><a:schemeClr val="accent1"/></a:solidFill>"#;
     format!(r#"<m:oMath xmlns:m="{}"><m:sSup><m:e>{}</m:e><m:sup>{}</m:sup></m:sSup></m:oMath>"#, ns::M, run(accent, "x"), run("", "2"))
@@ -1921,7 +1921,7 @@ fn x_squared() -> String {
 
 /// The one wrapped shape on a saved slide, checked to be as PowerPoint wants it: what it's in, the
 /// shape and the old picture of it.
-fn wrapped(bytes: &[u8], part: &str) -> [office_core::xml::Element; 3] {
+pub(super) fn wrapped(bytes: &[u8], part: &str) -> [office_core::xml::Element; 3] {
     let root = office_core::opc::Package::read(bytes).unwrap().xml(part).unwrap().root;
     let tree = root.path(ns::P, &["cSld", "spTree"]).unwrap();
     let all: Vec<_> = tree.children_named(ns::MC, "AlternateContent").collect();

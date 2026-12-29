@@ -168,7 +168,7 @@ export function Inspector({
               design={design}
             />
           ),
-          equation: count === 1 && el ? <MathInspectorSection mathTag={el.mathTag} onEdit={() => onEditMathModal(el.id)} /> : null,
+          equation: count === 1 && el ? <EquationSection engine={engine} el={el} onEdit={() => onEditMathModal(el.id)} /> : null,
           chart:
             el && chart ? (
               <ChartSection key={`${activeIndex}:${el.id}`} engine={engine} id={Number(el.id)} chart={chart} />
@@ -742,6 +742,12 @@ function Stepper({ label, value, min, max, onChange }: { label: string; value: n
     </div>
   )
 }
+
+/** The equation that's selected, one of Writan's or in text as PowerPoint makes them. */
+const EquationSection = memo(function EquationSection({ engine, el, onEdit }: { engine: SlidesEngine; el: Element; onEdit: () => void }) {
+  const inText = useEngineSelector(engine, (e) => e.doc.selectedEquation(), '')
+  return <MathInspectorSection mathTag={el.mathTag ?? inText} onEdit={onEdit} />
+})
 
 /** Highlighter pens' colors. */
 const HIGHLIGHTS = [

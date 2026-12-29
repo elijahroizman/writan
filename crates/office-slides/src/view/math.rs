@@ -88,7 +88,7 @@ impl display::Objects for &Equations {
 }
 
 /// Makes every color in an equation a plain one, as `office_math` doesn't know the theme's.
-fn plain_colors(el: &mut Element, paint: &Paint) {
+pub(super) fn plain_colors(el: &mut Element, paint: &Paint) {
     if el.is(ns::A, "solidFill") {
         if let Some(Rgba { rgb: Rgb(r, g, b), .. }) = Color::in_drawingml(el).map(|c| paint.color(&c)) {
             el.children = vec![Node::Element(Element::new(ns::A, "srgbClr").with_attr("", "val", format!("{r:02X}{g:02X}{b:02X}")))];
@@ -98,7 +98,7 @@ fn plain_colors(el: &mut Element, paint: &Paint) {
 }
 
 /// The color of an equation whose runs all have one, for its lines and marks: the first run's.
-fn whole_color(equation: &Element) -> Option<String> {
+pub(super) fn whole_color(equation: &Element) -> Option<String> {
     fn runs<'a>(el: &'a Element, out: &mut Vec<Option<&'a str>>) {
         if el.is(ns::M, "r") {
             out.push(el.path(ns::A, &["rPr", "solidFill", "srgbClr"]).and_then(|c| c.attr("val")));

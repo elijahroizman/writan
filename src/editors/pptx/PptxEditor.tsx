@@ -590,8 +590,14 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         setMathModal({ mode: 'edit', frameId, initialSpec: parsed })
         return true
       }
-      return false
     }
+    // One in text, as PowerPoint makes them.
+    const inText = parseLatexTag(engine.doc.selectedEquation())
+    if (inText) {
+      setMathModal({ mode: 'edit', initialSpec: inText })
+      return true
+    }
+    if (frameId != null) return false
     const sel = engine.state.frames.length === 1 ? engine.elements.find((e) => e.id === engine.state.frames[0]) : null
     const existing = parseLatexTag(sel?.mathTag)
     if (sel && existing) {
@@ -726,8 +732,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       return
     }
     const el = ids.length === 1 ? engine.elements.find((e) => e.id === ids[0]) ?? null : null
-    if (el?.mathTag) {
-      items.push({ label: 'Edit equation', icon: <Sigma size={14} />, onSelect: () => openMathModal(Number(el.id)) })
+    if (el?.mathTag || engine.doc.selectedEquation()) {
+      items.push({ label: 'Edit equation', icon: <Sigma size={14} />, onSelect: () => openMathModal() })
     }
     items.push({ label: 'Duplicate', icon: <Copy size={14} />, shortcut: keysFor('pptx.duplicate'), onSelect: () => engine.run({ cmd: 'duplicate' }) })
     if (croppable(el, ids.length)) items.push({ label: 'Crop', icon: <Crop size={14} />, onSelect: startCrop })
@@ -1069,7 +1075,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
               const tag = encodeLatexTag(spec, { width, height, fingerprint })
               if (mathModal.mode === 'edit' && mathModal.frameId != null) {
                 engine.updateMath(mathModal.frameId, tag, omml, linear, width, height)
-              } else {
+              } else if (mathModal.mode === 'insert' || !engine.run<boolean>({ cmd: 'updateEquation', omml, display: spec.display })) {
+                // Also what was typed for one that someone deleted meanwhile.
                 engine.insertMath(tag, omml, linear, width, height)
               }
             }}
