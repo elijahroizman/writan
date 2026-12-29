@@ -56,7 +56,7 @@ Select one or more objects to change them under **Fill & line** and **Effects**:
 ## Limits
 
 - Objects don't snap to each other while you drag them. Use the align buttons, or [Layout check](layout-check.md) to find ones that are slightly off.
-- A table's rows and columns are added and removed at its end. Removing them deletes what's in them. The width of a single column can't be changed.
+- A table's rows and columns are added and removed at its end. Writan asks before it removes one with text in it. The width of a single column can't be changed.
 - A picture that's turned or flipped can't be cropped.
 - There's no freeform drawing.
 - 3-D looks from PowerPoint, such as bevels, show and are kept, but can't be added or changed.

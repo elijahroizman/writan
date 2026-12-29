@@ -87,6 +87,22 @@ fn a_cell_is_split_and_the_others_go_around_it() {
 }
 
 #[test]
+fn a_table_says_whether_its_last_row_and_column_have_text() {
+    let mut v = table();
+    let last = |v: &mut SlidesView| {
+        let table = v.elements(&mut FixedMeasurer::default(), 0).into_iter().find_map(|e| e.table).unwrap();
+        (table.last_row_text, table.last_column_text)
+    };
+    assert_eq!(last(&mut v), (true, true));
+    // Its text is all in the first cell, which stays.
+    select(&mut v, (0, 0), (2, 2));
+    assert!(v.merge_cells());
+    assert_eq!(last(&mut v), (false, false));
+    v.table_op("rows", Some("4"));
+    assert_eq!(last(&mut v), (false, false));
+}
+
+#[test]
 fn single_borders_change_and_the_cells_beside_agree() {
     let mut host = FixedMeasurer::default();
     let mut v = table();

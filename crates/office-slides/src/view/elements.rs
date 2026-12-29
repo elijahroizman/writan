@@ -84,6 +84,9 @@ pub struct ShapeLook {
 pub struct TableInfo {
     pub rows: usize,
     pub columns: usize,
+    /// Whether there's text that goes when the last row does, and the last column.
+    pub last_row_text: bool,
+    pub last_column_text: bool,
     pub header: bool,
     pub banded: bool,
     pub style: Option<String>,
@@ -289,6 +292,12 @@ fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Optio
             Some(TableInfo {
                 rows: table.rows.len(),
                 columns: table.columns.len(),
+                last_row_text: table.rows.last().is_some_and(|r| r.cells.iter().any(super::table_cells::says_something)),
+                last_column_text: table
+                    .rows
+                    .iter()
+                    .filter_map(|r| r.cells.get(table.columns.len().checked_sub(1)?))
+                    .any(super::table_cells::says_something),
                 header: flag("firstRow"),
                 banded: flag("bandRow"),
                 style: table.style.clone(),

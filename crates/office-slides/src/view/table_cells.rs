@@ -65,6 +65,11 @@ fn says_nothing(blocks: &[Block]) -> bool {
     blocks.iter().all(|b| matches!(b, Block::Paragraph(p) if text::len(p) == 0))
 }
 
+/// Whether a cell shows any text. One that's merged into another has none of its own.
+pub(super) fn says_something(cell: &Cell) -> bool {
+    !cell.covered && !says_nothing(&cell.blocks)
+}
+
 /// How many rows and columns a cell is over, which a damaged file can have go past the table's end.
 fn spans(t: &Table, (r, c): At) -> (usize, usize) {
     let cell = &t.rows[r].cells[c];
