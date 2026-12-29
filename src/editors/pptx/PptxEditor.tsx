@@ -71,6 +71,7 @@ import { NotesPane } from './Notes'
 import type { Audience } from './audience'
 import { openAudience } from './audience'
 import { PresentMode } from './PresentMode'
+import { follow } from './follow'
 import type { PickMode } from './SlideStrip'
 import { SlideStrip } from './SlideStrip'
 import { NEW_SLIDE_TEMPLATES, templateLabel } from './templates'
@@ -495,13 +496,9 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     return true
   }
 
-  const newSlideMenu = (anchor: { x: number; y: number }) => {
-    // Someone else can move it while the menu is open.
-    const { id } = engine.slides[engine.state.active] ?? {}
-    const add = (cmd: { cmd: string; template?: string; layout?: string }) => {
-      const at = engine.slides.findIndex((s) => s.id === id)
-      engine.run({ ...cmd, after: at < 0 ? engine.state.active : at })
-    }
+  /** For a slide after the one `after` finds, or the current one. */
+  const newSlideMenu = (anchor: { x: number; y: number }, after = () => [engine.state.active]) => {
+    const add = (cmd: { cmd: string; template?: string; layout?: string }) => after().forEach((at) => engine.run({ ...cmd, after: at }))
     const themed = engine.layouts.length > 1 && engine.layouts.some((layout) => layout.path.startsWith('ppt/writan-design/') && !layout.path.startsWith('ppt/writan-design/default/'))
     const items: MenuEntry[] = themed ? [] : NEW_SLIDE_TEMPLATES.map((template) => ({ label: templateLabel(template), onSelect: () => add({ cmd: 'addTemplate', template }) }))
     if (engine.layouts.length > 1) {
@@ -515,9 +512,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     const slides = engine.slides
     const selectedSlides = currentSelectedSlides()
     const kept = keptSlides()
-    // Someone else can move them while the menu is open, or delete them.
-    const ids = selectedSlides.map((i) => slides[i].id)
-    const chosen = () => engine.slides.flatMap((s, i) => (ids.includes(s.id) ? [i] : []))
+    const chosen = follow(engine, slides, selectedSlides)
     /** Does something with the one slide the menu is for, if it's still there. */
     const on = (f: (at: number) => unknown) => () => chosen().slice(0, 1).forEach(f)
     const duplicate = () => engine.run({ cmd: 'duplicateSlides', indexes: chosen() })
@@ -527,7 +522,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     const clipboard: MenuEntry[] = [
       { label: 'Cut', icon: <Scissors size={14} />, shortcut: 'Mod+X', onSelect: () => copySlidesFromMenu(engine, chosen()) && (keepCut(), deleteSlides(chosen())) },
       { label: 'Copy', icon: <Copy size={14} />, shortcut: 'Mod+C', onSelect: () => copySlidesFromMenu(engine, chosen()) },
-      ...(kept ? [{ label: 'Paste', icon: <ClipboardPaste size={14} />, shortcut: 'Mod+V', onSelect: () => void pasteSlides(kept, Math.max(...(chosen().length ? chosen() : [engine.state.active]))) }] : []),
+      ...(kept ? [{ label: 'Paste', icon: <ClipboardPaste size={14} />, shortcut: 'Mod+V', onSelect: () => chosen().slice(-1).forEach((at) => void pasteSlides(kept, at)) }] : []),
     ]
     if (selectedSlides.length > 1) {
       setMenu({
@@ -535,9 +530,9 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         y,
         items: [
           ...clipboard,
-          { label: `Duplicate ${ids.length} slides`, separatorBefore: true, icon: <Copy size={14} />, onSelect: duplicate },
+          { label: `Duplicate ${selectedSlides.length} slides`, separatorBefore: true, icon: <Copy size={14} />, onSelect: duplicate },
           toggle,
-          { label: `Delete ${ids.length} slides`, icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => deleteSlides(chosen()) },
+          { label: `Delete ${selectedSlides.length} slides`, icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => deleteSlides(chosen()) },
         ],
       })
       return
@@ -554,7 +549,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           onSelect: on((at) => {
             // New slides go after the current one.
             go(at)
-            newSlideMenu({ x, y })
+            newSlideMenu({ x, y }, chosen)
           }),
         },
         { label: 'Duplicate slide', icon: <Copy size={14} />, onSelect: duplicate },
@@ -608,7 +603,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     const { id, count } = engine.sections[at]
     const last = engine.sections.length - 1
     const start = engine.sections.slice(0, at).reduce((n, s) => n + s.count, 0)
-    const ids = engine.slides.slice(start, start + count).map((s) => s.id)
+    const own = follow(engine, engine.slides, engine.slides.slice(start, start + count).map((_, i) => start + i))
     // Someone else can move it while the menu is open, or put slides in it.
     const move = (by: number) => {
       const now = engine.sections.findIndex((s) => s.id === id)
@@ -633,11 +628,12 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
                 onSelect: () => {
                   let from = 0
                   const now = engine.sections.find((s) => s.id === id || void (from += s.count))
-                  const there = now ? engine.slides.slice(from, from + now.count).map((s) => s.id) : []
-                  setPicked([])
+                  const slides = own()
+                  engine.run({ cmd: 'beginGroup' })
+                  deleteSlides(slides)
                   // It stays with the ones put in it since.
-                  if (there.every((s) => ids.includes(s))) engine.run({ cmd: 'removeSection', id, slides: true })
-                  else deleteSlides(there.flatMap((s, i) => (ids.includes(s) ? [from + i] : [])))
+                  if (now && slides.filter((i) => i >= from && i < from + now.count).length === now.count) engine.run({ cmd: 'removeSection', id, slides: false })
+                  engine.run({ cmd: 'endGroup' })
                 },
               },
             ]

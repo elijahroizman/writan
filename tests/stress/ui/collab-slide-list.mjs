@@ -28,6 +28,24 @@ try {
   await start(b.page)
   await a.page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('pptx'))
   await a.page.waitForFunction(() => window.__slides?.slides?.length === 2)
+
+  const slide = (n) => a.page.locator('.slide-item').nth(n - 1)
+  const middle = async (place, y = 0.5) => {
+    const box = await place.boundingBox()
+    return [box.x + box.width / 2, box.y + box.height * y]
+  }
+  const drag = (from, to, y) => async () => {
+    await a.page.mouse.move(...(await middle(from)))
+    await a.page.mouse.down()
+    await a.page.mouse.move(...(await middle(to, y)), { steps: 5 })
+  }
+  const drop = () => a.page.mouse.up()
+  // Leaving the notes saves them, which gives a new slide its name in the file.
+  await a.page.getByRole('textbox', { name: 'Speaker notes' }).fill('typed')
+  await drag(slide(1), slide(2), 0.9)()
+  await drop()
+  check('not shared, a new slide is dragged right after its first notes', (await deck(a.page)) === '? typed', await deck(a.page))
+
   await run(a.page, { cmd: 'duplicateSlides', indexes: [1] }, { cmd: 'duplicateSlides', indexes: [1] }, { cmd: 'duplicateSlides', indexes: [1] })
   await run(a.page, ...[1, 2, 3, 4, 5].map((n) => ({ cmd: 'notes', index: n - 1, text: `s${n}` })))
   await a.page.getByRole('button', { name: 'Share on your network' }).click()
@@ -45,7 +63,6 @@ try {
   await giveName(b.page, 'Bo')
   await b.page.waitForFunction(() => window.__slides?.slides?.length === 5)
 
-  const slide = (n) => a.page.locator('.slide-item').nth(n - 1)
   const menu = (n) => async () => {
     await slide(n).click()
     await slide(n).click({ button: 'right' })
@@ -98,20 +115,23 @@ try {
     's1 new s2 s3 ? s4 s5',
   )
   await scene('one that’s gone is skipped, not the one in its place', menu(2), gone, pick('Delete slide'), 's1 s3 s4 s5')
+  await scene(
+    'nor does a new slide go after another one',
+    async () => {
+      await menu(2)()
+      await pick('New slide after')()
+    },
+    gone,
+    () => a.page.getByRole('menuitem').first().click(),
+    's1 s3 s4 s5',
+  )
+  await menu(4)()
+  await pick(/^Copy/)()
+  await scene('nor a pasted one', menu(2), gone, pick(/^Paste/), 's1 s3 s4 s5')
   await scene('of several, the ones that are left go', several, gone, pick('Delete 2 slides'), 's1 s4 s5')
   await scene('several are duplicated where they are', several, added, pick('Duplicate 2 slides'), 's1 new s2 s3 s2 s3 s4 s5')
   await scene('several are hidden where they are', several, added, pick('Hide in slideshow'), 's1 new -s2 -s3 s4 s5')
 
-  const middle = async (place, y = 0.5) => {
-    const box = await place.boundingBox()
-    return [box.x + box.width / 2, box.y + box.height * y]
-  }
-  const drag = (from, to, y) => async () => {
-    await a.page.mouse.move(...(await middle(from)))
-    await a.page.mouse.down()
-    await a.page.mouse.move(...(await middle(to, y)), { steps: 5 })
-  }
-  const drop = () => a.page.mouse.up()
   await scene('a drag moves the slide it took, to where it was dropped', drag(slide(4), slide(3), 0.2), added, drop, 's1 new s2 s4 s3 s5')
   await scene('also downwards', drag(slide(2), slide(4), 0.9), added, drop, 's1 new s3 s4 s2 s5')
   await scene('a dragged slide that’s gone moves nothing', drag(slide(2), slide(4), 0.9), gone, drop, 's1 s3 s4 s5')
@@ -123,9 +143,11 @@ try {
   const right = (n) => () => heading(n).click({ button: 'right' })
   const first = await a.page.evaluate(() => window.__slides.sections[0].id)
   await scene('Move down moves a section on from where it is', right(2), [{ cmd: 'moveSection', id: first, to: 2 }], pick('Move down'), 'Three: s5 | Two: s3 s4 | Default Section: s1 s2', true)
-  const put = [{ cmd: 'addSlide', after: 1, layout: null }, { cmd: 'notes', index: 2, text: 'put' }]
-  await scene('deleting a section and its slides leaves one put in since', right(2), put, pick('Delete section and 2 slides'), 'Three: s5 | Two: put | Default Section: s1 s2', true)
+  const put = [{ cmd: 'addSlide', after: 1, layout: null }, { cmd: 'notes', index: 2, text: 'put' }, { cmd: 'moveSlide', from: 3, to: 0, section: await a.page.evaluate(() => window.__slides.sections[0].id) }]
+  await scene('deleting a section and its slides takes one moved out since, and leaves one put in', right(2), put, pick('Delete section and 2 slides'), 'Three: s5 | Two: put | Default Section: s1 s2', true)
   await scene('a dragged section goes where it was dropped', drag(heading(3), heading(2), 0.1), added, drop, 'Three: s5 new | Default Section: s1 s2 | Two: put', true)
+  await a.page.getByRole('button', { name: 'Hide Default Section' }).click()
+  await scene('a slide dropped under a folded section goes in it, wherever that is', drag(slide(1), heading(2), 0.9), [{ cmd: 'moveSection', id: first, to: 2 }], drop, 'Three: new | Two: put | Default Section: s1 s2 s5', true)
 
   // Layouts have a list and a menu like it.
   const design = (page, cmd, name, more = {}) => page.evaluate(({ cmd, name, more }) => window.__slides.run({ cmd, index: window.__slides.designs.find((d) => d.name === name || (!name && d.master)).index, ...more }), { cmd, name, more })
