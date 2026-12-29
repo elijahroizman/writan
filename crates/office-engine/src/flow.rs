@@ -1489,6 +1489,10 @@ pub fn hit_above(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64, end: f64) -> 
         BlockBox::Empty { y: ey, .. } => *ey <= y,
         _ => b.hit_bottom() <= y,
     });
+    // A drop cap can go on below the paragraph beside it, which the search takes to be past both.
+    if let Some(cap) = idx.checked_sub(2).filter(|&i| cap_beside(&flow.blocks, i) && flow.blocks[i].hit_bottom() > y) {
+        idx = cap;
+    }
     if idx >= flow.blocks.len() {
         idx = flow.blocks.len().checked_sub(1)?;
     }

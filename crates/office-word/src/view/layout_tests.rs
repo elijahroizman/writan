@@ -174,6 +174,46 @@ fn a_drop_cap_sits_beside_the_first_lines_of_its_paragraph() {
     assert!(saved.contains(r#"w:dropCap="drop""#) && saved.contains(">DWW<"), "{saved}");
 }
 
+#[test]
+fn a_click_low_in_a_drop_cap_beside_a_shorter_paragraph_goes_into_it() {
+    use office_engine::pos::Path;
+    let cap = r#"<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/><w:spacing w:after="0" w:line="900" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="96"/></w:rPr><w:t>D</w:t></w:r></w:p>"#;
+    // With a paragraph after both, and with none.
+    for after in [para("After"), String::new()] {
+        let (mut v, mut host) = laid_out(&markup(&format!("{}{cap}{}{after}", para("Before"), para("rop cap")), Some(LETTER)));
+        let (left, down) = (v.pages[0].body_x, v.pages[0].body_y - v.pages[0].top);
+        let [_, BlockBox::Para(cap), BlockBox::Para(beside), ..] = &v.sections[0].flow.blocks[..] else { panic!() };
+        let (low, end) = (cap.y + cap.layout.height - 2.0, cap.y + cap.layout.height + 2.0);
+        assert!(beside.y + beside.layout.height + beside.spec.space_after < low, "the paragraph ends above the click");
+        let mut at = |x: f64, y: f64| v.hit(&mut host, 0, left + x, down + y).map(|p| p.path);
+        assert_eq!(at(2.0, low), Some(Path::top(1)), "on the letter, {after:?}");
+        assert_eq!(at(200.0, low), Some(Path::top(2)), "beside it, {after:?}");
+        if !after.is_empty() {
+            assert_eq!(at(2.0, end), Some(Path::top(3)), "below it");
+        }
+    }
+}
+
+#[test]
+fn a_border_whose_numbers_are_not_numbers_is_drawn_as_if_it_had_none() {
+    let drawn = |numbers: &str| {
+        let line = |side: &str, val: &str| format!(r#"<w:{side} w:val="{val}" {numbers}/>"#);
+        let sides = |val: &str| ["top", "left", "bottom", "right"].map(|s| line(s, val)).concat();
+        let body = format!(r#"<w:p><w:pPr><w:pBdr>{}</w:pBdr></w:pPr><w:r><w:t>Text</w:t></w:r></w:p>"#, sides("single"));
+        ["single", "apples"].map(|val| {
+            let sect = LETTER.replacen("</w:sectPr>", &format!("<w:pgBorders>{}</w:pgBorders></w:sectPr>", sides(val)), 1);
+            assert!(sect.contains("pgBorders"));
+            let (mut v, mut host) = laid_out(&markup(&body, Some(&sect)));
+            format!("{:?}", v.paint(&mut host, 0).items)
+        })
+    };
+    let plain = drawn("");
+    for bad in ["NaN", "inf", "-inf"] {
+        let bad = drawn(&format!(r#"w:sz="{bad}" w:space="{bad}""#));
+        assert_eq!(bad, plain);
+    }
+}
+
 /// A one-row table: a cell `twips` wide with turned text (`dir`) and one beside it with `beside`.
 fn turned_table(dir: &str, twips: u32, tr_pr: &str, text: &str, beside: &str) -> String {
     format!(
