@@ -191,12 +191,25 @@ pub(super) fn cell_back(was: Option<&SheetCell>, now: Option<&SheetCell>, to: Op
 }
 
 /// What two changes at once make of a cell that was `was`: `live` by the one that counts first, and `made`. `None` when both
-/// put something in it. One that puts something in where the other only formats it keeps the format it came with, if any.
-pub(super) fn cell_beside(was: Option<&SheetCell>, live: Option<&SheetCell>, made: Option<&SheetCell>) -> Option<Option<SheetCell>> {
+/// put something in it, unless what's there was only `filled` in. One that puts something in keeps the format it came with, if
+/// any.
+pub(super) fn cell_beside(
+    was: Option<&SheetCell>,
+    live: Option<&SheetCell>,
+    made: Option<&SheetCell>,
+    filled: bool,
+) -> Option<Option<SheetCell>> {
     if let Some(both) = cell_back(was, live, made) {
         return Some(both);
     }
-    (same_content(live, was) && !same_content(made, was)).then(|| made.cloned())
+    let puts = !same_content(made, was) && (filled || same_content(live, was));
+    puts.then(|| {
+        let mut cell = made.cloned()?;
+        if cell.style == was.and_then(|c| c.style) {
+            cell.style = live.and_then(|c| c.style);
+        }
+        Some(cell)
+    })
 }
 
 /// Undoing rows or columns deleted from a sheet, which left `base` of `to`, when it's `now`: `to`

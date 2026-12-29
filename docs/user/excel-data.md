@@ -15,7 +15,7 @@ To rename a column, type over its header. Formulas can [use the columns by name]
 
 ### Add rows and columns
 
-Type or paste right under the last row, or right beside the last column, and the table takes that in. New rows get the formulas and formats of the rows above. A formula you type in an empty column fills the whole column.
+Type or paste right under the last row, or right beside the last column, and the table takes that in. New rows get the formulas, formats and rules of the rows above. A formula you type in an empty column fills the whole column.
 
 To keep what you typed but not in the table, undo once. The table goes back to its old size, or the formula to its one cell.
 
