@@ -37,7 +37,7 @@ export const SLIDES_TOOLS: Tool[] = [
   {
     name: 'add_slide',
     description:
-      'PowerPoint: adds a slide after `after`, or at the end, and returns its number and shapes. With `copy`, copies that slide and its notes to right after it instead.',
+      'PowerPoint: adds a slide after `after`, or at the end, and returns its number and shapes. With `copy`, copies that slide and its notes to right after it instead, or with `from` too, a slide of another open presentation, which takes on the look of this one.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -47,6 +47,7 @@ export const SLIDES_TOOLS: Tool[] = [
         title: { type: 'string', description: 'For the title placeholder.' },
         body: { type: 'string', description: 'For the body placeholder.' },
         copy: { type: 'integer', description: 'A slide to copy instead.' },
+        from: { type: 'string', description: 'With copy: the id of the presentation that slide is in.' },
       },
       required: ['document'],
     },
@@ -1271,7 +1272,8 @@ function editTheme(e: SlidesEngine, args: Args): Answer {
 }
 
 /** Runs a PowerPoint tool; `local` says whether the agent is on this computer. */
-export async function slidesTool(e: SlidesEngine, name: string, args: Args, local: boolean, author: string): Promise<Answer> {
+/** `other` gives this agent's copy of another open presentation. */
+export async function slidesTool(e: SlidesEngine, name: string, args: Args, local: boolean, author: string, other: (document: string) => Promise<SlidesEngine>): Promise<Answer> {
   switch (name) {
     case 'set_shape_text': {
       const i = placeIndex(e, args.slide)
@@ -1357,6 +1359,22 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
     }
     case 'add_slide': {
       const copy = int(args, 'copy')
+      const from = str(args, 'from')
+      if (from !== undefined) {
+        const given = ['layout', 'title', 'body'].filter((k) => args[k] !== undefined)
+        if (copy === undefined || given.length) throw new ToolError(copy === undefined ? 'With from, give the slide to copy.' : `With from, leave out ${given.join(', ')}: the slide comes as it is. Change it afterwards.`)
+        const source = await other(from)
+        const slide = source.doc.copySlides(Uint32Array.of(slideIndex(source, copy)))
+        const after = int(args, 'after') === undefined ? e.slides.length - 1 : int(args, 'after') === 0 ? -1 : slideIndex(e, int(args, 'after'))
+        const added = !!slide && grouped(e, () => {
+          const count = e.doc.pasteSlides(slide, Math.max(0, after))
+          e.refresh()
+          if (count && after < 0) e.run({ cmd: 'moveSlide', from: 1, to: 0 })
+          return count
+        })
+        if (!added) throw new ToolError('That slide can’t be copied.')
+        return { text: `Copied it as slide ${after + 2}.`, after: () => (after + 1 < e.slides.length ? `\n${slideLines(e, after + 1).join('\n')}` : '') }
+      }
       if (copy !== undefined) {
         const given = ['after', 'layout', 'title', 'body'].filter((k) => args[k] !== undefined)
         if (given.length) throw new ToolError(`With copy, leave out ${given.join(', ')}: the copy goes after the slide it copies, as it is. Change it afterwards.`)

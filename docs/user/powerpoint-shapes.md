@@ -4,7 +4,7 @@ Everything you add from **Insert** in the inspector goes in the middle of the sl
 
 ## Add and change shapes
 
-**Insert › Shape** has PowerPoint's gallery, from lines and arrows to flowchart shapes and callouts. Double-click a shape to write in it.
+**Insert › Shape** has PowerPoint's gallery, from lines and arrows to flowchart shapes and callouts. Double-click a shape to write in it. Copied into a Word document, a shape brings only its text, with its formatting.
 
 - **Yellow handles** change a shape's form, such as how round its corners are or where a speech bubble points.
 - **Change shape** in the inspector swaps it for another and keeps its text, colors and place.

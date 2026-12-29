@@ -9,6 +9,8 @@ const canvas: OffscreenCanvas | HTMLCanvasElement = typeof OffscreenCanvas !== '
 const ctx = canvas.getContext('2d') as OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D
 let current = ''
 const metricsCache = new Map<string, [number, number, number]>()
+/** The same for a 1px font of each face, which the page's rounding to whole pixels leaves alone. */
+const exactCache = new Map<string, [number, number, number]>()
 // Widths are deterministic for a loaded font, while documents repeat most of their words. Keep
 // them across documents too: the Rust engine's cache is per document, so opening a second file
 // otherwise pays the same canvas measurements again. Keyed by face -> word (no string concat).
@@ -277,6 +279,32 @@ export const host = {
   },
 }
 
+/** The size to measure a face's height at, where rounding it to whole pixels makes no difference. */
+const LARGE = 1000
+
+/**
+ * Measurement for Word documents. The page rounds a font's height to whole pixels, which adds up to lines
+ * more or less on a page than Word has. So lines are as high as the font says, and the rounded ascent
+ * comes last, for placing the text the page draws.
+ */
+export const wordHost = {
+  ...host,
+  metrics(font: string): number[] {
+    const [ascent, descent, gap] = host.metrics(font)
+    const { faceKey, size } = fontInfo(font)
+    if (!size) return [ascent, descent, gap, ascent]
+    let exact = exactCache.get(faceKey)
+    if (!exact) {
+      setFont(font.replace(`${size}px`, `${LARGE}px`))
+      const m = ctx.measureText('Hg')
+      const [up, down] = [m.fontBoundingBoxAscent || LARGE * 0.8, m.fontBoundingBoxDescent || LARGE * 0.2]
+      exact = [up / LARGE, down / LARGE, Math.max(0, normalLineHeight(ctx.font) - up - down) / LARGE]
+      setBounded(exactCache, faceKey, exact, MAX_META_CACHE)
+    }
+    return [exact[0] * size, exact[1] * size, exact[2] * size, ascent]
+  },
+}
+
 /**
  * Measurement for bulk grid printing (PDF export): the Rust engine keeps its own bounded width
  * cache per document, so misses here skip the shared width map rather than evicting the open
@@ -336,6 +364,7 @@ export async function loadFonts(fonts: Iterable<string>) {
 
 function releaseMeasurements() {
   metricsCache.clear()
+  exactCache.clear()
   colorsCache.clear()
   widthsByFace.clear()
   lastWidthFont = ''

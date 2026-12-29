@@ -559,6 +559,63 @@ fn a_footnote_in_turned_or_cut_off_text_is_on_the_page_of_its_cell() {
     }
 }
 
+/// A paragraph with `ppr` in its properties, in text of 12 points.
+fn spaced(ppr: &str, text: &str) -> String {
+    format!(r#"<w:p><w:pPr>{ppr}</w:pPr><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#)
+}
+
+#[test]
+fn a_content_control_leaves_the_space_between_paragraphs_as_it_is() {
+    let p = |before: u32, after: u32| spaced(&format!(r#"<w:spacing w:before="{before}" w:after="{after}"/>"#), "Text");
+    // (One that's kept in one piece, as a table of contents is.)
+    let control = |inside: String| {
+        let kind = r#"<w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/></w:docPartObj></w:sdtPr>"#;
+        format!("<w:sdt>{kind}<w:sdtContent>{inside}</w:sdtContent></w:sdt>")
+    };
+    let tops = |body: String| {
+        let (mut v, mut host) = laid_out(&markup(&body, Some(LETTER)));
+        let kept = v.sections[0].flow.blocks.iter().any(|b| matches!(b, BlockBox::Preview { .. }));
+        assert_eq!(kept, body.contains("<w:sdt>"));
+        body_lines(&mut v, &mut host, "Text").iter().map(|l| (l.3 * 100.0).round() as i64).collect::<Vec<_>>()
+    };
+    for (outer, inner) in [((160, 160), (240, 100)), ((0, 300), (100, 0)), ((100, 0), (0, 300))] {
+        let (a, b) = (p(outer.0, outer.1), p(inner.0, inner.1));
+        let plain = tops(format!("{a}{b}{b}{a}{b}{a}"));
+        assert_eq!(plain.len(), 6);
+        let nested = control(format!("{b}{}", control(b.clone())));
+        assert_eq!(tops(format!("{a}{nested}{a}{}{a}", control(b.clone()))), plain, "{outer:?} {inner:?}");
+        let cap = r#"<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="2" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/></w:pPr><w:r><w:t>T</w:t></w:r></w:p>"#;
+        assert_eq!(tops(format!("{a}{}", control(format!("{cap}{b}")))), tops(format!("{a}{cap}{b}")), "{outer:?} {inner:?}");
+    }
+    // A table that floats beside the space above it, and ends there, isn't in its way.
+    let table = floating(r#"w:vertAnchor="text" w:horzAnchor="margin" w:tblpX="0" w:tblpY="400""#, 9000, 1, "x");
+    let (a, b) = (p(0, 0), p(1200, 0));
+    assert_eq!(tops(format!("{table}{a}{}", control(b.clone()))), tops(format!("{table}{a}{b}")));
+}
+
+#[test]
+fn only_the_text_of_a_pages_last_line_has_to_fit() {
+    // Lines of 24 points, half of that text: 27 of them are as high as the page's 648 points.
+    let body: String = (0..60).map(|_| spaced(r#"<w:spacing w:before="0" w:after="0" w:line="480" w:lineRule="auto"/>"#, "Text")).collect();
+    for (short, lines) in [(0, 27), (11, 27), (13, 26), (24, 26), (35, 26), (37, 25)] {
+        let sect = LETTER.replace(r#"w:bottom="1440""#, &format!(r#"w:bottom="{}""#, 1440 + short * 20));
+        let (mut v, mut host) = laid_out(&markup(&body, Some(&sect)));
+        let first = body_lines(&mut v, &mut host, "Text").iter().filter(|l| l.0 == 0).count();
+        assert_eq!(first, lines, "a page {short} points shorter");
+    }
+
+    // A line that's as high as before can fit after an edit all the same.
+    let exact = |n: usize| {
+        (0..n).map(|_| spaced(r#"<w:spacing w:before="0" w:after="0" w:line="480" w:lineRule="exact"/>"#, "Text")).collect::<String>()
+    };
+    let (mut v, mut host) = laid_out(&markup(&exact(60), Some(&LETTER.replace(r#"w:bottom="1440""#, r#"w:bottom="1660""#))));
+    let first = |v: &mut WordView, host: &mut FixedMeasurer| body_lines(v, host, "Text").iter().filter(|l| l.0 == 0).count();
+    assert_eq!(first(&mut v, &mut host), 26);
+    v.set_selection(Selection::caret(Pos::new(Path::top(26), 0)));
+    v.line_spacing(2.0);
+    assert_eq!(first(&mut v, &mut host), 27);
+}
+
 /// Letter paper in two columns of 288 px, 48 px apart.
 fn two_columns(more: &str) -> String {
     LETTER.replace("</w:sectPr>", &format!(r#"{more}<w:cols w:num="2" w:space="720"/></w:sectPr>"#))

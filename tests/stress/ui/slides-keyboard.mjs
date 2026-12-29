@@ -2,6 +2,15 @@
 import { launch, settled, start, check, done } from './harness.mjs'
 
 const { browser, page, logs } = await launch({ tauri: false })
+// How many times the page has asked for full screen without an answer yet.
+await page.addInitScript(() => {
+  window.__asking = 0
+  const ask = Element.prototype.requestFullscreen
+  Element.prototype.requestFullscreen = function (...args) {
+    window.__asking++
+    return ask.apply(this, args).finally(() => window.__asking--)
+  }
+})
 try {
   await start(page)
   await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('pptx'))
@@ -112,7 +121,8 @@ try {
 
   // In a browser, Escape in full screen can reach the show only as full screen ending.
   const full = () => page.evaluate(() => !!document.fullscreenElement)
-  await page.waitForFunction(() => !document.fullscreenElement)
+  // The shows before can still be on their way in or out, and would be taken for this one.
+  await page.waitForFunction(() => !window.__asking && !document.fullscreenElement)
   await page.keyboard.press('F5')
   await show.waitFor()
   await page.waitForFunction(() => document.fullscreenElement)

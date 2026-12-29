@@ -35,6 +35,16 @@ Copies of a shared document make headers and notes in different orders. Send a s
 
 An edit starts from the last checkpoint before it, and stops once a page starts just as it did before. **Whatever a page depends on has to be in its checkpoint.** Otherwise the pages after an edit are kept when they shouldn't be. Headings that a header repeats (`STYLEREF`) are the example to follow: a header's height can depend on what's on its page.
 
+### Lines as high as Word's
+
+A little on every line is a line more or less on the page, and every page after it moves.
+
+- **A line is as high as its font says, not rounded.** Browsers round a font's height to whole pixels, so Word's is measured at a large size (`wordHost` in `src/engine/host.ts`). Text is still drawn with the rounded ascent (`Metrics::drawn`), or it would be up to a pixel off its baseline.
+- **Spacing of more than a single line goes under the text.** On a page's last line it doesn't have to fit (`Unit::spare`). The font's own line gap does.
+- **A content control isn't there for spacing.** The paragraphs before, in and after it space as if they followed each other (`space_above` in `crates/office-engine/src/flow.rs`).
+
+These come from comparing with files Word saved, which note where its pages started (`w:lastRenderedPageBreak`). Check a change to them the same way.
+
 ### Things that push each other
 
 Text goes around a drawing, and the drawing is anchored to that text. So one can move the other back and forth forever. Pages are filled again with what was learned until nothing moves, and every such loop has a limit (`MOST_TRIES` and the ones beside it in `units.rs`). What still moves then stays where it was.
