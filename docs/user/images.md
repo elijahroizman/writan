@@ -1,0 +1,52 @@
+# Images
+
+View pictures, mark them up, crop and turn them, and edit the pictures inside your documents.
+
+## View a picture
+
+Writan opens PNG, JPEG, HEIC, WebP, AVIF, GIF, BMP, TIFF, icons, SVG, and Windows drawings (EMF and WMF).
+
+- Pinch, or hold ⌘ and scroll, to zoom.
+- Double-click to switch between fitting the window and full size.
+- Drag to move around.
+
+**Find** (⌘F) finds words in the picture. To copy its text, see [Scans and text recognition](text-recognition.md#get-the-text-out-of-a-picture).
+
+## Mark up, crop and turn
+
+The toolbar has tools to highlight, draw, and add lines, arrows and boxes, and buttons to turn the picture. Hold Shift to keep a stroke straight, or a line or arrow level, upright or at 45°.
+
+To crop, pick the select tool, drag over the part to keep and click **Crop**. To copy only that part, press ⌘C instead.
+
+Saving writes your changes into the same file. Marks become part of the picture: once you close it, you can't undo them.
+
+## Edit other kinds of picture
+
+Only PNG and JPEG files can be edited. For any other kind, click **Convert to JPG** in the toolbar. It opens a copy in a new tab for you to edit and save. A picture with see-through parts offers **Convert to PNG** instead, because JPG can't keep them.
+
+## Work on several pictures
+
+Open several pictures together and they share one tab. You can select them in **File › Open…**, drop them on the window, or open them from Finder or File Explorer.
+
+- Click a picture in the sidebar to work on it. Each one stays its own file, and saving changes only that file.
+- Drag a picture in the sidebar to change the order.
+- The × on a thumbnail closes that picture.
+
+**Export as PDF…** at the bottom of the sidebar makes one PDF with a page for each picture, in that order, with your edits.
+
+## Edit a picture inside a document
+
+1. In a Word document or on a slide, double-click the picture, or select it and click **Edit** in the inspector. It opens in a tab of its own.
+2. Make your changes.
+3. Press ⌘S. The edited picture goes back into the document as one change, which the document's undo takes back.
+
+**Save as…** in that tab saves a separate copy and leaves the document alone.
+
+If the same picture is used in several places in the document, it changes in all of them. For pictures in notes, see [Markdown](markdown.md#add-pictures).
+
+## Limits
+
+- A GIF shows only its first frame, and a TIFF only its first page.
+- AVIF needs a recent system, such as macOS 13 or later.
+- Pictures in Excel workbooks and PDFs can't be opened for editing. Neither can pictures that float over the text in Word.
+- In Windows drawings (EMF), text turned on its side, such as a chart's axis title, is squashed together.
