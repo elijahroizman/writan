@@ -629,10 +629,14 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
                   let from = 0
                   const now = engine.sections.find((s) => s.id === id || void (from += s.count))
                   const slides = own()
-                  engine.run({ cmd: 'beginGroup' })
-                  deleteSlides(slides)
+                  const moved = slides.filter((i) => !now || i < from || i >= from + now.count)
                   // It stays with the ones put in it since.
-                  if (now && slides.filter((i) => i >= from && i < from + now.count).length === now.count) engine.run({ cmd: 'removeSection', id, slides: false })
+                  if (!now || slides.length - moved.length < now.count) return deleteSlides(slides)
+                  setPicked([])
+                  engine.run({ cmd: 'beginGroup' })
+                  deleteSlides(moved)
+                  // With its slides, in one change: someone could put one in it between two.
+                  engine.run({ cmd: 'removeSection', id, slides: true })
                   engine.run({ cmd: 'endGroup' })
                 },
               },
