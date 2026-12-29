@@ -93,7 +93,7 @@ In a browser nothing is kept. Closing the page with something unsent brings up t
 
 ## The session on disk
 
-The host's app also keeps the session in `<app data>/collab/host-<session>/`: the opening bytes, every change, and each save. The format and its reasons are at the top of `src-tauri/src/collab/store.rs`. **Nothing reads it yet.** It's there so that sharing can one day go on after a restart. Until then the next launch deletes what a crash left.
+The host's app also keeps the session in `<app data>/collab/host-<session>/`: the opening bytes, every change, and each save. The format and its reasons are at the top of `src-tauri/src/collab/store.rs`. Nothing reads it back, and the next launch deletes what a crash left.
 
 - **Nobody hears of a change before it's on disk**, its sender included (`src-tauri/src/collab/keep.rs`). Presence and welcomes wait behind the changes they rest on. So whatever a copy saw as taken survives a power cut.
 - **Sharing never depends on the disk.** When it's full, fails or takes over 2 seconds, or the file reaches 200 MB, everything waiting goes out and sharing goes on without a file.
@@ -101,14 +101,6 @@ The host's app also keeps the session in `<app data>/collab/host-<session>/`: th
 - **A failed sync isn't tried again.** The system may count the lost data as written, and let the next one succeed.
 - **Each save is noted before and after** the file is replaced, with the number of the last change in it. A save to another file isn't noted.
 - **It holds the document and secrets**, so it's never beside the document, where a synced folder would upload it.
-
-Whoever builds resuming has to know:
-
-- **A saved file can't stand in for the changes.** In a test, a document saved and opened again had the same text every time but the same fingerprints in only 5 of 60 runs. Copies opened from it would reject the others' edits.
-- **Raise `VERSION` in `store.rs` with it.** Today's Writan deletes every session of its own version at launch, and leaves a later one's alone. A new kind of record needs a new version too.
-- **Once a session can resume, launch may delete its file only when everything in it is in the saved document or in crash recovery.** Until then nothing can use the files, so today's `clear_left` deletes them all.
-- **The host's endpoint needs a key that lasts**, or a returning guest has nobody to dial.
-- **Syncs haven't been measured on a real Mac's drive.** In a virtual machine, 95 of 100 took under 13 ms.
 
 ## Shared with me
 
@@ -118,7 +110,6 @@ Home lists the documents others let this person into (`src-tauri/src/collab/shar
 - A document is known by its host's endpoint and its session together. Otherwise one host could take the place of another's document.
 - An entry goes by itself only on `end`, `no-session` or `removed`, after which that sharing can't come back. No answer isn't one of them, since the host may only be offline.
 - A list that can't be read is left as it is, because every document in it would need a new code.
-- Guests know `paused` already, for hosts that will one day keep a session while the document is closed.
 
 ## AI agents
 
