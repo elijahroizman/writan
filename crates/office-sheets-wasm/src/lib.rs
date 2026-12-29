@@ -799,7 +799,8 @@ impl SheetsDoc {
     #[wasm_bindgen(js_name = mergeDrops)]
     pub fn merge_drops(&self, sheet: usize, r0: u32, c0: u32, r1: u32, c1: u32) -> String {
         let drops = self.view.merge_drops(sheet, cells(r0, c0, r1, c1));
-        json(&drops.iter().map(|&at| (at.row, at.col, self.view.stored(sheet, at))).collect::<Vec<_>>())
+        let held = self.view.stored(sheet, &drops);
+        json(&drops.iter().zip(held).map(|(at, held)| (at.row, at.col, held)).collect::<Vec<_>>())
     }
 
     /// The outline of each preset shape in a box `w` by `h` pixels, `{ name: [[path, filled, drawn]] }`, for

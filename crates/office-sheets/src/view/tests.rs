@@ -689,6 +689,9 @@ fn renaming_sheet_keeps_workbook_references_on_save_and_undo() {
     );
     pkg.replace("xl/workbook.xml", workbook.into_bytes()).unwrap();
     let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "Rename.xlsx").unwrap();
+    // What merging would drop, F2 being one of the formulas F1 shares.
+    let drops = v.merge_drops(0, Range::parse("E1:F2").unwrap());
+    assert_eq!(v.stored(0, &drops), ["=Other!B1*4", "=Other!B2*4"]);
     v.sheets_mut()[0].charts.push(office_core::model::Chart {
         series: vec![office_core::model::ChartSeries {
             name_ref: Some("Other!$A$1".into()),
@@ -1498,7 +1501,6 @@ fn lightweight_steps_round_trip_undo_redo_and_preserve_calc() {
     let calc_ptr_before_merge = v.calc.as_ref().unwrap() as *const crate::calc::CalcEngine;
     assert_eq!(v.merge_drops(0, Range::parse("G1:I2").unwrap()), [CellRef::parse("H1").unwrap(), CellRef::parse("I1").unwrap()]);
     assert_eq!(v.merge_drops(0, Range::parse("I1:J3").unwrap()), []);
-    assert_eq!(v.stored(0, CellRef::parse("H1").unwrap()), "=G1*2");
     v.toggle_merge(0, Range::parse("G1:H1").unwrap());
     assert_eq!(v.merge_drops(0, Range::parse("G1:I1").unwrap()), []); // It would unmerge them.
     assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr_before_merge));

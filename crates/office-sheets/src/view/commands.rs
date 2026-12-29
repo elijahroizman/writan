@@ -1537,10 +1537,15 @@ impl SheetsView {
         out
     }
 
-    /// What a cell holds, whatever its format shows of it: its formula, or its value in full.
-    pub fn stored(&self, sheet: usize, at: CellRef) -> String {
-        let cell = self.sheets().get(sheet).and_then(|s| s.cell(at));
-        cell.map_or(String::new(), |c| c.formula.as_ref().map_or_else(|| c.value.display(), |f| format!("={f}")))
+    /// What cells hold, whatever their formats show of it: a formula, or the whole value.
+    pub fn stored(&self, sheet: usize, cells: &[CellRef]) -> Vec<String> {
+        let Some(s) = self.sheets().get(sheet) else { return Vec::new() };
+        let mut formulas = crate::SheetFormulas::new(s);
+        let mut held = |at: CellRef| {
+            let Some(cell) = s.cell(at) else { return String::new() };
+            formulas.read(at, cell).map_or_else(|| cell.value.display(), |f| format!("={f}"))
+        };
+        cells.iter().map(|&at| held(at)).collect()
     }
 
     /// Merges a range (keeping the top-left value), or unmerges any merge it touches.
