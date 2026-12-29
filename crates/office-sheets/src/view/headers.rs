@@ -368,9 +368,7 @@ impl SheetsView {
             cell.value = Value::Text(name.into());
             cells.push((at, before, Some(cell.clone())));
         }
-        let at: Vec<CellRef> = cells.iter().map(|c| c.0).collect();
         steps.push(CStep::Cells { sheet, cells });
-        self.cells_changed(sheet, &at);
     }
 
     /// What a header cell says. One with a formula says what that comes to.
