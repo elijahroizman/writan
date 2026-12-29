@@ -12,7 +12,7 @@ pub mod rels;
 use std::hash::Hasher;
 use std::io::{Cursor, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -35,9 +35,10 @@ const MAX_XML_SIZE: u64 = 128 << 20;
 /// Maximum number of parsed XML parts retained in a package's shared LRU cache.
 const XML_CACHE_MAX_ENTRIES: usize = 64;
 /// Maximum approximate parsed-XML heap bytes retained per package cache.
-const XML_CACHE_MAX_BYTES: usize = 12 << 20;
-/// Single XML parts larger than this are parsed on demand without pinning them in cache.
-const XML_CACHE_MAX_ENTRY_BYTES: usize = 6 << 20;
+const XML_CACHE_MAX_BYTES: usize = 16 << 20;
+/// Single XML parts larger than this are shared only while a caller holds an `Arc` (via weak
+/// references) instead of being pinned in the persistent LRU cache.
+const XML_CACHE_MAX_ENTRY_BYTES: usize = 8 << 20;
 
 static NEXT_XML_KEY: AtomicU64 = AtomicU64::new(1);
 
@@ -52,9 +53,11 @@ struct XmlCacheEntry {
 }
 
 /// Bounded, byte-weighted LRU cache of parsed XML parts shared across clones of a [`Package`].
-/// Drops automatically when the document and its package clones close.
+/// Oversized entries are tracked only by weak reference so a caller holding one during a multi-item
+/// pass avoids reparsing without pinning it past that pass. Drops automatically on document close.
 struct XmlCache {
     entries: FxHashMap<u64, XmlCacheEntry>,
+    active: FxHashMap<u64, Weak<XmlDoc>>,
     total_bytes: usize,
     tick: u64,
     max_entries: usize,
@@ -70,22 +73,46 @@ impl Default for XmlCache {
 
 impl XmlCache {
     fn with_limits(max_entries: usize, max_bytes: usize, max_entry_bytes: usize) -> Self {
-        Self { entries: FxHashMap::default(), total_bytes: 0, tick: 0, max_entries, max_bytes, max_entry_bytes }
+        Self {
+            entries: FxHashMap::default(),
+            active: FxHashMap::default(),
+            total_bytes: 0,
+            tick: 0,
+            max_entries,
+            max_bytes,
+            max_entry_bytes,
+        }
     }
 
     fn get(&mut self, key: u64) -> Option<Arc<XmlDoc>> {
-        let entry = self.entries.get_mut(&key)?;
-        self.tick = self.tick.wrapping_add(1);
-        entry.last_used = self.tick;
-        Some(entry.doc.clone())
+        if let Some(entry) = self.entries.get_mut(&key) {
+            self.tick = self.tick.wrapping_add(1);
+            entry.last_used = self.tick;
+            return Some(entry.doc.clone());
+        }
+        if let Some(weak) = self.active.get(&key) {
+            if let Some(doc) = weak.upgrade() {
+                return Some(doc);
+            }
+            self.active.remove(&key);
+        }
+        None
     }
 
     fn insert(&mut self, key: u64, doc: Arc<XmlDoc>) {
         if let Some(old) = self.entries.remove(&key) {
             self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
         }
-        let bytes = doc.root.approx_bytes();
+        self.active.remove(&key);
+        let bytes = doc.approx_bytes();
         if self.max_entries == 0 || self.max_bytes == 0 || bytes > self.max_entry_bytes || bytes > self.max_bytes {
+            let cap = self.max_entries.max(XML_CACHE_MAX_ENTRIES);
+            if self.active.len() >= cap {
+                self.active.retain(|_, w| w.strong_count() > 0);
+            }
+            if self.active.len() < cap {
+                self.active.insert(key, Arc::downgrade(&doc));
+            }
             return;
         }
         while !self.entries.is_empty()
@@ -107,6 +134,7 @@ impl XmlCache {
         if let Some(removed) = self.entries.remove(&key) {
             self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
         }
+        self.active.remove(&key);
     }
 
     fn approx_bytes_for(&self, parts: &[Part]) -> usize {
@@ -386,14 +414,23 @@ impl Package {
         Ok(part.data.get_or_init(|| data))
     }
 
-    /// A part, parsed without pinning a duplicate inflated XML copy in the package.
-    pub fn xml(&self, name: &str) -> Result<XmlDoc> {
+    fn parse_xml(&self, name: &str) -> Result<XmlDoc> {
         let mut bytes = self.xml_bytes_uncached(name)?;
         // Office's old drawings break lines as HTML does, with a tag nothing closes.
         if name.ends_with(".vml") && bytes.windows(4).any(|w| w == b"<br>") {
             bytes = String::from_utf8_lossy(&bytes).replace("<br>", "<br/>").into_bytes().into();
         }
         xml::parse(&bytes).map_err(|message| Error::Xml { part: name.into(), message })
+    }
+
+    /// A part, parsed without pinning a duplicate inflated XML copy in the package.
+    /// Reuses an already-cached parsed tree when present so saves avoid re-decompressing and
+    /// reparsing hot parts while still keeping one-shot reads out of the cache.
+    pub fn xml(&self, name: &str) -> Result<XmlDoc> {
+        if let Some(cached) = self.xml_cached(name) {
+            return Ok((*cached).clone());
+        }
+        self.parse_xml(name)
     }
 
     /// Returns a previously cached parsed XML part without parsing or inserting on a miss.
@@ -412,7 +449,7 @@ impl Package {
                 return Ok(doc);
             }
         }
-        let doc = Arc::new(self.xml(name)?);
+        let doc = Arc::new(self.parse_xml(name)?);
         if let Ok(mut cache) = self.xml_cache.lock() {
             cache.insert(key, doc.clone());
         }
@@ -669,12 +706,29 @@ mod perf_tests {
         assert!(pkg.xml_cached("word/p1.xml").is_none(), "least recently used entry evicted");
         assert!(pkg.xml_cached("word/p2.xml").is_some());
 
-        // Single entry above max_entry_bytes is parsed but not pinned in cache.
+        // Single entry above max_entry_bytes is shared while a caller holds it (avoiding repeated
+        // parses during a pass) and released immediately once callers drop it.
         let huge_root = Element::new(ns::W, "p").with_text("x".repeat(4096));
         pkg.put_xml("word/huge.xml", &XmlDoc::new(huge_root), types::DOCX_MAIN);
         pkg.xml_cache = Arc::new(Mutex::new(XmlCache::with_limits(8, 2048, 1024)));
-        assert_eq!(pkg.xml_shared("word/huge.xml").unwrap().root.text().len(), 4096);
-        assert!(pkg.xml_cached("word/huge.xml").is_none());
+        {
+            let held = pkg.xml_shared("word/huge.xml").unwrap();
+            assert_eq!(held.root.text().len(), 4096);
+            let again = pkg.xml_shared("word/huge.xml").unwrap();
+            assert!(Arc::ptr_eq(&held, &again), "active oversized part is reused while held");
+        }
+        assert!(pkg.xml_cached("word/huge.xml").is_none(), "oversized part is not pinned once dropped");
+
+        // Oversized comments before or after a tiny root count toward the byte limit and cannot
+        // bypass the cache cap.
+        let commented_before = format!("<!--{}--><w:p xmlns:w=\"{}\"/>", "c".repeat(4096), ns::W);
+        let commented_after = format!("<w:p xmlns:w=\"{}\"/><!--{}-->", ns::W, "d".repeat(4096));
+        pkg.put("word/comment-before.xml", commented_before.into_bytes(), types::DOCX_MAIN);
+        pkg.put("word/comment-after.xml", commented_after.into_bytes(), types::DOCX_MAIN);
+        assert!(pkg.xml_shared("word/comment-before.xml").unwrap().approx_bytes() > 4096);
+        assert!(pkg.xml_cached("word/comment-before.xml").is_none());
+        assert!(pkg.xml_shared("word/comment-after.xml").unwrap().approx_bytes() > 4096);
+        assert!(pkg.xml_cached("word/comment-after.xml").is_none());
 
         // Byte cap evicts older entries so total cached bytes stay bounded.
         let a = Element::new(ns::W, "p").with_text("a".repeat(600));

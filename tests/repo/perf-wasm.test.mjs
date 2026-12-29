@@ -90,4 +90,13 @@ test('compareWasmBuilds catches bundle bloat, max-fn spikes, and budget breaches
   assert.equal(result.regressions.length, 2)
   assert.match(result.regressions[0], /exceeds budget/)
   assert.match(result.regressions[1], /exceeds budget/)
+
+  // Missing expected WASM assets fail instead of silently bypassing CI.
+  const emptyHead = join(root, 'empty-head')
+  mkdirSync(emptyHead, { recursive: true })
+  result = compareWasmBuilds(join(root, 'main'), emptyHead, budgets)
+  assert.equal(result.rows.length, 1)
+  assert.equal(result.rows[0].missing, true)
+  assert.equal(result.regressions.length, 1)
+  assert.match(result.regressions[0], /missing from/)
 })
