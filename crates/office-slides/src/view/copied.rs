@@ -22,7 +22,7 @@ use super::commands::{for_each_origin, for_each_picture, for_each_raw, name_fill
 use super::design::{inherit_plain_frame, plain_frames};
 use super::designs::{put_rels, rels_of, Rels};
 use super::footers::kind_of;
-use super::table_style::{add_styles, style_markup};
+use super::table_style::{add_styles, all_markup, is_built_in, style_markup};
 use super::templates::starter_kind;
 use super::{clicks, placeholder, SStep, Sel, SlidesView};
 use crate::templates::{family, Placeholder};
@@ -71,6 +71,9 @@ impl SlidesView {
             }
             true
         });
+        if copied.is_empty() {
+            return None;
+        }
         let mut pkg = pptx::write(&doc).ok()?;
         Decks.write_parts(&doc, &mut pkg, Kind::Slides).ok()?;
         keep_only(&mut pkg, &copied)?;
@@ -157,8 +160,13 @@ impl SlidesView {
             pasted.push(slide);
         }
         let mut used = HashSet::new();
-        pasted.iter_mut().flat_map(|s| &mut s.frames).for_each(|f| table_styles(f, &mut used));
-        let styles = style_markup(source, &used);
+        pasted.iter_mut().flat_map(|s| &mut s.frames).for_each(|f| {
+            each_table(f, &mut |t| used.extend(t.style.clone()));
+        });
+        let (styles, renamed) = brought_styles(&brought.to, style_markup(source, &used));
+        pasted.iter_mut().flat_map(|s| &mut s.frames).for_each(|f| {
+            each_table(f, &mut |t| t.style = t.style.take().map(|id| renamed.get(&id).cloned().unwrap_or(id)));
+        });
         let notes: Vec<_> = picked
             .iter()
             .map(|&i| {
@@ -179,6 +187,7 @@ impl SlidesView {
         for (part, notes) in parts.iter().zip(notes).filter(|(_, n)| !n.is_empty()) {
             crate::put_notes(&mut self.doc, part.clone(), notes);
         }
+        crate::ppt_mut(&mut self.doc).given.extend(parts.iter().cloned());
         self.share_copied_notes(&parts.iter().cloned().map(Some).collect::<Vec<_>>());
 
         self.end_edit();
@@ -471,13 +480,30 @@ fn is_zoom(el: &Element) -> bool {
     matches!(el.local.as_str(), "sldZm" | "sectionZm" | "summaryZm") || el.elements().any(is_zoom)
 }
 
-/// The styles of the tables in a frame.
-fn table_styles(f: &mut Frame, found: &mut HashSet<String>) {
+fn each_table(f: &mut Frame, cb: &mut dyn FnMut(&mut office_core::model::Table)) {
     match &mut f.content {
-        FrameContent::Table { table } => found.extend(table.style.clone()),
-        FrameContent::Group { frames } => frames.iter_mut().for_each(|f| table_styles(f, found)),
+        FrameContent::Table { table } => cb(table),
+        FrameContent::Group { frames } => frames.iter_mut().for_each(|f| each_table(f, cb)),
         _ => {}
     }
+}
+
+/// The table styles to add to a package, and the new ids of the ones that get one. A style that isn't there just so is named by
+/// what it says: two people can paste different ones with the same id at once. PowerPoint's own need no adding.
+fn brought_styles(to: &Package, styles: Vec<Element>) -> (Vec<Element>, HashMap<String, String>) {
+    let there = all_markup(to);
+    let (mut out, mut renamed) = (Vec::new(), HashMap::new());
+    for mut s in styles {
+        let id = s.attr("styleId").unwrap_or_default().to_string();
+        if is_built_in(&id) || there.iter().any(|t| t.same_content(&s)) {
+            continue;
+        }
+        let new = super::sections::guid(&s.to_xml_string());
+        s.set_attr("", "styleId", &new);
+        renamed.insert(id, new);
+        out.push(s);
+    }
+    (out, renamed)
 }
 
 /// What a frame says to fill a layout's placeholder.

@@ -97,8 +97,7 @@ fn everything_on_a_slide_comes_along() {
         // Its workbook came with the chart, and the video is there once.
         assert!(pkg.part_names().any(|p| p.ends_with(".xlsx")));
         assert_eq!(pkg.part_names().filter(|p| p.ends_with(".mp4") && named_by_bytes(p)).count(), 1);
-        let styles = style_markup(&pkg, &HashSet::from(["{11111111-2222-4333-8444-555555555555}".to_string()]));
-        assert_eq!(styles.len(), 1);
+        assert_eq!(all_styles(&to), 1);
 
         // One step takes it back, and none of it is left in the file.
         assert!(to.undo());
@@ -125,8 +124,7 @@ fn undo_and_redo_go_past_a_theme() {
 }
 
 fn all_styles(v: &SlidesView) -> usize {
-    let ids = HashSet::from(["{11111111-2222-4333-8444-555555555555}".to_string()]);
-    style_markup(v.doc.package.as_ref().unwrap(), &ids).len()
+    all_markup(v.doc.package.as_ref().unwrap()).iter().filter(|s| s.attr("styleName") == Some("Ours")).count()
 }
 
 #[test]
@@ -323,6 +321,45 @@ fn pasted_slides_reach_everyone_whole() {
     for v in &mut r.views {
         assert_eq!(shown(&mut SlidesView::open(&v.save().unwrap()).unwrap(), 1), own);
     }
+}
+
+#[test]
+fn two_table_styles_with_one_id_stay_apart() {
+    let mut other = Package::read(&full().save().unwrap()).unwrap();
+    let mut xml = String::from_utf8(other.part("ppt/tableStyles.xml").unwrap().to_vec()).unwrap();
+    xml = xml.replace("ABCDEF", "123456");
+    other.replace("ppt/tableStyles.xml", xml.into_bytes()).unwrap();
+    let other = SlidesView::open(&other.to_bytes().unwrap()).unwrap();
+    let mut r = room(2);
+    paste(&full(), &[0], &mut r.views[0], 0);
+    paste(&other, &[0], &mut r.views[1], 1);
+    (0..2).for_each(|i| r.send(i));
+    r.sync();
+    // Each table's style, by what it says.
+    let fills = |v: &SlidesView| {
+        let mut found = Vec::new();
+        for mut f in v.slides().iter().flat_map(|s| s.frames.clone()) {
+            each_table(&mut f, &mut |t| found.extend(t.style.clone()));
+        }
+        let of = |id: &String| style_markup(v.doc.package.as_ref().unwrap(), &HashSet::from([id.clone()]))[0].to_xml_string();
+        found.iter().map(|id| if of(id).contains("ABCDEF") { "first" } else { "second" }).collect::<Vec<_>>()
+    };
+    for v in &mut r.views {
+        assert_eq!(fills(v), ["first", "second"]);
+        assert_eq!(fills(&SlidesView::open(&v.save().unwrap()).unwrap()), ["first", "second"]);
+    }
+}
+
+#[test]
+fn a_new_slide_never_takes_the_name_a_link_still_has() {
+    let (from, mut to) = (full(), themed());
+    paste(&from, &[0, 1], &mut to, 0);
+    let gone = slide_name(&to, 2);
+    to.delete_slides(&[2]);
+    paste(&from, &[2], &mut to, 1);
+    assert_ne!(slide_name(&to, 2), gone);
+    to.add_slide(2, None);
+    assert_ne!(slide_name(&to, 3), gone);
 }
 
 #[test]

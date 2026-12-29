@@ -13,6 +13,10 @@ const NAMED = 'kept:'
 
 /** The last slides copied here, also for a paste from a menu, which can't read the clipboard's own types. */
 let kept: { from: SlidesEngine | null; id: string; bytes: Uint8Array } | null = null
+/** Keeps slides that were cut, however much they are and whatever closes: they're nowhere else. */
+export const keepCut = () => {
+  if (kept) kept.from = null
+}
 
 // Whatever else is copied here takes their place. The slide list's own copies come after, and set it again.
 for (const type of ['copy', 'cut']) window.addEventListener(type, () => (kept = null), true)
@@ -57,7 +61,7 @@ export function slidesIn(data: DataTransfer | null): Uint8Array | 'gone' | null 
 /** The last slides copied here, if nothing else was since. */
 export const keptSlides = () => kept?.bytes ?? null
 
-/** Lets go of what a presentation that closes had copied, when it's a lot. */
+/** Lets go of what a presentation that closes had copied, when it's a lot. Slides that were cut stay. */
 export function letGoOfSlides(engine: SlidesEngine) {
   if (kept?.from !== engine) return
   kept = kept.bytes.length > MOST ? null : { ...kept, from: null }

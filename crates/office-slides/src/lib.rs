@@ -51,6 +51,8 @@ pub struct Ppt {
     /// Slide part -> index in `notes`.
     notes_idx: HashMap<String, usize>,
     notes_read: Vec<(String, Vec<Paragraph>)>,
+    /// The parts pasted slides got, which no other slide gets once they're gone: a link can still name one.
+    given: Vec<String>,
 }
 
 impl Ppt {
@@ -254,7 +256,7 @@ pub(crate) fn add_slide_in(doc: &mut Document, layout: &str, seed: Option<&str>)
 /// deck) the name is `slide-<seed>-<n>.xml` instead of `slide<n>.xml`, so copies naming parts
 /// at once — each with its own seed — don't collide.
 pub(crate) fn free_part_in(doc: &Document, also: &[String], seed: Option<&str>) -> String {
-    let notes = ppt(doc).into_iter().flat_map(|p| p.notes.iter().map(|(s, _)| s.as_str()));
+    let notes = ppt(doc).into_iter().flat_map(|p| p.notes.iter().map(|(s, _)| s.as_str()).chain(p.given.iter().map(String::as_str)));
     let taken: HashSet<String> = slides(doc)
         .iter()
         .filter_map(|s| s.part.as_deref())
