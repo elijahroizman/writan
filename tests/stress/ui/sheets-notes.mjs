@@ -1,4 +1,4 @@
-// Notes that always show: turning that on and off, moving and resizing their boxes, formatting their text,
+// Notes that always show: turning that on and off, moving and resizing their boxes, preserving their formatting,
 // and what's saved. SHOTS=dir saves screenshots.
 import JSZip from 'jszip'
 import { launch, start, check, done, open, settled, shot } from './harness.mjs'
@@ -16,6 +16,15 @@ try {
     e.comment(0, { do: 'add', row: 1, col: 1, note: true, author: 'Ana', text: 'Check the March invoice first' })
     e.comment(0, { do: 'add', row: 8, col: 0, note: true, author: 'Ben', text: 'Total goes here' })
   })
+  // A workbook with a styled word and a colored note box, as imported from Excel.
+  const book = await JSZip.loadAsync(new Uint8Array(await page.evaluate(() => [...window.__sheets.save()])))
+  const comments = 'xl/comments1.xml'
+  const boxes = 'xl/drawings/vmlDrawing1.vml'
+  book.file(comments, (await book.file(comments).async('string')).replace('March', '</t></r><r><rPr><b/><i/></rPr><t>March</t></r><r><t xml:space="preserve">'))
+  book.file(boxes, (await book.file(boxes).async('string')).replace('fillcolor="#ffffe1"', 'fillcolor="#ddebf7"').replace('color2="#ffffe1"', 'color2="#ddebf7"'))
+  await page.evaluate((bytes) => window.__fake.files.set('/in/Notes.xlsx', Object.assign(new Uint8Array(bytes), { mtime: 1 })), [...(await book.generateAsync({ type: 'uint8array' }))])
+  await open(page, ['/in/Notes.xlsx'])
+  await page.waitForFunction(() => window.__sheets?.commentsOf(0)[0]?.look?.fill === '#ddebf7')
   const cell = async (r, c) => {
     const box = await view.locator('.sg-body').boundingBox()
     return page.evaluate(([r, c, x, y]) => { const g = window.__sheets.geometryOf(0); return [x + (g.x(c) + g.x(c + 1)) / 2, y + (g.y(r) + g.y(r + 1)) / 2] }, [r, c, box.x, box.y])
@@ -52,31 +61,12 @@ try {
   const back = await settled(() => note.boundingBox(), (b) => Math.abs(b.width - moved.width) <= 1)
   check('and undo puts it back', Math.abs(back.width - moved.width) <= 1)
 
-  // Only the words selected in its card.
-  const text = view.locator('.comment.active .comment-text')
-  const words = await text.evaluate((el) => {
-    const range = document.createRange()
-    const node = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()
-    range.setStart(node, 10)
-    range.setEnd(node, 15)
-    const box = range.getBoundingClientRect()
-    return [box.left + 1, box.right - 1, box.top + box.height / 2]
-  })
-  await page.mouse.move(words[0], words[2])
-  await page.mouse.down()
-  await page.mouse.move(words[1], words[2], { steps: 4 })
-  await page.mouse.up()
-  await view.getByRole('button', { name: 'Bold note text' }).click()
+  const card = view.locator('.comment.active')
+  await card.waitFor()
+  check('the note card has no second font toolbar', !(await card.getByRole('button', { name: 'Bold note text' }).count()))
   const bold = () => note.locator('span').evaluateAll((all) => all.filter((s) => s.style.fontWeight === '700').map((s) => s.textContent))
-  check('the selected words turn bold', JSON.stringify(await settled(bold, (b) => b.length === 2)) === '["Ana:","March"]', JSON.stringify(await bold()))
-  await view.getByRole('button', { name: 'Italic note text' }).click()
-  const italic = await settled(() => note.locator('span').evaluateAll((all) => all.filter((s) => s.style.fontStyle === 'italic').map((s) => s.textContent)), (b) => b.length === 1)
-  check('and stay selected for the next button', JSON.stringify(italic) === '["March"]', JSON.stringify(italic))
-  await view.getByLabel('Note color').evaluate((el) => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '#ddebf7')
-    el.dispatchEvent(new Event('input', { bubbles: true }))
-  })
-  check('the box takes a color', (await settled(looks, (l) => l[0].fill === '#ddebf7'))[0].fill === '#ddebf7')
+  check('the imported word is bold', JSON.stringify(await bold()) === '["Ana:","March"]', JSON.stringify(await bold()))
+  check('the box keeps its color', (await looks())[0].fill === '#ddebf7')
   if (shots) await shot(page, `${shots}/note.png`)
 
   await view.getByRole('button', { name: 'Show all notes' }).click()

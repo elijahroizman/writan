@@ -8,7 +8,7 @@ import { test } from 'node:test'
 
 const at = '../../src/editors/pptx/animations'
 const { calculation } = await import(`${at}/formula.ts`)
-const { along, movedPoint, readPath, reversedPath, simplified, splitLeg, withoutPoint, writePath } = await import(`${at}/motionPath.ts`)
+const { along, movedPoint, readPath, simplified, splitLeg, withoutPoint, writePath } = await import(`${at}/motionPath.ts`)
 const { pickedRow, placesAfter, rowsOf } = await import(`${at}/rows.ts`)
 const { reveal } = await import(`${at}/reveal.ts`)
 const { shapedPath } = await import(`${at}/pathShapes.ts`)
@@ -66,9 +66,6 @@ test('changing a path keeps the rest of it', () => {
   // A closed path's start is its end too.
   const moved = movedPoint(circle, 0, [0.1, 0])
   assert.deepEqual([moved.from, moved.legs[3].to], [[0.1, 0], [0.1, 0]])
-  const there = along(readPath('M 0 0 C 0.1 0 0.2 0.1 0.2 0.2 L 0.5 0.2'), 1)
-  const back = along(reversedPath(readPath('M 0 0 C 0.1 0 0.2 0.1 0.2 0.2 L 0.5 0.2')), 1)
-  back(0.3).forEach((v, i) => near(v, there(0.7)[i]))
   assert.deepEqual(simplified([[0, 0], [0.1, 0.0001], [0.2, 0], [0.2, 0.3]], 0.01), [[0, 0], [0.2, 0], [0.2, 0.3]])
 })
 

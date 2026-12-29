@@ -56,10 +56,10 @@ const TABLE_PARTS = [
 ] as const
 
 export const TableSection = memo(function TableSection({ engine, onRun, onPivot, onSlicers }: { engine: SheetsEngine; onRun: Run; onPivot: () => void; onSlicers: () => void }) {
-  const { table, csv, sheet } = useEngineSelector(
+  const { table, sheet } = useEngineSelector(
     engine,
-    (e) => ({ table: e.cell?.table ?? null, csv: e.state.csv, sheet: e.state.sheet }),
-    { table: null as TableView | null, csv: false, sheet: 0 },
+    (e) => ({ table: e.cell?.table ?? null, sheet: e.state.sheet }),
+    { table: null as TableView | null, sheet: 0 },
   )
   const [note, setNote] = useState<string | null>(null)
   const change = (patch: TablePatch) => {
@@ -108,13 +108,12 @@ export const TableSection = memo(function TableSection({ engine, onRun, onPivot,
             <Act
               icon={<Table2 size={15} />}
               label="Make table"
-              disabled={csv}
-              title={csv ? 'CSV files hold only cells. Save as an Excel workbook to make a table.' : 'The first row becomes the headers'}
+              title="Use the first row as headers"
               onClick={() => setNote(refusal(onRun({ cmd: 'createTable', sheet, range: engine.range })))}
             />
           )}
           {table && <Act icon={<Funnel size={15} />} label="Insert slicers…" title="Filter the table with buttons" onClick={onSlicers} />}
-          <Act icon={<Sheet size={15} />} label="Make PivotTable…" disabled={csv} title={csv ? 'CSV files hold only cells. Save as an Excel workbook to make a PivotTable.' : 'Sum a list up by the values in its columns'} onClick={onPivot} />
+          <Act icon={<Sheet size={15} />} label="Make PivotTable…" title="Summarize data by category" onClick={onPivot} />
         </ActGrid>
         {note && <p className="ed-empty">{note}</p>}
       </Section>
@@ -210,11 +209,11 @@ function newRule(range: string): RuleSpec {
 }
 
 export const ConditionalSection = memo(function ConditionalSection({ engine, onRun }: { engine: SheetsEngine; onRun: Run }) {
-  const { csv, sheet } = useEngineSelector(engine, (e) => ({ csv: e.state.csv, sheet: e.state.sheet }), { csv: false, sheet: 0 })
+  const sheet = useEngineSelector(engine, (e) => e.state.sheet, 0)
   return (
     <Section title="Conditional formatting" collapsible defaultOpen={false}>
       {/* A rule being edited belongs to its sheet, so another sheet starts afresh. */}
-      {csv ? <p className="ed-empty">CSV files hold only cells. Save as an Excel workbook to add rules.</p> : <ConditionalRules key={sheet} engine={engine} onRun={onRun} />}
+      <ConditionalRules key={sheet} engine={engine} onRun={onRun} />
     </Section>
   )
 })
@@ -432,12 +431,9 @@ const NO_RULE: ValidationSpec = {
 }
 
 export const ValidationSection = memo(function ValidationSection({ engine, onRun }: { engine: SheetsEngine; onRun: Run }) {
-  // Only whether it's a CSV file: the selection is read inside, so moving between cells doesn't
-  // draw the block again while it's closed.
-  const csv = useEngineSelector(engine, (e) => e.state.csv, false)
   return (
     <Section title="Data validation" collapsible defaultOpen={false}>
-      {csv ? <p className="ed-empty">CSV files hold only cells. Save as an Excel workbook to add validation.</p> : <ValidationRule engine={engine} onRun={onRun} />}
+      <ValidationRule engine={engine} onRun={onRun} />
     </Section>
   )
 })

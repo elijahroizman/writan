@@ -259,13 +259,11 @@ fn people_reacting_at_once_all_count() {
     react(&mut room.0.views[0], None, "👍", "Ana", true);
     react(&mut room.0.views[1], None, "👍", "Bo", true);
     react(&mut room.0.views[2], Some("{r1}"), "🎉", "Cy", true);
-    assign(&mut room.0.views[1], Some(TaskView { to: vec!["Cy".into()], ..Default::default() }));
     room.sync();
     for v in &room.0.views {
         let mut all = reacted(v);
         all.sort();
         assert!(all == ["🎉 Cy", "👍 Ana+Bo"] || all == ["🎉 Cy", "👍 Bo+Ana"], "{all:?}");
-        assert_eq!(views(&v.slides()[0])[0].task.as_ref().map(|t| t.to.join("")), Some("Cy".into()));
     }
 }
 
@@ -330,13 +328,14 @@ fn comments_are_recovered_after_a_crash() {
 
 fn react(v: &mut SlidesView, post: Option<&str>, emoji: &str, author: &str, react: bool) {
     let date = format!("2026-12-01T12:00:{:02}.000Z", author.len() + usize::from(author == "Cy"));
-    let op = CommentOp::React { on: "{1}".into(), post: post.map(str::to_string), emoji: emoji.into(), react, author: author.into(), date };
-    v.comment(0, &op).unwrap();
-}
-
-fn assign(v: &mut SlidesView, task: Option<TaskView>) {
-    let op = CommentOp::Assign { on: "{1}".into(), task, author: "Ana".into(), date: "2026-12-01T12:00:00.000Z".into() };
-    v.comment(0, &op).unwrap();
+    // Imported reactions and changes from other clients still have to merge and round-trip.
+    let who = comments::Doer { name: author, id: &office_core::formats::xlsx::comments::id_of(author), at: &date };
+    v.change_slide(0, None, |s| {
+        let mut all: Vec<_> = comments::list(s).cloned().collect();
+        let post = comments::find_mut(&mut all[0], post.unwrap_or("{1}")).unwrap();
+        comments::react(post, emoji, &who, react, None);
+        origin_mut(s, |root| comments::put_list(root, all));
+    });
 }
 
 /// The first comment's reactions, and its first reply's.
@@ -353,7 +352,7 @@ fn slide_part(v: &mut SlidesView, name: &str) -> String {
 }
 
 #[test]
-fn people_react_to_comments_and_replies() {
+fn reactions_on_comments_and_replies_round_trip() {
     let mut v = open(&[&["One"]]);
     v.set_active(0);
     add(&mut v, 0, 1, "Good?");
@@ -382,27 +381,22 @@ fn people_react_to_comments_and_replies() {
 }
 
 #[test]
-fn a_comment_can_be_someones_task() {
+fn replying_and_resolving_preserve_an_imported_task() {
     let mut v = open(&[&["One"]]);
-    v.set_active(0);
     add(&mut v, 0, 1, "Check the numbers");
-    answer(&mut v, 0, 1, 1);
-    let task = TaskView { to: vec!["Bo".into(), "Dee".into()], due: Some("2027-01-31".into()), done: false };
-    assign(&mut v, Some(task.clone()));
+    let mut all: Vec<_> = comments::list(&v.slides()[0]).cloned().collect();
+    all[0].set_attr("", "assignedTo", office_core::formats::xlsx::comments::id_of("Ana"));
+    all[0].set_attr("", "to", "Ana");
+    all[0].set_attr("", "dueDate", "2027-01-31T00:00:00.000");
+    all[0].set_attr("", "complete", "100%");
+    origin_mut(&mut v.slides_mut()[0], |root| comments::put_list(root, all));
     let mut v = reopen(&v.save().unwrap());
-    assert_eq!(views(&v.slides()[0])[0].task, Some(task.clone()));
-    let markup = slide_part(&mut v, "modernComment");
-    // Bo is who answered.
-    let bo = office_core::formats::xlsx::comments::id_of("Bo");
-    assert!(markup.contains(&format!(r#"assignedTo="{bo} "#)) && markup.contains(r#"dueDate="2027-01-31T00:00:00.000""#), "{markup}");
-    assign(&mut v, Some(TaskView { done: true, ..task }));
-    assert!(slide_part(&mut v, "modernComment").contains(r#"complete="100%""#));
-    assign(&mut v, None);
-    assert_eq!(views(&v.slides()[0])[0].task, None);
-    let markup = slide_part(&mut v, "modernComment");
-    assert!(!markup.contains("assignedTo") && !markup.contains("complete") && !markup.contains("dueDate"), "{markup}");
-    let bad = TaskView { due: Some("soon".into()), ..Default::default() };
-    assert!(v.comment(0, &CommentOp::Assign { on: "{1}".into(), task: Some(bad), author: "Ana".into(), date: String::new() }).is_err());
+    answer(&mut v, 0, 1, 1);
+    v.comment(0, &CommentOp::Resolve { on: "{1}".into(), resolved: true }).unwrap();
+    let again = reopen(&v.save().unwrap());
+    let shown = &views(&again.slides()[0])[0];
+    assert!(shown.resolved);
+    assert_eq!(shown.task, Some(comments::Task { to: vec!["Ana".into()], due: Some("2027-01-31".into()), done: true }));
 }
 
 #[test]

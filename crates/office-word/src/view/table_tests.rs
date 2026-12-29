@@ -5,10 +5,8 @@ use office_core::xml::Element;
 use office_engine::collab::{self, TestNet, TestRoom};
 use office_engine::measure::FixedMeasurer;
 use office_engine::testing::each_case;
-use serde_json::{json, Value};
 
 use super::*;
-use crate::StyleKind;
 
 /// A document with a table of 4 rows and 3 columns, the caret in its first cell.
 fn open() -> WordView {
@@ -25,8 +23,18 @@ fn at(v: &mut WordView) {
     v.set_selection(Selection::caret(Pos::new(Path(vec![table, 0, 0, 0]), 0)));
 }
 
-fn made(v: &mut WordView, draft: Value) -> Result<String, &'static str> {
-    v.save_table_style(&serde_json::from_value(draft).unwrap())
+/// The document with a table style of its own called Menu, which its table is in.
+fn with_menu(style: &str) -> WordView {
+    let style = format!(
+        r#"<w:style w:type="table" w:customStyle="1" w:styleId="Menu"><w:name w:val="Menu"/><w:basedOn w:val="TableGrid"/><w:tblPr><w:tblStyleRowBandSize w:val="1"/></w:tblPr>{style}</w:style></w:styles>"#
+    );
+    let mut v = with(&mut open(), "word/styles.xml", "</w:styles>", &style);
+    assert!(v.set_table_style("Menu"));
+    v
+}
+
+fn shade(fill: &str) -> String {
+    format!(r#"<w:shd w:val="clear" w:color="auto" w:fill="{fill}"/>"#)
 }
 
 fn part(v: &mut WordView, name: &str) -> String {
@@ -96,44 +104,20 @@ fn words_own_styles_go_in_the_document_when_theyre_used() {
 }
 
 #[test]
-fn a_style_someone_makes_is_changed_and_deleted() {
-    let mut v = open();
-    at(&mut v);
-    let edge = |side: &str| json!({ "side": side, "line": "single", "size": 12, "color": "C00000" });
-    let id = made(
-        &mut v,
-        json!({ "name": "Menu", "parts": {
-            "wholeTable": { "borders": [edge("insideH")], "font": "Georgia", "size": 24 },
-            "firstRow": { "fill": "1F3864", "color": "FFFFFF", "bold": true, "align": "center", "borders": [{ "side": "insideV", "line": "none" }] }
-        } }),
-    )
-    .unwrap();
-    assert_eq!(v.state().table.unwrap().style.as_ref(), Some(&id));
-    assert_eq!(made(&mut v, json!({ "name": "menu" })), Err("name"));
-    let mut v = WordView::open(&v.save().unwrap()).unwrap();
-    at(&mut v);
-    let info = v.table_style_info(&serde_json::from_value(json!({ "id": id })).unwrap()).unwrap();
+fn a_files_own_style_shows_and_can_be_picked() {
+    let head = format!(
+        r#"<w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/><w:sz w:val="24"/></w:rPr><w:tblStylePr w:type="firstRow"><w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:b/></w:rPr><w:tcPr>{}</w:tcPr></w:tblStylePr>"#,
+        shade("1F3864")
+    );
+    let mut v = with_menu(&head);
+    assert_eq!(looks(&mut v)[0][1].0.as_deref(), Some("#1f3864"));
+    let all = v.table_styles();
+    let info = all.iter().find(|s| s.id == "Menu").unwrap();
     let head = &info.parts["firstRow"];
     assert_eq!((head.fill.as_deref(), head.bold, head.align.as_deref()), (Some("1F3864"), Some(true), Some("center")));
     assert_eq!((info.parts["wholeTable"].font.as_deref(), info.parts["wholeTable"].size), (Some("Georgia"), Some(24)));
-    let seen = looks(&mut v);
-    assert_eq!((seen[0][1].0.as_deref(), seen[0][1].2.as_deref()), (Some("#1f3864"), None));
-    assert_eq!(seen[2][0].1.as_deref(), Some("solid #c00000"));
-
-    // Changed, every table in it follows, and what isn't said stays.
-    made(&mut v, json!({ "id": id, "name": "Prices", "parts": { "firstRow": { "fill": "" }, "band1Horz": { "fill": "F2F2F2" } } }))
-        .unwrap();
-    let seen = looks(&mut v);
-    assert_eq!((seen[0][1].0.as_deref(), seen[1][1].0.as_deref()), (None, Some("#f2f2f2")));
-    let xml = part(&mut v, "word/styles.xml");
-    assert!(xml.contains(r#"<w:name w:val="Prices"/>"#) && xml.contains(r#"w:ascii="Georgia""#), "{xml}");
-
-    made(&mut v, json!({ "id": id, "delete": true })).unwrap();
-    assert_eq!(v.state().table.unwrap().style.as_deref(), Some("TableGrid"));
-    assert!(!word(&v.doc).unwrap().styles.has(&id));
-    v.undo();
-    assert_eq!(v.state().table.unwrap().style, Some(id));
-    assert!(word(&v.doc).unwrap().styles.styles.iter().any(|s| s.kind == StyleKind::Table && s.name == "Prices"));
+    assert!(v.set_table_style("GridTable4") && v.set_table_style("Menu"));
+    assert_eq!(looks(&mut v)[0][1].0.as_deref(), Some("#1f3864"));
 }
 
 #[test]
@@ -161,27 +145,21 @@ fn a_tables_new_style_is_tracked_shared_and_recovered() {
     assert!(again.recovery_apply(&op));
     assert_eq!(looks(&mut again), looks(&mut v));
 
-    // Two parts of one style changed at once both count, and so does a style deleted while a table goes in it.
+    // One person's style reaches the others, valid, and goes again when it's undone.
     let mut room: TestRoom<WordView> = TestRoom::from_views((0..2).map(|_| WordView::open(&b).unwrap()).collect());
     room.views.iter_mut().for_each(at);
-    let id = made(&mut room.views[0], json!({ "name": "Menu" })).unwrap();
+    let before = looks(&mut room.views[1]);
+    assert!(room.views[0].set_table_style("GridTable4-Accent1"));
     room.sync();
-    made(&mut room.views[0], json!({ "id": id, "parts": { "firstRow": { "fill": "1F3864" } } })).unwrap();
-    made(&mut room.views[1], json!({ "id": id, "parts": { "band1Horz": { "fill": "F2F2F2" }, "firstRow": { "bold": true } } })).unwrap();
-    room.sync();
-    for v in &mut room.views {
-        let info = v.table_style_info(&serde_json::from_value(json!({ "id": id })).unwrap()).unwrap();
-        assert_eq!((info.parts["firstRow"].fill.as_deref(), info.parts["firstRow"].bold), (Some("1F3864"), Some(true)));
-        assert_eq!(info.parts["band1Horz"].fill.as_deref(), Some("F2F2F2"));
-        let xml = part(v, "word/styles.xml");
-        let root = office_core::xml::parse_element(&xml).unwrap();
-        for p in root.children_named(ns::W, "style").flat_map(|s| s.children_named(ns::W, "tblStylePr")) {
-            assert!(p.children_in_order(crate::styles::PART), "{}", Element::to_xml_string(p));
-        }
+    let shown = looks(&mut room.views[0]);
+    assert!(shown != before && looks(&mut room.views[1]) == shown);
+    let root = office_core::xml::parse_element(&part(&mut room.views[1], "word/styles.xml")).unwrap();
+    for p in root.children_named(ns::W, "style").flat_map(|s| s.children_named(ns::W, "tblStylePr")) {
+        assert!(p.children_in_order(crate::styles::PART), "{}", Element::to_xml_string(p));
     }
     room.views[0].undo();
     room.sync();
-    assert_eq!(looks(&mut room.views[1])[0][0].0, None);
+    assert_eq!(looks(&mut room.views[1]), before);
 }
 
 #[test]
@@ -195,26 +173,12 @@ fn random_changes_to_table_styles_converge() {
             if v.blocks(StoryId::Body).iter().any(|b| matches!(b, Block::Table(_))) {
                 at(v);
             }
-            let custom: Vec<String> = v.table_styles().into_iter().filter(|s| s.custom).map(|s| s.id).collect();
-            let id = custom.get(next(3) as usize).cloned();
-            let part = ["wholeTable", "firstRow", "band1Horz", "firstCol"][next(4) as usize];
-            let look = [
-                json!({ "fill": "F2F2F2" }),
-                json!({ "fill": "" }),
-                json!({ "bold": true }),
-                json!({ "borders": [{ "side": "top", "line": "double", "size": 8, "color": "C00000" }] }),
-            ];
-            let (look, name) = (&look[next(4) as usize], ["Menu", "Prices", "Plan"][next(3) as usize]);
-            match (next(10), id) {
-                (0, _) => _ = v.set_table_style(["GridTable4-Accent1", "PlainTable2", "TableGrid"][next(3) as usize]),
-                (1, _) => _ = v.set_table_flag(["firstRow", "bandedRows", "lastColumn"][next(3) as usize], next(2) == 0),
-                (2, _) => _ = made(v, json!({ "name": name, "parts": { part: look } })),
-                (3 | 4, Some(id)) => _ = made(v, json!({ "id": id, "parts": { part: look } })),
-                (5, Some(id)) => _ = made(v, json!({ "id": id, "delete": true })),
-                (6, Some(id)) => _ = v.set_table_style(&id),
-                (7, _) => _ = v.undo(),
-                (8, _) => _ = v.redo(),
-                (9, _) => v.insert_text("x"),
+            match next(10) {
+                0..=2 => _ = v.set_table_style(["GridTable4-Accent1", "PlainTable2", "TableGrid"][next(3) as usize]),
+                3 | 4 => _ = v.set_table_flag(["firstRow", "bandedRows", "lastColumn"][next(3) as usize], next(2) == 0),
+                7 => _ = v.undo(),
+                8 => _ = v.redo(),
+                9 => v.insert_text("x"),
                 _ => room.sync(),
             }
         }
@@ -284,29 +248,30 @@ fn text_in_a_table_goes_by_its_style_first() {
 
 #[test]
 fn a_part_says_what_it_has_over_the_whole_table() {
-    let mut v = open();
-    at(&mut v);
-    let line = |side: &str, size: u32, color: &str| json!({ "side": side, "line": "single", "size": size, "color": color });
-    let parts = json!({
-        "wholeTable": { "fill": "FFF2CC", "borders": [line("insideH", 24, "000000"), line("insideV", 4, "000000")] },
-        "firstRow": { "fill": "", "borders": [line("bottom", 4, "C00000")] },
-    });
-    let id = made(&mut v, json!({ "name": "Menu", "parts": parts })).unwrap();
-    let mut v = WordView::open(&v.save().unwrap()).unwrap();
-    let seen = looks(&mut v);
+    let line = |side: &str, size: u32, color: &str| format!(r#"<w:{side} w:val="single" w:sz="{size}" w:space="0" w:color="{color}"/>"#);
+    let whole = format!(
+        r#"<w:tblPr><w:tblBorders>{}{}</w:tblBorders></w:tblPr><w:tcPr>{}</w:tcPr>"#,
+        line("insideH", 24, "000000"),
+        line("insideV", 4, "000000"),
+        shade("FFF2CC")
+    );
+    let first = format!(
+        r#"<w:tblStylePr w:type="firstRow"><w:tcPr><w:tcBorders>{}</w:tcBorders>{}</w:tcPr></w:tblStylePr>"#,
+        line("bottom", 4, "C00000"),
+        shade("auto")
+    );
+    let menu = |whole: &str, more: &str| {
+        let mut v = with_menu("");
+        let from = r#"<w:tblPr><w:tblStyleRowBandSize w:val="1"/></w:tblPr></w:style>"#;
+        with(&mut v, "word/styles.xml", from, &format!("{whole}{more}{first}</w:style>"))
+    };
+    let seen = looks(&mut menu(&whole, ""));
     // No shading is a header's own, and so is its line, though the table's is wider.
     assert_eq!((seen[0][1].0.as_deref(), seen[1][1].0.as_deref()), (None, Some("#fff2cc")));
     assert_eq!((seen[1][1].1.as_deref(), seen[2][1].1.as_deref()), (Some("solid #c00000"), Some("solid #000000")));
-    // Some files say the whole table's look as a part too, and a change is to that as well.
-    let mut v = with(
-        &mut v,
-        "word/styles.xml",
-        r#"<w:tblStylePr w:type="firstRow">"#,
-        r#"<w:tblStylePr w:type="wholeTable"><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="DDEBF7"/></w:tcPr></w:tblStylePr><w:tblStylePr w:type="firstRow">"#,
-    );
-    assert_eq!(looks(&mut v)[1][1].0.as_deref(), Some("#ddebf7"));
-    made(&mut v, json!({ "id": id, "parts": { "wholeTable": { "fill": "E2EFDA" } } })).unwrap();
-    assert_eq!(looks(&mut v)[1][1].0.as_deref(), Some("#e2efda"));
+    // Some files say the whole table's look as a part too.
+    let part = format!(r#"<w:tblStylePr w:type="wholeTable"><w:tcPr>{}</w:tcPr></w:tblStylePr>"#, shade("DDEBF7"));
+    assert_eq!(looks(&mut menu(&whole, &part))[1][1].0.as_deref(), Some("#ddebf7"));
 }
 
 #[test]

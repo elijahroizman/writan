@@ -265,30 +265,6 @@
   gap: 8px;
 }
 
-.sort-dialog {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 12px;
-  width: 520px;
-  max-width: 100%;
-  padding: 18px;
-  border-radius: 14px;
-  background: var(--raised);
-  box-shadow: var(--shadow-pop);
-}
-
-.sort-dialog h2 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.sort-dialog > .filter-buttons,
-.sort-level {
-  width: 100%;
-}
-
 .sort-level {
   display: grid;
   grid-template-columns: 1fr 1fr auto;
@@ -303,15 +279,10 @@
   width: 100%;
 }
 
-.sort-dialog > .filter-values {
+.style-fields > .filter-values {
   width: 100%;
   height: auto;
   max-height: 190px;
-}
-
-.header-dialog,
-.names-dialog {
-  width: 640px;
 }
 
 .names-list {
@@ -324,12 +295,6 @@
 
 .name-row {
   grid-template-columns: 1fr 1.6fr 1fr auto;
-}
-
-.header-dialog > .segmented,
-.header-dialog > .grid-2,
-.header-row {
-  width: 100%;
 }
 
 .header-row,
@@ -494,11 +459,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   pointer-events: none;
-}
-
-.pivot-dialog {
-  width: 420px;
-  align-items: stretch;
 }
 
 /* A small picture of a slicer in a style. */

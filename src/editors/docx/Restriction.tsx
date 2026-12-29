@@ -2,18 +2,19 @@
 // section, under Track changes.
 
 import { useState } from 'react'
-import { Button, Checkbox, Hint, Modal, SelectField, TextField } from '../../components/ui'
+import { Checkbox, Hint, SelectField, TextField } from '../../components/ui'
 import type { Restriction as Kind, WordEngine } from '../../engine/word/engine'
 import { useDocxEditor, useWordSelector } from '../../engine/word/react'
 import { base64ToBytes, bytesToBase64 } from '../../lib/base64'
+import { Dialog } from '../Dialog'
 import { useCommands } from './useCommands'
 
 const KINDS: { value: Kind | ''; label: string }[] = [
-  { value: '', label: 'Change anything' },
-  { value: 'trackedChanges', label: 'Only track changes' },
-  { value: 'comments', label: 'Only comment' },
-  { value: 'forms', label: 'Only fill in forms' },
-  { value: 'readOnly', label: 'Only read' },
+  { value: '', label: 'Unrestricted' },
+  { value: 'trackedChanges', label: 'Track all changes' },
+  { value: 'comments', label: 'Comments only' },
+  { value: 'forms', label: 'Fill in forms only' },
+  { value: 'readOnly', label: 'Read only' },
 ]
 /** What Word hashes a password with, and how often. */
 const ALGORITHM = 'SHA-512'
@@ -23,7 +24,7 @@ export function Restriction() {
   const editor = useDocxEditor()
   const kind = useWordSelector((e) => e.state.restriction?.kind ?? '', '')
   const [to, setTo] = useState<Kind | '' | null>(null)
-  const ready = useCommands('Writan couldn’t change what people can do')
+  const ready = useCommands('Writan couldn’t change editing restrictions')
   if (!editor) return null
   const pick = (next: Kind | '') =>
     void ready(() => {
@@ -33,7 +34,7 @@ export function Restriction() {
     })
   return (
     <>
-      <SelectField label="People can" value={kind} options={KINDS} onChange={(v) => pick(v as Kind | '')} />
+      <SelectField label="Editing" value={kind} options={KINDS} onChange={(v) => pick(v as Kind | '')} />
       {to !== null && <RestrictionDialog editor={editor} to={to} onClose={() => (setTo(null), editor.focus())} />}
     </>
   )
@@ -77,39 +78,23 @@ function RestrictionDialog({ editor, to, onClose }: { editor: WordEngine; to: Ki
   }
 
   return (
-    <Modal dim="light" layer="dialog" closeOnEscape onClose={onClose}>
-      <form
-        className="dialog style-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="restriction-title"
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (!busy) void save()
-        }}
-      >
-        <div className="dialog-text">
-          <h2 id="restriction-title">{to ? `People can ${KINDS.find((k) => k.value === to)!.label.toLowerCase()}` : 'Take the restriction off'}</h2>
-          {to && <p>Word and Writan hold people to this. The file isn’t encrypted, so other apps may not.</p>}
-        </div>
-        <div className="style-fields">
-          {locked && <TextField type="password" label="Current password" autoFocus autoComplete="off" maxLength={255} value={old} onChange={typing(setOld)} />}
-          {to && (
-            <>
-              <TextField type="password" label="Password (optional)" autoFocus={!locked} autoComplete="new-password" maxLength={255} value={password} onChange={typing(setPassword)} />
-              {password && <TextField type="password" label="Type it again" autoComplete="new-password" maxLength={255} value={again} onChange={typing(setAgain)} />}
-            </>
-          )}
-          {canExcept && <Checkbox label="The selected text can still be edited" checked={except} onChange={setExcept} />}
-          {wrong && <Hint as="p">{wrong}</Hint>}
-        </div>
-        <div className="dialog-actions">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit" disabled={busy || (locked && !old)}>
-            {to ? 'Restrict' : 'Take off'}
-          </Button>
-        </div>
-      </form>
-    </Modal>
+    <Dialog
+      title={KINDS.find((k) => k.value === to && to)?.label ?? 'Remove editing restrictions'}
+      hint={to ? 'Restricting edits doesn’t encrypt the file. Other apps may ignore these limits.' : undefined}
+      save={to ? 'Restrict' : 'Remove'}
+      ready={!busy && (!locked || !!old)}
+      onClose={onClose}
+      onSave={() => void save()}
+    >
+      {locked && <TextField type="password" label="Current password" autoFocus autoComplete="off" maxLength={255} value={old} onChange={typing(setOld)} />}
+      {to && (
+        <>
+          <TextField type="password" label="Password (optional)" autoFocus={!locked} autoComplete="new-password" maxLength={255} value={password} onChange={typing(setPassword)} />
+          {password && <TextField type="password" label="Type it again" autoComplete="new-password" maxLength={255} value={again} onChange={typing(setAgain)} />}
+        </>
+      )}
+      {canExcept && <Checkbox label="The selected text can still be edited" checked={except} onChange={setExcept} />}
+      {wrong && <Hint as="p">{wrong}</Hint>}
+    </Dialog>
   )
 }

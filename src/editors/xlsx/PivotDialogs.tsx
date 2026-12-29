@@ -2,11 +2,11 @@
 // calculated fields and items.
 
 import { Trash2 } from 'lucide-react'
-import type { ReactNode } from 'react'
 import { useState } from 'react'
-import { Button, Checkbox, IconButton, Modal, Segmented, SelectField, TextArea, TextField } from '../../components/ui'
+import { Checkbox, IconButton, Segmented, SelectField, TextArea, TextField } from '../../components/ui'
 import type { SheetsEngine } from '../../engine/sheets/engine'
 import type { PivotFunction, PivotOp, PivotView } from '../../engine/sheets/pivot'
+import { Box } from './Box'
 import { NUMBER_FORMATS } from './numberFormats'
 import type { PivotDialog } from './PivotPanel'
 import { FUNCTIONS, SHOW_AS, UNITS } from './pivotWords'
@@ -33,39 +33,6 @@ export default function PivotDialogs(props: PivotDialogProps) {
   if (dialog.kind === 'value') return <Value {...props} view={view} value={dialog.value} />
   if (dialog.kind === 'group') return <Group {...props} view={view} field={dialog.field} />
   return <Calculated {...props} view={view} item={dialog.kind === 'item' ? dialog : null} />
-}
-
-/** `stays` leaves it open for `onOk` to close. */
-export function Box({ title, ok, ready = true, stays, onOk, onClose, more, children }: { title: string; ok: string; ready?: boolean; stays?: boolean; onOk: () => void; onClose: () => void; more?: ReactNode; children: ReactNode }) {
-  const go = () => {
-    if (!ready) return
-    if (!stays) onClose()
-    onOk()
-  }
-  return (
-    <Modal onClose={onClose} closeOnEscape layer="dialog">
-      <div
-        className="sort-dialog pivot-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.target as Element).matches('input:not([type="checkbox"])')) go()
-          if (e.key !== 'Escape' && e.key !== 'Tab') e.stopPropagation()
-        }}
-      >
-        <h2>{title}</h2>
-        {children}
-        <div className="filter-buttons">
-          {more}
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={!ready} onClick={go}>
-            {ok}
-          </Button>
-        </div>
-      </div>
-    </Modal>
-  )
 }
 
 function Create({ source, place, moving, onCreate, onMove, onClose }: PivotDialogProps & { moving?: boolean }) {

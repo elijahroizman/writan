@@ -1,14 +1,14 @@
 // The dialog that changes how a list numbers its levels, or makes a list that does it another way.
 
-import '../../components/share.css'
 import { Bold, Italic, Plus, SquareDashed } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { Button, Checkbox, IconButton, Modal, NumberField, SelectField, TextField } from '../../components/ui'
+import { Checkbox, IconButton, NumberField, SelectField, TextField } from '../../components/ui'
 import type { LevelDraft, ListLook, StyleOption, WordEngine } from '../../engine/word/engine'
 import { useFontFamily, useThemeColors } from '../../engine/word/react'
 import { pickImages, showError } from '../../lib/platform'
 import { shrinkPicture } from '../../lib/pictures'
-import { ColorDots, TEXT_COLORS, Tools } from '../blocks'
+import { ColorDots, PickRow, TEXT_COLORS, Tools } from '../blocks'
+import { Dialog } from '../Dialog'
 import { TWIPS_PER_INCH } from './fields'
 import { above, FORMATS, parts, PRESETS, sample } from './lists'
 import { sortStyles } from './StyleMenu'
@@ -47,30 +47,9 @@ function BulletPicture({ editor, media }: { editor: WordEngine; media: Bullet[1]
 export function NumberDialog({ editor, onClose }: { editor: WordEngine; onClose: () => void }) {
   const [at, setAt] = useState(() => (JSON.parse(editor.doc.listLook() ?? 'null') as ListLook | null)?.number ?? 1)
   return (
-    <Modal dim="light" layer="dialog" closeOnEscape onClose={onClose}>
-      <form
-        className="dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="number-title"
-        onSubmit={(e) => {
-          e.preventDefault()
-          editor.run({ cmd: 'restartList', at })
-          onClose()
-        }}
-      >
-        <div className="dialog-text">
-          <h2 id="number-title">Set number</h2>
-        </div>
-        <TextField label="Number" autoFocus type="number" min={0} max={32767} value={at} onFocus={(e) => e.currentTarget.select()} onChange={(e) => setAt(Math.min(32767, Math.max(0, Math.trunc(Number(e.currentTarget.value)))))} />
-        <div className="dialog-actions">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit">
-            Set
-          </Button>
-        </div>
-      </form>
-    </Modal>
+    <Dialog title="Set number" save="Set" onClose={onClose} onSave={() => (editor.run({ cmd: 'restartList', at }), onClose())}>
+      <TextField label="Number" autoFocus type="number" min={0} max={32767} value={at} onFocus={(e) => e.currentTarget.select()} onChange={(e) => setAt(Math.min(32767, Math.max(0, Math.trunc(Number(e.currentTarget.value)))))} />
+    </Dialog>
   )
 }
 
@@ -134,115 +113,92 @@ export function ListDialog({ editor, styles, onClose }: { editor: WordEngine; st
   )
 
   return (
-    <Modal dim="light" layer="dialog" closeOnEscape onClose={onClose}>
-      <form
-        className="dialog style-dialog list-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="list-title"
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (!save()) return setTaken(true)
-          onClose()
-        }}
-      >
-        <div className="dialog-text">
-          <h2 id="list-title">{look ? 'Edit list' : 'New list'}</h2>
-        </div>
-        <div className="list-columns">
-          <div className="list ed-list" role="group" aria-label="Levels">
-            {levels.map((l, i) => (
-              <button key={i} type="button" className={`list-item ${i === at ? 'active' : ''}`} aria-pressed={i === at} aria-label={`Level ${i + 1}: ${sample(levels, i) || 'no number'}`} onClick={() => setAt(i)}>
-                <span className="label" style={{ paddingLeft: i * 10 }}>
-                  {media(l.picture) ? <BulletPicture editor={editor} media={media(l.picture)} /> : sample(levels, i) || '–'}
-                </span>
-              </button>
+    <Dialog title={look ? 'Edit list' : 'New list'} size="wide" columns save={look ? 'Save' : 'Create'} onClose={onClose} onSave={() => (save() ? onClose() : setTaken(true))}>
+      <div className="list ed-list" role="group" aria-label="Levels">
+        {levels.map((l, i) => (
+          <PickRow key={i} active={i === at} aria-label={`Level ${i + 1}: ${sample(levels, i) || 'no number'}`} onClick={() => setAt(i)}>
+            <span className="label" style={{ paddingLeft: i * 10 }}>
+              {media(l.picture) ? <BulletPicture editor={editor} media={media(l.picture)} /> : sample(levels, i) || '–'}
+            </span>
+          </PickRow>
+        ))}
+      </div>
+      <div className="style-fields">
+        <SelectField
+          label="Number"
+          value={level.picture ? 'picture' : (level.format ?? null)}
+          options={[...FORMATS, { value: 'picture', label: 'Picture' }, ...(FORMATS.some((f) => f.value === level.format) ? [] : [{ value: level.format ?? '', label: 'Other' }])]}
+          onChange={setFormat}
+        />
+        {level.picture ? (
+          <Tools label="Picture">
+            {pictures.map(([id, media], i) => (
+              <IconButton key={id} label={`Picture ${i + 1}`} active={id === level.picture} onClick={() => set({ picture: id })}>
+                <BulletPicture editor={editor} media={media} />
+              </IconButton>
             ))}
-          </div>
-          <div className="style-fields">
-            <SelectField
-              label="Number"
-              value={level.picture ? 'picture' : (level.format ?? null)}
-              options={[...FORMATS, { value: 'picture', label: 'Picture' }, ...(FORMATS.some((f) => f.value === level.format) ? [] : [{ value: level.format ?? '', label: 'Other' }])]}
-              onChange={setFormat}
-            />
-            {level.picture ? (
-              <Tools label="Picture">
-                {pictures.map(([id, media], i) => (
-                  <IconButton key={id} label={`Picture ${i + 1}`} active={id === level.picture} onClick={() => set({ picture: id })}>
-                    <BulletPicture editor={editor} media={media} />
-                  </IconButton>
-                ))}
-                <IconButton label="Choose a picture" onClick={() => void choosePicture()}>
-                  <Plus size={15} />
-                </IconButton>
-              </Tools>
-            ) : bullet ? (
-              <TextField label="Bullet" maxLength={10} value={level.text ?? ''} onChange={(e) => set({ text: e.currentTarget.value })} />
-            ) : (
-              <>
-                <div className="grid-2">
-                  <TextField label="Before" maxLength={40} value={before} onChange={(e) => write({ before: e.currentTarget.value.replace(/%/g, '') })} />
-                  <TextField label="After" maxLength={40} value={after} onChange={(e) => write({ after: e.currentTarget.value.replace(/%/g, '') })} />
-                </div>
-                <NumberField label="Start at" value={level.start ?? 1} min={0} max={32767} onCommit={(start) => set({ start })} />
-                {at > 0 && (
-                  <>
-                    <Checkbox label="Include the levels above" checked={numbers.length > 2} onChange={(on) => write({ numbers: on ? above(at) : `%${at + 1}` })} />
-                    <Checkbox label="Start again after a level above" checked={level.restart !== false} onChange={(restart) => set({ restart })} />
-                  </>
-                )}
-              </>
-            )}
-            <div className="ed-font-row">
-              {!bullet && <SelectField value={level.font ?? ''} options={[{ value: '', label: 'Text’s font' }, ...[...new Set([...fonts, ...(level.font ? [level.font] : [])])].map((f) => ({ value: f, label: f }))]} onChange={(font) => set({ font })} />}
-              <NumberField label={bullet ? 'Size' : <span className="sr-label">Size</span>} value={level.size ? level.size / 2 : null} precision={1} min={1} max={400} onCommit={(v) => set({ size: Math.round(v * 2) })} />
-            </div>
-            {!level.picture && (
-              <>
-                <Tools label="Number style">
-                  <IconButton label="Bold" active={!!level.bold} onClick={() => set({ bold: !level.bold })}>
-                    <Bold size={15} />
-                  </IconButton>
-                  <IconButton label="Italic" active={!!level.italic} onClick={() => set({ italic: !level.italic })}>
-                    <Italic size={15} />
-                  </IconButton>
-                </Tools>
-                <ColorDots label="Number color" value={level.color || null} colors={TEXT_COLORS} theme={theme} onChange={(color) => set({ color })}>
-                  <IconButton label="Text’s color" size="sm" disabled={!level.color} onClick={() => set({ color: '' })}>
-                    <SquareDashed size={14} />
-                  </IconButton>
-                </ColorDots>
-              </>
-            )}
-            <span className="field-caption">Position, inches</span>
+            <IconButton label="Choose a picture" onClick={() => void choosePicture()}>
+              <Plus size={15} />
+            </IconButton>
+          </Tools>
+        ) : bullet ? (
+          <TextField label="Bullet" maxLength={10} value={level.text ?? ''} onChange={(e) => set({ text: e.currentTarget.value })} />
+        ) : (
+          <>
             <div className="grid-2">
-              {place('Number', 'numberAt')}
-              {place('Text', 'textAt')}
+              <TextField label="Before" maxLength={40} value={before} onChange={(e) => write({ before: e.currentTarget.value.replace(/%/g, '') })} />
+              <TextField label="After" maxLength={40} value={after} onChange={(e) => write({ after: e.currentTarget.value.replace(/%/g, '') })} />
             </div>
-            <SelectField label="Align number" value={level.align ?? 'left'} options={SIDES} onChange={(align) => set({ align })} />
-            <SelectField label="Between them" value={level.after ?? 'tab'} options={AFTER} onChange={(after) => set({ after })} />
-            <SelectField
-              label="For style"
-              value={level.style ?? ''}
-              options={[{ value: '', label: 'None' }, ...sortStyles(styles.filter((s) => !s.character)).map((s) => ({ value: s.styleId, label: s.name }))]}
-              onChange={link}
-            />
-            <TextField label="Name as a list style" maxLength={253} value={name} onChange={(e) => (setName(e.currentTarget.value), setTaken(false))} />
-            {taken && (
-              <p className="share-error" role="alert">
-                {/[,;{}\\]/.test(name) ? 'Give it a name without commas, semicolons, braces or backslashes.' : 'Another style has that name.'}
-              </p>
+            <NumberField label="Start at" value={level.start ?? 1} min={0} max={32767} onCommit={(start) => set({ start })} />
+            {at > 0 && (
+              <>
+                <Checkbox label="Include the levels above" checked={numbers.length > 2} onChange={(on) => write({ numbers: on ? above(at) : `%${at + 1}` })} />
+                <Checkbox label="Start again after a level above" checked={level.restart !== false} onChange={(restart) => set({ restart })} />
+              </>
             )}
-          </div>
+          </>
+        )}
+        <div className="ed-font-row">
+          {!bullet && <SelectField value={level.font ?? ''} options={[{ value: '', label: 'Text’s font' }, ...[...new Set([...fonts, ...(level.font ? [level.font] : [])])].map((f) => ({ value: f, label: f }))]} onChange={(font) => set({ font })} />}
+          <NumberField label={bullet ? 'Size' : <span className="sr-label">Size</span>} value={level.size ? level.size / 2 : null} precision={1} min={1} max={400} onCommit={(v) => set({ size: Math.round(v * 2) })} />
         </div>
-        <div className="dialog-actions">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit">
-            {look ? 'Save' : 'Create'}
-          </Button>
+        {!level.picture && (
+          <>
+            <Tools label="Number style">
+              <IconButton label="Bold" active={!!level.bold} onClick={() => set({ bold: !level.bold })}>
+                <Bold size={15} />
+              </IconButton>
+              <IconButton label="Italic" active={!!level.italic} onClick={() => set({ italic: !level.italic })}>
+                <Italic size={15} />
+              </IconButton>
+            </Tools>
+            <ColorDots label="Number color" value={level.color || null} colors={TEXT_COLORS} theme={theme} onChange={(color) => set({ color })}>
+              <IconButton label="Text’s color" size="sm" disabled={!level.color} onClick={() => set({ color: '' })}>
+                <SquareDashed size={14} />
+              </IconButton>
+            </ColorDots>
+          </>
+        )}
+        <span className="field-caption">Position, inches</span>
+        <div className="grid-2">
+          {place('Number', 'numberAt')}
+          {place('Text', 'textAt')}
         </div>
-      </form>
-    </Modal>
+        <SelectField label="Align number" value={level.align ?? 'left'} options={SIDES} onChange={(align) => set({ align })} />
+        <SelectField label="Between them" value={level.after ?? 'tab'} options={AFTER} onChange={(after) => set({ after })} />
+        <SelectField
+          label="For style"
+          value={level.style ?? ''}
+          options={[{ value: '', label: 'None' }, ...sortStyles(styles.filter((s) => !s.character)).map((s) => ({ value: s.styleId, label: s.name }))]}
+          onChange={link}
+        />
+        <TextField label="Name as a list style" maxLength={253} value={name} onChange={(e) => (setName(e.currentTarget.value), setTaken(false))} />
+        {taken && (
+          <p className="share-error" role="alert">
+            {/[,;{}\\]/.test(name) ? 'Give it a name without commas, semicolons, braces or backslashes.' : 'Another style has that name.'}
+          </p>
+        )}
+      </div>
+    </Dialog>
   )
 }

@@ -1,13 +1,14 @@
-// The dialogs for captions, cross-references, bookmarks, tables of figures, indexes and bibliographies.
+// The dialogs for captions, cross-references, bookmarks, tables of figures and bibliographies.
 
-import '../../components/share.css'
 import { useState } from 'react'
-import { Button, Checkbox, EmptyState, Modal, Segmented, SelectField, TextField } from '../../components/ui'
-import type { CaptionNumbers, IndexEntry, IndexLook, RefItem, RefPart, RefShow, RefTarget, References, WordEngine } from '../../engine/word/engine'
+import { Button, Checkbox, EmptyState, Segmented, SelectField, TextField } from '../../components/ui'
+import type { CaptionNumbers, RefItem, RefPart, RefShow, RefTarget, References, WordEngine } from '../../engine/word/engine'
 import { CitationDialog } from './Citations'
+import { PickRow } from '../blocks'
+import { Dialog } from '../Dialog'
 import { showError } from '../../lib/platform'
 
-export type ReferenceDialog = 'caption' | 'reference' | 'bookmark' | 'figures' | 'entry' | 'index' | 'citation' | 'bibliography'
+export type ReferenceDialog = 'caption' | 'reference' | 'bookmark' | 'figures' | 'citation' | 'bibliography'
 
 const FORMATS = [
   { value: 'decimal', label: '1, 2, 3' },
@@ -36,8 +37,6 @@ export function ReferenceDialogs({ kind, editor, onClose }: { kind: ReferenceDia
   const props = { there, run, onClose }
   if (kind === 'caption') return <CaptionDialog {...props} />
   if (kind === 'figures') return <FiguresDialog {...props} />
-  if (kind === 'entry') return <EntryDialog {...props} />
-  if (kind === 'index') return <IndexDialog {...props} />
   if (kind === 'citation') return <CitationDialog {...props} editor={editor} />
   if (kind === 'bibliography') return <BibliographyDialog {...props} />
   if (kind === 'bookmark') return <BookmarkDialog {...props} editor={editor} />
@@ -48,40 +47,6 @@ export interface DialogProps {
   there: References
   run: (draft: { do: string; [key: string]: unknown }, failed: string) => void
   onClose: () => void
-}
-
-/** The frame they share: a title, the fields, and what to do with them. */
-export function Dialog({ title, children, onClose, onSave, onRemove, save, ready = true, wide }: { title: string; children: React.ReactNode; onClose: () => void; onSave: () => void; onRemove?: () => void; save: string; ready?: boolean; wide?: boolean }) {
-  return (
-    <Modal dim="light" layer="dialog" closeOnEscape onClose={onClose}>
-      <form
-        className={`dialog style-dialog ${wide ? 'reference-dialog' : ''}`}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="reference-title"
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (ready) onSave()
-        }}
-      >
-        <div className="dialog-text">
-          <h2 id="reference-title">{title}</h2>
-        </div>
-        <div className="style-fields">{children}</div>
-        <div className="dialog-actions">
-          {onRemove && (
-            <Button variant="danger" onClick={onRemove}>
-              Remove
-            </Button>
-          )}
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit" disabled={!ready}>
-            {save}
-          </Button>
-        </div>
-      </form>
-    </Modal>
-  )
 }
 
 function CaptionDialog({ there, run, onClose }: DialogProps) {
@@ -196,7 +161,7 @@ function CrossReferenceDialog({ there, run, onClose }: DialogProps) {
   return (
     <Dialog
       title={now ? 'Edit cross-reference' : 'Cross-reference'}
-      wide
+      size="medium"
       onClose={onClose}
       save={now ? 'Save' : 'Insert'}
       ready={!!item}
@@ -218,9 +183,9 @@ function CrossReferenceDialog({ there, run, onClose }: DialogProps) {
           />
           <div className="list ed-list reference-items" role="group" aria-label={kind.label}>
             {kind.items.map((i, k) => (
-              <button key={k} type="button" className={`list-item ${i === item ? 'active' : ''}`} aria-pressed={i === item} onClick={() => setTo(i.to)} onDoubleClick={() => save(i.to)}>
+              <PickRow key={k} active={i === item} onClick={() => setTo(i.to)} onDoubleClick={() => save(i.to)}>
                 <span className="label">{'mark' in i.to ? i.to.mark : [i.number, i.text].filter(Boolean).join(' ') || 'No text'}</span>
-              </button>
+              </PickRow>
             ))}
           </div>
           <SelectField label="Show" value={show.value} options={shows.map(({ value, label }) => ({ value, label }))} onChange={setShow} />
@@ -243,7 +208,7 @@ function BookmarkDialog({ there, run, onClose, editor }: DialogProps & { editor:
   return (
     <Dialog
       title="Bookmark"
-      wide
+      size="medium"
       onClose={onClose}
       save={known ? 'Move here' : 'Add'}
       ready={good}
@@ -259,9 +224,9 @@ function BookmarkDialog({ there, run, onClose, editor }: DialogProps & { editor:
       {names.length > 0 && (
         <div className="list ed-list reference-items" role="group" aria-label="Bookmarks">
           {names.map((n) => (
-            <button key={n} type="button" className={`list-item ${n === known ? 'active' : ''}`} aria-pressed={n === known} onClick={() => setName(n)}>
+            <PickRow key={n} active={n === known} onClick={() => setName(n)}>
               <span className="label">{n}</span>
-            </button>
+            </PickRow>
           ))}
         </div>
       )}
@@ -300,88 +265,6 @@ function FiguresDialog({ there, run, onClose }: DialogProps) {
       <Checkbox label="Page numbers" checked={look.pages} onChange={(pages) => set({ pages })} />
       {look.pages && <Checkbox label="Page numbers at the right margin" checked={look.right} onChange={(right) => set({ right })} />}
       <Checkbox label="Link to the captions" checked={look.links} onChange={(links) => set({ links })} />
-    </Dialog>
-  )
-}
-
-const NO_ENTRY: IndexEntry = { levels: [], see: null, range: null, bold: false, italic: false }
-
-function EntryDialog({ there, run, onClose }: DialogProps) {
-  const [nth, setNth] = useState(there.entry)
-  const now = nth === null ? null : there.entries[nth]
-  const [entry, setEntry] = useState<IndexEntry>(now ?? { ...NO_ENTRY, levels: there.selected ? [there.selected] : [] })
-  const [all, setAll] = useState(false)
-  const set = (by: Partial<IndexEntry>) => setEntry({ ...entry, ...by })
-  const [first = '', ...below] = entry.levels
-  // Word has one field for all that's below the entry too, with colons between the levels.
-  const [under, setUnder] = useState(below.join(':'))
-  const pick = (i: number) => {
-    setNth(i)
-    setEntry(there.entries[i])
-    setUnder(there.entries[i].levels.slice(1).join(':'))
-  }
-  const marks = there.bookmarks.flatMap((b) => ('mark' in b.to ? [b.to.mark] : []))
-  const points = entry.see !== null ? 'see' : entry.range !== null ? 'range' : 'page'
-  const at = now && { nth, levels: now.levels }
-  const levels = [first, ...under.split(':')].map((l) => l.trim()).filter(Boolean)
-
-  return (
-    <Dialog
-      title={now ? 'Edit index entry' : 'Index entry'}
-      wide
-      onClose={onClose}
-      save={now ? 'Save' : 'Mark'}
-      ready={!!first.trim() && entry.see?.trim() !== ''}
-      onRemove={now ? () => run({ do: 'removeIndexEntry', entry: at }, 'Writan couldn’t remove the entry') : undefined}
-      onSave={() => run({ do: 'indexEntry', ...entry, levels, all: !now && all, change: at }, 'Writan couldn’t mark the entry')}
-    >
-      <TextField label="Entry" autoFocus maxLength={200} value={first} onChange={(e) => set({ levels: [e.currentTarget.value, ...below] })} />
-      <TextField label="Subentry" maxLength={200} value={under} onChange={(e) => setUnder(e.currentTarget.value)} />
-      <SelectField
-        label="Points to"
-        value={points}
-        options={[{ value: 'page', label: 'This page' }, ...(marks.length || entry.range ? [{ value: 'range', label: 'A bookmark’s pages' }] : []), { value: 'see', label: 'Another entry' }]}
-        onChange={(to) => set({ see: to === 'see' ? 'See ' : null, range: to === 'range' ? marks[0] : null })}
-      />
-      {entry.range !== null && <SelectField label="Bookmark" value={entry.range} options={(marks.includes(entry.range) ? marks : [entry.range, ...marks]).map((m) => ({ value: m, label: m }))} onChange={(range) => set({ range })} />}
-      {entry.see !== null ? (
-        <TextField aria-label="Another entry" maxLength={200} value={entry.see} onChange={(e) => set({ see: e.currentTarget.value })} />
-      ) : (
-        <>
-          <Checkbox label="Bold page number" checked={entry.bold} onChange={(bold) => set({ bold })} />
-          <Checkbox label="Italic page number" checked={entry.italic} onChange={(italic) => set({ italic })} />
-        </>
-      )}
-      {!now && there.selected && <Checkbox label={`Mark “${there.selected.length > 30 ? `${there.selected.slice(0, 30)}…` : there.selected}” in every paragraph`} checked={all} onChange={setAll} />}
-      {there.entries.length > 0 && (
-        <div className="list ed-list reference-items" role="group" aria-label="Entries">
-          {there.entries.map((e, i) => (
-            <button key={i} type="button" className={`list-item ${i === nth ? 'active' : ''}`} aria-pressed={i === nth} onClick={() => pick(i)}>
-              <span className="label">{[e.levels.join(' › '), e.see].filter(Boolean).join('. ')}</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </Dialog>
-  )
-}
-
-function IndexDialog({ there, run, onClose }: DialogProps) {
-  const now = there.index
-  const [look, setLook] = useState<IndexLook>(now?.look ?? { columns: 2, runIn: false, right: false, leader: 'dot', headings: false })
-  const set = (by: Partial<IndexLook>) => setLook({ ...look, ...by })
-  return (
-    <Dialog
-      title={now ? 'Edit index' : 'Index'}
-      onClose={onClose}
-      save={now ? 'Save' : 'Insert'}
-      onRemove={now ? () => run({ do: 'removeIndex' }, 'Writan couldn’t remove the index') : undefined}
-      onSave={() => run({ do: 'index', ...look, change: !!now }, 'Writan couldn’t add the index')}
-    >
-      <SelectField label="Columns" value={String(look.columns)} options={['1', '2', '3', '4'].map((n) => ({ value: n, label: n }))} onChange={(n) => set({ columns: Number(n) })} />
-      <Checkbox label="Letter above its entries" checked={look.headings} onChange={(headings) => set({ headings })} />
-      <Checkbox label="Subentries on the same line" checked={look.runIn} onChange={(runIn) => set({ runIn })} />
-      <Checkbox label="Page numbers at the right" checked={look.right} onChange={(right) => set({ right })} />
     </Dialog>
   )
 }

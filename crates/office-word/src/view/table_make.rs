@@ -1,24 +1,21 @@
-//! Table styles: how one has each part of a table look, making and changing them, and putting tables in them.
+//! Table styles: how one has each part of a table look, and putting tables in them.
 //! Like `style_make`, the code loads on demand, and a style's change is the same step ([`StyleStep`](super::style_edit::StyleStep)).
 
 use std::collections::BTreeMap;
 
 use office_core::drawing::Theme;
-use office_core::formats::docx::{patch_para_props, read_para_props, read_run_props, val, RPR};
-use office_core::model::{Block, Origin, ParaProps, Table};
-use office_core::xml::{ns, Element, Node};
-use office_engine::edit;
+use office_core::formats::docx::{read_para_props, read_run_props, val};
+use office_core::model::{Origin, Table};
+use office_core::xml::{ns, Element};
 use office_engine::pos::Path;
 use serde::{Deserialize, Serialize};
 
-use super::commands::align_from;
 use super::extras::valign;
-use super::para_make::{color_side, fill, side_color, Side};
-use super::resolve::{put_color, say_color, table_flags, FILL, INK};
-use super::style_make::new_id;
+use super::para_make::{fill, side_color, Side};
+use super::resolve::{say_color, table_flags};
 use super::table_looks::{id_of, is_table, names, style as words_own};
 use super::WordView;
-use crate::styles::{place, plain, CELL, CELL_SIDES, PART, STYLE, TABLE, TABLE_SIDES};
+use crate::styles::{plain, TABLE};
 use crate::{style_markup, word, StyleKind};
 
 /// The parts of a table a style has a look for, from the whole of it to its corners, over each other in turn.
@@ -39,13 +36,13 @@ const PARTS: [&str; 13] = [
 ];
 const SIDES: [&str; 6] = ["top", "left", "bottom", "right", "insideH", "insideV"];
 
-/// How a part of a table looks, or what to change of it. `None` is what the style doesn't say.
+/// How a part of a table looks. `None` is what the style doesn't say.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PartDraft {
     /// `RRGGBB`, or `""` for none.
     pub fill: Option<String>,
-    /// The sides with a line, or the sides to change: `insideH` and `insideV` too.
+    /// The sides with a line: `insideH` and `insideV` too.
     pub borders: Option<Vec<Side>>,
     pub font: Option<String>,
     /// Half-points.
@@ -59,24 +56,12 @@ pub struct PartDraft {
     pub valign: Option<u8>,
 }
 
-/// What to make of a table style: the one called `id`, or a new one that starts from the caret's table.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct TableStyleDraft {
-    pub id: Option<String>,
-    pub name: Option<String>,
-    pub parts: BTreeMap<String, PartDraft>,
-    pub delete: bool,
-}
-
-/// A table style as a dialog and a menu show it.
+/// A table style as the inspector shows it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TableStyleInfo {
     pub id: String,
     pub name: String,
-    /// Made by someone, so it can be renamed and deleted.
-    pub custom: bool,
     /// Whether it's in the document, or one of Word's that isn't yet.
     pub used: bool,
     pub parts: BTreeMap<String, PartDraft>,
@@ -140,98 +125,6 @@ fn lay(under: &mut PartDraft, el: &Element, theme: &Theme) {
     under.valign = valign(tc).or(under.valign);
 }
 
-/// Changes a style, or one of its parts, as `set` says. The whole table's borders are the table's, and a part's its cells'.
-fn change(el: &mut Element, set: &PartDraft, whole: bool) {
-    let own = |el: &Element, name: &str| el.child(ns::W, name).cloned().unwrap_or_else(|| Element::new(ns::W, name));
-    let mut rpr = own(el, "rPr");
-    if let Some(font) = &set.font {
-        rpr.clear(ns::W, &["rFonts"]);
-        if !font.is_empty() {
-            rpr.place(["ascii", "hAnsi", "cs"].iter().fold(Element::new(ns::W, "rFonts"), |f, k| f.with_attr(ns::W, k, font)), RPR);
-        }
-    }
-    if let Some(size) = set.size {
-        rpr.clear(ns::W, &["sz", "szCs"]);
-        for name in ["sz", "szCs"].iter().filter(|_| size > 0) {
-            rpr.place(w(name, &size.clamp(2, 3276).to_string()), RPR);
-        }
-    }
-    for (names, on) in [(["b", "bCs"], set.bold), (["i", "iCs"], set.italic)] {
-        for name in names.iter().filter(|_| on.is_some()) {
-            rpr.place(if on == Some(true) { Element::new(ns::W, name) } else { w(name, "0") }, RPR);
-        }
-    }
-    if let Some(color) = &set.color {
-        rpr.clear(ns::W, &["color"]);
-        if !color.is_empty() {
-            let mut el = Element::new(ns::W, "color");
-            put_color(&mut el, "val", INK, color);
-            rpr.place(el, RPR);
-        }
-    }
-    let mut ppr = own(el, "pPr");
-    if let Some(align) = &set.align {
-        let mut props: ParaProps = read_para_props(&ppr);
-        props.align = Some(align_from(align, false));
-        patch_para_props(&props, &mut ppr);
-    }
-    let (mut tbl, mut tc) = (own(el, "tblPr"), own(el, "tcPr"));
-    if let Some(sides) = &set.borders {
-        let (holder, name, order, own_order) =
-            if whole { (&mut tbl, "tblBorders", TABLE_SIDES, TABLE) } else { (&mut tc, "tcBorders", CELL_SIDES, CELL) };
-        let mut all = holder.child(ns::W, name).cloned().unwrap_or_else(|| Element::new(ns::W, name));
-        for s in sides.iter().filter(|s| SIDES.contains(&s.side.as_str())) {
-            let was = side(&all, &s.side).cloned();
-            all.clear(ns::W, &[s.side.as_str()]);
-            match s.side.as_str() {
-                "left" => all.clear(ns::W, &["start"]),
-                "right" => all.clear(ns::W, &["end"]),
-                _ => {}
-            }
-            let off = matches!(s.line.as_str(), "none" | "nil");
-            // One that isn't said at all is as the whole table has it.
-            if s.line.is_empty() {
-                continue;
-            }
-            let mut line = w(&s.side, if off { "nil" } else { &s.line });
-            if !off {
-                line = line.with_attr(ns::W, "sz", s.size.clamp(2, 96).to_string()).with_attr(ns::W, "space", "0");
-                color_side(&mut line, &s.color, was.as_ref());
-            }
-            all.place(line, order);
-        }
-        if all.elements().next().is_some() {
-            holder.place(all, own_order);
-        } else {
-            holder.clear(ns::W, &[name]);
-        }
-    }
-    if let Some(color) = &set.fill {
-        tbl.clear(ns::W, &["shd"]);
-        tc.clear(ns::W, &["shd"]);
-        // None is said too, as what's under it may have one.
-        let color = if color.is_empty() { "auto" } else { color };
-        let mut shd = w("shd", "clear").with_attr(ns::W, "color", "auto");
-        put_color(&mut shd, "fill", FILL, color);
-        tc.place(shd, CELL);
-    }
-    if let Some(v) = set.valign {
-        tc.place(w("vAlign", ["top", "center", "bottom"][v.min(2) as usize]), CELL);
-    }
-    for (child, always) in [(ppr, false), (rpr, false), (tbl, el.child(ns::W, "tblPr").is_some()), (tc, el.child(ns::W, "tcPr").is_some())]
-    {
-        if child.elements().next().is_some() || always {
-            if whole {
-                el.place(child, STYLE);
-            } else {
-                el.place(child, PART);
-            }
-        } else {
-            el.clear(ns::W, &[child.local.as_str()]);
-        }
-    }
-}
-
 impl WordView {
     /// A table style's markup: the document's, or one of Word's own that isn't in it yet.
     fn table_style_markup(&self, id: &str) -> Option<Element> {
@@ -268,13 +161,7 @@ impl WordView {
             }
         }
         let name = el.child(ns::W, "name").and_then(val).unwrap_or_default();
-        Some(TableStyleInfo {
-            id: el.attr_ns(ns::W, "styleId")?.to_string(),
-            name: super::state::display_name(name),
-            custom: el.attr_ns(ns::W, "customStyle").is_some(),
-            used,
-            parts,
-        })
+        Some(TableStyleInfo { id: el.attr_ns(ns::W, "styleId")?.to_string(), name: super::state::display_name(name), used, parts })
     }
 
     /// The document's table styles, then Word's others.
@@ -292,128 +179,6 @@ impl WordView {
             }
         }
         out
-    }
-
-    /// The style `draft` makes.
-    fn drafted_table(&self, draft: &TableStyleDraft) -> Option<Element> {
-        let mut el = match &draft.id {
-            Some(id) => self.table_style_markup(id)?,
-            None => {
-                let styles = &word(&self.doc)?.styles;
-                let table = self.table_at_caret().map(|(_, _, _, t)| t);
-                let base = table.and_then(|t| t.style.as_deref()).filter(|id| styles.get(id).is_some());
-                let base = base.or_else(|| styles.default_of(StyleKind::Table).map(|s| s.id.as_str()));
-                let mut el = Element::new(ns::W, "style").with_attr(ns::W, "type", "table").with_attr(ns::W, "customStyle", "1");
-                el.set_attr(ns::W, "styleId", new_id(styles, draft.name.as_deref().unwrap_or("Table")));
-                if let Some(base) = base {
-                    place(&mut el, w("basedOn", base));
-                }
-                place(&mut el, w("uiPriority", "99"));
-                let sizes =
-                    Element::new(ns::W, "tblPr").with_child(w("tblStyleRowBandSize", "1")).with_child(w("tblStyleColBandSize", "1"));
-                place(&mut el, sizes);
-                // The table's own borders and shading are the style's now.
-                let mut own = PartDraft::default();
-                if let Some(t) = table.and_then(|t| t.origin.get()).and_then(|o| o.child(ns::W, "tblPr")) {
-                    lay(&mut own, &Element::new(ns::W, "style").with_child(t.clone()), &self.theme());
-                }
-                change(&mut el, &own, true);
-                el
-            }
-        };
-        if let Some(name) = draft.name.as_ref().filter(|_| el.attr_ns(ns::W, "customStyle").is_some()) {
-            place(&mut el, w("name", name.trim()));
-        }
-        for (kind, set) in draft.parts.iter().filter(|(k, _)| PARTS.contains(&k.as_str())) {
-            let is = |n: &Node| matches!(n, Node::Element(e) if e.is(ns::W, "tblStylePr") && e.attr_ns(ns::W, "type") == Some(kind));
-            let there = el.children.iter().position(is);
-            if kind == "wholeTable" {
-                change(&mut el, set, true);
-                // Some files say the same again as a part, which goes over it, from the styles it's based on too.
-                if there.is_none() && !self.table_chain(&el).iter().any(|s| s.children.iter().any(is)) {
-                    continue;
-                }
-            }
-            let at = there.unwrap_or_else(|| {
-                el.push(Element::new(ns::W, "tblStylePr").with_attr(ns::W, "type", kind));
-                el.children.len() - 1
-            });
-            if let Node::Element(part) = &mut el.children[at] {
-                change(part, set, false);
-            }
-        }
-        Some(el)
-    }
-
-    /// What the style `draft` makes would be like, or with neither an id nor a table, a new one.
-    pub fn table_style_info(&self, draft: &TableStyleDraft) -> Option<TableStyleInfo> {
-        self.info_of(&self.drafted_table(draft)?, true)
-    }
-
-    /// Makes, changes or deletes a table style. A new one goes on the caret's table. Returns its id, or why not:
-    /// `name`, when it can't be called that, or `missing`.
-    pub fn save_table_style(&mut self, draft: &TableStyleDraft) -> Result<String, &'static str> {
-        if let Some(id) = draft.id.as_ref().filter(|_| draft.delete) {
-            return self.delete_table_style(id).map(|()| id.clone());
-        }
-        let custom = draft.id.as_ref().is_none_or(|id| word(&self.doc).and_then(|w| w.styles.get(id)).is_some_and(|s| s.custom));
-        if custom
-            && (draft.id.is_none() || draft.name.is_some())
-            && !self.can_be_called(draft.name.as_deref().unwrap_or(""), draft.id.as_deref())
-        {
-            return Err("name");
-        }
-        let el = self.drafted_table(draft).ok_or("missing")?;
-        let id = el.attr_ns(ns::W, "styleId").ok_or("missing")?.to_string();
-        self.begin_group();
-        self.change_style(&id, Some(el));
-        if draft.id.is_none() {
-            self.set_table_style(&id);
-        }
-        self.end_group();
-        Ok(id)
-    }
-
-    /// Tables in the style go in the one it's based on, and the styles based on it are based on that.
-    fn delete_table_style(&mut self, id: &str) -> Result<(), &'static str> {
-        let styles = word(&self.doc).map(|w| w.styles.clone()).ok_or("missing")?;
-        let style = styles.get(id).filter(|s| s.custom && s.kind == StyleKind::Table).ok_or("missing")?;
-        let base = style.based_on.clone();
-        fn retarget(b: &mut Block, id: &str, base: &Option<String>) {
-            let Block::Table(t) = b else { return };
-            if t.style.as_deref() == Some(id) {
-                t.style.clone_from(base);
-            }
-            t.rows.iter_mut().flat_map(|r| &mut r.cells).flat_map(|c| &mut c.blocks).for_each(|b| retarget(b, id, base));
-        }
-        self.begin_group();
-        for story in self.stories().collect::<Vec<_>>() {
-            let mut splices = Vec::new();
-            for i in 0..self.blocks(story).len() {
-                let was = &self.blocks(story)[i];
-                if super::style_edit::uses(std::slice::from_ref(was), id) == 0 {
-                    continue;
-                }
-                let mut to = was.clone();
-                retarget(&mut to, id, &base);
-                splices.push(edit::replace(self.blocks_mut(story), &[], i as u32, 1, vec![to]));
-            }
-            if !splices.is_empty() {
-                let here = (self.story, self.sel.clone());
-                self.record_as(story, splices, here, None);
-            }
-        }
-        for s in styles.styles.iter().filter(|s| s.based_on.as_deref() == Some(id)) {
-            let Some((_, mut el)) = style_markup(&self.doc, &s.id) else { continue };
-            el.clear(ns::W, &["basedOn"]);
-            if let Some(base) = &base {
-                place(&mut el, w("basedOn", base));
-            }
-            self.change_style(&s.id, Some(el));
-        }
-        self.change_style(id, None);
-        self.end_group();
-        Ok(())
     }
 
     /// Puts the caret's table in a style, which its own borders and shading make way for.

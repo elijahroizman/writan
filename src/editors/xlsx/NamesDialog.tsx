@@ -2,7 +2,8 @@
 
 import { Plus, Trash2 } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
-import { Button, Hint, IconButton, Modal, SelectField, TextField } from '../../components/ui'
+import { Button, Hint, IconButton, SelectField, TextField } from '../../components/ui'
+import { Dialog } from '../Dialog'
 import type { DefinedName, SheetsEngine } from '../../engine/sheets/engine'
 import { useEngineSelector } from '../../engine/selector'
 import { a1 } from '../../engine/sheets/formula'
@@ -66,24 +67,27 @@ export default function NamesDialog({ engine, onClose }: { engine: SheetsEngine;
     )
   }
   return (
-    <Modal onClose={onClose} closeOnEscape layer="dialog">
-      <div className="sort-dialog names-dialog" role="dialog" aria-modal="true" aria-label="Names" onKeyDown={(e) => e.key !== 'Escape' && e.key !== 'Tab' && e.stopPropagation()}>
-        <h2>Names</h2>
-        <div className="names-list">
-          {names.map((n) => row(n, keyOf(n), (to) => change(n, to), () => change(n, null)))}
-          {fresh && row(fresh, 'new', setFresh, () => (setFresh(null), setWrong('')), true)}
-          {!names.length && !fresh && <Hint as="p">A name can stand for a range in formulas, like =SUM(Sales).</Hint>}
-        </div>
-        {wrong && <Hint as="p">{wrong}</Hint>}
-        <div className="filter-buttons">
-          <Button onClick={() => (fresh ? make() : setFresh({ name: '', sheet: null, refers: `=${a1([r0, c0], [r1, c1])}` }))}>
-            <Plus size={14} /> {fresh ? 'Add' : 'Add name'}
-          </Button>
-          <Button variant="primary" onClick={done}>
-            Done
-          </Button>
-        </div>
+    <Dialog
+      title="Names"
+      size="large"
+      save="Done"
+      cancel={false}
+      enter={false}
+      ownKeys
+      more={
+        <Button onClick={() => (fresh ? make() : setFresh({ name: '', sheet: null, refers: `=${a1([r0, c0], [r1, c1])}` }))}>
+          <Plus size={14} /> {fresh ? 'Add' : 'Add name'}
+        </Button>
+      }
+      onClose={onClose}
+      onSave={done}
+    >
+      <div className="names-list">
+        {names.map((n) => row(n, keyOf(n), (to) => change(n, to), () => change(n, null)))}
+        {fresh && row(fresh, 'new', setFresh, () => (setFresh(null), setWrong('')), true)}
+        {!names.length && !fresh && <Hint as="p">A name can stand for a range in formulas, like =SUM(Sales).</Hint>}
       </div>
-    </Modal>
+      {wrong && <Hint as="p">{wrong}</Hint>}
+    </Dialog>
   )
 }

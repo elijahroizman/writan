@@ -4,15 +4,12 @@ import { alongPath, amountOf, choiceOf, CLASSES, colorOf, effectLabel, kindOf, k
 import { readPath, writePath } from '../../editors/pptx/animations/motionPath'
 import { themed } from '../../editors/pptx/animations/colors'
 import { rowsOf, type Row } from '../../editors/pptx/animations/rows'
-import { isWave, soundsIn } from '../../editors/pptx/animations/sounds'
-import type { AfterAnimation, AnimationBuild, AnimationOp, AnimationSound, EffectPlace, SlidesEngine } from '../../engine/slides/engine'
-import { type Answer, type Args, bool, doc, grouped, hexColor, int, need, num, str, type Tool, ToolError, whileOpen } from './common'
-import { pictureBytes } from './pictures'
+import type { AnimationBuild, AnimationOp, EffectPlace, SlidesEngine } from '../../engine/slides/engine'
+import { type Answer, type Args, bool, doc, grouped, hexColor, int, need, num, str, type Tool, ToolError } from './common'
 
 const TYPES: Record<string, string> = { entrance: 'entr', emphasis: 'emph', exit: 'exit', 'motion path': 'path' }
 const STARTS = { 'on click': 'click', 'with previous': 'with', 'after previous': 'after' } as const
 const BUILDS: Record<string, AnimationBuild> = { whole: 'whole', series: 'series', category: 'category', 'points by series': 'seriesPoints', 'points by category': 'categoryPoints', 'one by one': 'each', level: 'level' }
-const AFTERWARDS: Record<string, AfterAnimation['do']> = { nothing: 'none', dim: 'dim', hide: 'hide', 'hide on next click': 'hideNext' }
 const named = <T,>(names: Record<string, T>, value: T | undefined) => Object.keys(names).find((n) => names[n] === value)
 
 export const ANIMATE_SLIDE: Tool = {
@@ -37,13 +34,8 @@ export const ANIMATE_SLIDE: Tool = {
       duration: { type: 'number', description: 'Seconds.' },
       delay: { type: 'number', description: 'Seconds after it would start.' },
       repeat: { type: 'number', description: 'How many times it plays, 0 for until the next click.' },
-      text: { type: 'string', enum: ['whole', 'words', 'letters'], description: 'Plays the text whole, or a word or letter at a time.' },
       by_paragraph: { type: 'boolean', description: 'One paragraph of the shape’s text at a time.' },
       build: { type: 'string', enum: Object.keys(BUILDS), description: 'How a chart (series, category, points) or SmartArt diagram (one by one, level) comes in.' },
-      afterwards: { type: 'string', enum: Object.keys(AFTERWARDS), description: 'What becomes of the shape once it has played. dim changes its color with the next click.' },
-      dim_color: { type: 'string', description: 'For dim. Default "#A6A6A6".' },
-      sound: { type: 'string', description: 'A WAV file’s path or address, the name of a sound the presentation has, "none", or "stop" to stop the one before.' },
-      sound_data: { type: 'string', description: 'A WAV file as base64. sound is then its name.' },
       to: { type: 'integer', description: 'Its new number, among those the same clicks start.' },
     },
     required: ['document', 'slide'],
@@ -66,7 +58,7 @@ function describe(row: Row, n: number, e: SlidesEngine): string {
     `takes ${seconds(effect.durationMs)}`,
     effect.delayMs && `after ${seconds(effect.delayMs)}`,
     effect.repeat !== 1 && (effect.repeat ? `${effect.repeat} times` : 'until the next click'),
-    effect.after?.do === 'dim' ? `dims to #${themed(effect.after.color, e.theme) ?? effect.after.color} on the next click` : effect.after && effect.after.do !== 'none' && (effect.after.do === 'hide' ? 'then hides' : 'hides on the next click'),
+    effect.after?.do === 'dim' ? `dims to #${themed(effect.after.color, e.theme) ?? effect.after.color} on the next click` : effect.after && (effect.after.do === 'hide' ? 'then hides' : 'hides on the next click'),
     effect.sound?.do === 'play' ? `sound "${effect.sound.name}"` : effect.sound?.do === 'stop' && 'stops the sound before',
     effect.path && `path ${effect.path.length > 200 ? `${effect.path.slice(0, 200)}…` : effect.path}`,
   ].filter(Boolean).join(', ')
@@ -125,34 +117,8 @@ function markupFrom(e: SlidesEngine, args: Args, row: Row | undefined): string |
   })
 }
 
-function afterFrom(args: Args, row: Row | undefined): AfterAnimation | undefined {
-  const [name, color] = [str(args, 'afterwards'), str(args, 'dim_color')]
-  if (name !== undefined && !Object.hasOwn(AFTERWARDS, name)) throw new ToolError(`afterwards is ${Object.keys(AFTERWARDS).join(', ')}.`)
-  const was = row?.effect.after
-  const now = name === undefined ? (color === undefined ? undefined : (was?.do ?? 'none')) : AFTERWARDS[name]
-  if (color !== undefined && now !== 'dim') throw new ToolError('dim_color goes with afterwards: dim.')
-  if (now === undefined) return undefined
-  if (now !== 'dim') return { do: now }
-  return { do: 'dim', color: color === undefined ? (was?.do === 'dim' ? was.color : 'A6A6A6') : hexColor(color, 'dim_color').replace('#', '').toUpperCase() }
-}
-
-/** The sound asked for. One from a file isn't in the presentation yet: `bytes` are to be added to it. */
-async function soundFrom(e: SlidesEngine, args: Args, local: boolean): Promise<{ sound: AnimationSound; bytes?: Uint8Array } | undefined> {
-  const [name, data] = [str(args, 'sound'), str(args, 'sound_data')]
-  if (data === undefined) {
-    if (name === undefined) return undefined
-    if (name === 'none' || name === 'stop') return { sound: { do: name } }
-    const there = soundsIn(e)
-    const same = there.find((s) => plain(s.name.replace(/\.wav$/i, '')) === plain(name.replace(/\.wav$/i, '')))
-    if (same) return { sound: same }
-    if (!/[\\/]/.test(name)) throw new ToolError(`The presentation has no sound “${name}”. ${there.length ? `It has: ${there.map((s) => s.name).join(', ')}. ` : ''}Give a WAV file’s path or address${local ? '' : ' as sound_data'}.`)
-  }
-  const file = await whileOpen(e, pictureBytes(data !== undefined ? { data } : /^https?:/i.test(name!) ? { url: name } : { path: name }, local, 'sound'))
-  if (!isWave(file.bytes)) throw new ToolError('That isn’t a WAV file, the only kind PowerPoint plays with animations.')
-  return { sound: { do: 'play', media: '', name: data !== undefined ? (name ?? 'Sound.wav') : file.name }, bytes: file.bytes }
-}
-
-export async function animateSlide(e: SlidesEngine, i: number, args: Args, local: boolean): Promise<Answer> {
+export function animateSlide(e: SlidesEngine, i: number, args: Args): Answer {
+  if (['sound', 'sound_data', 'text', 'afterwards', 'dim_color'].some((k) => args[k] !== undefined)) throw new ToolError('Sounds, text by word or letter, and what happens after an animation are read-only.')
   const action = str(args, 'action') ?? 'add'
   if (!['add', 'change', 'delete'].includes(action)) throw new ToolError('action is add, change or delete.')
   const rows = () => rowsOf(e.animations(i))
@@ -179,20 +145,13 @@ export async function animateSlide(e: SlidesEngine, i: number, args: Args, local
   if (duration !== undefined && !(duration > 0 && duration <= 600)) throw new ToolError('duration is up to 600 seconds, and over 0.')
   if (delay !== undefined && !(delay >= 0 && delay <= 600)) throw new ToolError('delay is 0 to 600 seconds.')
   if (repeat !== undefined && !(repeat >= 0 && repeat <= 1000)) throw new ToolError('repeat is 0 to 1000.')
-  const pieces = str(args, 'text') as 'whole' | 'words' | 'letters' | undefined
-  if (pieces !== undefined && !['whole', 'words', 'letters'].includes(pieces)) throw new ToolError('text is whole, words or letters.')
   const each = bool(args, 'by_paragraph')
   if (row && each !== undefined && each !== !!row.effect.paragraphs) shapeId('by_paragraph', row.effect.frame ?? '')
   const buildName = str(args, 'build')
   if (buildName !== undefined && !Object.hasOwn(BUILDS, buildName)) throw new ToolError(`build is ${Object.keys(BUILDS).join(', ')}.`)
   const build = buildName === undefined ? undefined : BUILDS[buildName]
-  const afterwards = afterFrom(args, row)
   const to = int(args, 'to')
   const frame = action === 'add' ? shapeId('shape', need(str(args, 'shape'), 'the shape')) : 0
-
-  const heard = action === 'delete' ? undefined : await soundFrom(e, args, local)
-  // Someone may have changed the list while the sound came.
-  if (row && JSON.stringify(rows()[(int(args, 'animation') ?? 0) - 1]) !== JSON.stringify(row)) throw new ToolError(`The slide’s animations changed meanwhile. They are now:\n${lines()}`)
 
   let places: EffectPlace[] = row?.places ?? []
   const run = (op: AnimationOp) => {
@@ -212,9 +171,8 @@ export async function animateSlide(e: SlidesEngine, i: number, args: Args, local
       if (trigger !== undefined && trigger !== (row!.trigger ? Number(row!.trigger) : null)) run({ do: 'trigger', on: places, trigger })
     }
     if (build && build !== (row?.build ?? 'whole')) run({ do: 'build', on: places, by: build })
-    const sound = heard?.bytes && heard.sound.do === 'play' ? { ...heard.sound, media: e.doc.addSound(heard.bytes) } : heard?.sound
-    if (afterwards || sound || duration !== undefined || delay !== undefined || repeat !== undefined || start !== undefined || pieces !== undefined)
-      run({ do: 'set', on: places, start, durationMs: duration && Math.round(duration * 1000), delayMs: delay === undefined ? undefined : Math.round(delay * 1000), repeat, pieces, after: afterwards, sound })
+    if (duration !== undefined || delay !== undefined || repeat !== undefined || start !== undefined)
+      run({ do: 'set', on: places, start, durationMs: duration && Math.round(duration * 1000), delayMs: delay === undefined ? undefined : Math.round(delay * 1000), repeat })
     if (to !== undefined) {
       const all = rows()
       const at = all.findIndex((r) => r.places[0].join() === places[0]?.join())

@@ -56,14 +56,14 @@ export function Tools({ children, label }: { children: ReactNode; label?: string
 }
 
 /** Copies the selection's formatting for the next one. A double-click keeps it on until it's clicked again or Escape. */
-export function FormatPainter({ engine, disabled }: { engine: Painted | null; disabled?: boolean }) {
+export function FormatPainter({ engine }: { engine: Painted | null }) {
   const on = usePainter((s) => !!engine && s.painting?.kind === engine.kind)
   return (
     <IconButton
       label="Format painter"
       title="Format painter (double-click to keep it on)"
       active={on}
-      disabled={!engine || disabled}
+      disabled={!engine}
       onMouseEnter={() => void engine?.loadCommands().catch(() => {})}
       onMouseDown={(e) => e.preventDefault() /* keep the selection */}
       onClick={(e) => {
@@ -147,7 +147,7 @@ export function ColorDots({
 }
 
 /** A color dot that opens the color picker. */
-function PickDot({ value, shown, picked = shown, title, label, disabled, onChange }: { value: string | null; shown: boolean; picked?: boolean; title: string; label: string; disabled?: boolean; onChange: (hex: string) => void }) {
+export function PickDot({ value, shown = true, picked = shown, title, label, disabled, onChange }: { value: string | null; shown?: boolean; picked?: boolean; title: string; label: string; disabled?: boolean; onChange: (hex: string) => void }) {
   return (
     <label className={`color-dot custom ${picked ? 'on' : ''}`} title={title} style={shown ? { background: `#${value}` } : undefined}>
       <input type="color" aria-label={label} disabled={disabled} value={`#${value ?? '000000'}`} onChange={(e) => onChange(e.currentTarget.value.slice(1).toUpperCase())} />
@@ -185,5 +185,27 @@ export function ColorButton({ value, onChange, label, icon, disabled }: { value:
       <span className="color-btn-bar" style={{ background: hex ? `#${hex}` : 'transparent' }} />
       <input type="color" aria-label={label} disabled={disabled} value={`#${hex ?? '000000'}`} onChange={(e) => onChange(e.currentTarget.value.slice(1).toUpperCase())} />
     </label>
+  )
+}
+
+/** One of a list to pick from in a dialog. */
+export function PickRow({ active, children, ...rest }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'className' | 'type'> & { active: boolean }) {
+  return (
+    <button type="button" className={`list-item ${active ? 'active' : ''}`} aria-pressed={active} {...rest}>
+      {children}
+    </button>
+  )
+}
+
+/** Styles to pick, each by a small picture of it. */
+export function LookGrid({ label, looks, scroll }: { label: string; looks: { id: string; name: string; label?: string; on: boolean; picture: ReactNode; onPick: () => void }[]; scroll?: boolean }) {
+  return (
+    <div className={`table-looks ${scroll ? 'ed-table-looks' : ''}`} role="group" aria-label={label}>
+      {looks.map((l) => (
+        <button key={l.id} type="button" title={l.name} aria-label={l.label ?? l.name} aria-pressed={l.on} className={`table-look ${l.on ? 'on' : ''}`} onMouseDown={(e) => e.preventDefault() /* keep the selection */} onClick={l.onPick}>
+          {l.picture}
+        </button>
+      ))}
+    </div>
   )
 }

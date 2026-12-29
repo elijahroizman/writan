@@ -189,7 +189,7 @@ export function Workbench({
       </main>
       {rightOpen && (
         <aside className="pane right" aria-label={history ? 'History' : 'Inspector'}>
-          <div className="sidebar-scroll">
+          <div className="sidebar-scroll" data-editor={history ? undefined : tab.kind}>
             {history ? (
               <Suspense fallback={null}>
                 <PartHistory tab={tab} />

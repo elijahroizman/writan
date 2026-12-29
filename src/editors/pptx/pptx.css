@@ -593,7 +593,7 @@
   overflow: auto;
   font-size: 12px;
 }
-.pptx-chart-data .row > :not(.pptx-point-color, .pptx-point-delete, .icon-btn) {
+.pptx-chart-data .row > :not(.color-dot, .pptx-point-color, .pptx-point-delete, .icon-btn) {
   flex: 1;
   min-width: 0;
 }
@@ -607,11 +607,7 @@
   width: 24px;
 }
 .pptx-point-color {
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: none;
-  background: none;
-  cursor: pointer;
+  flex: none;
+  width: 16px;
 }
 

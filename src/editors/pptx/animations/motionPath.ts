@@ -90,13 +90,6 @@ export function along(path: Path, aspect: number): (share: number) => Point {
   }
 }
 
-/** The same way back, starting where it ended. */
-export function reversedPath({ from, legs, closed }: Path): Path {
-  const points = [from, ...legs.map((l) => l.to)]
-  const back = legs.map((l, i): Leg => ({ to: points[i], curve: l.curve && [l.curve[1], l.curve[0]] })).reverse()
-  return { from: points[points.length - 1], legs: back, closed }
-}
-
 const shift = ([x, y]: Point, [dx, dy]: Point): Point => [x + dx, y + dy]
 
 /** The whole path somewhere else. */

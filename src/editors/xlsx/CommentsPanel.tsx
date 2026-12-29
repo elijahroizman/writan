@@ -10,7 +10,6 @@ import { useName } from '../../state/name'
 import { withKeys } from '../../state/shortcuts'
 import { Act, ActGrid, Count } from '../blocks'
 import { CommentCard, Composer, PeekCard, type PeekBox, type Post } from '../comments'
-import { NoteTools } from './NoteTools'
 
 /** More cards than this push the sections under them out of reach. The rest show once asked for. */
 const MOST = 20
@@ -41,18 +40,17 @@ export interface CommentActions {
 
 /** The inspector's Comments section: add one on the picked cell, and every comment and note on the sheet. */
 export const CommentsSection = memo(function CommentsSection({ engine, draft, editing, actions }: { engine: SheetsEngine; draft: DraftComment | null; editing: { id: string } | null; actions: CommentActions }) {
-  const { list, sheet, row, col, csv, at } = useEngineSelector(
+  const { list, sheet, row, col, at } = useEngineSelector(
     engine,
     (e) => ({
       list: e.commentsOf(e.state.sheet),
       sheet: e.state.sheet,
       row: e.state.focus[0],
       col: e.state.focus[1],
-      csv: e.state.csv,
       // Someone's rows and columns move it.
       at: draft ? e.doc.draftCell().join() : '',
     }),
-    { list: NONE, sheet: 0, row: 0, col: 0, csv: false, at: '' },
+    { list: NONE, sheet: 0, row: 0, col: 0, at: '' },
   )
   const name = useName((s) => s.name)
   const [all, setAll] = useState(false)
@@ -76,9 +74,8 @@ export const CommentsSection = memo(function CommentsSection({ engine, draft, ed
           <Count n={open} />
           <IconButton
             label={withKeys('Add comment', 'xlsx.comment')}
-            title={csv ? 'CSV files hold only cells. Save as an Excel workbook to add comments.' : undefined}
             size="sm"
-            disabled={csv || taken}
+            disabled={taken}
             onMouseDown={(e) => e.preventDefault() /* the cells keep the keyboard */}
             onClick={() => actions.add(false)}
           >
@@ -126,7 +123,6 @@ const CellCard = memo(function CellCard({ engine, comment: c, active, name, edit
       // As in Excel: anyone changes a note, and only who wrote it a comment.
       canEdit={(post: Post) => c.note || post.author === name}
       text={c.look?.runs && <NoteText note={c} />}
-      tools={c.look && !engine.readOnly && <NoteTools note={c} run={actions.run} />}
       editing={editing}
     />
   )

@@ -1,14 +1,14 @@
 // The dialog for the words or picture behind the text of every page.
 
-import '../../components/share.css'
 import { ImagePlus } from 'lucide-react'
 import { useState } from 'react'
-import { Button, Checkbox, Modal, NumberField, Segmented, SelectField, TextField } from '../../components/ui'
+import { Button, Checkbox, NumberField, Segmented, SelectField, TextField } from '../../components/ui'
 import type { Watermark, WordEngine } from '../../engine/word/engine'
 import { useFontFamily, usePageSetup } from '../../engine/word/react'
 import { shrinkPicture } from '../../lib/pictures'
 import { pickImages, showError } from '../../lib/platform'
 import { ColorDots, TEXT_COLORS } from '../blocks'
+import { Dialog } from '../Dialog'
 
 /** What Word offers to put there. */
 const WORDS = ['CONFIDENTIAL', 'DO NOT COPY', 'DRAFT', 'SAMPLE', 'URGENT', 'ASAP', 'COPY', 'ORIGINAL', 'PERSONAL', 'TOP SECRET']
@@ -36,85 +36,60 @@ export function WatermarkDialog({ editor, onClose }: { editor: WordEngine; onClo
     if (!small) return void showError('Try another file.', 'That picture can’t be a watermark')
     setChosen({ name: file.name, ...small })
   }
-  const save = (mark: object | null) => {
+  const put = (mark: object | null) => {
     editor.run({ cmd: 'layout', draft: { change: 'watermark', mark } })
     onClose()
   }
+  const save = () => {
+    if (kind === 'text') return put({ ...words, picture: null })
+    const part = chosen ? editor.doc.addWatermarkPicture(chosen.bytes, chosen.type) : picture.picture
+    if (!part) return void showError('Try another file.', 'That picture can’t be a watermark')
+    put({ picture: part, scale: picture.scale, washout: picture.washout })
+  }
 
   return (
-    <Modal dim="light" layer="dialog" closeOnEscape onClose={onClose}>
-      <form
-        className="dialog style-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="watermark-title"
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (!ready) return
-          if (kind === 'text') return save({ ...words, picture: null })
-          const part = chosen ? editor.doc.addWatermarkPicture(chosen.bytes, chosen.type) : picture.picture
-          if (!part) return void showError('Try another file.', 'That picture can’t be a watermark')
-          save({ picture: part, scale: picture.scale, washout: picture.washout })
-        }}
-      >
-        <div className="dialog-text">
-          <h2 id="watermark-title">Watermark</h2>
-        </div>
-        <div className="style-fields">
+    <Dialog title="Watermark" save={there ? 'Save' : 'Add'} ready={ready} onClose={onClose} onSave={save} onRemove={there ? () => put(null) : undefined}>
+      <Segmented
+        value={kind}
+        onChange={setKind}
+        options={[
+          { value: 'text', label: 'Text' },
+          { value: 'picture', label: 'Picture' },
+        ]}
+      />
+      {kind === 'text' ? (
+        <>
+          <SelectField
+            label="Words"
+            value={other ? 'other' : words.text}
+            options={[...WORDS.map((w) => ({ value: w, label: w })), { value: 'other', label: 'Other' }]}
+            onChange={(v) => (setOther(v === 'other'), v !== 'other' && set({ text: v }))}
+          />
+          {other && <TextField aria-label="Watermark text" autoFocus maxLength={200} value={words.text} onFocus={(e) => e.currentTarget.select()} onChange={(e) => set({ text: e.currentTarget.value })} />}
+          <SelectField label="Font" value={words.font} options={[...new Set([...fonts, words.font])].map((f) => ({ value: f, label: f }))} onChange={(font) => set({ font })} />
+          {words.size !== null && <NumberField label="Size" suffix="pt" value={words.size} min={8} max={400} onCommit={(size) => set({ size })} />}
+          <ColorDots label="Color" value={words.color} colors={COLORS} onChange={(color) => set({ color })} />
           <Segmented
-            value={kind}
-            onChange={setKind}
+            value={words.diagonal ? 'diagonal' : 'horizontal'}
+            onChange={(v) => set({ diagonal: v === 'diagonal' })}
             options={[
-              { value: 'text', label: 'Text' },
-              { value: 'picture', label: 'Picture' },
+              { value: 'diagonal', label: 'Diagonal' },
+              { value: 'horizontal', label: 'Horizontal' },
             ]}
           />
-          {kind === 'text' ? (
-            <>
-              <SelectField
-                label="Words"
-                value={other ? 'other' : words.text}
-                options={[...WORDS.map((w) => ({ value: w, label: w })), { value: 'other', label: 'Other' }]}
-                onChange={(v) => (setOther(v === 'other'), v !== 'other' && set({ text: v }))}
-              />
-              {other && <TextField aria-label="Watermark text" autoFocus maxLength={200} value={words.text} onFocus={(e) => e.currentTarget.select()} onChange={(e) => set({ text: e.currentTarget.value })} />}
-              <SelectField label="Font" value={words.font} options={[...new Set([...fonts, words.font])].map((f) => ({ value: f, label: f }))} onChange={(font) => set({ font })} />
-              {words.size !== null && <NumberField label="Size" suffix="pt" value={words.size} min={8} max={400} onCommit={(size) => set({ size })} />}
-              <ColorDots label="Color" value={words.color} colors={COLORS} onChange={(color) => set({ color })} />
-              <Segmented
-                value={words.diagonal ? 'diagonal' : 'horizontal'}
-                onChange={(v) => set({ diagonal: v === 'diagonal' })}
-                options={[
-                  { value: 'diagonal', label: 'Diagonal' },
-                  { value: 'horizontal', label: 'Horizontal' },
-                ]}
-              />
-              <Checkbox label="Fit to the page" checked={words.size === null} onChange={(fit) => set({ size: fit ? null : 72 })} />
-              <Checkbox label="Semitransparent" checked={words.faded} onChange={(faded) => set({ faded })} />
-            </>
-          ) : (
-            <>
-              <Button onClick={() => void choose()}>
-                <ImagePlus size={14} /> {chosen?.name ?? (picture.picture ? 'Change picture' : 'Choose a picture')}
-              </Button>
-              {picture.scale !== null && <NumberField label="Size" suffix="%" value={picture.scale} min={1} max={1000} onCommit={(scale) => setPicture({ ...picture, scale })} />}
-              <Checkbox label="Fit to the page" checked={picture.scale === null} onChange={(fit) => setPicture({ ...picture, scale: fit ? null : 100 })} />
-              <Checkbox label="Washout" checked={picture.washout} onChange={(washout) => setPicture({ ...picture, washout })} />
-            </>
-          )}
-        </div>
-        <div className="dialog-actions">
-          {there && (
-            <Button variant="danger" onClick={() => save(null)}>
-              Remove
-            </Button>
-          )}
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit" disabled={!ready}>
-            {there ? 'Save' : 'Add'}
+          <Checkbox label="Fit to the page" checked={words.size === null} onChange={(fit) => set({ size: fit ? null : 72 })} />
+          <Checkbox label="Semitransparent" checked={words.faded} onChange={(faded) => set({ faded })} />
+        </>
+      ) : (
+        <>
+          <Button onClick={() => void choose()}>
+            <ImagePlus size={14} /> {chosen?.name ?? (picture.picture ? 'Change picture' : 'Choose a picture')}
           </Button>
-        </div>
-      </form>
-    </Modal>
+          {picture.scale !== null && <NumberField label="Size" suffix="%" value={picture.scale} min={1} max={1000} onCommit={(scale) => setPicture({ ...picture, scale })} />}
+          <Checkbox label="Fit to the page" checked={picture.scale === null} onChange={(fit) => setPicture({ ...picture, scale: fit ? null : 100 })} />
+          <Checkbox label="Washout" checked={picture.washout} onChange={(washout) => setPicture({ ...picture, washout })} />
+        </>
+      )}
+    </Dialog>
   )
 }
