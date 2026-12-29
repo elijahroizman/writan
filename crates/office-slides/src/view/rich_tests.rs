@@ -12,7 +12,7 @@ fn looks(v: &mut SlidesView, id: u32) -> Vec<String> {
     let copied = v.copy_rich().map(|c| c.rich).unwrap_or_default();
     let run = |r: &RichRun| {
         let on = [(r.bold, "b"), (r.italic, "i"), (r.underline, "u"), (r.strike, "s")];
-        let on: String = on.iter().filter(|(on, _)| *on).map(|(_, l)| *l).collect();
+        let on: String = on.iter().filter(|(on, _)| *on == Some(true)).map(|(_, l)| *l).collect();
         let color = r.color.as_deref().unwrap_or("");
         format!("{}[{on} {} {color} {}]", r.text, r.size.unwrap_or(0.0), r.link.as_deref().unwrap_or(""))
     };
@@ -47,7 +47,14 @@ fn listed(text: &str, numbered: bool, level: u8) -> RichPara {
 fn formatted() -> (SlidesView, u32) {
     let mut v = SlidesView::open(&deck(&[&["x"], &["Other text"]])).unwrap();
     let id = v.slides()[0].frames[0].id;
-    let red = RichRun { bold: true, italic: true, underline: true, color: Some("FF0000".into()), size: Some(32.0), ..run("red") };
+    let red = RichRun {
+        bold: Some(true),
+        italic: Some(true),
+        underline: Some(true),
+        color: Some("FF0000".into()),
+        size: Some(32.0),
+        ..run("red")
+    };
     let link = RichRun { link: Some("https://example.com/".into()), ..run("site") };
     let rich =
         [para(vec![run("Some "), red, run(" words, "), link]), listed("One", false, 0), listed("Two", false, 1), listed("First", true, 0)];
@@ -127,6 +134,11 @@ fn words_go_in_the_middle_of_a_line() {
     v.paste_rich(&mut host, &[para(vec![run("A")]), listed("B", false, 0), para(vec![run("C")])], None);
     v.end_edit();
     assert_eq!(looks(&mut v, there), ["OtherA[ 18  ]", "*0 B[ 18  ]", "C text[ 18  ]"]);
+    // At the start of a bullet's words, the bullet stays.
+    select(&mut v, there, (1, 0), (1, 0));
+    v.paste_rich(&mut host, &[para(vec![run("X")]), para(vec![run("Y ")])], None);
+    v.end_edit();
+    assert_eq!(looks(&mut v, there)[1..3], ["X[ 18  ]", "*0 Y B[ 18  ]"]);
 }
 
 #[test]

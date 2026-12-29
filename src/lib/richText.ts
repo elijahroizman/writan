@@ -1,6 +1,8 @@
 // Formatted text on the clipboard. The engines say how copied text looks (crates/office-engine/src/rich.rs), which goes on it as
 // it is, for Writan, and as HTML, for other apps. HTML from other apps is read into the same.
 
+import { isMac } from './platform'
+
 /** What formatted text is on the clipboard as, from a slide or a Word document. */
 export const RICH_CLIPBOARD = 'application/x-writan-text'
 
@@ -10,6 +12,7 @@ export interface RichRun {
   font?: string
   /** In points. */
   size?: number
+  /** Off, and not only unsaid, when it's false. */
   bold?: boolean
   italic?: boolean
   underline?: boolean
@@ -28,6 +31,17 @@ export interface RichPara {
 }
 
 const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+
+/** Whether the paste that follows is by the shortcut for plain text. */
+let plain = false
+export const pastesPlain = () => plain
+for (const type of ['keydown', 'keyup']) {
+  const note = (e: Event) => {
+    const { key, metaKey, ctrlKey, shiftKey, altKey } = e as KeyboardEvent
+    plain = type === 'keydown' && (isMac ? metaKey : ctrlKey) && shiftKey && !altKey && key?.toLowerCase() === 'v'
+  }
+  globalThis.addEventListener?.(type, note, true)
+}
 
 /** Puts formatted text on the clipboard, for Writan and for other apps. */
 export function putRich(data: DataTransfer, paras: RichPara[]) {
@@ -136,8 +150,8 @@ export function htmlToRich(html: string): RichPara[] | null {
   const add = (text: string, at: Around) => {
     let p = now ?? start(at)
     if (!at.pre) {
-      const last = p.runs.at(-1)?.text
-      if (!last || /[ \n\t]$/.test(last)) text = text.replace(/^ /, '')
+      const last = p.runs.at(-1)?.text.at(-1)
+      if ((!last || ' \n\t'.includes(last)) && text[0] === ' ') text = text.slice(1)
     }
     if (!text) {
       if (!p.runs.length) paras.pop(), (now = null)
@@ -152,10 +166,10 @@ export function htmlToRich(html: string): RichPara[] | null {
     if (!at.cell) {
       // Spaces at its end are how the HTML is written.
       const last = now?.runs.at(-1)
-      if (last && !at.pre) last.text = last.text.replace(/ +$/, '')
+      if (last && !at.pre) last.text = withoutEnd(last.text, ' ')
       return void (now = null)
     }
-    if (now?.runs.length && !/[\n\t]$/.test(now.runs.at(-1)!.text)) add('\n', { ...at, pre: true })
+    if (now?.runs.length && !'\n\t'.includes(now.runs.at(-1)!.text.at(-1)!)) add('\n', { ...at, pre: true })
   }
 
   const walk = (node: Node, at: Around, deep: number) => {
@@ -168,12 +182,11 @@ export function htmlToRich(html: string): RichPara[] | null {
     if (!(node instanceof Element) || SKIPPED.has(node.tagName.toUpperCase())) return
     const tag = node.tagName
     if (tag === 'BR') {
-      // The last one in a paragraph only ends its line.
-      if (node.nextSibling || !now) add('\n', { ...at, pre: true })
-      return
+      return add('\n', { ...at, pre: true })
     }
-    const said = node.getAttribute('style') ?? ''
-    const inline = { ...rules(node), ...declarations(said) }
+    const own = node.getAttribute('style') ?? ''
+    const said = own.slice(0, 4000)
+    const inline = { ...rules(node), ...declarations(own) }
     if (inline.display === 'none' || inline.visibility === 'hidden') return
     const next: Around = { ...at, look: lookOf(node, inline, at.look, color), pre: inline['white-space'] ? /^pre|^break-spaces/.test(inline['white-space']) : at.pre || tag === 'PRE' }
     const align = inline['text-align'] ?? node.getAttribute('align')?.toLowerCase()
@@ -181,7 +194,7 @@ export function htmlToRich(html: string): RichPara[] | null {
 
     // Word and PowerPoint write their lists as paragraphs with the mark typed in front.
     if (/mso-list:\s*ignore/i.test(said) || /mso-special-format:/i.test(said)) {
-      const mark = node.textContent ?? ''
+      const mark = (node.textContent ?? '').slice(0, 40)
       next.list = { numbered: /[0-9a-z]\s*[.)]/i.test(mark), level: at.list?.level ?? 0 }
       const p = now ?? start(next)
       p.list = next.list
@@ -201,7 +214,7 @@ export function htmlToRich(html: string): RichPara[] | null {
     if (tag === 'TD' || tag === 'TH') {
       const p = now as RichPara | null
       const first = !node.previousElementSibling
-      if (p?.runs.length) p.runs.at(-1)!.text = p.runs.at(-1)!.text.replace(/\n$/, '')
+      if (p?.runs.length) p.runs.at(-1)!.text = withoutEnd(p.runs.at(-1)!.text, '\n')
       if (!first) add('\t', { ...at, pre: true })
       next.cell = true
     }
@@ -217,7 +230,8 @@ export function htmlToRich(html: string): RichPara[] | null {
 
   for (const p of paras) {
     const last = p.runs.at(-1)
-    if (last) last.text = last.text.replace(/\n+$/, '')
+    // The last break in a paragraph only ends its line.
+    if (last) last.text = withoutEnd(last.text, '\n')
     p.runs = p.runs.filter((r) => r.text)
     // An empty line is written as a space that doesn't break.
     if (p.runs.every((r) => !r.text.replace(/\u00a0/g, '').trim())) p.runs = []
@@ -225,6 +239,13 @@ export function htmlToRich(html: string): RichPara[] | null {
   while (paras.length && !paras[0].runs.length) paras.shift()
   while (paras.length && !paras.at(-1)!.runs.length) paras.pop()
   return paras.length ? paras : null
+}
+
+/** Without any of `end` at its end. */
+function withoutEnd(text: string, end: string) {
+  let at = text.length
+  while (at && text[at - 1] === end) at--
+  return text.slice(0, at)
 }
 
 const sameLook = ({ text: _, ...a }: RichRun, b: Look) => {
@@ -238,7 +259,7 @@ const GENERIC = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-[a-z-
 function lookOf(el: Element, css: Record<string, string>, around: Look, color: (css: string) => string | undefined): Look {
   const look: Look = { ...around }
   const tag = el.tagName
-  const set = <K extends keyof Look>(key: K, value: Look[K] | undefined | false) => {
+  const set = (key: 'color' | 'highlight', value: string | undefined) => {
     if (value) look[key] = value
     else delete look[key]
   }
@@ -249,8 +270,8 @@ function lookOf(el: Element, css: Record<string, string>, around: Look, color: (
   if (tag === 'SUP') look.script = 'super'
   if (tag === 'SUB') look.script = 'sub'
   const weight = css['font-weight']
-  if (weight) set('bold', weight === 'bold' || weight === 'bolder' || Number(weight) >= 600)
-  if (css['font-style']) set('italic', /italic|oblique/.test(css['font-style']))
+  if (weight) look.bold = weight === 'bold' || weight === 'bolder' || Number(weight) >= 600
+  if (css['font-style']) look.italic = /italic|oblique/.test(css['font-style'])
   const lines = css['text-decoration-line'] ?? css['text-decoration']
   if (lines) {
     if (/underline/.test(lines)) look.underline = true
@@ -332,12 +353,16 @@ function declarations(css: string): Record<string, string> {
 function classRules(doc: Document): (el: Element) => Record<string, string> {
   const said = new Map<string, Record<string, string>>()
   for (const style of doc.querySelectorAll('style')) {
-    // Without comments, which Word puts all of it in, and rules in rules.
-    const css = (style.textContent ?? '').replace(/<!--|-->|\/\*[^]*?\*\//g, '').replace(/@[^{};]*(\{[^{}]*\}|;)/g, '')
-    for (const [, selectors, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-      for (const selector of selectors.split(',')) {
+    // Without comments. Word puts all of it in one of HTML's.
+    const css = (style.textContent ?? '').replaceAll('<!--', '').replaceAll('-->', '').split('/*').map((part, i) => (i ? part.split('*/').slice(1).join('*/') : part)).join('')
+    for (const rule of css.split('}')) {
+      const open = rule.indexOf('{')
+      // Not a rule in another, such as one for print.
+      if (open < 0 || rule.indexOf('{', open + 1) >= 0) continue
+      const body = declarations(rule.slice(open + 1))
+      for (const selector of rule.slice(rule.lastIndexOf(';', open) + 1, open).split(',')) {
         const name = selector.trim().toLowerCase()
-        if (/^[a-z0-9]*(\.[\w-]+)?$/.test(name) && name) said.set(name, { ...said.get(name), ...declarations(body) })
+        if (/^[a-z0-9]*(\.[\w-]+)?$/.test(name) && name) said.set(name, { ...said.get(name), ...body })
       }
     }
   }

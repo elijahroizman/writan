@@ -26,21 +26,13 @@ impl WordView {
         if paths.len() > MOST {
             return Vec::new();
         }
-        let cells = self.cells_selected().map(|(_, cells)| cells);
+        let cells = self.cells_selected().is_some();
         let mut out: Vec<RichPara> = Vec::new();
         let mut before: Option<pos::Path> = None;
         for path in paths {
             let Some(p) = pos::para(blocks, &path) else { continue };
-            let within = |(rows, cols): ((usize, usize), (usize, usize)), r: u32, c: u32| {
-                (rows.0..=rows.1).contains(&(r as usize)) && (cols.0..=cols.1).contains(&(c as usize))
-            };
-            if let (Some([rows, cols]), Some((_, r, c))) = (cells, path.cell()) {
-                if !within((rows, cols), r, c) {
-                    continue;
-                }
-            }
-            let start = if path == from.path && cells.is_none() { from.offset } else { 0 };
-            let end = if path == to.path && cells.is_none() { to.offset } else { text::len(p) };
+            let start = if path == from.path && !cells { from.offset } else { 0 };
+            let end = if path == to.path && !cells { to.offset } else { text::len(p) };
             let rich = self.rich_of(blocks, &path, p, (start, end));
             // The cells of a row become one paragraph with tabs between them, as in the plain text.
             let row = |path: &pos::Path| path.cell().map(|(t, r, _)| (path.0.len(), t, r));
@@ -98,6 +90,8 @@ impl WordView {
             let line = |p: &RichPara| p.runs.iter().map(|r| r.text.as_str()).collect::<String>();
             return self.insert_text(&rich.iter().map(line).collect::<Vec<_>>().join("\n"));
         }
+        // A list's paragraph brings its bullet when it's all there is on the line.
+        let line = self.takes_line();
         self.begin_group();
         let lists = self.story == StoryId::Body && !self.closed() && rich.iter().any(|p| p.list.is_some());
         if lists {
@@ -128,7 +122,7 @@ impl WordView {
             blocks.push(Block::Paragraph(p));
         }
         match blocks.as_slice() {
-            [Block::Paragraph(p)] if rich[0].list.is_none() || !self.on_empty_line() => self.paste_inline(p.clone()),
+            [Block::Paragraph(p)] if rich[0].list.is_none() || !line => self.paste_inline(p.clone()),
             [] => {}
             _ => {
                 let e = self.insert_blocks(blocks);
@@ -139,8 +133,11 @@ impl WordView {
         self.stale = true;
     }
 
-    fn on_empty_line(&self) -> bool {
-        self.sel.is_collapsed() && pos::para(self.blocks(self.story), &self.sel.focus.path).is_some_and(|p| text::len(p) == 0)
+    /// Whether what's selected, or the caret, has nothing else on its line.
+    fn takes_line(&self) -> bool {
+        let (from, to) = self.sel.ordered();
+        let end = pos::para(self.blocks(self.story), &to.path).map_or(0, text::len);
+        from.offset == 0 && to.offset == end
     }
 }
 

@@ -8,7 +8,7 @@ import { IconButton, PopoverMenu } from '../../components/ui'
 import { shrinkPicture } from '../../lib/pictures'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
 import { isMac, openExternal, showError, showMessage } from '../../lib/platform'
-import { putRich, RICH_CLIPBOARD, type RichPara } from '../../lib/richText'
+import { pastesPlain, putRich, RICH_CLIPBOARD, type RichPara } from '../../lib/richText'
 import { keyLabel } from '../../lib/keys'
 import { spellingMenu } from '../../lib/spelling'
 import { dimming, useFocus } from '../../state/focus'
@@ -121,8 +121,6 @@ export function Pages({ engine, zoom, scroller }: Props) {
   const [overlayWin, setOverlayWin] = useState<[number, number]>([0, 16])
   const overlayWinRef = useRef<[number, number]>([0, 16])
   const composing = useRef(false)
-  /** Set by the shortcut for pasting plain text, for the paste event that follows it. */
-  const pastePlain = useRef(false)
   const scrollAfter = useRef<boolean | 'near' | 'top'>(false)
   /** The viewport's scroll position and height, read on scroll and resize (never right after a
    * DOM change, which would make the browser lay out every page at once). */
@@ -635,7 +633,6 @@ export function Pages({ engine, zoom, scroller }: Props) {
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (composing.current || e.nativeEvent.isComposing) return
     const mod = isMac ? e.metaKey : e.ctrlKey
-    pastePlain.current = mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'v'
     // As on a slide: the arrows move a selected drawing, and Escape goes back to the text it's in.
     const nudge = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]
     if (engine.state.drawing && !mod && !e.altKey && (e.key === 'Escape' || (nudge && (engine.overlay.drawing?.[6].floating || engine.overlay.drawing?.[6].inside)))) {
@@ -788,18 +785,17 @@ export function Pages({ engine, zoom, scroller }: Props) {
   }
   const onPaste = async (e: React.ClipboardEvent) => {
     e.preventDefault()
+    const text = e.clipboardData.getData('text/plain')
+    if (text && pastesPlain()) return void run({ cmd: 'paste', text, json: null })
     const missing = missingPicture(e.clipboardData, WORD_CLIPBOARD)
     const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'))
     if (files.length && !missing) {
       for (const f of files) await insertImageFile(engine, f)
       return
     }
-    const plain = pastePlain.current
-    pastePlain.current = false
-    const json = (!plain && e.clipboardData.getData(WORD_CLIPBOARD)) || null
+    const json = e.clipboardData.getData(WORD_CLIPBOARD) || null
     // Text from a slide.
-    const rich = (!plain && !json && e.clipboardData.getData(RICH_CLIPBOARD)) || null
-    const text = e.clipboardData.getData('text/plain')
+    const rich = (!json && e.clipboardData.getData(RICH_CLIPBOARD)) || null
     if (missing) {
       try {
         const file = await missing

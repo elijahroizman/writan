@@ -68,6 +68,15 @@ try {
   await run({ cmd: 'undo' })
   same('HTML without words pastes as the plain text', await pasted({ 'text/html': '<img src="x.png">', 'text/plain': 'plain' }), ['plain'])
   await run({ cmd: 'undo' })
+  same('a line break at the end of a span stays', await pasted(html('<p><span>one<br></span>two<br></p><p><br></p><p>three</p>')), ['one\ntwo', '', 'three'])
+  await run({ cmd: 'undo' })
+  // HTML made to be slow to read.
+  const began = Date.now()
+  for (const css of ['a'.repeat(2e6), '/*'.repeat(1e6), '@'.repeat(2e6), 'a{'.repeat(1e6)]) {
+    await pasted(html(`${'<br>'.repeat(2e4)}x${' '.repeat(1e5)}y`, `<style>${css}</style>`))
+    await run({ cmd: 'undo' })
+  }
+  check('hostile HTML doesn’t hold it up', Date.now() - began < 20_000, `${Date.now() - began} ms`)
   await pasted(html('<p onclick="x()">a<script>window.__ran = 1</script><img src=x onerror="window.__ran = 1"></p>'))
   check('nothing in it runs', (await page.evaluate(() => window.__ran)) === undefined)
   await run({ cmd: 'undo' })
@@ -95,7 +104,17 @@ try {
   same('and is plain with Shift', await said(), ['Some red and site', 'Point'])
   await run({ cmd: 'undo' })
 
+  await run({ cmd: 'selectFrames', ids: [Number((await page.evaluate(() => window.__deck.elements))[0].id)] })
+  await key('c')
+  await run({ cmd: 'selectFrames', ids: [] })
+  await key('Shift+v')
+  same('a copied shape is only its words with Shift', await said(), ['Presentation title'])
+  await run({ cmd: 'undo' })
+
   // To a Word document, and back.
+  await run({ cmd: 'setActive', index: 1 })
+  await run({ cmd: 'selectFrames', ids: [Number(box)] })
+  await key('c')
   const doc = await open('docx')
   await input.focus()
   await key('v')

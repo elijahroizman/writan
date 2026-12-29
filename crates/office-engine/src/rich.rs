@@ -26,7 +26,7 @@ pub struct RichList {
     pub level: u8,
 }
 
-/// Words that look alike. A line feed in them is a line break.
+/// Words that look alike. A line feed in them is a line break. What isn't said is up to wherever they go.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RichRun {
@@ -36,14 +36,14 @@ pub struct RichRun {
     /// In points.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<f64>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub bold: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub italic: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub underline: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub strike: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strike: Option<bool>,
     /// `rrggbb`. None for the ink of wherever it goes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
@@ -63,10 +63,10 @@ impl RichRun {
             text,
             font: props.font.clone(),
             size: props.size.map(FontSize::points),
-            bold: props.bold == Some(true),
-            italic: props.italic == Some(true),
-            underline: props.underline.as_deref().is_some_and(|u| u != "none"),
-            strike: props.strike.is_some_and(|s| s != Strike::None),
+            bold: Some(props.bold == Some(true)),
+            italic: Some(props.italic == Some(true)),
+            underline: Some(props.underline.as_deref().is_some_and(|u| u != "none")),
+            strike: Some(props.strike.is_some_and(|s| s != Strike::None)),
             color: props.color.as_ref().map(hex),
             highlight: props.highlight.as_ref().map(hex),
             script: props.baseline.map(|b| if b == Baseline::Superscript { "super" } else { "sub" }.to_string()),
@@ -77,14 +77,13 @@ impl RichRun {
     /// A link gets its color and line from where it goes.
     pub fn to_run(&self) -> Run {
         let color = |c: &Option<String>| c.as_deref().and_then(Rgb::parse).map(Color::rgb);
-        let on = |b: bool| b.then_some(true);
         let props = RunProps {
             font: self.font.clone().filter(|f| !f.is_empty()),
             size: self.size.filter(|s| s.is_finite()).map(|s| FontSize::from_points(s.clamp(1.0, 1638.0))),
-            bold: on(self.bold),
-            italic: on(self.italic),
-            underline: (self.underline && self.link.is_none()).then(|| "single".into()),
-            strike: self.strike.then_some(Strike::Single),
+            bold: self.bold,
+            italic: self.italic,
+            underline: self.underline.filter(|_| self.link.is_none()).map(|on| if on { "single" } else { "none" }.to_string()),
+            strike: self.strike.map(|on| if on { Strike::Single } else { Strike::None }),
             color: color(&self.color).filter(|_| self.link.is_none()),
             highlight: color(&self.highlight),
             baseline: self.script.as_deref().map(|s| if s == "sub" { Baseline::Subscript } else { Baseline::Superscript }),
