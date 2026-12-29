@@ -1,6 +1,6 @@
 import type { PdfAnnotationObject } from '@embedpdf/models'
 import { markPart } from '../../lib/replay'
-import { PdfAnnotationSubtype, PdfBlendMode, PdfStandardFont, PdfTextAlignment, PdfVerticalAlignment } from '@embedpdf/models'
+import { PdfAnnotationName, PdfAnnotationSubtype, PdfBlendMode, PdfStandardFont, PdfTextAlignment, PdfVerticalAlignment } from '@embedpdf/models'
 import {
   ArrowDownToLine,
   ArrowUpToLine,
@@ -10,6 +10,7 @@ import {
   FilePlus2,
   Highlighter,
   ImagePlus,
+  MessageSquarePlus,
   Minus,
   MousePointer2,
   MoveHorizontal,
@@ -39,6 +40,7 @@ import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorF
 import { useOcrPacks } from '../../lib/ocr/packs'
 import * as platform from '../../lib/platform'
 import { keyLabel } from '../../lib/keys'
+import { withKeys } from '../../state/shortcuts'
 import { formatVersionSize } from '../../state/modals'
 import { usePdfToWord } from '../../state/pdfToWord'
 import { isOwnFile, registerEditor, saveNear, useWorkspace } from '../../state/workspace'
@@ -57,8 +59,8 @@ import { AttachedFiles, openAttached, saveAttached } from './AttachedFiles'
 import { LayerList } from './LayerList'
 import type { SavedSignature, SignChoice } from './signatures'
 import { markPng, PlaceLayer, pngBytes, SignaturePad, SignPanel, useSignatures } from './signatures'
-import type { AnnotationActions, Stroke } from './viewer/layers'
-import { AnnotationLayer, DrawLayer, InkPreview, SearchLayer, TextDraft, TextLayer, TextToolLayer } from './viewer/layers'
+import type { AnnotationActions, CommentDraft, Stroke } from './viewer/layers'
+import { AnnotationLayer, DraftLayer, DrawLayer, InkPreview, SearchLayer, TextDraft, TextLayer, TextToolLayer } from './viewer/layers'
 import { idRange, rangeBoxes, type PageText } from './text/model'
 import type { TextSelection } from './text/selection'
 import { useTextSelection } from './text/useTextSelection'
@@ -75,10 +77,11 @@ const INK_IDLE_MS = 1200
 /** Background tabs let go of their page drawings after this long. */
 const SLEEP_AFTER_MS = 30_000
 
-type ToolId = 'select' | 'highlight' | 'text' | 'draw' | 'image' | 'sign'
+type ToolId = 'select' | 'highlight' | 'comment' | 'text' | 'draw' | 'image' | 'sign'
 const TOOLS: { id: ToolId; label: string; icon: React.ReactNode; hint: string }[] = [
   { id: 'select', label: 'Select', icon: <MousePointer2 size={15} />, hint: 'Select text and annotations' },
   { id: 'highlight', label: 'Highlight', icon: <Highlighter size={15} />, hint: 'Select text to highlight it' },
+  { id: 'comment', label: 'Add comment', icon: <MessageSquarePlus size={15} />, hint: 'Comment on the selected text, or click where a note goes' },
   { id: 'text', label: 'Text', icon: <Type size={15} />, hint: 'Click on a page to add text' },
   { id: 'draw', label: 'Draw', icon: <PenLine size={15} />, hint: 'Draw freehand on a page, or sign your name' },
   { id: 'image', label: 'Image', icon: <ImagePlus size={15} />, hint: 'Place an image on a page' },
@@ -88,6 +91,9 @@ const TOOLS: { id: ToolId; label: string; icon: React.ReactNode; hint: string }[
 /** Default widths, in points, of a placed signature and initials. */
 const SIGNATURE_WIDTH = { signature: 150, initials: 54 }
 const MARK_SIZE = 14
+/** A note on the page: the size and color of the ones other readers make. */
+const NOTE_SIZE = 20
+const NOTE_COLOR = '#FFD100'
 
 /** A search in progress: what it has found on the pages it has been through. */
 interface FindRun {
@@ -121,11 +127,15 @@ interface PdfPageOverlayProps {
   inkThickness: number
   fontSize: number
   draftAt: { x: number; y: number } | null
+  comment: CommentDraft | null
   actions: AnnotationActions
   onAddStroke(key: number, stroke: Stroke): void
   onPlaceOnPage(key: number, x: number, y: number): void
   onStartDraft(key: number, x: number, y: number): void
   onFinishDraft(key: number, text: string, box: Box): void
+  onPlaceNote(key: number, x: number, y: number): void
+  onAddComment(draft: CommentDraft, text: string, stay: boolean): void
+  onCommentDone(draft: CommentDraft): void
 }
 
 const PdfPageOverlay = memo(function PdfPageOverlay({
@@ -143,11 +153,15 @@ const PdfPageOverlay = memo(function PdfPageOverlay({
   inkThickness,
   fontSize,
   draftAt,
+  comment,
   actions,
   onAddStroke,
   onPlaceOnPage,
   onStartDraft,
   onFinishDraft,
+  onPlaceNote,
+  onAddComment,
+  onCommentDone,
 }: PdfPageOverlayProps) {
   return (
     <>
@@ -174,6 +188,8 @@ const PdfPageOverlay = memo(function PdfPageOverlay({
         )
       )}
       {tool === 'sign' && <PlaceLayer unit={unit} onPlace={(x, y) => onPlaceOnPage(p.key, x, y)} />}
+      {tool === 'comment' && <PlaceLayer unit={unit} onPlace={(x, y) => onPlaceNote(p.key, x, y)} />}
+      {comment && <DraftLayer draft={comment} page={p} unit={unit} actions={actions} onSubmit={onAddComment} onDone={onCommentDone} />}
       {tool === 'text' && <TextToolLayer unit={unit} onPlace={(x, y) => onStartDraft(p.key, x, y)} />}
       {draftAt && (
         <TextDraft
@@ -241,6 +257,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   selectedRef.current = selected
   const [ink, setInk] = useState<{ key: number; strokes: Stroke[]; /** Those before, until the page shows them. */ drying?: Stroke[]; committing?: boolean } | null>(null)
   const [draft, setDraft] = useState<{ key: number; x: number; y: number } | null>(null)
+  const [comment, setComment] = useState<CommentDraft | null>(null)
   // For autosave's busy(): what's on screen, so updated once React commits it.
   const draftRef = useRef(draft)
   useLayoutEffect(() => {
@@ -1108,32 +1125,107 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     else if (!at?.back) finishTyping()
   }
 
-  // Highlights cover exactly the selected glyphs: one quad per line, saved as standard Highlight
-  // annotations that other readers show too.
-  const highlightSelection = useCallback(async () => {
+  /**
+   * The selected text as highlights, one for each page, and nothing selected any more. They cover
+   * exactly the selected glyphs: one quad per line, saved as standard Highlight annotations that
+   * other readers show too.
+   */
+  const takeHighlights = async (): Promise<CommentDraft['marks']> => {
     const s = storeRef.current
     const sel = selectionRef.current
-    if (!s || !sel || sel.empty) return
+    if (!s || !sel || sel.empty) return []
     const ranges = await sel.pages()
     sel.clear()
-    for (const r of ranges) {
+    return ranges.flatMap((r) => {
       const boxes = rangeBoxes(r.text, r.start, r.end)
       const key = s.pages[r.index]?.key
-      if (!boxes.length || key === undefined) continue
-      void createAnnot(key, {
+      if (!boxes.length || key === undefined) return []
+      const box = union(boxes)
+      const annot = {
         type: PdfAnnotationSubtype.HIGHLIGHT,
         id: '',
         pageIndex: r.index,
-        rect: toRect(union(boxes)),
+        rect: toRect(box),
         segmentRects: boxes.map(toRect),
         strokeColor: highlightColor,
         color: highlightColor,
         opacity: 1,
         blendMode: PdfBlendMode.Multiply,
-      } as PdfAnnotationObject)
-    }
+      } as PdfAnnotationObject
+      return [{ key, box, annot }]
+    })
+  }
+  const highlightSelection = useCallback(async () => {
+    for (const { key, annot } of await takeHighlights()) void createAnnot(key, annot)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [highlightColor])
+
+  // Comments: on the selected text, or on a place on a page. Nothing is in the PDF until one is written.
+  const mayStart = () => {
+    if (!mayComment.current) actions.refuse('This PDF doesn’t allow comments to be added.')
+    return mayComment.current
+  }
+  const startComment = async (marks: CommentDraft['marks']) => {
+    const author = marks.length ? await actions.signer() : null
+    if (!author) return
+    setSelected(null)
+    setComment({ author, marks })
+    // On a page that isn't shown there'd be no card.
+    viewer.current?.reveal(Math.max(0, indexOfKey(marks[0].key)), marks[0].box)
+  }
+  const placeNote = (key: number, x: number, y: number) => {
+    setTool('select')
+    const index = indexOfKey(key)
+    const p = storeRef.current?.pages[index]
+    if (!p) return
+    const within = (at: number, size: number) => Math.max(0, Math.min(at - NOTE_SIZE / 2, size - NOTE_SIZE))
+    const box = { x: within(x, p.width), y: within(y, p.height), w: NOTE_SIZE, h: NOTE_SIZE }
+    const annot = {
+      type: PdfAnnotationSubtype.TEXT,
+      id: '',
+      pageIndex: index,
+      rect: toRect(box),
+      name: PdfAnnotationName.Comment,
+      strokeColor: NOTE_COLOR,
+      color: NOTE_COLOR,
+      opacity: 1,
+      // As other readers write them: it prints, and keeps its size and stays upright.
+      flags: ['print', 'noZoom', 'noRotate'],
+    } as PdfAnnotationObject
+    void startComment([{ key, box, annot }])
+  }
+  /** Puts it in the PDF, as one step. Text that runs over several pages has it on the first. */
+  const addComment = ({ author, marks }: CommentDraft, text: string, stay: boolean) => {
+    const date = pdfDate(new Date())
+    const notes = marks.map((m, i) => ({ ...m, note: { id: crypto.randomUUID(), author, contents: i ? '' : pdfText(text), date } }))
+    let added: ReturnType<typeof marksRemoval>[] = []
+    void perform(
+      async () => {
+        added = []
+        for (const { key, box, annot, note } of notes) {
+          const pageIdx = indexOfKey(key)
+          const mark = await call((s) => s.engine.call('addComment', [key, annot, note], { priority: Priority.action }))
+          added.push(marksRemoval(key, [mark]))
+          walRef.current.rememberCreated(key, mark.id)
+          if (pageIdx >= 0) walRef.current.record({ t: 'addComment', page: pageIdx, annot: { ...annot, id: note.id, pageIndex: pageIdx }, note })
+          else walRef.current.invalidate()
+          touch(key, annot.type === PdfAnnotationSubtype.HIGHLIGHT ? box : undefined)
+        }
+      },
+      async () => {
+        for (const mark of added) await mark.remove()
+      },
+      async () => {
+        for (const mark of added) await mark.restore()
+      },
+    )
+    if (stay) setSelected({ key: marks[0].key, id: notes[0].note.id })
+  }
+  const commentDone = (draft: CommentDraft) => {
+    setComment((now) => (now === draft ? null : now))
+    // Keys go to the pages again.
+    requestAnimationFrame(() => document.activeElement === document.body && viewer.current?.scroller()?.focus({ preventScroll: true }))
+  }
 
   // Highlight tool: selecting text highlights it.
   useEffect(() => {
@@ -1461,6 +1553,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       setOcrProgress(null)
     }
   }
+  const selectToolRef = useRef<(id: ToolId) => void>(() => {})
   const saveSearchableRef = useRef(saveSearchable)
   saveSearchableRef.current = saveSearchable
 
@@ -1468,6 +1561,15 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     commitInk()
     ;(document.activeElement as HTMLElement | null)?.blur?.()
     setSelected(null)
+    if (id === 'comment') {
+      if (!mayStart()) return
+      // With text selected, the comment goes on that.
+      if (selectionRef.current && !selectionRef.current.empty) {
+        setTool('select')
+        void takeHighlights().then(startComment)
+        return
+      }
+    }
     // Picking Highlight with text already selected highlights it right away.
     if (id === 'highlight') void highlightSelection()
     else selectionRef.current?.clear()
@@ -1478,6 +1580,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     }
     setTool(id)
   }
+  selectToolRef.current = selectTool
 
   // ── Find
 
@@ -1788,7 +1891,10 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         },
         find: () => setFindOpen(true),
         get actions() {
-          return scannedKeysRef.current.size ? { 'ocr-document': () => void saveSearchableRef.current() } : undefined
+          return {
+            ...(storeRef.current?.pages.length && { 'pdf.comment': () => selectToolRef.current('comment') }),
+            ...(scannedKeysRef.current.size && { 'ocr-document': () => void saveSearchableRef.current() }),
+          }
         },
         zoom: (dir) => {
           if (dir === 'in') viewer.current?.step(1)
@@ -1893,11 +1999,14 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const onPageChange = useCallback((i: number) => setPage(i), [])
   const onZoomChange = useCallback((z: number) => setZoom(z), [])
 
-  const pageOpsRef = useRef({ addStroke, finishDraft, placeOnPage })
-  pageOpsRef.current = { addStroke, finishDraft, placeOnPage }
+  const pageOpsRef = useRef({ addStroke, finishDraft, placeOnPage, placeNote, addComment, commentDone })
+  pageOpsRef.current = { addStroke, finishDraft, placeOnPage, placeNote, addComment, commentDone }
   const onAddStroke = useCallback((key: number, stroke: Stroke) => pageOpsRef.current.addStroke(key, stroke), [])
   const onFinishDraft = useCallback((key: number, text: string, box: Box) => pageOpsRef.current.finishDraft(key, text, box), [])
   const onPlaceOnPage = useCallback((key: number, x: number, y: number) => pageOpsRef.current.placeOnPage(key, x, y), [])
+  const onPlaceNote = useCallback((key: number, x: number, y: number) => pageOpsRef.current.placeNote(key, x, y), [])
+  const onAddComment = useCallback((draft: CommentDraft, text: string, stay: boolean) => pageOpsRef.current.addComment(draft, text, stay), [])
+  const onCommentDone = useCallback((draft: CommentDraft) => pageOpsRef.current.commentDone(draft), [])
   const onStartDraft = useCallback((key: number, x: number, y: number) => {
     ;(document.activeElement as HTMLElement | null)?.blur?.()
     setDraft({ key, x, y })
@@ -1944,15 +2053,19 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           inkThickness={inkThickness}
           fontSize={fontSize}
           draftAt={draft?.key === p.key ? { x: draft.x, y: draft.y } : null}
+          comment={comment?.marks.some((m) => m.key === p.key) ? comment : null}
           actions={actions}
           onAddStroke={onAddStroke}
           onPlaceOnPage={onPlaceOnPage}
           onStartDraft={onStartDraft}
           onFinishDraft={onFinishDraft}
+          onPlaceNote={onPlaceNote}
+          onAddComment={onAddComment}
+          onCommentDone={onCommentDone}
         />
       )
     },
-    [find, currentMatch, selection, ink, tool, selected, inkColor, inkThickness, fontSize, draft, actions, onAddStroke, onPlaceOnPage, onStartDraft, onFinishDraft],
+    [find, currentMatch, selection, ink, tool, selected, inkColor, inkThickness, fontSize, draft, comment, actions, onAddStroke, onPlaceOnPage, onStartDraft, onFinishDraft, onPlaceNote, onAddComment, onCommentDone],
   )
 
   const numPages = pages.length
@@ -2026,7 +2139,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           <Section title="Annotate">
             <Tools label="Annotation tools">
               {TOOLS.filter((t) => t.id !== 'sign').map((t) => (
-                <IconButton key={t.id} label={t.label} active={tool === t.id} onClick={() => selectTool(t.id)} disabled={!store}>
+                <IconButton key={t.id} label={t.id === 'comment' ? withKeys(t.label, 'pdf.comment') : t.label} active={tool === t.id} onClick={() => selectTool(t.id)} disabled={!store}>
                   {t.icon}
                 </IconButton>
               ))}
