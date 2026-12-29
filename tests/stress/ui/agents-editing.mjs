@@ -234,6 +234,30 @@ try {
   check('delete_slide deletes it', !gone.error, gone.text)
   await waitFor((k) => window.__slides.slides.length === k, before)
 
+  // One from another open presentation, which the page's own engine isn't mixed up with.
+  const other = await a.page.evaluate(() => {
+    window.__deck = window.__slides
+    const w = window.__workspace.useWorkspace
+    const was = w.getState().activeId
+    w.getState().newDocument('pptx')
+    return { id: w.getState().activeId, was }
+  })
+  await a.page.waitForFunction(() => window.__slides !== window.__deck && window.__slides?.slides.length === 2)
+  await a.page.evaluate((was) => {
+    window.__slides.run({ cmd: 'notes', index: 1, text: 'From elsewhere' })
+    window.__slides = window.__deck
+    window.__workspace.useWorkspace.getState().activate(was)
+  }, other.was)
+  const brought = await codex.call('add_slide', { document: deck, copy: 2, from: other.id, after: 0 })
+  // Letting the agent in there opened it again.
+  await a.page.evaluate(() => (window.__slides = window.__deck) && null)
+  await waitFor((k) => window.__slides.slides.length === k, before + 1)
+  check('add_slide copies a slide of another presentation', !brought.error && (await a.page.evaluate(() => window.__slides.slides[0].notes)) === 'From elsewhere', brought.text)
+  const mixed = await codex.call('add_slide', { document: deck, copy: 2, from: other.id, title: 'No' })
+  check('and says what can’t go with that', mixed.error && mixed.text.includes('title'), mixed.text)
+  await codex.call('delete_slide', { document: deck, slide: 1 })
+  await waitFor((k) => window.__slides.slides.length === k, before)
+
   const tinted = await codex.call('edit_slide', { document: deck, slide: n, background: '#E8EEF4' })
   check('edit_slide sets a background', !tinted.error && /background #?E8EEF4/i.test(tinted.text), tinted.text)
   const untinted = await codex.call('edit_slide', { document: deck, slide: n, background: 'none' })

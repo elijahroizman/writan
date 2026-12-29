@@ -100,7 +100,7 @@ pub(super) fn keep_moved(live: &[Slide], before: &[Slide], after: &mut [Slide]) 
 }
 
 /// A GUID made from `seed`, marked as a random one (version 4).
-fn guid(seed: &str) -> String {
+pub(super) fn guid(seed: &str) -> String {
     let half = |salt: &str| {
         let mut h = office_engine::Fnv::default();
         h.write_bytes(salt.as_bytes());

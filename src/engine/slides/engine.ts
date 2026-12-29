@@ -13,6 +13,7 @@ import { darkHtml, darkPage, slidePaper } from '../pageColors'
 import { BASE_FONTS } from '../preload'
 import { inCurrentFormat } from '../import/client'
 import { SlidePhotos } from './photos'
+import { letGoOfSlides } from './slideClipboard'
 import { SmallPictures } from './thumbs'
 import { giveMathFont, sendMathFontIfWanted } from '../../math/mathFont'
 import type { SlidesDoc } from '../wasm/office_slides_wasm'
@@ -553,6 +554,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   protected override beforeDispose() {
     this.inspectedChart = undefined
     this.animated.clear()
+    letGoOfSlides(this)
     this.small.dispose()
     this.photos.dispose()
     this.mediaListeners.clear()
@@ -604,6 +606,16 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     if (this.run<boolean>({ cmd: 'pasteFrames', json })) return
     const { showError } = await import('../../lib/platform')
     await showError('A chart from another presentation can’t be pasted while you’re sharing this one.', 'Couldn’t paste')
+  }
+
+  /** Puts copied slides (./slideClipboard) after the one at `after`, or says why it can't. Returns how many there are. */
+  async pasteSlides(bytes: Uint8Array | 'gone', after: number): Promise<number> {
+    const count = bytes === 'gone' ? undefined : this.doc.pasteSlides(bytes, after)
+    this.refresh()
+    if (count) return count
+    const { showError } = await import('../../lib/platform')
+    await showError(bytes === 'gone' ? 'They’re too big to keep once their presentation is closed. Open it and copy them again.' : 'Copy them again and try once more.', 'Couldn’t paste the slides')
+    return 0
   }
 
   copyFormat() {
