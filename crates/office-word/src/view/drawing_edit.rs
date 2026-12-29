@@ -662,7 +662,7 @@ impl WordView {
         Some(self.box_inside_of(&id, DrawingBox(page, x, y, w, h, rot, kind)))
     }
 
-    fn change_selected(&mut self, id: &DrawingId, change: Change, kind: Option<&'static str>) {
+    pub(super) fn change_selected(&mut self, id: &DrawingId, change: Change, kind: Option<&'static str>) {
         let root = self.blocks_mut(self.story);
         if let Some(s) = edit::change_para(root, &id.path, |p| {
             if let Some(Inline::Raw { xml }) = p.content.get_mut(id.inline) {
@@ -682,6 +682,54 @@ impl WordView {
         let id = self.selected_drawing()?;
         let Inline::Raw { xml } = &pos::para(self.blocks(self.story), &id.path)?.content[id.inline] else { return None };
         at(xml, &places_in(xml).into_iter().nth(id.nth)?.at)
+    }
+
+    /// The selected drawing when it's a picture on its own, not one in a group: the drawing, and its `pic:pic`.
+    pub(super) fn selected_picture(&self) -> Option<(&Element, &Element)> {
+        let drawing = self.picked_element().filter(|el| el.in_ns(ns::WP) && self.picked_in.is_empty())?;
+        Some((drawing, drawings::content(drawing).filter(|c| c.is(ns::PIC, "pic"))?))
+    }
+
+    /// The part a `pic:pic` in the part `part` shows.
+    pub(super) fn picture_media(&self, part: &str, pic: &Element) -> Option<String> {
+        let pkg = self.doc.package.as_ref()?;
+        let id = pic.descendant(ns::A, "blip")?.attr_ns(ns::R, "embed")?;
+        pkg.target(part, pkg.rels_shared(part).ok()?.get(id)?)
+    }
+
+    /// Changes a drawing's markup in the story being edited, in the version for newer Words.
+    pub(super) fn edit_drawing(&mut self, id: &DrawingId, f: &dyn Fn(&mut Element)) {
+        let root = self.blocks_mut(self.story);
+        let splice = edit::change_para(root, &id.path, |p| {
+            let Some(Inline::Raw { xml }) = p.content.get_mut(id.inline) else { return };
+            let Some(place) = places_in(xml).into_iter().nth(id.nth) else { return };
+            if let Some(drawing) = at_mut(xml, &place.at) {
+                f(drawing);
+                drop_older(xml, &place.at);
+            }
+        });
+        self.record(splice.into_iter().collect(), None, None);
+    }
+
+    /// Crops the selected picture, in the text or beside it: shares of its full size cut from each side, in percent, its
+    /// new size, and for one beside the text, how far its corner moves, all in EMUs.
+    pub fn crop_picture(&mut self, host: &mut dyn Measurer, crop: [f64; 4], (w, h): (i64, i64), (dx, dy): (i64, i64)) {
+        let Some(id) = self.selected_picture().and_then(|_| self.selected_drawing()) else { return self.crop_image(crop, w, h) };
+        let [w, h, dx, dy] = [w.max(9525), h.max(9525), dx, dy].map(|v| v as f64 / 9525.0);
+        let was = self.selected_drawing_box(host);
+        self.history.seal();
+        self.begin_group();
+        self.edit_drawing(&id, &|drawing| {
+            if let Some(fill) = super::commands::find_mut(drawing, ns::PIC, "blipFill") {
+                office_core::formats::dml::write_src_rect(fill, crop.map(|v| v / 100.0));
+            }
+        });
+        match was {
+            Some(DrawingBox(page, x, y, ..)) => self.place_drawing(host, page, (x + dx, y + dy), (w, h)),
+            None => self.change_selected(&id, Change { size: Some((w, h)), ..Change::default() }, None),
+        }
+        self.end_group();
+        self.history.seal();
     }
 
     /// The selected picture's or drawing's alt text, or else that of the table the caret is in. `None`

@@ -1770,7 +1770,7 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       if (alt?.decorative && !e.state.decorates) throw new ToolError('That’s a shape from an older Word, which can’t be marked decorative. Give it alt_text.')
       const cropped = ['left', 'top', 'right', 'bottom'].some((k) => args[k] !== undefined) || args.reset === true
       const resized = args.width !== undefined || args.height !== undefined
-      const inText = !!e.state.image
+      const inText = !!e.state.image && !e.state.drawing
       const more = drawingAsked(drawing)
       return grouped(e, () => {
         if (look && !e.paintFormat(look, false)) throw new ToolError(`What’s in paragraph ${n} can’t take that look.`)
@@ -1891,9 +1891,9 @@ function pictureNow(e: WordEngine, n: number, which: number): string {
   try {
     const alt = selectObject(e, n, which)
     const img = e.state.image
-    if (!img) return `\nThe drawing in paragraph ${n} is ${[drawingNow(e), altNow(alt) || 'no alt text'].filter(Boolean).join(', ')}.`
-    const c = img.crop
-    const cropped = [c.left && `${Math.round(c.left)}% left`, c.top && `${Math.round(c.top)}% top`, c.right && `${Math.round(c.right)}% right`, c.bottom && `${Math.round(c.bottom)}% bottom`].filter(Boolean)
+    const c = img?.crop
+    const cropped = c ? [c.left && `${Math.round(c.left)}% left`, c.top && `${Math.round(c.top)}% top`, c.right && `${Math.round(c.right)}% right`, c.bottom && `${Math.round(c.bottom)}% bottom`].filter(Boolean) : []
+    if (!img || e.state.drawing) return `\nThe drawing in paragraph ${n} is ${[drawingNow(e), cropped.length && `cropped ${cropped.join(', ')}`, altNow(alt) || 'no alt text'].filter(Boolean).join(', ')}.`
     return `\nThe picture in paragraph ${n} is now ${Math.round(img.widthEmu / EMU)} × ${Math.round(img.heightEmu / EMU)} pixels${cropped.length ? `, cropped ${cropped.join(', ')}` : ''}${altNow(e.state.alt) && `, ${altNow(e.state.alt)}`}.`
   } catch {
     return ''
