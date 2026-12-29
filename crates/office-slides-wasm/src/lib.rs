@@ -500,7 +500,7 @@ impl SlidesDoc {
     /// Puts copied slides after the one at `after`, and shows the first. Returns how many there are.
     #[wasm_bindgen(js_name = pasteSlides)]
     pub fn paste_slides(&mut self, copy: &js_sys::Uint8Array, after: usize) -> Option<usize> {
-        let count = self.view.paste_slides(shared_bytes(copy), after);
+        let count = on_demand::paste_slides(&mut self.view, shared_bytes(copy), after);
         self.view.sync_caret();
         count
     }

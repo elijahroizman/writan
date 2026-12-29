@@ -294,7 +294,10 @@ impl SlidesView {
         }
         let x = crate::resolve_xfrm(doc, slide, f).unwrap_or_default();
         let was = map.apply(Boxed::of(&x));
-        if !super::on_demand::is_here() && super::on_demand::basic_geometry(&super::shapes::geometry_of(f), was.w, was.h).is_none() {
+        if !super::on_demand::is_here()
+            && (super::on_demand::basic_geometry(&super::shapes::geometry_of(f), was.w, was.h).is_none()
+                || super::on_demand::frame_has_math(f))
+        {
             return None;
         }
         let to = d.fitted(slide, f, was, &boxes)?;

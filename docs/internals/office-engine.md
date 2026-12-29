@@ -45,14 +45,14 @@ A module's memory never gets smaller. A large document leaves it that size until
 
 ## Code that loads on demand
 
-Every start downloads Word's module when a recent file is a Word document. So what only some documents need is in a second file, for Word and for Excel. `scripts/engine.mjs` splits it off after the build with Binaryen's `wasm-split`: whatever only the functions in a format's `on_demand!` list lead to. Both files run in one memory.
+Every start downloads an editor's module when a recent file uses it. So what only some documents need is in a second file, for Word, PowerPoint, and Excel. `scripts/engine.mjs` splits it off after the build with Binaryen's `wasm-split`: whatever only the functions in a format's `on_demand!` list lead to. Both files run in one memory.
 
-`crates/office-word/src/view/on_demand.rs` and `crates/office-sheets/src/view/on_demand.rs` have the lists. To put code there:
+`crates/office-word/src/view/on_demand.rs`, `crates/office-slides/src/view/on_demand.rs`, and `crates/office-sheets/src/view/on_demand.rs` have the lists. To put code there:
 
 1. Add a function to `on_demand!` and call it as `on_demand::name`. Call the code behind it from nowhere else, or it stays in the first file. So does a closure passed as `&dyn Fn`, with all it calls.
 2. Give what it returns until the file is here, after `else`. For a drawing that's a box of the same size, so nothing moves later.
-3. Have the page wait for `loadCommands` before it sends a command that needs it. Agents' tools have lists of their own in `src/collab/agents/tools.ts` and `src/collab/agents/word.ts`.
-4. For something Word draws, have `needed` recognize the documents that have it. They open once the file is here, or after 8 seconds without it.
+3. Have the page wait for `loadCommands` before it sends a command that needs it. Agents' tools have lists of their own in `src/collab/agents/tools.ts`, `src/collab/agents/word.ts`, and `src/collab/agents/slides.ts`.
+4. For something Word or PowerPoint draws, have `needed` recognize the documents that have it. They open once the file is here, or after 8 seconds without it.
 5. Name the code under `moved` in `scripts/engine.mjs`, so the build fails if it comes back. A table only that code reads can go along under `data`. Zeros are in its place until then.
 
 **What a step does must never depend on this file.** Undo, saving and other people's changes have to work without it, or copies end up different. Only layout and drawing belong there, and commands that do nothing at all until it's here and make steps that don't need it.

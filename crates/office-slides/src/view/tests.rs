@@ -3422,3 +3422,24 @@ fn cached_math_fallback_is_isolated_per_document() {
     let _ = plain_view.paint(&mut host, 0);
     assert!(!plain_view.had_draw_fallback(), "unrelated deck must not inherit cached math fallback from another deck");
 }
+
+#[test]
+fn equation_frame_autofit_skips_without_on_demand() {
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&deck_with_equation(&x_squared())).unwrap();
+    let id = v.slides()[0].frames.iter().find(|f| on_demand::frame_has_math(f)).unwrap().id;
+    if let FrameContent::Shape { text: Some(body), .. } = &mut find_frame_mut(&mut v.slides_mut()[0].frames, id).unwrap().content {
+        let pr = r#"<p:txBody xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:bodyPr><a:spAutoFit/></a:bodyPr></p:txBody>"#;
+        body.origin = office_core::model::Origin::new(office_core::xml::parse_element(pr).unwrap());
+    }
+    let before_xfrm = v.frame(id).unwrap().shape.xfrm.clone();
+
+    let _reset = OnDemandReset;
+    on_demand::set_here(false);
+    v.begin_edit(&mut host, id, None);
+    v.move_caret(&mut host, "right", false);
+    v.insert_text("a");
+    assert!(on_demand::frame_has_math(v.frame(id).unwrap()));
+    v.fit_text(&mut host);
+    assert_eq!(v.frame(id).unwrap().shape.xfrm, before_xfrm, "autofit must skip equation frames while on-demand is unloaded");
+}

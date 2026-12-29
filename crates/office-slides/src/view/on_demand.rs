@@ -267,6 +267,26 @@ pub(super) fn basic_handles(geom: &Element, w: f64, h: f64) -> Option<Vec<(f64, 
     }
 }
 
+/// Whether `f` contains a LaTeX math tag or native Office Math equation (in itself or its children).
+pub(super) fn frame_has_math(f: &Frame) -> bool {
+    if f.description.as_deref().is_some_and(|d| d.starts_with(super::commands::LATEX_MATH_PREFIX)) {
+        return true;
+    }
+    fn para_has_math(p: &office_core::model::Paragraph) -> bool {
+        p.content.iter().any(|i| matches!(i, office_core::model::Inline::Raw { xml } if super::math::equation(xml).is_some()))
+    }
+    match &f.content {
+        FrameContent::Group { frames } => frames.iter().any(frame_has_math),
+        FrameContent::Shape { text: Some(body), .. } => body.paragraphs.iter().any(para_has_math),
+        FrameContent::Table { table } => table
+            .rows
+            .iter()
+            .flat_map(|r| &r.cells)
+            .any(|c| c.blocks.iter().any(|b| matches!(b, office_core::model::Block::Paragraph(p) if para_has_math(p)))),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -658,6 +678,11 @@ on_demand! {
         view.set_size(width, height, fill)
     }
 
+    fn edit_paste_slides(view: &mut SlidesView, copy: Arc<[u8]>, after: usize) -> Option<usize>, else None;
+    {
+        view.paste_slides(copy, after)
+    }
+
     fn pack_chart_parts(pkg: &Package, parts: &[String]) -> Option<Vec<u8>>, else None;
     {
         crate::view::design::carry_parts(pkg, parts)
@@ -874,6 +899,10 @@ pub fn delete_layout(view: &mut SlidesView, index: usize) -> bool {
 
 pub fn set_size(view: &mut SlidesView, width: i64, height: i64, fill: bool) -> bool {
     edit_slide_size(view, width, height, fill)
+}
+
+pub fn paste_slides(view: &mut SlidesView, copy: Arc<[u8]>, after: usize) -> Option<usize> {
+    edit_paste_slides(view, copy, after)
 }
 
 pub fn animate(view: &mut SlidesView, index: usize, op: &Value) -> Result<Vec<(usize, usize)>, String> {
