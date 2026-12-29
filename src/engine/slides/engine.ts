@@ -359,7 +359,7 @@ export interface Element {
   adjust?: ShapeAdjustment[]
   /** The shapes a line's two ends are attached to. */
   attached?: [string | null, string | null]
-  table?: { rows: number; columns: number; header: boolean; banded: boolean; style: string | null; textStyle?: TextLook }
+  table?: { rows: number; columns: number; lastRowText: boolean; lastColumnText: boolean; header: boolean; banded: boolean; style: string | null; textStyle?: TextLook }
   text: string
   placeholder?: string
   /** A placeholder still where its layout puts it. */
