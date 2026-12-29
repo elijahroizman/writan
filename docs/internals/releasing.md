@@ -4,7 +4,7 @@
 
 | | Stable | Nightly |
 | --- | --- | --- |
-| What it is | A tested release, tagged `vX.Y.Z` | A build of `main`, made when the maintainer asks |
+| What it is | A tested release, tagged `vX.Y.Z` | A build of `main`, made at night if the app changed, or when the maintainer asks |
 | Workflow | `.github/workflows/release.yml` | `.github/workflows/nightly.yml` |
 | Mac and Windows feed | `latest.json` on GitHub's latest release | `latest.json` on the pre-release tagged `nightly` |
 | Linux | Writan's APT, dnf and pacman repositories | Packages on the nightly's own pre-release |
@@ -53,16 +53,44 @@ Both use `.github/workflows/build.yml`, the same app ID and the same signing key
 
 ## Cut a nightly
 
-Only the maintainer decides when. Agents don't start one unasked, pass `notes`, or edit a nightly's title or notes.
+A scheduled agent makes one each night if the app changed. Otherwise, only make one when the maintainer asks.
 
-1. Run it on `main`:
+1. In a worktree nobody else is using, go to `main` as it is on GitHub, with its tags:
 
    ```sh
-   gh workflow run nightly.yml --ref main
+   git fetch origin main --tags
+   git switch --detach origin/main
    ```
 
-   The maintainer can add `-f notes='…'` for a paragraph above the highlights. `-f publish=false` only builds, and also works on another branch.
-2. If it fails, rerun the failed jobs. The nightly stays a draft until every platform's files are on it.
+2. See what changed: `node scripts/nightly.mjs changes`. If it says nothing in the app has changed, stop. There's no nightly to make.
+3. Check that `ci` passed on that commit. If it's still running, wait for it. If it failed, stop and say what failed.
+4. Write [the highlights](#nightly-highlights) in a file outside the repository, and read the whole text once with `node scripts/nightly.mjs notes <file>`. It refuses highlights that are too many or too long.
+5. Start it, and follow the run to its end:
+
+   ```sh
+   gh workflow run nightly.yml --ref main -F notes=@<file>
+   gh run list --workflow nightly.yml --limit 1
+   ```
+
+6. If a job fails, rerun the failed jobs once: `gh run rerun <id> --failed`. If it fails again, stop and say which job and why. The nightly stays a draft until every platform's files are on it, so nobody gets half of one. Don't publish or edit the draft by hand.
+
+`-f publish=false` only builds, and also works on another branch.
+
+### Nightly highlights
+
+Write for someone who uses Writan and wants to know in ten seconds what's worth trying:
+
+```md
+- **PDF tables that stay tables.** Converting a PDF to Word now keeps each table's rows, columns, lines and shading.
+- **Slide animations.** Add, reorder and play them, including motion paths.
+```
+
+- **One to six,** the most useful first. Fewer is fine: a night with one good change gets one line.
+- **Join what belongs together.** Ten commits about shapes are one highlight about shapes.
+- **Leave out** small fixes, refactors, tests, docs, and anything only agents or developers would notice. The script counts the fixes and links to every change.
+- **Say what people can do,** in plain words, at most 35 for each. No pull request numbers, and no "various improvements".
+- **Check that it's still true.** A later commit may have taken a feature out again, or put it behind a switch in Settings. Look in the code when a title isn't clear.
+- **No highlights at all** is right when there were only small fixes. Leave out `-F notes`, and the notes have just the count and the link.
 
 The newest 10 nightlies are kept. Publishing one deletes the older ones and any drafts left by failed runs.
 
@@ -82,8 +110,6 @@ For a stable release, write for someone on Stable who never saw the nightlies:
 4. A link that compares the two tags.
 
 The section becomes the GitHub release's text and shows in the app's update panel.
-
-A nightly's notes are made from the titles of its commits, merges left out, and each `feat` becomes a highlight. A squash merge leaves one commit, titled as the pull request. A merge commit brings in every commit of the branch, so each `feat` among them has to be something a person using Writan would notice. Call the steps on the way there `refactor`, `test` or `chore`.
 
 ## Nightly versions
 

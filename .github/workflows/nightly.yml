@@ -14,15 +14,14 @@ name: Nightly
 # v1.1.0-nightly-2026-11-28-0930, the title "Writan Nightly v1.1.0 2026-11-28 09:30 UTC", and
 # file names like Writan_1.1.0-nightly-2026-11-28-0930_x64.dmg.
 #
-# Run it whenever something new lands on main:
+# docs/internals/releasing.md says when to run it and how to write its highlights:
 #
-#   gh workflow run nightly.yml --ref main
+#   gh workflow run nightly.yml --ref main -F notes=@highlights.md
 #
 # It publishes a GitHub pre-release with that tag holding the installers, the update bundles
-# and the Linux packages, with notes giving the "notes" input, each feat PR merged since the
-# previous nightly of the same minor version (or else the stable release it follows) as a
-# highlight and a count of the rest (scripts/nightly.mjs), and deletes all but the newest 10
-# nightlies. Then the feed job points the nightly update feed (latest.json on the pre-release
+# and the Linux packages, with notes giving the "notes" input, a count of the fixes and a link to
+# every change since the previous nightly of the same minor version, or else the stable release it
+# follows (scripts/nightly.mjs), and deletes all but the newest 10 nightlies. Then the feed job points the nightly update feed (latest.json on the pre-release
 # tagged "nightly") at it, unless the feed already has a newer version. It never touches the
 # stable feed or the APT, dnf and pacman repositories. Linux copies on the nightly channel install
 # the packages from the pre-release: the .deb and .rpm are signed with the updater key
@@ -34,7 +33,7 @@ on:
   workflow_dispatch:
     inputs:
       notes:
-        description: Notes for this nightly, shown above the highlights
+        description: The highlights, at most 6 lines like "- **Name.** What it does." (docs/internals/releasing.md)
         type: string
         default: ''
       publish:
@@ -89,7 +88,7 @@ jobs:
           cat "$RUNNER_TEMP/names"
           cat "$RUNNER_TEMP/names" >> "$GITHUB_OUTPUT"
           grep -E '^(tag|title)=' "$RUNNER_TEMP/names" | sed -E 's/^tag=/TAG=/; s/^title=/TITLE=/' >> "$GITHUB_ENV"
-          node scripts/nightly.mjs notes > "$RUNNER_TEMP/notes.md"
+          TAG="$(sed -n 's/^tag=//p' "$RUNNER_TEMP/names")" node scripts/nightly.mjs notes > "$RUNNER_TEMP/notes.md"
           cat "$RUNNER_TEMP/notes.md"
       - name: Create the draft
         id: draft
