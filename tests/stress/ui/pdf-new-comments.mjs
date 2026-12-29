@@ -66,7 +66,12 @@ const select = async (from, to) => {
   await page.mouse.up()
 }
 const engineBytes = async () => Uint8Array.from(await page.evaluate(async () => [...new Uint8Array(await [...window.__pdfEngines].at(-1).call('save', []))]))
-const marksOn = async (n) => [...marksIn(await engineBytes(), n - 1).entries()].map(([num, m]) => ({ num, ...m }))
+const read = (bytes, n) => [...marksIn(bytes, n - 1).entries()].map(([num, m]) => ({ num, ...m }))
+const marksOn = async (n) => read(await engineBytes(), n)
+const allMarks = async () => {
+  const bytes = await engineBytes()
+  return [1, 2, 3, 4].map((n) => read(bytes, n))
+}
 const press = (name) => view.getByRole('button', { name }).click()
 const said = (want) => settled(() => card.locator('.annot-note-text').allTextContents(), (now) => JSON.stringify(now) === JSON.stringify(want))
 const dirty = () => page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.find((t) => t.id === window.__workspace.useWorkspace.getState().activeId).dirty)
@@ -132,10 +137,10 @@ try {
   await box.fill('All of it')
   await card.getByRole('button', { name: 'Comment', exact: true }).click()
   await said(['All of it'])
-  const all = await Promise.all([1, 2, 3, 4].map(marksOn))
+  const all = await allMarks()
   assert.deepEqual(all.map((m) => m.map((x) => [x.Subtype, x.Contents ?? null])), [[['/Highlight', 'All of it'], ['/Popup', null]], ...[1, 2, 3].map(() => [['/Highlight', '']])])
   await press(/^Undo/)
-  await settled(async () => (await Promise.all([1, 2, 3, 4].map(marksOn))).flat().length, (n) => n === 0)
+  await settled(async () => (await allMarks()).flat().length, (n) => n === 0)
   assert.equal(await dirty(), false)
 
   // On a place, on pages turned each way: the note shows where it was put.
@@ -172,7 +177,7 @@ try {
   await settled(async () => (await marksOn(4)).length, (n) => n === 2)
   await crash(page)
   await view.locator('.page[data-loaded="true"]').first().waitFor()
-  const back = await Promise.all([1, 2, 3, 4].map(marksOn))
+  const back = await allMarks()
   assert.deepEqual(back.map((m) => m.map((x) => x.Contents ?? x.Subtype)), [1, 2, 3, 4].map((n) => [`Note ${n}`, '/Popup']))
   assert.equal(await dirty(), true)
   assert.ok(!logs.some((l) => /recovery WAL/.test(l)), logs.join('\n'))
@@ -203,12 +208,12 @@ try {
   await said(['For your eyes'])
   const bytes = await engineBytes()
   assert.ok(Buffer.from(bytes).includes('/Encrypt') && !Buffer.from(bytes).includes('For your eyes'))
-  const read = await page.evaluate(async (bytes) => {
+  const contents = await page.evaluate(async (bytes) => {
     const engine = [...window.__pdfEngines].at(-1)
     const { pages } = await engine.call('open', [Uint8Array.from(bytes).buffer, ''])
     return (await engine.call('annotations', [pages[0].key])).map((a) => a.raw.contents)
   }, [...bytes])
-  assert.ok(read.includes('For your eyes'), JSON.stringify(read))
+  assert.ok(contents.includes('For your eyes'), JSON.stringify(contents))
 
   // One with a certificate signature asks first.
   await open(page, signed)
