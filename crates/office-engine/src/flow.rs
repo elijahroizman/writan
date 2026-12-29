@@ -786,7 +786,7 @@ pub fn placed_above(blocks: &[BlockBox], i: usize) -> (f64, f64, Option<usize>) 
 }
 
 /// The space a block has above its first line: for a content control, that of what's in it.
-fn space_before(b: &BlockBox) -> f64 {
+pub(crate) fn space_before(b: &BlockBox) -> f64 {
     match b {
         BlockBox::Para(p) => p.spec.space_before,
         BlockBox::Preview { flow, .. } => {
