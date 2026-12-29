@@ -101,29 +101,31 @@ pub(super) fn jumps(pkg: Option<&Package>, part: Option<&str>, frames: &[Frame])
 /// Has every jump to a slide in a frame say which one it is, and not by a relationship of the slide it's on, so it
 /// means the same on another slide. `keep` says whether to keep one, by the name it has.
 pub(super) fn name_jumps(f: &mut Frame, name: &dyn Fn(&str) -> Option<String>) {
-    fn walk(el: &mut Element, name: &dyn Fn(&str) -> Option<String>) {
-        el.children.retain_mut(|n| {
-            let Node::Element(e) = n else { return true };
-            let jumps = matches!(e.local.as_str(), "hlinkClick" | "hlinkMouseOver" | "hlinkHover")
-                && e.attr("action").is_some_and(|a| a.eq_ignore_ascii_case(SLIDE_JUMP));
-            if !jumps {
-                walk(e, name);
-                return true;
-            }
-            match rel_attr(e, "id").and_then(name) {
-                Some(id) => {
-                    e.set_attr(ns::R, "id", id);
-                    true
-                }
-                None => false,
-            }
-        });
-    }
     for_each_origin(f, &mut |o| {
         if let Some(el) = o.get().filter(|el| jumps_to_slide(el)) {
             let mut el = el.clone();
-            walk(&mut el, name);
+            name_jumps_in(&mut el, name);
             *o = Origin::new(el);
+        }
+    });
+}
+
+/// [`name_jumps`] for the jumps in a piece of markup.
+pub(super) fn name_jumps_in(el: &mut Element, name: &dyn Fn(&str) -> Option<String>) {
+    el.children.retain_mut(|n| {
+        let Node::Element(e) = n else { return true };
+        let jumps = matches!(e.local.as_str(), "hlinkClick" | "hlinkMouseOver" | "hlinkHover")
+            && e.attr("action").is_some_and(|a| a.eq_ignore_ascii_case(SLIDE_JUMP));
+        if !jumps {
+            name_jumps_in(e, name);
+            return true;
+        }
+        match rel_attr(e, "id").and_then(name) {
+            Some(id) => {
+                e.set_attr(ns::R, "id", id);
+                true
+            }
+            None => false,
         }
     });
 }

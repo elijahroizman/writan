@@ -146,6 +146,7 @@ const noArrays = (main) => main.arrays === false
 // Or show the comments on cells.
 const noComments = (main) => main.comments === null
 const noAnimations = (main) => main.animations === null
+const noCopiedSlides = (main) => main.copies === null
 const noCopies = (main) => main.copyMs === null
 // Or print a workbook.
 const noSheetPrint = (main) => main.prints === null
@@ -269,6 +270,7 @@ const ALL_SCENARIOS = [
   { name: 'edit text beside charts and SmartArt', type: 'pptx-charts', seconds: [16, 58], metrics: [ms('editMedianMs', 0.5, 1.25), ms('editP90Ms', 1, 1.35), ...mt, ...mem] },
   { name: 'animate, type and save in a deck with five animations a slide', type: 'pptx-animations', file: 'normal-deck.pptx', seconds: [10, 14], metrics: [ms('typeMs', 1), ms('saveMs', 8), ...['addMs', 'animatedTypeMs'].map((m) => ({ ...ms(m, 1), mainCannot: noAnimations })), ...['animatedSaveMs', 'playMs'].map((m) => ({ ...ms(m, 8), mainCannot: noAnimations }))] },
   { name: 'type and save in a deck with five comments a slide', type: 'pptx-comments', file: 'normal-deck.pptx', seconds: [10, 14], metrics: [ms('typeMs', 1), { ...ms('addMs', 1), mainCannot: noComments }, ms('saveMs', 8), { ...ms('commentSaveMs', 8), mainCannot: noComments }] },
+  { name: 'copy and paste ten slides', type: 'pptx-copy-slides', file: 'normal-deck.pptx', seconds: [10, 14], metrics: [ms('saveMs', 8), ...[ms('copyMs', 8), ms('pasteMs', 8), ms('pastedSaveMs', 8)].map((m) => ({ ...m, mainCannot: noCopiedSlides }))] },
   { name: 'jump to first and last slides', type: 'pptx-navigation', seconds: [11, 26], metrics: [ms('jumpMedianMs', 6), ...mem] },
   { name: 'play the slideshow', type: 'pptx-present', file: 'normal-deck.pptx', seconds: [20, 34], metrics: [ms('presentMs', 6), ms('turnMedianMs', 4), ...mem] },
   { name: 'slide history', type: 'pptx-history', seconds: [12, 10], metrics: [ms('slideStateMs', 1), ms('restoreSlideMs', 1), ...mem] },

@@ -11,6 +11,7 @@ import type { MenuEntry } from '../../components/ui'
 import { PopoverMenu } from '../../components/ui'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { isMac } from '../../lib/platform'
+import { pastesPlain, putRich, richIn, type RichPara } from '../../lib/richText'
 import { spellingMenu } from '../../lib/spelling'
 import { isPainting, paintSelection, usePainter, usePainting } from '../painter'
 import { useEngineSelector } from '../selector'
@@ -28,6 +29,9 @@ import { slideWordAt, watchSlideSpelling } from './spelling'
 import './slides.css'
 
 export { SLIDES_CLIPBOARD }
+
+/** What copied text is on the clipboard as for another slide, whose boxes it follows where it says nothing itself. */
+const SLIDE_TEXT_CLIPBOARD = 'application/x-writan-slide-text'
 
 interface Props {
   engine: SlidesEngine
@@ -504,11 +508,19 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
   }
 
   const onCopy = (e: React.ClipboardEvent, cut: boolean) => {
+    /** Puts the text on it with its formatting too. */
+    const rich = () => {
+      const copied = JSON.parse(engine.doc.copyRich() || 'null') as { rich: RichPara[]; text: unknown } | null
+      if (!copied) return
+      putRich(e.clipboardData, copied.rich)
+      e.clipboardData.setData(SLIDE_TEXT_CLIPBOARD, JSON.stringify(copied.text))
+    }
     if (st.editing) {
       const text = engine.doc.copyText()
       if (!text) return
       e.preventDefault()
       e.clipboardData.setData('text/plain', text)
+      rich()
       if (cut) run({ cmd: 'backspace', word: false })
       return
     }
@@ -518,17 +530,26 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     if (frames === '[]') return
     e.clipboardData.setData(SLIDES_CLIPBOARD, frames)
     e.clipboardData.setData('text/plain', engine.elements.filter((x) => st.frames.includes(x.id)).map((x) => x.text).join('\n'))
+    rich()
     if (cut) run({ cmd: 'delete' })
   }
 
   const onPaste = (e: React.ClipboardEvent) => {
+    const text = e.clipboardData.getData('text/plain')
+    const plain = pastesPlain() && !!text
     const frames = e.clipboardData.getData(SLIDES_CLIPBOARD)
-    if (frames && !st.editing) {
+    if (frames && !st.editing && !plain) {
       e.preventDefault()
       void engine.pasteFrames(frames)
       return
     }
-    const text = e.clipboardData.getData('text/plain')
+    const rich = plain ? null : richIn(e.clipboardData)
+    if (rich) {
+      e.preventDefault()
+      const own = e.clipboardData.getData(SLIDE_TEXT_CLIPBOARD)
+      run({ cmd: 'pasteRich', rich, text: own ? JSON.parse(own) : null })
+      return
+    }
     if (!text) return
     e.preventDefault()
     run({ cmd: 'pasteText', text: text.replace(/\r\n?/g, '\n') })

@@ -312,6 +312,12 @@ impl PartCtx {
         id
     }
 
+    /// Whether two of the part's relationships are to the same one.
+    pub fn same_part(&self, a: &str, b: &str) -> bool {
+        let to = |id: &str| self.rels.get(id).filter(|r| !r.external).map(|r| crate::opc::names::resolve(&self.part, &r.target));
+        a == b || to(a).is_some_and(|part| to(b) == Some(part))
+    }
+
     /// Has `el`, written with [`Out::naming`], name its pictures itself.
     pub fn name(&self, el: &mut Element) {
         name_pictures(el, &mut |id| match self.rels.get(id) {
