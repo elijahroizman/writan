@@ -45,7 +45,7 @@ const BORDER_STYLES = ['thin', 'medium', 'thick', 'dashed', 'dotted', 'double']
 export const SHEETS_TOOLS: Tool[] = [
   {
     name: 'write_cells',
-    description: 'Excel: writes cells as a person types them: text, numbers, dates or formulas. "" empties a cell, and `clear` empties a range. Returns what the cells show.',
+    description: 'Excel: writes cells as a person types them: text, numbers, dates or formulas. "" empties a cell, and `clear` empties a range. A table grows to take in what goes right under or beside it, and a formula in an empty column of a table fills the column. Returns what the cells show.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -807,14 +807,20 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
         return { text: `Emptied ${refName(r.r0, r.c0)}${r.r1 > r.r0 || r.c1 > r.c0 ? `:${refName(r.r1, r.c1)}` : ''}.` }
       }
       if (!cells || typeof cells !== 'object' || Array.isArray(cells)) throw new ToolError('Give cells, like { "A1": "Total" }, or clear, like "A1:F40".')
-      const entries = Object.entries(cells).map(([ref, v]) => [cellRef(ref), String(v ?? '')] as const)
+      // Row by row, as a table takes in what's typed right under it.
+      const entries = Object.entries(cells)
+        .map(([ref, v]) => [cellRef(ref), String(v ?? '')] as const)
+        .sort(([[r, c]], [[r2, c2]]) => r - r2 || c - c2)
       if (!entries.length) return { text: 'Nothing to write.' }
       // Each cell is its own change (workbooks have no grouping), so undo takes back the last one.
+      const tables = () => JSON.parse(e.doc.tables(s)) as TableView[]
+      const before = new Map(tables().map((t) => [t.name, t.range]))
       for (const [[row, col], text] of entries) e.run({ cmd: 'input', sheet: s, row, col, text })
+      const grown = tables().filter((t) => before.has(t.name) && before.get(t.name) !== t.range)
       const rows = entries.map(([[r]]) => r)
       const cols = entries.map(([[, c]]) => c)
       selectRange(e, s, { r0: Math.min(...rows), c0: Math.min(...cols), r1: Math.max(...rows), c1: Math.max(...cols) })
-      return { text: `Wrote ${plural(entries.length, 'cell')}.`, after: afterCells(e, s, entries.map(([rc]) => rc)) }
+      return { text: [`Wrote ${plural(entries.length, 'cell')}.`, ...grown.map((t) => `The table ${t.name} is ${t.range} now.`)].join(' '), after: afterCells(e, s, entries.map(([rc]) => rc)) }
     }
     case 'format_cells': {
       const r = rangeOf(need(str(args, 'range'), 'the range'))

@@ -564,4 +564,5 @@ fn workbooks_fit_offices_formats() {
     let id = Some("{1E5C0A6B-0A0B-4C0D-8E0F-101112131415}".to_string());
     v.add_chart_as(0, Range::parse("A1:B5").unwrap(), office_core::model::ChartKind::Column, false, id).unwrap();
     office_engine::testing::fits_office("workbook.xlsx", &v.save().unwrap());
+    office_engine::testing::fits_office("grown.xlsx", &grow::tests::grown().save().unwrap());
 }

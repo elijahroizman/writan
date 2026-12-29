@@ -20,6 +20,7 @@ mod find;
 mod follow;
 mod freeze;
 mod gridlines;
+mod grow;
 mod headers;
 mod hide;
 pub mod history;
@@ -677,6 +678,8 @@ pub struct SheetsView {
     /// How many steps of the change being taken still go with the rows or columns it inserted or
     /// deleted, and what they are here (`collab`).
     pub(crate) companions: Option<(usize, Vec<CStep>)>,
+    /// The part of a table that the last step taken had grow, and how many columns it got: its cells come next.
+    growing: Option<(String, u32)>,
     /// What it has done itself so far (`collab`).
     pub(crate) made: collab::Made,
     /// The sheets it and the changes put on again after it removed, as they were.
@@ -870,6 +873,7 @@ impl SheetsView {
             typing: None,
             comment_at: None,
             companions: None,
+            growing: None,
             made: Default::default(),
             removed: Vec::new(),
             journal: None,
