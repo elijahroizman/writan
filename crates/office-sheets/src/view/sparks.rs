@@ -134,7 +134,7 @@ fn resolve<'a>(doc: &'a Document, home: usize, f: &str) -> Option<(&'a Sheet, Ra
             None => home,
         };
         let names = crate::names(doc);
-        expr = formula::parse(&names[crate::find_name(names, Some(home), name)?].formula).ok()?;
+        expr = formula::parse(&names[crate::name_on(doc, home, name)?].formula).ok()?;
     }
     let Expr::Ref(Reference { sheet, start, end }) = &expr else { return None };
     let s = match sheet {

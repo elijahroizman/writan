@@ -1,6 +1,7 @@
 //! How a table looks and which parts it has, as people change them: its style, its bands and end columns, and its header and
 //! total rows. A row goes in where the sheet is empty, and nothing else on it moves.
 
+use office_core::formats::xlsx::unescape;
 use office_core::model::{CellRef, Range, Value};
 use office_core::xml::{ns, Element, Node, XmlDoc};
 use serde::Deserialize;
@@ -131,7 +132,7 @@ impl SheetsView {
             if on { range.start.row.checked_sub(1).ok_or("There’s no row over the table for its headers")? } else { range.start.row };
         let line = Range { start: CellRef::new(row, range.start.col), end: CellRef::new(row, range.end.col) };
         let columns = table.child(ns::X, "tableColumns").into_iter().flat_map(|l| l.children_named(ns::X, "tableColumn"));
-        let names: Vec<String> = columns.map(|c| office_core::formats::xlsx::unescape(c.attr("name").unwrap_or(""))).collect();
+        let names: Vec<String> = columns.map(|c| unescape(c.attr("name").unwrap_or(""))).collect();
         if on {
             if !self.room(sheet, line) {
                 return Err("The row over the table has to be empty for its headers".into());
@@ -209,7 +210,7 @@ impl SheetsView {
                 (true, Some(label), _) => Put::Text(label.to_string()),
                 (true, _, Some("custom")) => column.child(ns::X, "totalsRowFormula").map_or(Put::Nothing, |f| Put::Formula(f.text())),
                 (true, _, Some(function)) => {
-                    subtotal(function, &called, column.attr("name").unwrap_or("")).map_or(Put::Nothing, Put::Formula)
+                    subtotal(function, &called, &unescape(column.attr("name").unwrap_or(""))).map_or(Put::Nothing, Put::Formula)
                 }
                 _ => Put::Nothing,
             };
@@ -229,7 +230,7 @@ impl SheetsView {
             let el = Element::new(ns::X, "totalsRowFormula").with_text(f);
             column.place(el, &[&["calculatedColumnFormula"], &["totalsRowFormula"], &["xmlColumnPr"], &["extLst"]]);
         };
-        let name = column.attr("name").unwrap_or("").to_string();
+        let name = unescape(column.attr("name").unwrap_or(""));
         if let Some(f) = crate::formula(&self.doc, sheet, at) {
             let plain = |f: &str| f.replace(' ', "").to_uppercase();
             let known = FUNCTIONS.iter().find(|(n, _)| subtotal(n, table, &name).is_some_and(|own| plain(&own) == plain(&f)));
@@ -284,15 +285,7 @@ const FUNCTIONS: [(&str, u32); 8] =
 /// The formula Excel has for a column's total (ISO 29500-1, 18.18.90): SUBTOTAL's, which leaves out rows a filter hides.
 fn subtotal(function: &str, table: &str, column: &str) -> Option<String> {
     let number = FUNCTIONS.iter().find(|(name, _)| *name == function)?.1;
-    let mut name = String::new();
-    for c in column.chars() {
-        // What a column's name has to have before it in a formula.
-        if matches!(c, '[' | ']' | '#' | '\'' | '@') {
-            name.push('\'');
-        }
-        name.push(c);
-    }
-    Some(format!("SUBTOTAL({number},{table}[{name}])"))
+    Some(format!("SUBTOTAL({number},{table}[{}])", crate::formula::column_text(column)))
 }
 
 fn restyle(table: &mut Element, patch: &TablePatch) {
@@ -394,8 +387,14 @@ mod tests {
             }
             assert_eq!((v.sheets()[0].value(CellRef::parse("C5").unwrap()), shows(&v, &["B5"])), (&value, vec![String::new()]));
         }
-        // A header someone typed over isn't what the table calls its column.
+        // A header someone typed over comes back so.
         v.set_input(0, CellRef::parse("C2").unwrap(), "Sum");
+        for on in [false, true] {
+            set(&mut v, TablePatch { header: Some(on), ..Default::default() }).unwrap();
+        }
+        assert_eq!(shows(&v, &["C2"]), ["Sum"]);
+        // In a file from before that renamed the column, the table still calls it something else.
+        v.sheets_mut()[0].set(CellRef::parse("C2").unwrap(), Value::Text("Other".into()));
         assert!(set(&mut v, TablePatch { header: Some(false), ..Default::default() }).is_err());
     }
 

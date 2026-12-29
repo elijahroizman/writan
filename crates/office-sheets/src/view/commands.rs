@@ -231,6 +231,7 @@ impl SheetsView {
                 _ => steps.insert(at, CStep::Rows { sheet, rows: vec![(row, None, Some(hidden))] }),
             }
         }
+        self.name_columns(&mut steps);
         let mut plan = CalcPlan::default();
         for s in &steps {
             self.update_calc_for_step(s, false, false, &mut plan);
@@ -2216,7 +2217,7 @@ fn step_changes_values(step: &CStep) -> bool {
     }
 }
 
-fn cell_changes_values(old: Option<&SheetCell>, new: Option<&SheetCell>) -> bool {
+pub(super) fn cell_changes_values(old: Option<&SheetCell>, new: Option<&SheetCell>) -> bool {
     match (old, new) {
         (Some(a), Some(b)) => a.value != b.value || a.formula != b.formula || a.origin.id() != b.origin.id(),
         // A cell added or removed, even an empty one, can move the used range that whole-column
@@ -2491,11 +2492,44 @@ fn has_rules(s: &Sheet) -> bool {
 }
 
 pub(super) fn rename_sheet_references(sheet_index: usize, sheet: &mut Sheet, rename: &SheetRename<'_>) -> Vec<CStep> {
+    rewrite_sheet_formulas(sheet_index, sheet, &|_, f| rename.formula(f), |e| {
+        let mut changed = false;
+        match e.local.as_str() {
+            "dataConsolidate" => {
+                if let Some(refs) = e.child_mut(ns::X, "dataRefs") {
+                    for source in refs.elements_mut().filter(|node| node.is(ns::X, "dataRef")) {
+                        changed |= rename_source_sheet(source, rename);
+                    }
+                }
+            }
+            "hyperlinks" => {
+                for link in e.elements_mut().filter(|e| e.is(ns::X, "hyperlink") && super::links::in_workbook(e)) {
+                    if let Some(next) = link.attr("location").and_then(|f| rename.formula(f)) {
+                        link.set_attr("", "location", next);
+                        changed = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        changed
+    })
+}
+
+/// Changes a sheet's formulas, wherever it has one, to what `rewrite` makes of them, given the cell for one that's in a
+/// cell. `other` does the rest of its markup, and says whether it changed any.
+pub(super) fn rewrite_sheet_formulas(
+    sheet_index: usize,
+    sheet: &mut Sheet,
+    rewrite: &impl Fn(Option<CellRef>, &str) -> Option<String>,
+    mut other: impl FnMut(&mut Element) -> bool,
+) -> Vec<CStep> {
+    let formula = |f: &str| rewrite(None, f);
     let mut steps = Vec::new();
     let mut changed_cells = Vec::new();
     for row in &mut sheet.rows {
         for cell in &mut row.cells {
-            if let Some(next) = cell.formula.as_deref().and_then(|f| rename.formula(f)) {
+            if let Some(next) = cell.formula.as_deref().and_then(|f| rewrite(Some(CellRef::new(row.index, cell.col)), f)) {
                 let before = cell.clone();
                 // Shared followers still use their leader at the same offset.
                 set_formula_markup(&mut cell.origin, &next);
@@ -2507,13 +2541,13 @@ pub(super) fn rename_sheet_references(sheet_index: usize, sheet: &mut Sheet, ren
     if !changed_cells.is_empty() {
         steps.push(CStep::Cells { sheet: sheet_index, cells: changed_cells });
     }
-    let charts_need_rename = sheet.charts.iter().any(|chart| chart.refs().any(|f| rename.formula(f).is_some()));
-    if charts_need_rename {
+    let charts_change = sheet.charts.iter().any(|chart| chart.refs().any(|f| formula(f).is_some()));
+    if charts_change {
         let before = sheet.charts.clone();
         for chart in &mut sheet.charts {
-            for formula in chart.refs_mut() {
-                if let Some(next) = rename.formula(formula) {
-                    *formula = next;
+            for f in chart.refs_mut() {
+                if let Some(next) = formula(f) {
+                    *f = next;
                 }
             }
         }
@@ -2532,26 +2566,11 @@ pub(super) fn rename_sheet_references(sheet_index: usize, sheet: &mut Sheet, ren
         match e.local.as_str() {
             "conditionalFormatting" | "dataValidations" | "extLst" => {
                 const XM: &str = "http://schemas.microsoft.com/office/excel/2006/main";
-                changed |= rewrite_formula_nodes(e, &|f| rename.formula(f), |node| {
+                changed |= rewrite_formula_nodes(e, &formula, |node| {
                     node.is(XM, "f") || ["formula", "formula1", "formula2"].iter().any(|name| node.is(ns::X, name))
                 });
             }
-            "dataConsolidate" => {
-                if let Some(refs) = e.child_mut(ns::X, "dataRefs") {
-                    for source in refs.elements_mut().filter(|node| node.is(ns::X, "dataRef")) {
-                        changed |= rename_source_sheet(source, rename);
-                    }
-                }
-            }
-            "hyperlinks" => {
-                for link in e.elements_mut().filter(|e| e.is(ns::X, "hyperlink") && super::links::in_workbook(e)) {
-                    if let Some(next) = link.attr("location").and_then(|f| rename.formula(f)) {
-                        link.set_attr("", "location", next);
-                        changed = true;
-                    }
-                }
-            }
-            _ => {}
+            _ => changed |= other(e),
         }
     }
     if changed {
@@ -2701,7 +2720,7 @@ pub(super) fn rewrite_cell_sheet_rename(cell: &mut SheetCell, old: &str, new: &s
     }
 }
 
-fn is_table_formula(el: &Element) -> bool {
+pub(super) fn is_table_formula(el: &Element) -> bool {
     el.is(ns::X, "calculatedColumnFormula") || el.is(ns::X, "totalsRowFormula")
 }
 

@@ -20,6 +20,7 @@ mod find;
 mod follow;
 mod freeze;
 mod gridlines;
+mod headers;
 mod hide;
 pub mod history;
 mod icons;
@@ -2329,7 +2330,7 @@ impl SheetsView {
     pub(crate) fn named(&self, sheet: usize, name: &str) -> crate::formula::arrays::Named {
         use crate::formula::{arrays::Named, Expr};
         let names = crate::names(&self.doc);
-        let Some(i) = crate::find_name(names, Some(sheet), name) else {
+        let Some(i) = crate::name_on(&self.doc, sheet, name) else {
             let is = |tables: &[crate::tables::Table]| tables.iter().any(|t| t.is_called(name));
             let table = match (&self.calc, &self.doc.package) {
                 (Some(calc), _) => is(&calc.tables),
