@@ -52,3 +52,22 @@ test('what main can’t do yet is new, not missing, and shows this build’s fig
   assert.equal(m.base, null)
 })
 
+test('mainCannot skips comparing unlike memory metrics even when main still reports a number', () => {
+  const mem = { key: 'peakMb', unit: 'MB', ratio: 1.12, floor: 30, subtleRatio: 1.06, subtleFloor: 20, mainCannot: (main) => main.kindsMs === null }
+  const r = {
+    metrics: [mem],
+    pairs: Array.from({ length: 3 }, () => [{ kindsMs: null, peakMb: 90 }, { kindsMs: 12, peakMb: 180 }]),
+    runs: 3,
+    replaced: 0,
+    problems: [],
+    baseProblems: [],
+  }
+  const [m] = compare(r)
+  assert.equal(m.missing, false)
+  assert.equal(m.worse, false)
+  assert.equal(m.isNew, true)
+  assert.equal(m.base, null)
+  assert.equal(m.head, 180)
+  assert.equal(m.pairs, 0)
+})
+
