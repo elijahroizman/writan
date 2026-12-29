@@ -135,6 +135,7 @@ const all = [
   ['tests/stress/ui/pdf-to-word.mjs', 2],
   ['tests/stress/ui/slides-text.mjs', 2],
   ['tests/stress/ui/slides-find.mjs', 2],
+  ['tests/stress/ui/slides-word-links.mjs', 2],
   ['tests/stress/ui/pdf-form-save.mjs', 2],
   ['tests/stress/ui/excel-visuals.mjs', 2],
   ['tests/stress/ui/slides-video.mjs', 2],

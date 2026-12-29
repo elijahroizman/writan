@@ -71,6 +71,10 @@ if (presenting) {
     await page.mouse.click(box.x + left + (el.x + el.w / 2) * scale, box.y + top + (el.y + el.h / 2) * scale)
     await dismiss()
   }
+  for (const words of await page.locator('.present [data-link]').all()) {
+    await words.click({ timeout: 2000 }).catch(() => {})
+    await dismiss()
+  }
   await page.keyboard.press('Escape')
   o = await opened()
   check('pptx present: only http(s)/mailto links reach the opener', o.every(allowed), JSON.stringify(o))
