@@ -141,7 +141,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const hasSlides = useEngineSelector(engine, (e) => e.slides.length > 0, false)
   const markDirty = useWorkspace((s) => s.markDirty)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
-  const [mathModal, setMathModal] = useState<{ mode: 'insert' | 'edit'; frameId?: number; initialSpec: LatexMathSpec } | null>(null)
+  const [mathModal, setMathModal] = useState<{ mode: 'insert' | 'edit'; frameId?: number; inText?: string; initialSpec: LatexMathSpec } | null>(null)
   const [presenting, setPresenting] = useState<{ from: number; presenter: boolean; audience: Audience | null } | null>(null)
   const [findOpen, setFindOpen] = useState<false | 'find' | 'replace'>(false)
   const [matches, setMatches] = useState<{ slide: number; id: string }[]>([])
@@ -592,9 +592,10 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       }
     }
     // One in text, as PowerPoint makes them.
-    const inText = parseLatexTag(engine.doc.selectedEquation())
-    if (inText) {
-      setMathModal({ mode: 'edit', initialSpec: inText })
+    const inText = engine.doc.selectedEquation()
+    const parsed = parseLatexTag(inText)
+    if (parsed) {
+      setMathModal({ mode: 'edit', inText, initialSpec: parsed })
       return true
     }
     if (frameId != null) return false
@@ -1075,8 +1076,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
               const tag = encodeLatexTag(spec, { width, height, fingerprint })
               if (mathModal.mode === 'edit' && mathModal.frameId != null) {
                 engine.updateMath(mathModal.frameId, tag, omml, linear, width, height)
-              } else if (mathModal.mode === 'insert' || !engine.run<boolean>({ cmd: 'updateEquation', omml, display: spec.display })) {
-                // Also what was typed for one that someone deleted meanwhile.
+              } else if (mathModal.mode === 'insert' || !engine.run<boolean>({ cmd: 'updateEquation', was: mathModal.inText, omml, display: spec.display })) {
+                // Also what was typed for one that someone changed or deleted meanwhile.
                 engine.insertMath(tag, omml, linear, width, height)
               }
             }}

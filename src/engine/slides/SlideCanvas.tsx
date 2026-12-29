@@ -392,6 +392,10 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
       const hit = engine.doc.frameAt(p.x, p.y)
       if (hit && !st.frames.includes(hit)) run({ cmd: 'press', x: p.x, y: p.y, additive: false })
       else if (!hit) run({ cmd: 'selectFrames', ids: [] })
+      if (hit && !engine.doc.selectedEquation()) run({ cmd: 'pickEquation', id: Number(hit), x: p.x, y: p.y })
+    } else {
+      const p = toSlide(e.clientX, e.clientY)
+      run({ cmd: 'pickEquation', id: Number(st.editing), x: p.x, y: p.y })
     }
     onContextMenu?.(e.clientX, e.clientY)
   }
