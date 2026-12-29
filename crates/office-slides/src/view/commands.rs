@@ -3992,27 +3992,22 @@ pub(crate) fn alt_text(f: &Frame) -> Option<office_core::drawing::AltText> {
     (!f.description.as_deref().is_some_and(own)).then(|| office_core::drawing::AltText::new(f.description.as_deref(), f.decorative))
 }
 
-/// Returns the `writan:latex:...` tag on `f` only when its OMML text fingerprint (if recorded)
-/// still matches the live `<m:t>` text inside the frame's native PowerPoint equation.
+/// The `writan:latex:...` tag on `f`, unless its equation was changed in PowerPoint since: then its LaTeX says something
+/// else than the Office Math, or there's other text beside it.
 pub(crate) fn frame_math_tag(f: &Frame) -> Option<&str> {
     let tag = f.description.as_deref().filter(|t| t.starts_with(LATEX_MATH_PREFIX))?;
-    if let Some(raw) = tag.strip_prefix(LATEX_MATH_PREFIX) {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
-            if let Some(expected_fp) = val.get("f").and_then(|v| v.as_str()) {
-                if let FrameContent::Shape { text: Some(body), .. } = &f.content {
-                    let mut live_fp = String::new();
-                    for p in &body.paragraphs {
-                        for inline in &p.content {
-                            if let Inline::Raw { xml } = inline {
-                                live_fp.push_str(&office_core::xml::omml_text_fingerprint(xml));
-                            }
-                        }
-                    }
-                    if live_fp != expected_fp {
-                        return None;
-                    }
-                }
+    let spec: Option<Value> = serde_json::from_str(tag[LATEX_MATH_PREFIX.len()..].trim()).ok();
+    if let (Some(spec), FrameContent::Shape { text: Some(body), .. }) = (spec, &f.content) {
+        let inlines = || body.paragraphs.iter().flat_map(|p| &p.content);
+        let live = || inlines().filter_map(|i| if let Inline::Raw { xml } = i { Some(xml) } else { None });
+        if let Some(text) = spec["f"].as_str() {
+            if live().map(office_core::xml::omml_text_fingerprint).collect::<String>() != text {
+                return None;
             }
+        }
+        let typed = inlines().any(|i| matches!(i, Inline::Text(r) if !r.text.trim().is_empty()));
+        if typed || spec["latex"].as_str().is_some_and(|tex| live().any(|xml| super::equations::changed_since(xml, tex))) {
+            return None;
         }
     }
     Some(tag)

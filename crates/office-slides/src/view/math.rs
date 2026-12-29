@@ -98,7 +98,7 @@ pub(super) fn plain_colors(el: &mut Element, paint: &Paint) {
 }
 
 /// The color of an equation whose runs all have one, for its lines and marks: the first run's.
-pub(super) fn whole_color(equation: &Element) -> Option<String> {
+fn whole_color(equation: &Element) -> Option<String> {
     fn runs<'a>(el: &'a Element, out: &mut Vec<Option<&'a str>>) {
         if el.is(ns::M, "r") {
             out.push(el.path(ns::A, &["rPr", "solidFill", "srgbClr"]).and_then(|c| c.attr("val")));
