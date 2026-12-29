@@ -122,7 +122,7 @@ Sharing sends the document, its name, every change and everyone's cursor to the 
 **The code directory** is a small service on Cloudflare, run by Writan's developer, that keeps the codes people type to join. It never receives the document, its name or anyone's name. It stores:
 
 - **For each code:** how to reach the sharing computer, which includes its IP addresses, with a random key for that code and Writan's version. Writan renews the entry every two minutes, and it stops working 10 minutes after the last renewal, for example if Writan quits unexpectedly. It's deleted when you stop sharing, or about a day after it stops working.
-- **The IP address of a computer that creates a code**, to limit abuse, for up to about a day.
+- **The IP address of a computer that creates a code**, to limit abuse, for about 10 minutes.
 - **The IP address of a computer that tries a wrong code**, to stop guessing, for about a minute.
 
 Cloudflare's backups of the directory's storage can keep deleted entries for up to 30 days.
