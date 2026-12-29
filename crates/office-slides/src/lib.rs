@@ -142,7 +142,7 @@ impl Layer for Decks {
             prune_orphaned_design_parts(pkg)?;
         }
         let templates: Vec<String> = ppt.templates.iter().map(|t| t.part.clone()).filter(|p| pkg.has(p)).collect();
-        office_core::formats::pptx::drop_unused(pkg, &templates)?;
+        office_core::formats::pptx::drop_unused(pkg, &templates, office_core::formats::common::named_by_bytes)?;
         sections::write(pkg, slides(doc), &ppt.sections)
     }
 }

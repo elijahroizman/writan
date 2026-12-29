@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::comments::Saved;
 use crate::drawing::{alt, AltText, Theme};
-use crate::formats::common::{main_type, named_by_bytes, origin_as, put_if_changed, rel_attr, Out, PartCtx};
+use crate::formats::common::{main_type, origin_as, put_if_changed, rel_attr, Out, PartCtx};
 use crate::formats::dml::{write_paragraph, write_text_body};
 use crate::model::{Block, Body, Document, Frame, FrameContent, Image, Kind, MediaData, Placeholder, Slide, SlideSize, Table};
 use crate::opc::content_types::types;
@@ -280,16 +280,16 @@ pub fn write_template(doc: &Document, slide: &Slide, part: &str) -> Result<Packa
 }
 
 /// Drops what [`write_template`] added for the layouts and masters `templates` that they don't show any more:
-/// undo could still have needed it.
-pub fn drop_unused(pkg: &mut Package, templates: &[String]) -> Result<()> {
-    if !pkg.part_names().any(named_by_bytes) {
+/// undo could still have needed it. `added` tells its parts by their names.
+pub fn drop_unused(pkg: &mut Package, templates: &[String], added: fn(&str) -> bool) -> Result<()> {
+    if !pkg.part_names().any(added) {
         return Ok(());
     }
     for part in templates {
         let mut rels = pkg.rels(part)?;
         let xml = pkg.xml_shared(part)?;
         let all = rels.0.len();
-        rels.0.retain(|r| names(&xml.root, &r.id) || !pkg.target(part, r).is_some_and(|t| named_by_bytes(&t)));
+        rels.0.retain(|r| names(&xml.root, &r.id) || !pkg.target(part, r).is_some_and(|t| added(&t)));
         if rels.0.len() != all {
             pkg.put_rels(part, &rels);
         }
@@ -300,7 +300,7 @@ pub fn drop_unused(pkg: &mut Package, templates: &[String]) -> Result<()> {
         for part in pkg.part_names() {
             used.extend(pkg.rels_shared(part)?.0.iter().filter_map(|rel| pkg.target(part, rel)));
         }
-        let gone: Vec<String> = pkg.part_names().filter(|p| named_by_bytes(p) && !used.contains(*p)).map(str::to_string).collect();
+        let gone: Vec<String> = pkg.part_names().filter(|p| added(p) && !used.contains(*p)).map(str::to_string).collect();
         if gone.is_empty() {
             return Ok(());
         }

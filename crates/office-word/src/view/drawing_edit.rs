@@ -164,6 +164,20 @@ pub(super) fn linked_in(xml: &Element) -> Vec<(usize, String)> {
     places_in(xml).into_iter().enumerate().filter_map(|(nth, place)| Some((nth, tag(place)?))).collect()
 }
 
+/// Whether a step brings back a picture that markup shows by a relationship made here. Saving leaves out those that
+/// nothing shows (`drop_unused`), so the file crash recovery goes on from can lack it.
+pub(super) fn restores_picture(step: &super::WStep) -> bool {
+    let super::WStep::Text(_, s) = step else { return false };
+    let shown = |blocks: &[Block]| {
+        let mut ids = Vec::new();
+        drawings::each_raw_in(blocks, &mut |xml| each_relation(&mut xml.clone(), &mut |id| ids.push(id.clone())));
+        ids.retain(|id| id.starts_with(RELATION));
+        ids
+    };
+    let had = shown(&s.removed);
+    shown(&s.inserted).iter().any(|id| !had.contains(id))
+}
+
 /// The tag of the linked Excel chart a drawing shows, which is its description.
 pub(super) fn link_tag(drawing: &Element) -> Option<&str> {
     drawing.child(ns::WP, "docPr")?.attr("descr").filter(|d| d.starts_with(super::EXCEL_LINK_PREFIX))
@@ -1113,9 +1127,12 @@ pub(super) fn each_relation(el: &mut Element, f: &mut dyn FnMut(&mut String)) {
     el.elements_mut().for_each(|e| each_relation(e, f));
 }
 
+/// What the ids of relationships made here start with.
+const RELATION: &str = "rIdW";
+
 /// An id for a relationship that's the same in every copy of a shared document, and no other one's.
 pub(super) fn relation_id(r: &office_core::opc::rels::Relationship) -> String {
-    format!("rIdW{:x}", sum(format!("{} {}", r.rel_type, r.target).as_bytes()))
+    format!("{RELATION}{:x}", sum(format!("{} {}", r.rel_type, r.target).as_bytes()))
 }
 
 pub(super) fn sum(bytes: &[u8]) -> u64 {
