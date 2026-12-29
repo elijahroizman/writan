@@ -35,6 +35,7 @@ const all = [
   ['tests/stress/ui/pdf-nap.mjs', 15],
   ['tests/stress/ui/nasty.mjs', 14],
   ['tests/stress/ui/collab-guest-quit.mjs', 13],
+  ['tests/stress/ui/pdf-new-comments.mjs', 14],
   ['tests/stress/ui/pdf-comments-kept.mjs', 12],
   ['tests/stress/ui/home-previews.mjs', 10],
   ['tests/stress/ui/analytics.mjs', 10],
