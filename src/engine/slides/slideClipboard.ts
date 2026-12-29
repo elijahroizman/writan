@@ -34,6 +34,8 @@ export function copySlides(engine: SlidesEngine, indexes: readonly number[], dat
 
 /** `copySlides` from a menu, where no key was pressed for the browser to ask the page what to copy. */
 export function copySlidesFromMenu(engine: SlidesEngine, indexes: readonly number[]): boolean {
+  // Someone may have deleted them while the menu was open. What was copied before stays then.
+  if (!indexes.length) return false
   let copied = false
   // It only copies with something selected on the page, or when the page says there is something.
   const allow = (e: Event) => e.preventDefault()

@@ -495,7 +495,12 @@ fn brought_styles(to: &Package, styles: Vec<Element>) -> (Vec<Element>, HashMap<
     let (mut out, mut renamed) = (Vec::new(), HashMap::new());
     for mut s in styles {
         let id = s.attr("styleId").unwrap_or_default().to_string();
-        if is_built_in(&id) || there.iter().any(|t| t.same_content(&s)) {
+        if is_built_in(&id) {
+            continue;
+        }
+        // Someone sharing the presentation may not have one that's here.
+        if there.iter().any(|t| t.same_content(&s)) {
+            out.push(s);
             continue;
         }
         let new = super::sections::guid(&s.to_xml_string());
