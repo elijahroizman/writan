@@ -3069,7 +3069,7 @@ impl SlidesView {
             if found.contains(&None) {
                 let mut notes = crate::notes_of(&self.doc, slide).to_vec();
                 let did = notes.iter_mut().fold(false, |did, p| replace_in(p, q, by) | did);
-                if did {
+                if did && notes != crate::notes_of(&self.doc, slide) {
                     self.put_notes(slide, notes, None);
                 }
                 changed += usize::from(did);
