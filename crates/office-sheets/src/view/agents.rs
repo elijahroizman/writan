@@ -844,6 +844,9 @@ impl Walk {
         self.parts.insert(name.to_string());
         let pkg = self.without.doc.package.as_mut().ok_or(Stays)?;
         let without = part_bytes(pkg, name);
+        // A slicer's says what the column is called too, which goes with the column.
+        let (before, after) = [before, after].map(|part| super::headers::slicer_of(name, part, &without)).into();
+        let (before, after) = (&*before, &*after);
         let after = if without == before {
             after.to_vec()
         } else {

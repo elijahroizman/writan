@@ -2309,10 +2309,11 @@ impl SheetsView {
         // Someone wrote a formula with what this calls something else, which it doesn't know of.
         let on = self.table_sheet(&name);
         if let Some(renamed) = Renamed::of(&before, &after) {
-            // The table can have moved since, so anywhere on its sheet counts as in it.
-            let all = Range { start: CellRef::new(0, 0), end: CellRef::new(crate::MAX_ROWS - 1, crate::MAX_COLS - 1) };
-            let renamed = renamed.at(all);
-            if theirs.iter().any(|s| renamed.missed_by(s, on)) {
+            let missed = |(k, (own, step)): (usize, &(bool, &CStep))| {
+                // Where it is now, as the table is.
+                !own && renamed.missed_by(&past_all(&self.moves(&since[k + 1..]), (*step).clone()), on)
+            };
+            if since.iter().enumerate().any(missed) {
                 return None;
             }
         }
@@ -7638,6 +7639,17 @@ mod tests {
         room.agree();
         assert_eq!((headers(&room)[0].as_str(), room.views[0].cell_info(0, at("D9")).input), ("new", "=[@new]".into()));
 
+        // One on a sheet that's moved before the new name arrives is still in the table.
+        let mut room = with_table(2);
+        room.views[0].set_input(0, at("C3"), "new");
+        room.views[1].set_input(0, at("D8"), "=[@head0]");
+        room.views[1].move_sheet(0, 1);
+        room.send(1);
+        room.send(1);
+        room.sync();
+        room.agree();
+        assert_eq!((headers(&room)[0].as_str(), room.views[0].cell_info(1, at("D8")).input), ("head0", "=[@head0]".into()));
+
         // A formula pasted with a header that lost, put back.
         let mut room = with_table(2);
         room.views[0].set_input(0, at("D3"), "first");
@@ -7681,6 +7693,18 @@ mod tests {
         room.views[0].collab_watch("c1");
         set(&mut room, 1, "C3", "agent");
         slicer(&mut room.views[0], "agent");
+        room.sync();
+        assert!(undo_agent(&mut room).0);
+        assert_eq!((headers(&room)[0].as_str(), said(&room.views[1])), ("head0", vec!["head0".to_string()]));
+        // One that was there, which the person has changed since.
+        let mut room = with_table(2);
+        slicer(&mut room.views[0], "head0");
+        room.sync();
+        room.views[0].collab_watch("c1");
+        set(&mut room, 1, "C3", "agent");
+        let sort = json!({ "slicer": "change", "sheet": 0, "name": "head0", "op": { "do": "set", "patch": { "descending": true } } });
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        crate::view::slicers::answer(&mut room.views[0], &mut host, serde_json::from_value(sort).unwrap()).unwrap();
         room.sync();
         assert!(undo_agent(&mut room).0);
         assert_eq!((headers(&room)[0].as_str(), said(&room.views[1])), ("head0", vec!["head0".to_string()]));
