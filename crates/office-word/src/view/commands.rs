@@ -685,7 +685,7 @@ impl WordView {
         Ok(())
     }
 
-    fn apply_edit(&mut self, e: Edit, kind: Option<&'static str>) {
+    pub(super) fn apply_edit(&mut self, e: Edit, kind: Option<&'static str>) {
         self.record(e.splices, e.selection, kind);
     }
 
@@ -1917,7 +1917,7 @@ impl WordView {
         self.record(vec![s], None, None);
     }
 
-    fn list_kind(&self, num: &str) -> Option<ListKind> {
+    pub(super) fn list_kind(&self, num: &str) -> Option<ListKind> {
         let levels = word(&self.doc)?.numbering.levels(num)?;
         Some(if levels.first()?.format == "bullet" { ListKind::Bullets } else { ListKind::Numbers })
     }
@@ -2030,7 +2030,7 @@ impl WordView {
         out
     }
 
-    fn insert_blocks(&mut self, mut blocks: Vec<Block>) -> Edit {
+    pub(super) fn insert_blocks(&mut self, mut blocks: Vec<Block>) -> Edit {
         if self.tracking() {
             for block in &mut blocks {
                 if let Block::Table(table) = block {
@@ -2123,12 +2123,8 @@ impl WordView {
         let root = self.blocks_mut(self.story);
         let s = edit::set_link(root, &sel, Some(Link { url: Some(url), ..Default::default() }));
         self.record(s, None, None);
-        // Word's Hyperlink style: blue and underlined.
         let root = self.blocks_mut(self.story);
-        let s = edit::format_runs(root, &sel, &|r| {
-            r.color = Rgb::parse("0563C1").map(Color::rgb);
-            r.underline = Some("single".into());
-        });
+        let s = edit::format_runs(root, &sel, &as_link);
         self.record(s, None, None);
         self.end_group();
         let end = self.sel.end().clone();
@@ -3523,6 +3519,12 @@ pub(super) fn align_from(name: &str, rtl: bool) -> office_core::model::Align {
         ("right", false) | ("left", true) => Align::Right,
         _ => Align::Left,
     }
+}
+
+/// Word's Hyperlink style: blue and underlined.
+pub(super) fn as_link(r: &mut RunProps) {
+    r.color = Rgb::parse("0563C1").map(Color::rgb);
+    r.underline = Some("single".into());
 }
 
 /// The font and size of `r`, and nothing else.

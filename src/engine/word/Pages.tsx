@@ -8,6 +8,7 @@ import { IconButton, PopoverMenu } from '../../components/ui'
 import { shrinkPicture } from '../../lib/pictures'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
 import { isMac, openExternal, showError, showMessage } from '../../lib/platform'
+import { pastesPlain, putRich, RICH_CLIPBOARD, type RichPara } from '../../lib/richText'
 import { keyLabel } from '../../lib/keys'
 import { spellingMenu } from '../../lib/spelling'
 import { dimming, useFocus } from '../../state/focus'
@@ -776,12 +777,16 @@ export function Pages({ engine, zoom, scroller }: Props) {
   const onCopy = (e: React.ClipboardEvent, cut: boolean) => {
     if (!engine.state.hasSelection && !engine.state.image && !engine.state.drawing) return
     e.preventDefault()
+    const rich = JSON.parse(engine.doc.copyRich()) as RichPara[]
     const out = engine.run<{ text: string; json: string }>({ cmd: cut ? 'cut' : 'copy' })
     e.clipboardData.setData('text/plain', out.text)
     e.clipboardData.setData(WORD_CLIPBOARD, out.json)
+    putRich(e.clipboardData, rich)
   }
   const onPaste = async (e: React.ClipboardEvent) => {
     e.preventDefault()
+    const text = e.clipboardData.getData('text/plain')
+    if (text && pastesPlain()) return void run({ cmd: 'paste', text, json: null })
     const missing = missingPicture(e.clipboardData, WORD_CLIPBOARD)
     const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'))
     if (files.length && !missing) {
@@ -789,7 +794,8 @@ export function Pages({ engine, zoom, scroller }: Props) {
       return
     }
     const json = e.clipboardData.getData(WORD_CLIPBOARD) || null
-    const text = e.clipboardData.getData('text/plain')
+    // Text from a slide.
+    const rich = (!json && e.clipboardData.getData(RICH_CLIPBOARD)) || null
     if (missing) {
       try {
         const file = await missing
@@ -800,7 +806,8 @@ export function Pages({ engine, zoom, scroller }: Props) {
         return void pasteFailed(err)
       }
     }
-    run({ cmd: 'paste', text, json })
+    if (rich) run({ cmd: 'pasteRich', rich: JSON.parse(rich) })
+    else run({ cmd: 'paste', text, json })
   }
 
   // ── Overlay: caret, selection, marks and the picture frame, in one layer over the pages.

@@ -34,6 +34,7 @@ pub mod parts;
 mod refs;
 mod resolve;
 mod restrict;
+mod rich;
 mod section_edit;
 mod section_make;
 mod shape_make;

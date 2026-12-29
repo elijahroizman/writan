@@ -46,6 +46,7 @@ import { usePinchZoom } from '../../lib/pinch'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
 import { showDialog } from '../../lib/dialogs'
 import * as platform from '../../lib/platform'
+import { pastesPlain } from '../../lib/richText'
 import { keysFor, withKeys } from '../../state/shortcuts'
 import { SHORT_WINDOW, useTileFit } from '../../state/tileFit'
 import { registerEditor, useWorkspace } from '../../state/workspace'
@@ -434,6 +435,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         if (!engine.onDesigns) void pasteSlidesRef.current(slides, Math.max(...currentSelectedSlides()))
         return
       }
+      if (pastesPlain() && e.clipboardData?.getData('text/plain')) return
       const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'))
       const missing = missingPicture(e.clipboardData, SLIDES_CLIPBOARD)
       if (!files.length && !missing) return
