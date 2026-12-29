@@ -1,7 +1,8 @@
 // Regression checks for Word viewport page counter, Windows default-app settings, and
 // clickable "Save to enable autosave" status messaging.
 // node tests/stress/ui/ux-regressions.mjs
-import { launch, start, tabs, check, done } from './harness.mjs'
+import { fileURLToPath } from 'node:url'
+import { launch, start, open, tabs, check, done } from './harness.mjs'
 
 // ── 1 & 4: Word viewport page counter + untitled autosave chip
 {
@@ -273,5 +274,20 @@ import { launch, start, tabs, check, done } from './harness.mjs'
     check(`the ${kind} inspector fits a 13-inch MacBook`, needs <= has, `${needs} > ${has}`)
   }
 
+  await done(browser, logs)
+}
+
+// ── Signatures: adding one more never drops an old one
+{
+  const saved = Array.from({ length: 6 }, (_, i) => ({ id: `old-${i}`, kind: 'signature', png: 'data:image/png;base64,iVBORw0KGgo=', width: 10, height: 10 }))
+  const { browser, page, logs } = await launch({ init: (saved) => localStorage.getItem('workspace.signatures') || localStorage.setItem('workspace.signatures', JSON.stringify(saved)), initArg: saved })
+  await start(page)
+  await open(page, fileURLToPath(new URL('../samples/dark-pages.pdf', import.meta.url)))
+  await page.getByRole('button', { name: 'Add signature' }).click()
+  await page.getByRole('dialog', { name: 'New signature' }).getByText('Type', { exact: true }).click()
+  await page.getByPlaceholder('Your name').fill('Seventh')
+  await page.getByRole('button', { name: 'Save signature' }).click()
+  const ids = await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.signatures')).map((s) => s.id))
+  check('a seventh signature keeps the other six', ids.length === 7 && saved.every((s) => ids.includes(s.id)), ids.join(' '))
   await done(browser, logs)
 }

@@ -23,7 +23,6 @@ export interface SavedSignature {
 export type SignChoice = { type: 'saved'; id: string } | { type: 'date' } | { type: 'check' } | { type: 'cross' }
 
 const KEY = 'workspace.signatures'
-const MAX_PER_KIND = 6
 
 function load(): SavedSignature[] {
   try {
@@ -51,10 +50,8 @@ export const useSignatures = create<SignatureState>((set, get) => ({
   choice: null,
   add: (sig) => {
     const saved = { ...sig, id: Math.random().toString(36).slice(2, 10) }
-    // Newest first; the oldest of that kind goes once there are too many.
-    const same = get().list.filter((s) => s.kind === sig.kind)
-    const drop = same.length >= MAX_PER_KIND ? same[same.length - 1].id : null
-    const list = [saved, ...get().list.filter((s) => s.id !== drop)]
+    // Newest first. None is ever dropped to make room: only `remove` takes one away.
+    const list = [saved, ...get().list]
     set({ list, choice: { type: 'saved', id: saved.id } })
     persist(list)
     return saved
