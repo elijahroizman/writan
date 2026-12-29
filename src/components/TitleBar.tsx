@@ -182,7 +182,7 @@ function appMenuItems() {
       commandItem('toggle-right', 'Toggle Inspector'),
       commandItem('zoom-in', 'Zoom In', true),
       commandItem('zoom-out', 'Zoom Out'),
-      commandItem('zoom-reset', 'Actual Size'),
+      commandItem('zoom-reset', 'Reset Zoom'),
       commandItem('focus-mode', 'Focus Mode', true),
       commandItem('toggle-fullscreen', 'Full Screen', true),
     ],

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import type { EditorProps } from '../../App'
 import { CenterState } from '../../components/ui'
 import { nextView, useView, ViewSwitch } from '../../components/ViewSwitch'
@@ -214,10 +215,16 @@ export default function LatexEditor({ tab, active }: EditorProps) {
   useEffect(() => {
     if (!ready) return
     const it = instance.current!
+    // The search panel is in the source. Shown first, as switching the view takes the focus.
+    const inSource = (run: () => void) => {
+      flushSync(() => setView((v) => (v === 'read' ? 'split' : v)))
+      run()
+    }
     const unregister = registerEditor(tab.id, {
       getBytes: () => it.getBytes(),
       markSaved: () => it.markSaved(),
-      find: () => it.find(),
+      find: () => inSource(() => it.find()),
+      replace: () => inSource(() => it.replace()),
       zoom: (direction) => it.zoom(direction),
       viewMode: (command) => setView((v) => nextView(v, command)),
       preview: preview.current ? () => preview.current!.preview(() => it.getBytes()) : undefined,

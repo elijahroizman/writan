@@ -378,7 +378,7 @@ const SHARED_TOOLS: Tool[] = [
       properties: {
         document: doc,
         path: { type: 'string', description: 'An absolute path. Agents on this computer only.' },
-        url: { type: 'string', description: 'Agents on this computer only.' },
+        url: { type: 'string', description: 'An https address. Agents on this computer only.' },
         data: { type: 'string', description: 'Base64.' },
         after: paraRef('Word: 0 for the start'),
         slide: { type: ['integer', 'string'], description: 'PowerPoint: a slide, or a layout or master by name.' },
