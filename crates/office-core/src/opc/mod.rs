@@ -11,7 +11,8 @@ pub mod rels;
 
 use std::hash::Hasher;
 use std::io::{Cursor, Read, Write};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -31,6 +32,88 @@ const MAX_SIZE: u64 = 4 << 30;
 /// is too large for any one XML part. Check before inflating, including streaming sheets.
 const MAX_XML_SIZE: u64 = 128 << 20;
 
+/// Maximum number of parsed XML parts retained in a package's shared LRU cache.
+const XML_CACHE_MAX_ENTRIES: usize = 64;
+/// Maximum approximate parsed-XML heap bytes retained per package cache.
+const XML_CACHE_MAX_BYTES: usize = 12 << 20;
+/// Single XML parts larger than this are parsed on demand without pinning them in cache.
+const XML_CACHE_MAX_ENTRY_BYTES: usize = 6 << 20;
+
+static NEXT_XML_KEY: AtomicU64 = AtomicU64::new(1);
+
+fn next_xml_key() -> u64 {
+    NEXT_XML_KEY.fetch_add(1, Ordering::Relaxed)
+}
+
+struct XmlCacheEntry {
+    doc: Arc<XmlDoc>,
+    bytes: usize,
+    last_used: u64,
+}
+
+/// Bounded, byte-weighted LRU cache of parsed XML parts shared across clones of a [`Package`].
+/// Drops automatically when the document and its package clones close.
+struct XmlCache {
+    entries: FxHashMap<u64, XmlCacheEntry>,
+    total_bytes: usize,
+    tick: u64,
+    max_entries: usize,
+    max_bytes: usize,
+    max_entry_bytes: usize,
+}
+
+impl Default for XmlCache {
+    fn default() -> Self {
+        Self::with_limits(XML_CACHE_MAX_ENTRIES, XML_CACHE_MAX_BYTES, XML_CACHE_MAX_ENTRY_BYTES)
+    }
+}
+
+impl XmlCache {
+    fn with_limits(max_entries: usize, max_bytes: usize, max_entry_bytes: usize) -> Self {
+        Self { entries: FxHashMap::default(), total_bytes: 0, tick: 0, max_entries, max_bytes, max_entry_bytes }
+    }
+
+    fn get(&mut self, key: u64) -> Option<Arc<XmlDoc>> {
+        let entry = self.entries.get_mut(&key)?;
+        self.tick = self.tick.wrapping_add(1);
+        entry.last_used = self.tick;
+        Some(entry.doc.clone())
+    }
+
+    fn insert(&mut self, key: u64, doc: Arc<XmlDoc>) {
+        if let Some(old) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
+        }
+        let bytes = doc.root.approx_bytes();
+        if self.max_entries == 0 || self.max_bytes == 0 || bytes > self.max_entry_bytes || bytes > self.max_bytes {
+            return;
+        }
+        while !self.entries.is_empty()
+            && (self.entries.len() >= self.max_entries || self.total_bytes.saturating_add(bytes) > self.max_bytes)
+        {
+            let Some(&evict) = self.entries.iter().min_by_key(|(_, e)| e.last_used).map(|(k, _)| k) else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&evict) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+            }
+        }
+        self.tick = self.tick.wrapping_add(1);
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.entries.insert(key, XmlCacheEntry { doc, bytes, last_used: self.tick });
+    }
+
+    fn remove(&mut self, key: u64) {
+        if let Some(removed) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+        }
+    }
+
+    fn approx_bytes_for(&self, parts: &[Part]) -> usize {
+        parts.iter().filter_map(|p| self.entries.get(&p.xml_key)).map(|e| e.bytes).sum()
+    }
+}
+
 type Archive = ZipArchive<Cursor<Arc<[u8]>>>;
 
 #[derive(Clone, Default)]
@@ -43,6 +126,8 @@ pub struct Package {
     /// The zip this package was read from; cloning one shares the parsed directory.
     source: Option<Archive>,
     source_len: usize,
+    /// Bounded LRU cache of parsed XML trees, keyed by each part's monotonic `xml_key`.
+    xml_cache: Arc<Mutex<XmlCache>>,
 }
 
 #[derive(Clone)]
@@ -51,8 +136,8 @@ struct Part {
     /// Entry in the source zip, while the part is unchanged.
     entry: Option<usize>,
     data: Arc<OnceLock<Vec<u8>>>,
-    /// The bytes parsed, once something asks for them shared (see [`Package::xml_shared`]).
-    parsed: Arc<OnceLock<Arc<XmlDoc>>>,
+    /// Monotonic token identifying this version of the part in [`Package::xml_cache`].
+    xml_key: u64,
     /// Parsed relationships for a `.rels` part, invalidated when the part changes.
     rels: Arc<OnceLock<Arc<Relationships>>>,
 }
@@ -72,9 +157,9 @@ impl Package {
             if let Some(raw) = part.data.get() {
                 bytes += raw.capacity();
             }
-            if let Some(doc) = part.parsed.get() {
-                bytes += doc.root.approx_bytes();
-            }
+        }
+        if let Ok(cache) = self.xml_cache.lock() {
+            bytes += cache.approx_bytes_for(&self.parts);
         }
         bytes
     }
@@ -120,14 +205,21 @@ impl Package {
                         name,
                         entry: Some(i),
                         data: Arc::new(OnceLock::new()),
-                        parsed: Arc::default(),
+                        xml_key: next_xml_key(),
                         rels: Arc::default(),
                     });
                 }
             }
         }
-        let mut pkg =
-            Package { content_types: ContentTypes::default(), content_types_entry, parts, index, source: Some(archive), source_len };
+        let mut pkg = Package {
+            content_types: ContentTypes::default(),
+            content_types_entry,
+            parts,
+            index,
+            source: Some(archive),
+            source_len,
+            xml_cache: Arc::default(),
+        };
         let entry = content_types_entry.ok_or_else(|| Error::MissingPart(content_types::PART.into()))?;
         let ct = pkg.decompress(entry, MAX_XML_SIZE)?;
         let doc = xml::parse(&ct).map_err(|message| Error::Xml { part: content_types::PART.into(), message })?;
@@ -304,16 +396,27 @@ impl Package {
         xml::parse(&bytes).map_err(|message| Error::Xml { part: name.into(), message })
     }
 
-    /// A part, parsed once and kept: copies of the package (each save makes one) share it until
-    /// the part is replaced. For large parts read more than once, such as a document's body,
-    /// which reading parses and saving compares against.
+    /// Returns a previously cached parsed XML part without parsing or inserting on a miss.
+    pub fn xml_cached(&self, name: &str) -> Option<Arc<XmlDoc>> {
+        let part = &self.parts[self.find(name)?];
+        self.xml_cache.lock().ok()?.get(part.xml_key)
+    }
+
+    /// A part, parsed and cached in the package's bounded LRU cache: copies of the package (each
+    /// save makes one) share it until the part is replaced or evicted. For parts read more than
+    /// once, such as a document's body, which reading parses and saving compares against.
     pub fn xml_shared(&self, name: &str) -> Result<Arc<XmlDoc>> {
-        let part = &self.parts[self.find(name).ok_or_else(|| Error::MissingPart(name.into()))?];
-        if let Some(doc) = part.parsed.get() {
-            return Ok(doc.clone());
+        let key = self.parts[self.find(name).ok_or_else(|| Error::MissingPart(name.into()))?].xml_key;
+        if let Ok(mut cache) = self.xml_cache.lock() {
+            if let Some(doc) = cache.get(key) {
+                return Ok(doc);
+            }
         }
         let doc = Arc::new(self.xml(name)?);
-        Ok(part.parsed.get_or_init(|| doc).clone())
+        if let Ok(mut cache) = self.xml_cache.lock() {
+            cache.insert(key, doc.clone());
+        }
+        Ok(doc)
     }
 
     pub fn content_types(&self) -> &ContentTypes {
@@ -376,15 +479,21 @@ impl Package {
         let data = Arc::new(OnceLock::from(data));
         match self.find(name) {
             Some(i) => {
+                let old_key = self.parts[i].xml_key;
                 let part = &mut self.parts[i];
                 part.entry = None;
                 part.data = data;
-                part.parsed = Arc::default();
+                part.xml_key = next_xml_key();
                 part.rels = Arc::default();
+                if Arc::strong_count(&self.xml_cache) == 1 {
+                    if let Ok(mut cache) = self.xml_cache.lock() {
+                        cache.remove(old_key);
+                    }
+                }
             }
             None => {
                 self.index.entry(name_hash(name)).or_default().push(self.parts.len());
-                self.parts.push(Part { name: name.to_string(), entry: None, data, parsed: Arc::default(), rels: Arc::default() });
+                self.parts.push(Part { name: name.to_string(), entry: None, data, xml_key: next_xml_key(), rels: Arc::default() });
             }
         }
         if self.content_types.get(name) != Some(media_type) {
@@ -417,10 +526,16 @@ impl Package {
     /// Replaces a part's bytes, keeping its media type. For parts the package already has.
     pub fn replace(&mut self, name: &str, data: Vec<u8>) -> Result<()> {
         let i = self.find(name).ok_or_else(|| Error::MissingPart(name.into()))?;
+        let old_key = self.parts[i].xml_key;
         self.parts[i].entry = None;
         self.parts[i].data = Arc::new(OnceLock::from(data));
-        self.parts[i].parsed = Arc::default();
+        self.parts[i].xml_key = next_xml_key();
         self.parts[i].rels = Arc::default();
+        if Arc::strong_count(&self.xml_cache) == 1 {
+            if let Ok(mut cache) = self.xml_cache.lock() {
+                cache.remove(old_key);
+            }
+        }
         Ok(())
     }
 
@@ -428,6 +543,11 @@ impl Package {
     pub fn remove(&mut self, name: &str) {
         let Some(i) = self.find(name) else { return };
         let part = self.parts.remove(i);
+        if Arc::strong_count(&self.xml_cache) == 1 {
+            if let Ok(mut cache) = self.xml_cache.lock() {
+                cache.remove(part.xml_key);
+            }
+        }
         for bucket in self.index.values_mut() {
             bucket.retain(|&slot| slot != i);
             for slot in bucket.iter_mut().filter(|slot| **slot > i) {
@@ -530,6 +650,74 @@ mod perf_tests {
         // remove() clears the rels part.
         pkg.remove("_rels/.rels");
         assert!(pkg.rels_shared("").unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn xml_cache_evicts_lru_entries_and_respects_byte_caps() {
+        let mut pkg = Package::new();
+        for i in 0..4 {
+            let root = Element::new(ns::W, "p").with_text(format!("part-{i}"));
+            pkg.put_xml(&format!("word/p{i}.xml"), &XmlDoc::new(root), types::DOCX_MAIN);
+        }
+        // Entry limit of 2: touching p0 before inserting p2 evicts p1, not p0.
+        pkg.xml_cache = Arc::new(Mutex::new(XmlCache::with_limits(2, 1 << 20, 1 << 20)));
+        let p0 = pkg.xml_shared("word/p0.xml").unwrap();
+        let _p1 = pkg.xml_shared("word/p1.xml").unwrap();
+        assert!(Arc::ptr_eq(&p0, &pkg.xml_cached("word/p0.xml").unwrap()));
+        let _p2 = pkg.xml_shared("word/p2.xml").unwrap();
+        assert!(pkg.xml_cached("word/p0.xml").is_some(), "recently used entry stays");
+        assert!(pkg.xml_cached("word/p1.xml").is_none(), "least recently used entry evicted");
+        assert!(pkg.xml_cached("word/p2.xml").is_some());
+
+        // Single entry above max_entry_bytes is parsed but not pinned in cache.
+        let huge_root = Element::new(ns::W, "p").with_text("x".repeat(4096));
+        pkg.put_xml("word/huge.xml", &XmlDoc::new(huge_root), types::DOCX_MAIN);
+        pkg.xml_cache = Arc::new(Mutex::new(XmlCache::with_limits(8, 2048, 1024)));
+        assert_eq!(pkg.xml_shared("word/huge.xml").unwrap().root.text().len(), 4096);
+        assert!(pkg.xml_cached("word/huge.xml").is_none());
+
+        // Byte cap evicts older entries so total cached bytes stay bounded.
+        let a = Element::new(ns::W, "p").with_text("a".repeat(600));
+        let b = Element::new(ns::W, "p").with_text("b".repeat(600));
+        let c = Element::new(ns::W, "p").with_text("c".repeat(600));
+        pkg.put_xml("word/a.xml", &XmlDoc::new(a), types::DOCX_MAIN);
+        pkg.put_xml("word/b.xml", &XmlDoc::new(b), types::DOCX_MAIN);
+        pkg.put_xml("word/c.xml", &XmlDoc::new(c), types::DOCX_MAIN);
+        pkg.xml_cache = Arc::new(Mutex::new(XmlCache::with_limits(8, 1500, 1024)));
+        let _ = pkg.xml_shared("word/a.xml").unwrap();
+        let _ = pkg.xml_shared("word/b.xml").unwrap();
+        let _ = pkg.xml_shared("word/c.xml").unwrap();
+        let cache = pkg.xml_cache.lock().unwrap();
+        assert!(cache.total_bytes <= 1500, "total_bytes {} exceeded 1500", cache.total_bytes);
+        assert!(cache.entries.len() <= 2);
+    }
+
+    #[test]
+    fn xml_cache_shares_across_clones_and_invalidates_on_mutations() {
+        let mut pkg = Package::new();
+        pkg.put_xml("word/document.xml", &XmlDoc::new(Element::new(ns::W, "document").with_text("v1")), types::DOCX_MAIN);
+        let bytes = pkg.to_bytes().unwrap();
+
+        let mut pkg = Package::read(&bytes).unwrap();
+        assert!(pkg.xml_cached("word/document.xml").is_none());
+        let first = pkg.xml_shared("word/document.xml").unwrap();
+        let cloned = pkg.clone();
+        assert!(Arc::ptr_eq(&first, &cloned.xml_shared("word/document.xml").unwrap()));
+
+        // Mutating one clone invalidates only that clone without corrupting the other.
+        pkg.put_xml("word/document.xml", &XmlDoc::new(Element::new(ns::W, "document").with_text("v2")), types::DOCX_MAIN);
+        assert_eq!(pkg.xml_shared("word/document.xml").unwrap().root.text(), "v2");
+        assert_eq!(cloned.xml_shared("word/document.xml").unwrap().root.text(), "v1");
+
+        // replace() and remove() invalidate cleanly and evict immediately when no clone shares the cache.
+        drop(cloned);
+        pkg.replace("word/document.xml", XmlDoc::new(Element::new(ns::W, "document").with_text("v3")).to_bytes()).unwrap();
+        assert!(pkg.xml_cached("word/document.xml").is_none());
+        assert_eq!(pkg.xml_shared("word/document.xml").unwrap().root.text(), "v3");
+        let v3_key = pkg.parts[pkg.find("word/document.xml").unwrap()].xml_key;
+        pkg.remove("word/document.xml");
+        assert!(pkg.xml_cached("word/document.xml").is_none());
+        assert!(!pkg.xml_cache.lock().unwrap().entries.contains_key(&v3_key));
     }
 }
 

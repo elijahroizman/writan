@@ -147,29 +147,54 @@ export function IconButton({
   )
 }
 
+function SectionContent({ render, flush, hidden }: { render: () => ReactNode; flush: boolean; hidden: boolean }) {
+  const content = render()
+  if (!content) return null
+  return (
+    <div className={`section-body ${flush ? 'flush' : ''}`} hidden={hidden} style={hidden ? { display: 'none' } : undefined}>
+      {content}
+    </div>
+  )
+}
+
 export function Section({
   title,
   actions,
   children,
   collapsible = false,
   defaultOpen = true,
+  open: controlledOpen,
+  onOpenChange,
+  keepMounted = false,
   flush = false,
 }: {
   title: ReactNode
   actions?: ReactNode
-  children?: ReactNode
+  /** Either static children or a render callback invoked only while the section is open (or `keepMounted`). */
+  children?: ReactNode | (() => ReactNode)
   collapsible?: boolean
   defaultOpen?: boolean
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  /** Keeps collapsed children mounted (hidden) when DOM state must persist across collapse. */
+  keepMounted?: boolean
   flush?: boolean
 }) {
-  const [open, setOpen] = useState(defaultOpen)
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen)
+  const open = controlledOpen ?? uncontrolledOpen
+  const toggle = () => {
+    const next = !open
+    if (controlledOpen === undefined) setUncontrolledOpen(next)
+    onOpenChange?.(next)
+  }
+  const mounted = open || keepMounted
   // A soft block in a sidebar or inspector column, with a quiet gray head.
   return (
     <section className={`section ${open ? '' : 'collapsed'}`}>
       <header className="section-header">
         {collapsible ? (
           // The chevron follows the title, so collapsible titles line up with the others.
-          <button type="button" className="section-title" onClick={() => setOpen(!open)} aria-expanded={open}>
+          <button type="button" className="section-title" onClick={toggle} aria-expanded={open}>
             {title}
             <ChevronDown size={13} className="section-chevron" aria-hidden />
           </button>
@@ -178,7 +203,16 @@ export function Section({
         )}
         {actions}
       </header>
-      {open && children && <div className={`section-body ${flush ? 'flush' : ''}`}>{children}</div>}
+      {mounted &&
+        (typeof children === 'function' ? (
+          <SectionContent render={children} flush={flush} hidden={!open} />
+        ) : (
+          children && (
+            <div className={`section-body ${flush ? 'flush' : ''}`} hidden={!open} style={!open ? { display: 'none' } : undefined}>
+              {children}
+            </div>
+          )
+        ))}
     </section>
   )
 }
