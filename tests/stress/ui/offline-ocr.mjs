@@ -29,6 +29,7 @@ export const english = [
   'The river flows between the green hills.',
   'We walked across the bridge before lunch.',
 ]
+const sparse = ['Chapter Seven']
 export const hebrew = [
   'שלום עולם זהו יום יפה ונעים',
   'השמש זורחת מעל ההרים הגבוהים',
@@ -603,6 +604,29 @@ async function verifySearchablePdf(page, scan) {
   console.log('PASS  A searchable copy has the edits made, leaves other text alone, and isn’t read again')
 }
 
+/** A page of two words, such as a chapter's title page, has been read as much as a full one has. */
+async function verifySparseCopy(page, scan, real) {
+  const copy = await searchableCopy(page, scanPdf([scan]))
+  try {
+    await page.evaluate(() => { window.ocrWorkerMessages.length = 0 })
+    const again = await openScan(page, copy, 'sparse.pdf')
+    await page.locator('.pdf-container:visible').waitFor()
+    await page.waitForTimeout(1500)
+    assert.equal(await again.count(), 0, 'A searchable copy with few words isn’t a scan')
+    assert.equal(await page.evaluate(() => window.ocrWorkerMessages.length), 0)
+  } finally {
+    await closeTabs(page)
+  }
+  const docx = await page.evaluate(async encoded => {
+    const recognize = () => { throw new Error('It was read again') }
+    return (await window.ocrApi.pdfToDocx.pdfToDocx({ pdfBytes: Uint8Array.fromBase64(encoded), title: 'Sparse', recognize })).toBase64()
+  }, base64(copy))
+  const xml = await (await JSZip.loadAsync(Buffer.from(docx, 'base64'))).file('word/document.xml').async('string')
+  const text = normalize([...xml.matchAll(/<w:t[ >][^<]*/g)].map(([run]) => run.replace(/^[^>]*>/, '')).join(' '))
+  assert(text.includes(real ? sparse[0] : english[0]), text)
+  console.log('PASS  A searchable copy with only a few words isn’t read again, and converts to Word with them')
+}
+
 async function verifyAutomaticRecognition(page, scan, real) {
   // A digital page, a blank page, a plain scan, and a scan with a line of real text at the bottom.
   const footer = 'Downloaded from the archive on 2 March 2024 for private study only'
@@ -897,6 +921,7 @@ async function main() {
     }
     await makeScans(page, {
       english: { lines: english },
+      sparse: { lines: sparse },
       ...(real && {
         hebrew: { lines: hebrew, font: 'Hebrew', rtl: true },
         rotated: { lines: english, degrees: 90 },
@@ -905,6 +930,7 @@ async function main() {
     })
     const scan = await getScan(page, 'english')
     await verifySearchablePdf(page, scan)
+    await verifySparseCopy(page, await getScan(page, 'sparse'), real)
     await verifyAutomaticRecognition(page, scan, real)
     await verifyPdfProtection(page, scan)
     await verifyReconstruction(page)
