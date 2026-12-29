@@ -113,6 +113,8 @@ enum Cmd {
     Enter,
     LineBreak,
     Tab { shift: bool },
+    PickEquation { id: u32, x: f64, y: f64 },
+    UpdateEquation { was: String, omml: String, display: bool },
     SelectAllText,
     MoveCaret { to: String, extend: bool },
     Undo,
@@ -538,6 +540,12 @@ impl SlidesDoc {
         self.view.update_math(id, tag, omml_xml, fallback_text, width, height)
     }
 
+    /// The LaTeX tag of the equation in text that's picked, or nothing.
+    #[wasm_bindgen(js_name = selectedEquation)]
+    pub fn selected_equation(&self) -> String {
+        self.view.selected_equation().unwrap_or_default()
+    }
+
     pub fn dirty(&self) -> bool {
         self.view.is_dirty()
     }
@@ -657,6 +665,8 @@ impl SlidesDoc {
             Cmd::DeleteText { word } => v.delete_forward(word),
             Cmd::Enter => v.enter(),
             Cmd::LineBreak => v.line_break(),
+            Cmd::PickEquation { id, x, y } => out = serde_json::json!(v.pick_equation(&mut m, id, x, y)),
+            Cmd::UpdateEquation { was, omml, display } => out = serde_json::json!(v.update_equation(&was, &omml, display)),
             Cmd::ListLevel { by } => v.change_level(by),
             Cmd::Tab { shift } => v.tab(shift),
             Cmd::SelectAllText => v.select_all_text(),

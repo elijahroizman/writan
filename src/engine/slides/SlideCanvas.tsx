@@ -232,9 +232,12 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
       return
     }
     const additive = e.shiftKey || (isMac ? e.metaKey : e.ctrlKey)
+    // PowerPoint's equations are in a shape's text.
+    const opensEquation = (id: string) => run<boolean>({ cmd: 'pickEquation', id: Number(id), x: p.x, y: p.y }) && !!onOpenFrame?.(id)
     if (st.editing) {
       const inEditing = engine.doc.frameAt(p.x, p.y) === st.editing
       if (inEditing && !(isPainting(engine) && paintsShapes())) {
+        if (e.detail === 2 && opensEquation(st.editing)) return
         run({ cmd: 'textClick', x: p.x, y: p.y, extend: e.shiftKey, count: e.detail })
         setDrag({ kind: 'text', x0: p.x, y0: p.y, moved: false })
         return
@@ -255,6 +258,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
       const el = engine.elements.find((x) => x.id === hit)
       if (!additive && el?.mathTag && onOpenFrame?.(hit)) return
       if (el && (el.type === 'text' || el.type === 'shape' || el.type === 'table')) {
+        if (!additive && opensEquation(hit)) return
         run({ cmd: 'beginEdit', id: Number(hit), x: p.x, y: p.y })
         return
       }
@@ -388,6 +392,10 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
       const hit = engine.doc.frameAt(p.x, p.y)
       if (hit && !st.frames.includes(hit)) run({ cmd: 'press', x: p.x, y: p.y, additive: false })
       else if (!hit) run({ cmd: 'selectFrames', ids: [] })
+      if (hit && !engine.doc.selectedEquation()) run({ cmd: 'pickEquation', id: Number(hit), x: p.x, y: p.y })
+    } else {
+      const p = toSlide(e.clientX, e.clientY)
+      run({ cmd: 'pickEquation', id: Number(st.editing), x: p.x, y: p.y })
     }
     onContextMenu?.(e.clientX, e.clientY)
   }
