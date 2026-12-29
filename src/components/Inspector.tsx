@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { menuTaken } from '../lib/webMenu'
 import { INSPECTOR_BLOCKS, isDefaultSidebar, sidebarKind, useSettings, type SidebarKind } from '../state/settings'
+import { useWorkspace } from '../state/workspace'
 import { PopoverMenu } from './ui'
 
 /** The inspector's column. Right-clicking it, even with every block hidden, picks which blocks it shows. */
@@ -29,6 +30,8 @@ export function Inspector({ docKind, children }: { docKind: string; children: Re
 
 function BlocksMenu({ kind, anchor, onClose }: { kind: SidebarKind; anchor: { x: number; y: number }; onClose: () => void }) {
   const config = useSettings((s) => s.sidebars[kind])
+  // A shortcut can go to another tab while it's open.
+  useEffect(() => useWorkspace.subscribe((now, before) => now.activeId !== before.activeId && onClose()), [onClose])
   const { showBlock, resetSidebar, setOpen } = useSettings.getState()
   return (
     <PopoverMenu

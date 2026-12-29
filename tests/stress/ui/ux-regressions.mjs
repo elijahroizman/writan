@@ -147,10 +147,9 @@ import { launch, start, tabs, check, done } from './harness.mjs'
     JSON.stringify(initialTitles),
   )
 
-  // Open Settings -> Sidebars.
-  await page.keyboard.press('Control+,')
-  await page.waitForSelector('.settings')
-  await page.locator('.settings-nav-item', { hasText: 'Sidebars' }).click()
+  // The inspector's own menu opens Settings -> Sidebars.
+  await page.locator('.view[data-active=true] .pane.right').getByText('References').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Reorder…' }).click()
   await page.waitForSelector('.sidebar-blocks-list')
 
   // Active Word document pre-selects the Word tab.
