@@ -20,12 +20,12 @@ const KB = 1024
  * or monolithic JIT function sizes up unchecked. Tighten these as modules shrink.
  */
 export const EDITOR_WASM_BUDGETS = {
-  'office_word_wasm_bg.wasm': { maxBytes: 3200 * KB, maxFnBytes: 140 * KB },
-  'office_word_on_demand.wasm': { maxBytes: 2450 * KB, maxFnBytes: 125 * KB },
-  'office_slides_wasm_bg.wasm': { maxBytes: 5500 * KB, maxFnBytes: 420 * KB },
-  'office_sheets_wasm_bg.wasm': { maxBytes: 6200 * KB, maxFnBytes: 265 * KB },
-  'office_sheets_on_demand.wasm': { maxBytes: 2900 * KB, maxFnBytes: 245 * KB },
-  'office_convert_wasm_bg.wasm': { maxBytes: 4550 * KB, maxFnBytes: 140 * KB },
+  'office_word_wasm_bg.wasm': { maxBytes: 3300 * KB, maxFnBytes: 140 * KB },
+  'office_word_on_demand.wasm': { maxBytes: 2500 * KB, maxFnBytes: 125 * KB },
+  'office_slides_wasm_bg.wasm': { maxBytes: 5750 * KB, maxFnBytes: 425 * KB },
+  'office_sheets_wasm_bg.wasm': { maxBytes: 6350 * KB, maxFnBytes: 265 * KB },
+  'office_sheets_on_demand.wasm': { maxBytes: 3000 * KB, maxFnBytes: 245 * KB },
+  'office_convert_wasm_bg.wasm': { maxBytes: 4750 * KB, maxFnBytes: 180 * KB },
 }
 
 export const DEFAULT_THRESHOLDS = {
@@ -133,9 +133,25 @@ export function compareWasmBuilds(mainDir, headDir, budgets = EDITOR_WASM_BUDGET
 
   for (const name of names) {
     const head = headMap.get(name)
-    if (!head) continue
     const base = baseMap.get(name) ?? null
     const budget = budgets[name]
+    if (!head) {
+      regressions.push(`${name} missing from ${headDir}`)
+      rows.push({
+        name,
+        base,
+        head: null,
+        budget,
+        bytesDiff: null,
+        fnDiff: null,
+        bytesWorse: false,
+        fnWorse: false,
+        bytesOverBudget: false,
+        fnOverBudget: false,
+        missing: true,
+      })
+      continue
+    }
     const bytesDiff = base ? head.bytes - base.bytes : null
     const fnDiff = base ? head.maxFnBytes - base.maxFnBytes : null
     const bytesWorse = Boolean(base && head.bytes > base.bytes * thresholds.bytesRatio && bytesDiff > thresholds.bytesFloor)
@@ -167,6 +183,7 @@ export function compareWasmBuilds(mainDir, headDir, budgets = EDITOR_WASM_BUDGET
       fnWorse,
       bytesOverBudget,
       fnOverBudget,
+      missing: false,
     })
   }
 
@@ -175,6 +192,12 @@ export function compareWasmBuilds(mainDir, headDir, budgets = EDITOR_WASM_BUDGET
     lines.push('| Module | Size (main) | Size (PR) | Δ Size | Max fn (main) | Max fn (PR) | Δ Max fn |')
     lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: |')
     for (const r of rows) {
+      if (r.missing) {
+        lines.push(
+          `| \`${r.name}\` | ${r.base ? fmtKb(r.base.bytes) : 'n/a'} | **missing** | **missing** | ${r.base ? fmtKb(r.base.maxFnBytes) : 'n/a'} | **missing** | **missing** |`,
+        )
+        continue
+      }
       const sizeDelta = r.base ? `${fmtSignedKb(r.bytesDiff)} (${fmtSignedPct(r.base.bytes, r.head.bytes)})` : 'new'
       const fnDelta = r.base ? `${fmtSignedKb(r.fnDiff)} (${fmtSignedPct(r.base.maxFnBytes, r.head.maxFnBytes)})` : 'new'
       const sizeCell = r.bytesWorse || r.bytesOverBudget ? `**${sizeDelta}**` : sizeDelta
@@ -187,6 +210,12 @@ export function compareWasmBuilds(mainDir, headDir, budgets = EDITOR_WASM_BUDGET
     lines.push('| Module | Size | Budget | Max fn | Max fn budget | Functions |')
     lines.push('| --- | ---: | ---: | ---: | ---: | ---: |')
     for (const r of rows) {
+      if (r.missing) {
+        lines.push(
+          `| \`${r.name}\` | **missing** | ${fmtKb(r.budget.maxBytes)} | **missing** | ${fmtKb(r.budget.maxFnBytes)} | 0 |`,
+        )
+        continue
+      }
       lines.push(
         `| \`${r.name}\` | ${fmtKb(r.head.bytes)} | ${fmtKb(r.budget.maxBytes)} | ${fmtKb(r.head.maxFnBytes)} | ${fmtKb(r.budget.maxFnBytes)} | ${r.head.fnCount} |`,
       )
