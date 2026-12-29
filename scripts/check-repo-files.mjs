@@ -1,5 +1,5 @@
 // Checks repo file hygiene: no two tracked paths may differ only by case (breaks macOS/Windows
-// checkouts), and every tests/stress/{ui,native}/*.mjs file except ui/harness.mjs must be listed
+// checkouts and, for .ts beside .tsx, their builds), and every tests/stress/{ui,native}/*.mjs file except ui/harness.mjs must be listed
 // in scripts/test-browser.mjs's `all`, `sharing` or `notInCI` (with a reason) array.
 
 import { execFileSync } from 'node:child_process'
@@ -112,11 +112,13 @@ export function checkRepoFiles({ root = REPO_ROOT, tracked } = {}) {
   const errors = []
 
   // 1. Case-insensitive path collisions (breaks macOS/Windows checkouts).
+  // Imports leave out .ts and .tsx, so there `Shapes.tsx` is taken for `shapes.ts`.
+  const imported = (file) => file.replace(/\.tsx?$/, '')
   const lowerSeen = new Map()
   for (const file of files) {
-    const key = file.toLowerCase()
+    const key = imported(file).toLowerCase()
     const first = lowerSeen.get(key)
-    if (first && first !== file) {
+    if (first && imported(first) !== imported(file)) {
       errors.push(`${file}: collides in case with "${first}". Rename one so macOS and Windows checkouts work.`)
     } else {
       lowerSeen.set(key, file)
