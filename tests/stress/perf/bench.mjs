@@ -2432,6 +2432,32 @@ try {
     if (stats.comments !== null && stats.comments !== stats.slides * 5) throw new Error(`${stats.comments} comments on ${stats.slides} slides`)
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
+  } else if (type === 'pptx-copy-slides') {
+    // Ten slides copied and pasted in the same deck, five times, and the deck saved with them.
+    await open(page, target ?? `${root}generated/normal-deck.pptx`)
+    await page.waitForFunction(() => window.__slides, null, { timeout: 60000 })
+    const stats = await page.evaluate(async () => {
+      const e = window.__slides
+      const probe = window.__perfProbe
+      const middle = (runs) => runs.map((r) => r.ms).sort((a, b) => a - b)[Math.floor(runs.length / 2)]
+      const count = e.slides.length
+      const save = await probe.measure(() => e.save().length)
+      // Builds from before slides could be copied only save.
+      if (!e.doc.copySlides) return { copies: null, saveMs: save.ms, phases: { save: save.mainThread } }
+      const [copies, pastes] = [[], []]
+      for (let i = 0; i < 5; i++) {
+        const copy = await probe.measure(() => e.doc.copySlides(Uint32Array.from({ length: Math.min(10, count) }, (_, n) => n)))
+        copies.push(copy)
+        pastes.push(await probe.measure(() => e.pasteSlides(copy.result, count - 1)))
+        await new Promise(requestAnimationFrame)
+        if (i < 4) e.run({ cmd: 'undo' })
+      }
+      const pasted = await probe.measure(() => e.save().length)
+      return { copies: e.slides.length - count, slides: count, saveMs: save.ms, copyMs: middle(copies), pasteMs: middle(pastes), pastedSaveMs: pasted.ms, phases: { copy: copies.at(-1).mainThread, paste: pastes.at(-1).mainThread } }
+    })
+    if (stats.copies !== null && stats.copies !== Math.min(10, stats.slides)) throw new Error(`${stats.copies} slides pasted`)
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
   } else if (type === 'pptx-animations') {
     // Five animations on each slide of a deck, typing and saving with and without them, and a click of the slideshow.
     await open(page, target ?? `${root}generated/normal-deck.pptx`)
