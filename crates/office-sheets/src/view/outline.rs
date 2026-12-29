@@ -166,6 +166,10 @@ pub(super) fn say_depths(sheets: &mut [Sheet]) -> Vec<(usize, Origin)> {
 impl SheetsView {
     /// Puts rows or columns in a group, or takes them out of their innermost one.
     pub fn group_lines(&mut self, sheet: usize, rows: bool, which: RangeInclusive<u32>, group: bool) -> Result<(), String> {
+        super::on_demand::group_lines(self, sheet, rows, which, group)
+    }
+
+    pub(super) fn group_lines_inner(&mut self, sheet: usize, rows: bool, which: RangeInclusive<u32>, group: bool) -> Result<(), String> {
         let count = self.line_count(sheet, rows)?;
         let (from, to) = (*which.start(), (*which.end()).min(count.saturating_sub(1)));
         // All of them would leave nothing to fold them with.
@@ -193,6 +197,10 @@ impl SheetsView {
 
     /// Folds the group at `level` that starts at `start`, or opens it.
     pub fn fold_group(&mut self, sheet: usize, rows: bool, level: u8, start: u32, fold: bool) -> Result<(), String> {
+        super::on_demand::fold_group(self, sheet, rows, level, start, fold)
+    }
+
+    pub(super) fn fold_group_inner(&mut self, sheet: usize, rows: bool, level: u8, start: u32, fold: bool) -> Result<(), String> {
         self.change_outline(sheet, rows, |now, first| {
             let all = groups(now);
             let Some(group) = all.iter().find(|g| g.level == level && g.start == start) else { return Err("That group is gone.".into()) };
@@ -213,6 +221,10 @@ impl SheetsView {
 
     /// Folds every group at `level` or deeper, and opens the others.
     pub fn show_levels(&mut self, sheet: usize, rows: bool, level: u8) -> Result<(), String> {
+        super::on_demand::show_levels(self, sheet, rows, level)
+    }
+
+    pub(super) fn show_levels_inner(&mut self, sheet: usize, rows: bool, level: u8) -> Result<(), String> {
         self.change_outline(sheet, rows, |now, first| {
             for g in groups(now) {
                 if let Some(i) = g.summary(rows, first) {
@@ -235,6 +247,10 @@ impl SheetsView {
 
     /// Takes every row and column of a sheet out of its groups.
     pub fn clear_outline(&mut self, sheet: usize) -> Result<(), String> {
+        super::on_demand::clear_outline(self, sheet)
+    }
+
+    pub(super) fn clear_outline_inner(&mut self, sheet: usize) -> Result<(), String> {
         self.outline_both(sheet, |_, now, _| {
             loosen(now);
             Ok(())
@@ -244,6 +260,10 @@ impl SheetsView {
     /// Says whether the rows or columns that sum groups up are before them. One that says its group is folded
     /// passes that on.
     pub fn set_summary(&mut self, sheet: usize, rows: bool, first: bool) -> Result<(), String> {
+        super::on_demand::set_summary(self, sheet, rows, first)
+    }
+
+    pub(super) fn set_summary_inner(&mut self, sheet: usize, rows: bool, first: bool) -> Result<(), String> {
         self.line_count(sheet, rows)?;
         let before = self.sel;
         let mut steps: Vec<CStep> = self.summarize(sheet, rows, first).into_iter().collect();

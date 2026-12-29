@@ -10,8 +10,9 @@ try {
   const view = page.locator('.view[data-active="true"]')
   await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('xlsx'))
   await page.getByRole('textbox', { name: 'Cells', exact: true }).waitFor()
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
     const e = window.__sheets
+    await e.loadCommands()
     e.run({ cmd: 'paste', sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, text: 'Item\tCost\nTravel\t1240\nPrinting\t310\nVenue\t2600' })
     e.comment(0, { do: 'add', row: 1, col: 1, note: true, author: 'Ana', text: 'Check the March invoice first' })
     e.comment(0, { do: 'add', row: 8, col: 0, note: true, author: 'Ben', text: 'Total goes here' })

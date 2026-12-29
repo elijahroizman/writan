@@ -33,7 +33,7 @@ export function Outline({ engine, sheet, g, z, pinned, scroller, view }: {
     if (!groups.length) return null
     const [pin, from, to] = rows ? [pinned[0], view.r0, view.r1] : [pinned[1], view.c0, view.c1]
     const pos = (i: number) => (rows ? g.y(i) : g.x(i)) * z
-    const props = { groups, rows, rtl: g.rtl, readOnly: engine.readOnly, count: rows ? g.info.rows : g.info.cols, before: !!(rows ? summaryAbove : summaryLeft), pos, onFold: (group: Group) => engine.run({ cmd: 'foldGroup', sheet, rows, level: group.level, start: group.start, fold: !group.folded }) }
+    const props = { groups, rows, rtl: g.rtl, readOnly: engine.readOnly, count: rows ? g.info.rows : g.info.cols, before: !!(rows ? summaryAbove : summaryLeft), pos, onFold: (group: Group) => engine.afterCommands(() => engine.run({ cmd: 'foldGroup', sheet, rows, level: group.level, start: group.start, fold: !group.folded })) }
     const fixed = pos(pin)
     const head = rows ? HEAD_H + height : HEAD_W + width
     const area = (start: number, size?: number): React.CSSProperties =>
@@ -51,7 +51,7 @@ export function Outline({ engine, sheet, g, z, pinned, scroller, view }: {
               disabled={engine.readOnly}
               aria-label={`Show ${i + 1} ${i ? 'levels' : 'level'} of ${rows ? 'rows' : 'columns'}`}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => engine.run({ cmd: 'showLevels', sheet, rows, level: i + 1 })}
+              onClick={() => engine.afterCommands(() => engine.run({ cmd: 'showLevels', sheet, rows, level: i + 1 }))}
             >
               {i + 1}
             </button>

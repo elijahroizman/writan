@@ -31,6 +31,7 @@ try {
   const handle = (i) => view.locator('.sg-frame .sg-handle').nth(i)
 
   // A picture pasted with a cell selected goes there, and is selected.
+  await page.evaluate(() => window.__sheets.loadCommands())
   await run({ cmd: 'input', sheet: 0, row: 0, col: 0, text: '7' })
   await run({ cmd: 'addChart', sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, kind: 'column' })
   await run({ cmd: 'moveChart', sheet: 0, index: 0, x: 384, y: 100, w: 320, h: 200 })

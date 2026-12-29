@@ -70,7 +70,9 @@ export function PageEndsWatch({ engine, onChange }: { engine: SheetsEngine; onCh
   const took = useRef(0)
   useEffect(() => {
     let timer = 0
-    void paperKnown.then(() => {
+    let live = true
+    void Promise.all([paperKnown, engine.loadCommands().catch(() => {})]).then(() => {
+      if (!live || engine.disposed || !engine.commandsHere) return
       timer = window.setTimeout(() => {
         if (engine.disposed) return
         const start = performance.now()
@@ -79,7 +81,10 @@ export function PageEndsWatch({ engine, onChange }: { engine: SheetsEngine; onCh
         onChange(ends && { sheet, ...ends })
       }, Math.max(200, took.current * 10))
     })
-    return () => clearTimeout(timer)
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
   }, [engine, sheet, revision, onChange])
   return null
 }
@@ -92,10 +97,26 @@ export const PageSetupSection = memo(function PageSetupSection(props: { engine: 
   )
 })
 
-function PageFields({ engine, setPage, onBreaksMenu, onHeaders }: { engine: SheetsEngine; setPage: SetPage; onBreaksMenu: (x: number, y: number) => void; onHeaders: () => void }) {
+export function PageFields({ engine, setPage, onBreaksMenu, onHeaders }: { engine: SheetsEngine; setPage: SetPage; onBreaksMenu: (x: number, y: number) => void; onHeaders: () => void }) {
   const { sheet, revision } = useEngineSelector(engine, (e) => ({ sheet: e.state.sheet, revision: e.revision }), { sheet: 0, revision: 0 })
   const [known, setKnown] = useState(false)
-  useEffect(() => void paperKnown.then(() => setKnown(true)), [])
+  const [loadError, setLoadError] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    let live = true
+    setLoadError(false)
+    void Promise.all([paperKnown, engine.loadCommands()]).then(
+      () => {
+        if (live && !engine.disposed) setKnown(true)
+      },
+      () => {
+        if (live && !engine.disposed) setLoadError(true)
+      },
+    )
+    return () => {
+      live = false
+    }
+  }, [engine, attempt])
   const [setup, setSetup] = useState<PageSetup | null>(null)
   const shown = useRef(-1)
   // Working out how large a sheet prints looks at all its cells, so not on every key.
@@ -113,6 +134,14 @@ function PageFields({ engine, setPage, onBreaksMenu, onHeaders }: { engine: Shee
   }, [engine, sheet, revision, known])
   const [note, setNote] = useState<string | null>(null)
   useEffect(() => setNote(null), [sheet])
+  if (loadError) {
+    return (
+      <>
+        <p className="ed-empty">Couldn’t load page setup. Check your connection and try again.</p>
+        <Button onClick={() => setAttempt((n) => n + 1)}>Retry</Button>
+      </>
+    )
+  }
   if (!setup) return null
 
   const change = (patch: PagePatch) => setNote(setPage(patch))

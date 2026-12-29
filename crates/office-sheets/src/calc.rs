@@ -176,6 +176,8 @@ pub(crate) struct CalcEngine {
     /// Those of `kept` that nothing here has changed anything for since the file was opened. What
     /// they show is what the file says, so they aren't marked.
     untouched: FxHashSet<CellKey>,
+    /// Formulas whose evaluation hit an obscure on-demand function before the second WASM loaded.
+    pub(crate) deferred: FxHashSet<CellKey>,
     /// Array formulas, and the cells they fill.
     pub(crate) arrays: crate::Arrays,
     pub(crate) spills: crate::spill::Spills,
@@ -229,6 +231,7 @@ impl CalcEngine {
             tables,
             kept: FxHashSet::default(),
             untouched: FxHashSet::default(),
+            deferred: FxHashSet::default(),
             arrays: crate::Arrays::default(),
             spills: Default::default(),
             hidden_rows: FxHashSet::default(),
@@ -315,6 +318,7 @@ impl CalcEngine {
             tables: Vec::new(),
             kept: FxHashSet::default(),
             untouched: FxHashSet::default(),
+            deferred: FxHashSet::default(),
             arrays: crate::Arrays::default(),
             spills: Default::default(),
             hidden_rows: FxHashSet::default(),
@@ -452,6 +456,7 @@ impl CalcEngine {
         }
         self.kept = self.kept.drain().map(map_key).collect();
         self.untouched = self.untouched.drain().map(map_key).collect();
+        self.deferred = self.deferred.drain().map(map_key).collect();
         self.arrays.anchors = self.arrays.anchors.drain().map(|(k, v)| (map_key(k), v)).collect();
         self.arrays.children = self.arrays.children.drain().map(|(k, v)| (map_key(k), map_key(v))).collect();
         self.spills.remap(map_key);
@@ -512,6 +517,7 @@ impl CalcEngine {
         self.unresolved_sheet_formulas.remove(&key);
         self.kept.remove(&key);
         self.untouched.remove(&key);
+        self.deferred.remove(&key);
         self.hidden_rows.remove(&key);
         self.across.remove(&key);
         if let Some(keys) = &mut self.cycle_keys {
@@ -603,15 +609,33 @@ impl CalcEngine {
         changed_cells: &[CellKey],
         previous_circular: &[(usize, CellRef)],
     ) -> (Vec<CellKey>, FxHashSet<CellKey>) {
+        self.collect_dirty_inner(changed_cells, previous_circular, true)
+    }
+
+    fn collect_dirty_inner(
+        &self,
+        changed_cells: &[CellKey],
+        previous_circular: &[(usize, CellRef)],
+        include_volatiles: bool,
+    ) -> (Vec<CellKey>, FxHashSet<CellKey>) {
         let mut visited = FxHashSet::default();
         let mut visited_rects: FxHashSet<(usize, Rect)> = FxHashSet::default();
         let mut unfound: FxHashMap<(usize, u32), Vec<Rect>> = FxHashMap::default();
         let mut found = Vec::new();
-        let mut queue = Vec::with_capacity(changed_cells.len() + self.always_dirty.len() + previous_circular.len());
-        let circular = previous_circular.iter().map(|&(s, at)| (s, at.row, at.col));
-        for k in changed_cells.iter().chain(&self.always_dirty).copied().chain(circular) {
-            if visited.insert(k) {
-                queue.push(k);
+        let mut queue =
+            Vec::with_capacity(changed_cells.len() + if include_volatiles { self.always_dirty.len() + previous_circular.len() } else { 0 });
+        if include_volatiles {
+            let circular = previous_circular.iter().map(|&(s, at)| (s, at.row, at.col));
+            for k in changed_cells.iter().chain(&self.always_dirty).copied().chain(circular) {
+                if visited.insert(k) {
+                    queue.push(k);
+                }
+            }
+        } else {
+            for &k in changed_cells {
+                if visited.insert(k) {
+                    queue.push(k);
+                }
             }
         }
         let roots = queue.len();
@@ -722,8 +746,10 @@ impl CalcEngine {
             for k in keys.iter() {
                 self.kept.remove(k);
                 self.untouched.remove(k);
+                self.deferred.remove(k);
             }
             self.kept.extend(ev.kept.iter().copied());
+            self.deferred.extend(ev.deferred.iter().copied());
             apply_results(doc, std::mem::take(&mut ev.results), changes.as_deref_mut());
             if changed.is_empty() && again.is_empty() {
                 break;
@@ -847,6 +873,63 @@ impl CalcEngine {
         dirty.extend(touched);
         dirty.sort_unstable();
         dirty.dedup();
+        (circular, dirty)
+    }
+
+    /// Re-evaluates only `deferred_cells` and their transitive static dependents (leaving
+    /// unrelated volatile/cached formulas untouched so cold open matches warm open).
+    pub(crate) fn evaluate_deferred(
+        &mut self,
+        doc: &mut Document,
+        now: Option<f64>,
+        deferred_cells: &[CellKey],
+        previous_circular: &[(usize, CellRef)],
+        changes: Option<&mut Changes>,
+    ) -> (Vec<(usize, CellRef)>, Vec<CellKey>) {
+        let pending = self.take_pending(doc);
+        let exact = self.holders(doc);
+        self.refill(doc, &exact);
+        if self.parsed.is_empty() {
+            return (previous_circular.to_vec(), pending);
+        }
+        let all;
+        let roots = if pending.is_empty() && self.dynamic.is_empty() {
+            deferred_cells
+        } else {
+            let mut v = Vec::with_capacity(deferred_cells.len() + pending.len() + self.dynamic.len());
+            v.extend_from_slice(deferred_cells);
+            v.extend_from_slice(&pending);
+            v.extend(self.dynamic.iter().copied());
+            all = v;
+            &all
+        };
+        let (mut dirty, dirty_set) = self.collect_dirty_inner(roots, &[], false);
+        if dirty.is_empty() {
+            return (previous_circular.to_vec(), dirty);
+        }
+        let known = crate::Known {
+            active_subset: Some(&dirty_set),
+            kept: Some(&self.kept),
+            tables: Some(&self.tables),
+            arrays: Some(&self.arrays),
+            keep_stored: true,
+            circular: previous_circular,
+            places: true,
+            exact: Some(&exact),
+            blocked: Some(self.blocked()),
+            across: Some(&self.across),
+        };
+        let ev = crate::evaluate_subset(doc, now, &self.parsed, &dirty, known);
+        let (new_circular, touched) = self.finish(doc, now, &dirty, ev, changes);
+        dirty.extend(pending);
+        dirty.extend(touched);
+        dirty.sort_unstable();
+        dirty.dedup();
+        let mut circular: Vec<(usize, CellRef)> =
+            previous_circular.iter().copied().filter(|&(s, at)| dirty.binary_search(&(s, at.row, at.col)).is_err()).collect();
+        circular.extend(new_circular);
+        circular.sort_unstable();
+        circular.dedup();
         (circular, dirty)
     }
 

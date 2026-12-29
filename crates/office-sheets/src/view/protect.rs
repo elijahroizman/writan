@@ -150,6 +150,10 @@ impl SheetsView {
     }
 
     pub fn password_check(&self, sheet: usize) -> Option<PasswordCheck> {
+        super::on_demand::password_check(self, sheet)
+    }
+
+    pub(super) fn password_check_inner(&self, sheet: usize) -> Option<PasswordCheck> {
         let p = markup(self.sheets().get(sheet)?)?;
         let text = |k: &str| p.attr(k).unwrap_or("").to_string();
         let spins = p.attr("spinCount").and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -165,6 +169,10 @@ impl SheetsView {
 
     /// Protects a sheet, or lets everyone change it again. What was done before stays: undoing it could change what's locked.
     pub fn protect(&mut self, sheet: usize, draft: &ProtectionDraft) -> Result<(), String> {
+        self.protect_inner(sheet, draft)
+    }
+
+    pub(super) fn protect_inner(&mut self, sheet: usize, draft: &ProtectionDraft) -> Result<(), String> {
         self.change_rules(sheet, |root| {
             root.remove_children(ns::X, "sheetProtection");
             if draft.on {

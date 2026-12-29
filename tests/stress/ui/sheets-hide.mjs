@@ -1,5 +1,5 @@
 // Hiding rows and columns from their headings and the inspector, and showing them again.
-import { launch, start, check, done } from './harness.mjs'
+import { launch, start, check, done, settled } from './harness.mjs'
 
 const { browser, page, logs } = await launch()
 try {
@@ -22,7 +22,8 @@ try {
   await col('C').click({ button: 'right' })
   check('nothing is hidden yet to show', await item('Show hidden columns').isDisabled())
   await item('Hide columns').click()
-  check('the columns are gone, and the next one says so', (await heads('col')) === 'ADEFGH' && (await col('D').getAttribute('class')).includes('gap'), await heads('col'))
+  const hiddenCols = await settled(() => heads('col'), (h) => h === 'ADEFGH')
+  check('the columns are gone, and the next one says so', hiddenCols === 'ADEFGH' && (await col('D').getAttribute('class')).includes('gap'), hiddenCols)
   check('and so are their cells', !(await view.locator('.sg-body .sg-cells').textContent()).includes('r0c1'))
 
   await row(3).click()

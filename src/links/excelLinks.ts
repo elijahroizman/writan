@@ -191,6 +191,7 @@ async function withWorkbookEngine<T>(
 export async function resolveExcelLink(link: ExcelLink): Promise<ResolvedLinkData | { problem: string }> {
   try {
     return await withWorkbookEngine(link, async (engine): Promise<ResolvedLinkData> => {
+      await engine.ensureEvaluated()
       const sheetIdx = engine.sheets.findIndex((s) => s.name === link.sheet)
       if (sheetIdx < 0) throw new LinkProblem(`“${link.workbookName}” has no sheet called “${link.sheet}” anymore. If it was renamed, unlink this and link it again.`)
       if (link.kind === 'range') {
@@ -198,6 +199,7 @@ export async function resolveExcelLink(link: ExcelLink): Promise<ResolvedLinkDat
         if (!snap || !snap.rows.length) throw new LinkProblem(`${linkLabel(link)} isn’t a range Writan can read. ${AGAIN}`)
         return { kind: 'range', range: snap, resolvedSheet: snap.sheet }
       }
+      if (!engine.commandsHere && engine.doc.chartsRevision(sheetIdx) !== 0) await engine.loadCommands()
       // All read before the first wait, during which an open workbook can change.
       const [known, charts] = [engine.knownCharts(sheetIdx), engine.chartsOf(sheetIdx)]
       const at = findLinkedChart(known, link)

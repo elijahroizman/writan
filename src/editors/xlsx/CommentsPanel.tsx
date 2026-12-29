@@ -160,5 +160,10 @@ export function useCellPeek(engine: SheetsEngine) {
     was.current = cell
   }, [hover, cell])
   useEffect(() => hover(null), [hover, sheet, engine.gridRevision])
-  return { hover, card: peek && thread ? <PeekCard thread={thread} at={peek.at} text={thread.look?.runs && <NoteText note={thread} />} /> : null }
+  return { hover, card: peek && thread ? <CellPeekCard thread={thread} at={peek.at} /> : null }
+}
+
+/** Hover card for a cell comment or note, lazy-loaded only when hovering a cell that has one. */
+export function CellPeekCard({ thread, at }: { thread: CellComment; at: PeekBox }) {
+  return <PeekCard thread={thread} at={at} text={thread.look?.runs && <NoteText note={thread} />} />
 }

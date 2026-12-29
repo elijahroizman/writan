@@ -102,6 +102,10 @@ impl SheetsView {
     /// Extends `source` into `target` along one axis as a single undo step.
     /// Returns whether any destination cells were filled.
     pub fn autofill(&mut self, sheet: usize, source: Range, target: Range) -> bool {
+        super::on_demand::autofill(self, sheet, source, target)
+    }
+
+    pub(super) fn autofill_inner(&mut self, sheet: usize, source: Range, target: Range) -> bool {
         let Some((dir, target)) = resolve_fill_target(source, target) else {
             return false;
         };
@@ -292,12 +296,20 @@ impl SheetsView {
     /// Fills down on double-click of the fill handle. Returns whether a fill was performed.
     /// Whether filling would do nothing, as the cells it goes to are locked. Without a `target`, for a double-click.
     pub fn fill_locked(&self, sheet: usize, source: Range, target: Option<Range>) -> bool {
+        super::on_demand::fill_locked(self, sheet, source, target)
+    }
+
+    pub(super) fn fill_locked_inner(&self, sheet: usize, source: Range, target: Option<Range>) -> bool {
         let target = target.or_else(|| self.autofill_double_click_target(sheet, source));
         let to = target.and_then(|target| resolve_fill_target(source, target));
         to.is_some_and(|(dir, target)| self.locked_in(sheet, destination_range(source, target, dir)))
     }
 
     pub fn autofill_double_click(&mut self, sheet: usize, source: Range) -> bool {
+        super::on_demand::autofill_double_click(self, sheet, source)
+    }
+
+    pub(super) fn autofill_double_click_inner(&mut self, sheet: usize, source: Range) -> bool {
         let Some(target) = self.autofill_double_click_target(sheet, source) else {
             return false;
         };

@@ -2,14 +2,14 @@
 //! blocks of cells as display lists (JSON), takes editing commands and saves. Only Excel's and
 //! CSV's readers and writers are linked.
 
+mod command;
+
 use office_core::model::ChartKind;
 use office_core::model::{CellRef, Kind, Range};
 use office_sheets::eval::DateOrder;
-use office_sheets::rules::{RuleSpec, ValidationSpec};
-use office_sheets::view::page_setup::PagePatch;
-use office_sheets::view::protect::ProtectionDraft;
-use office_sheets::view::{on_demand, ChartPatch, CommentOp, Condition, FormatPatch, Found, PasteKind, SheetsView, SortKey, TextRun};
+use office_sheets::view::{on_demand, FormatPatch, Found, PasteKind, SheetsView, TextRun};
 use serde::Deserialize;
+use serde_json::Value;
 use wasm_bindgen::prelude::*;
 
 use office_wasm::{byte_array, err, json, resolve_media, shared_bytes, Host, JsMeasurer};
@@ -40,8 +40,8 @@ impl R {
 
 /// `visible` in `Clear` and `Format` leaves the rows a filter hides as they are.
 #[derive(Deserialize)]
-#[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
-enum Cmd {
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub(crate) enum Cmd {
     Select {
         sheet: usize,
         anchor: (u32, u32),
@@ -56,7 +56,7 @@ enum Cmd {
     },
     Protect {
         sheet: usize,
-        draft: ProtectionDraft,
+        draft: Value,
     },
     SetRuns {
         sheet: usize,
@@ -77,7 +77,7 @@ enum Cmd {
     Format {
         sheet: usize,
         range: R,
-        patch: FormatPatch,
+        patch: Box<FormatPatch>,
         visible: Option<bool>,
     },
     BeginGroup,
@@ -168,7 +168,7 @@ enum Cmd {
     },
     PageSetup {
         sheet: usize,
-        patch: PagePatch,
+        patch: Value,
     },
     Merge {
         sheet: usize,
@@ -236,7 +236,7 @@ enum Cmd {
     SetChart {
         sheet: usize,
         index: usize,
-        patch: ChartPatch,
+        patch: Value,
     },
     MoveChart {
         sheet: usize,
@@ -253,7 +253,7 @@ enum Cmd {
     SetConditional {
         sheet: usize,
         id: Option<String>,
-        rule: RuleSpec,
+        rule: Value,
     },
     DeleteConditional {
         sheet: usize,
@@ -262,7 +262,7 @@ enum Cmd {
     SetValidation {
         sheet: usize,
         range: R,
-        rule: ValidationSpec,
+        rule: Value,
     },
     ClearValidation {
         sheet: usize,
@@ -271,7 +271,7 @@ enum Cmd {
     Sort {
         sheet: usize,
         range: R,
-        keys: Vec<SortKey>,
+        keys: Value,
         header: Option<bool>,
     },
     ToggleFilter {
@@ -283,7 +283,7 @@ enum Cmd {
         row: u32,
         col: u32,
         off: Option<Vec<String>>,
-        condition: Option<Condition>,
+        condition: Option<Value>,
     },
     ClearFilter {
         sheet: usize,
@@ -310,7 +310,7 @@ enum Cmd {
     },
     Comment {
         sheet: usize,
-        op: CommentOp,
+        op: Value,
     },
     SetLink {
         sheet: usize,
@@ -408,9 +408,7 @@ impl SheetsDoc {
     /// `HeaderPlace` and `fields` are `PageFields`, as JSON.
     #[wasm_bindgen(js_name = headerItems)]
     pub fn header_items(&mut self, sheet: usize, place: &str, fields: &str, width: f64, host: &Host) -> Result<String, JsError> {
-        let place = serde_json::from_str(place).map_err(err)?;
-        let fields = serde_json::from_str(fields).map_err(err)?;
-        Ok(json(&self.view.header_items(&mut JsMeasurer(host), sheet, place, &fields, width)))
+        on_demand::header_items_from_json(&mut self.view, &mut JsMeasurer(host), sheet, place, fields, width).map_err(err)
     }
 
     /// The font of the workbook's normal text: `{ name, size }`.
@@ -651,6 +649,12 @@ impl SheetsDoc {
         json(&self.view.charts(sheet))
     }
 
+    /// Monotonic version of `sheet`'s charts; stays constant across unrelated cell edits.
+    #[wasm_bindgen(js_name = chartsRevision)]
+    pub fn charts_revision(&self, sheet: usize) -> f64 {
+        self.view.charts_revision(sheet) as f64
+    }
+
     /// A sheet's pictures as the app draws them: `{ x, y, w, h, media, front, crop, name }`. Without
     /// `media`, it's a shape or control ([`Self::shapes_html`]).
     pub fn pictures(&mut self, sheet: usize) -> String {
@@ -731,9 +735,23 @@ impl SheetsDoc {
     }
 
     /// Why typing `text` into a cell would be refused by its data validation, as
-    /// `{ style, title, message }`, or `null` when it's taken.
+    /// `{ style, title, message }`, `{ deferred: true }` if validation needs the on-demand
+    /// evaluator before it can decide, or `null` when it's taken.
     pub fn validate(&self, sheet: usize, row: u32, col: u32, text: &str, in_place: bool, parts: Option<bool>) -> String {
-        json(&self.view.refusal(sheet, CellRef::new(row, col), text, in_place, parts))
+        let at = CellRef::new(row, col);
+        if self.view.has_deferred_eval() && self.view.has_validation(sheet, at) {
+            return r#"{"deferred":true}"#.into();
+        }
+        let prev = on_demand::take_deferred_call();
+        let out = self.view.refusal(sheet, at, text, in_place, parts);
+        let deferred = on_demand::take_deferred_call();
+        if prev {
+            on_demand::mark_deferred_call();
+        }
+        if deferred {
+            return r#"{"deferred":true}"#.into();
+        }
+        json(&out)
     }
 
     /// `{ sheet, anchor, focus, canUndo, canRedo, dirty, csv, encoding, encodings, circular }`:
@@ -807,8 +825,8 @@ impl SheetsDoc {
     /// The outline of each preset shape in a box `w` by `h` pixels, `{ name: [[path, filled, drawn]] }`, for
     /// choosing one.
     #[wasm_bindgen(js_name = shapeOutlines)]
-    pub fn shape_outlines(&self, w: f64, h: f64) -> String {
-        json(&office_engine::geometry::outlines(w, h))
+    pub fn shape_outlines(&self, w: f64, h: f64) -> Option<String> {
+        on_demand::shape_outlines(w, h)
     }
 
     /// Whether any sheet has a picture or shape that can be changed.
@@ -926,135 +944,253 @@ impl SheetsDoc {
         out
     }
 
+    /// Whether the workbook as opened needs `office_sheets_on_demand.wasm` right away.
+    #[wasm_bindgen(js_name = needsOnDemand)]
+    pub fn needs_on_demand(&self) -> bool {
+        on_demand::needed(&self.view)
+    }
+
+    /// Whether any formula cell in this workbook is waiting on `office_sheets_on_demand.wasm`.
+    #[wasm_bindgen(js_name = hasDeferredEval)]
+    pub fn has_deferred_eval(&self) -> bool {
+        self.view.has_deferred_eval()
+    }
+
     pub fn command(&mut self, cmd: &str) -> Result<String, JsError> {
-        let cmd: Cmd = serde_json::from_str(cmd).map_err(err)?;
-        let v = &mut self.view;
-        let mut out = serde_json::Value::Null;
-        let to = if let Cmd::Autofill { target, .. } = &cmd { Some(target.range()) } else { None };
-        match cmd {
-            Cmd::Select { sheet, anchor, focus } => v.pick(sheet, anchor, focus),
-            Cmd::Input { sheet, row, col, text, in_place: Some(true) } => v.edit_input(sheet, CellRef::new(row, col), &text),
-            Cmd::Input { sheet, row, col, text, .. } => v.set_input(sheet, CellRef::new(row, col), &text),
-            Cmd::Protect { sheet, draft } => out = refused(v.protect(sheet, &draft)),
-            Cmd::SetRuns { sheet, row, col, runs } => v.set_runs(sheet, CellRef::new(row, col), &runs),
-            Cmd::Clear { sheet, range, visible: Some(true) } => v.clear_visible(sheet, range.range()),
-            Cmd::Clear { sheet, range, .. } => v.clear(sheet, range.range()),
-            Cmd::Cut { sheet, range, move_id } => v.cut(sheet, range.range(), move_id),
-            Cmd::Format { sheet, range, patch, visible: Some(true) } => v.format_visible(sheet, range.range(), &patch),
-            Cmd::Format { sheet, range, patch, .. } => v.format(sheet, range.range(), &patch),
-            Cmd::BeginGroup => v.begin_group(),
-            Cmd::EndGroup => v.end_group(),
-            Cmd::CopyFormat { sheet, range, exact } => out = serde_json::json!(v.copy_format(sheet, range.range(), exact == Some(true))),
-            Cmd::PaintFormat { sheet, range, look, exact } => {
-                out = serde_json::json!(v.paint_format(sheet, range.range(), &look, exact == Some(true)))
-            }
-            Cmd::ColumnWidth { sheet, col, px } => v.around_shapes(sheet, |v| v.set_column_width(sheet, col, px)),
-            Cmd::RowHeight { sheet, row, px } => v.around_shapes(sheet, |v| v.set_row_height(sheet, row, px)),
-            Cmd::ShiftRows { sheet, at, n } => v.around_shapes(sheet, |v| v.shift_rows(sheet, at, n)),
-            Cmd::DeleteVisibleRows { sheet, from, to } => v.around_shapes(sheet, |v| v.delete_visible_rows(sheet, from..=to)),
-            Cmd::ShiftCols { sheet, at, n } => v.around_shapes(sheet, |v| v.shift_cols(sheet, at, n)),
-            Cmd::HideLines { sheet, rows, from, to, hide } => {
-                out = refused(v.around_shapes(sheet, |v| v.hide_lines(sheet, rows, from..=to, hide)))
-            }
-            Cmd::GroupLines { sheet, rows, from, to, group } => out = refused(v.group_lines(sheet, rows, from..=to, group)),
-            Cmd::FoldGroup { sheet, rows, level, start, fold } => {
-                out = refused(v.around_shapes(sheet, |v| v.fold_group(sheet, rows, level, start, fold)))
-            }
-            Cmd::ShowLevels { sheet, rows, level } => out = refused(v.around_shapes(sheet, |v| v.show_levels(sheet, rows, level))),
-            Cmd::ClearOutline { sheet } => out = refused(v.around_shapes(sheet, |v| v.clear_outline(sheet))),
-            Cmd::SetSummary { sheet, rows, first } => out = refused(v.set_summary(sheet, rows, first)),
-            Cmd::Freeze { sheet, rows, cols } => out = refused(v.freeze(sheet, rows, cols)),
-            Cmd::RightToLeft { sheet, on } => out = refused(v.set_rtl(sheet, on)),
-            Cmd::SheetSize { sheet, rows, cols } => v.set_sheet_size(sheet, rows, cols),
-            Cmd::PageSetup { sheet, patch } => out = refused(v.set_page_setup(sheet, &patch)),
-            Cmd::Merge { sheet, range } => v.toggle_merge(sheet, range.range()),
-            Cmd::AddSheet => v.add_sheet(),
-            Cmd::RenameSheet { sheet, name } => v.rename_sheet(sheet, &name),
-            Cmd::DeleteSheet { sheet } => v.delete_sheet(sheet),
-            Cmd::MoveSheet { from, to } => v.move_sheet(from, to),
-            Cmd::HideSheet { sheet, hide } => v.hide_sheet(sheet, hide),
-            Cmd::FitColumns { sheet, from, to } => {
-                let host = &mut JsMeasurer(&self.host);
-                v.around_shapes(sheet, |v| v.fit_width(host, sheet, from, to));
-            }
-            Cmd::Paste { sheet, range, text } if !text.is_empty() => v.paste(sheet, range.range(), &text, None),
-            Cmd::Paste { .. } => {}
-            Cmd::Autofill { sheet, source, .. } | Cmd::AutofillDoubleClick { sheet, source }
-                if v.fill_locked(sheet, source.range(), to) =>
-            {
-                out = "locked".into()
-            }
-            Cmd::Autofill { sheet, source, target } => out = serde_json::json!(v.autofill(sheet, source.range(), target.range())),
-            Cmd::AutofillDoubleClick { sheet, source } => out = serde_json::json!(v.autofill_double_click(sheet, source.range())),
-            Cmd::Undo => out = serde_json::json!(v.undo()),
-            Cmd::Redo => out = serde_json::json!(v.redo()),
-            Cmd::MarkSaved => v.mark_saved(),
-            Cmd::SetEncoding { encoding } => {
-                let chosen = v.encodings().and_then(|(_, all)| all.iter().find(|e| e.name() == encoding));
-                if let Some(&chosen) = chosen {
-                    out = refused(v.set_encoding(chosen));
-                    v.fit_columns(&mut JsMeasurer(&self.host), 0);
-                }
-            }
-            Cmd::Find { query } => {
-                v.find_again(&mut self.found, &query);
-                out = serde_json::json!(self
-                    .found
-                    .cells
-                    .iter()
-                    .map(|(s, c)| serde_json::json!({ "sheet": s, "row": c.row, "col": c.col }))
-                    .collect::<Vec<_>>());
-            }
-            Cmd::ReplaceMatch { index, text } => {
-                if let Some(m) = self.found.cells.get(index).copied() {
-                    v.replace(&[m], &self.found.query, &text);
-                }
-            }
-            Cmd::AddChart { sheet, range, kind, combine, id } => {
-                out = serde_json::json!(v.add_chart_as(sheet, range.range(), kind, combine, id))
-            }
-            Cmd::SetChart { sheet, index, patch } => out = serde_json::json!(v.set_chart(sheet, index, &patch)),
-            Cmd::MoveChart { sheet, index, x, y, w, h } => v.move_chart(sheet, index, x, y, w, h),
-            Cmd::DeleteChart { sheet, index } => v.delete_chart(sheet, index),
-            // These answer `{"error": "…"}` when they refuse, or the new table's name.
-            Cmd::SetConditional { sheet, id, rule } => out = refused(v.set_conditional(sheet, id.as_deref(), &rule)),
-            Cmd::DeleteConditional { sheet, id } => out = refused(v.delete_conditional(sheet, &id)),
-            Cmd::SetValidation { sheet, range, rule } => out = refused(v.set_validation(sheet, range.range(), &rule)),
-            Cmd::ClearValidation { sheet, range } => out = refused(v.clear_validation(sheet, range.range())),
-            Cmd::Sort { sheet, range, keys, header } => out = refused(v.sort(sheet, range.range(), &keys, header)),
-            Cmd::ToggleFilter { sheet, range } => out = refused(v.around_shapes(sheet, |v| v.toggle_filter(sheet, range.range()))),
-            Cmd::SetFilter { sheet, row, col, off, condition } => {
-                out =
-                    refused(v.around_shapes(sheet, |v| {
-                        v.set_filter(sheet, CellRef::new(row, col), &off.unwrap_or_default(), condition.as_ref())
-                    }))
-            }
-            Cmd::ClearFilter { sheet, row, col } => {
-                out = refused(v.around_shapes(sheet, |v| v.clear_filter(sheet, CellRef::new(row, col))))
-            }
-            Cmd::ReapplyFilter { sheet, row, col } => {
-                out = refused(v.around_shapes(sheet, |v| v.reapply_filter(sheet, CellRef::new(row, col))))
-            }
-            Cmd::CreateTable { sheet, range } => {
-                out = match v.create_table(sheet, range.range()) {
-                    Ok(name) => serde_json::json!({ "name": name }),
-                    Err(e) => serde_json::json!({ "error": e }),
-                }
-            }
-            Cmd::SetLink { sheet, range, address } => out = refused(v.set_link(sheet, range.range(), address.as_deref())),
-            Cmd::LinkTip { sheet, row, col, tip } => v.set_link_tip(sheet, CellRef::new(row, col), &tip),
-            Cmd::LinkTyped { sheet, row, col } => v.link_typed(sheet, &[CellRef::new(row, col)]),
-            Cmd::CutWent { move_id } => v.cut_went(&move_id),
-            Cmd::Comment { sheet, op } => out = refused(v.comment(sheet, &op)),
-            Cmd::RenameTable { name, to } => out = refused(v.rename_table(&name, &to)),
-            Cmd::TableAltText { name, alt } => out = refused(v.set_alt_text(&name, &alt)),
-            Cmd::ReplaceAll { text } => {
-                let count = v.replace(&self.found.cells, &self.found.query, &text);
-                out = serde_json::json!(count);
-            }
+        let cmd: Cmd = command::read(cmd).map_err(err)?;
+        let no_change = matches!(
+            cmd,
+            Cmd::Select { .. }
+                | Cmd::Protect { .. }
+                | Cmd::Undo
+                | Cmd::Redo
+                | Cmd::BeginGroup
+                | Cmd::EndGroup
+                | Cmd::CopyFormat { .. }
+                | Cmd::Cut { .. }
+                | Cmd::Find { .. }
+                | Cmd::MarkSaved
+                | Cmd::CutWent { .. }
+        );
+        let takes_away =
+            matches!(cmd, Cmd::ShiftRows { .. } | Cmd::ShiftCols { .. } | Cmd::DeleteVisibleRows { .. } | Cmd::DeleteSheet { .. });
+        let host = &self.host;
+        let found = &mut self.found;
+        let out = if no_change {
+            run_cmd(&mut self.view, host, found, cmd)
+        } else {
+            on_demand::with_slicers(&mut self.view, takes_away, |v| run_cmd(v, host, found, cmd))
         }
+        .map_err(err)?;
         Ok(json(&out))
     }
+}
+
+fn run_cmd(v: &mut SheetsView, host: &Host, found: &mut Found, cmd: Cmd) -> Result<serde_json::Value, String> {
+    Ok(match cmd {
+        Cmd::Select { sheet, anchor, focus } => {
+            v.pick(sheet, anchor, focus);
+            serde_json::Value::Null
+        }
+        Cmd::Input { sheet, row, col, text, in_place: Some(true) } => {
+            v.edit_input(sheet, CellRef::new(row, col), &text);
+            serde_json::Value::Null
+        }
+        Cmd::Input { sheet, row, col, text, .. } => {
+            v.set_input(sheet, CellRef::new(row, col), &text);
+            serde_json::Value::Null
+        }
+        Cmd::Clear { sheet, range, visible: Some(true) } => {
+            v.clear_visible(sheet, range.range());
+            serde_json::Value::Null
+        }
+        Cmd::Clear { sheet, range, .. } => {
+            v.clear(sheet, range.range());
+            serde_json::Value::Null
+        }
+        Cmd::Format { sheet, range, patch, visible: Some(true) } => {
+            v.format_visible(sheet, range.range(), &patch);
+            serde_json::Value::Null
+        }
+        Cmd::Format { sheet, range, patch, .. } => {
+            v.format(sheet, range.range(), &patch);
+            serde_json::Value::Null
+        }
+        Cmd::BeginGroup => {
+            v.begin_group();
+            serde_json::Value::Null
+        }
+        Cmd::EndGroup => {
+            v.end_group();
+            serde_json::Value::Null
+        }
+        Cmd::Undo => serde_json::json!(v.undo()),
+        Cmd::Redo => serde_json::json!(v.redo()),
+        Cmd::MarkSaved => {
+            v.mark_saved();
+            serde_json::Value::Null
+        }
+        cmd @ (Cmd::Cut { .. }
+        | Cmd::SetRuns { .. }
+        | Cmd::Paste { .. }
+        | Cmd::CutWent { .. }
+        | Cmd::CopyFormat { .. }
+        | Cmd::PaintFormat { .. }) => run_cell_cmd(v, cmd),
+        cmd @ (Cmd::ColumnWidth { .. }
+        | Cmd::RowHeight { .. }
+        | Cmd::ShiftRows { .. }
+        | Cmd::DeleteVisibleRows { .. }
+        | Cmd::ShiftCols { .. }
+        | Cmd::Freeze { .. }
+        | Cmd::RightToLeft { .. }
+        | Cmd::SheetSize { .. }
+        | Cmd::Merge { .. }
+        | Cmd::AddSheet
+        | Cmd::RenameSheet { .. }
+        | Cmd::DeleteSheet { .. }
+        | Cmd::MoveSheet { .. }
+        | Cmd::HideSheet { .. }
+        | Cmd::FitColumns { .. }
+        | Cmd::SetEncoding { .. }) => run_sheet_cmd(v, host, cmd),
+        cmd @ (Cmd::Find { .. } | Cmd::ReplaceMatch { .. } | Cmd::ReplaceAll { .. }) => run_find_cmd(v, found, cmd),
+        cmd => return run_feature_cmd(v, cmd),
+    })
+}
+
+#[inline(never)]
+fn run_cell_cmd(v: &mut SheetsView, cmd: Cmd) -> serde_json::Value {
+    match cmd {
+        Cmd::Cut { sheet, range, move_id } => v.cut(sheet, range.range(), move_id),
+        Cmd::SetRuns { sheet, row, col, runs } => v.set_runs(sheet, CellRef::new(row, col), &runs),
+        Cmd::Paste { sheet, range, text } if !text.is_empty() => v.paste(sheet, range.range(), &text, None),
+        Cmd::Paste { .. } => {}
+        Cmd::CutWent { move_id } => v.cut_went(&move_id),
+        Cmd::CopyFormat { sheet, range, exact } => return serde_json::json!(v.copy_format(sheet, range.range(), exact == Some(true))),
+        Cmd::PaintFormat { sheet, range, look, exact } => {
+            return serde_json::json!(v.paint_format(sheet, range.range(), &look, exact == Some(true)));
+        }
+        _ => {}
+    }
+    serde_json::Value::Null
+}
+
+#[inline(never)]
+fn run_sheet_cmd(v: &mut SheetsView, host: &Host, cmd: Cmd) -> serde_json::Value {
+    match cmd {
+        Cmd::ColumnWidth { sheet, col, px } => v.around_shapes(sheet, |v| v.set_column_width(sheet, col, px)),
+        Cmd::RowHeight { sheet, row, px } => v.around_shapes(sheet, |v| v.set_row_height(sheet, row, px)),
+        Cmd::ShiftRows { sheet, at, n } => v.around_shapes(sheet, |v| v.shift_rows(sheet, at, n)),
+        Cmd::DeleteVisibleRows { sheet, from, to } => v.around_shapes(sheet, |v| v.delete_visible_rows(sheet, from..=to)),
+        Cmd::ShiftCols { sheet, at, n } => v.around_shapes(sheet, |v| v.shift_cols(sheet, at, n)),
+        Cmd::Freeze { sheet, rows, cols } => return refused(v.freeze(sheet, rows, cols)),
+        Cmd::RightToLeft { sheet, on } => return refused(v.set_rtl(sheet, on)),
+        Cmd::SheetSize { sheet, rows, cols } => v.set_sheet_size(sheet, rows, cols),
+        Cmd::Merge { sheet, range } => v.toggle_merge(sheet, range.range()),
+        Cmd::AddSheet => v.add_sheet(),
+        Cmd::RenameSheet { sheet, name } => v.rename_sheet(sheet, &name),
+        Cmd::DeleteSheet { sheet } => v.delete_sheet(sheet),
+        Cmd::MoveSheet { from, to } => v.move_sheet(from, to),
+        Cmd::HideSheet { sheet, hide } => v.hide_sheet(sheet, hide),
+        Cmd::FitColumns { sheet, from, to } => {
+            let host = &mut JsMeasurer(host);
+            v.around_shapes(sheet, |v| v.fit_width(host, sheet, from, to));
+        }
+        Cmd::SetEncoding { encoding } => {
+            let chosen = v.encodings().and_then(|(_, all)| all.iter().find(|e| e.name() == encoding));
+            if let Some(&chosen) = chosen {
+                let out = refused(v.set_encoding(chosen));
+                v.fit_columns(&mut JsMeasurer(host), 0);
+                return out;
+            }
+        }
+        _ => {}
+    }
+    serde_json::Value::Null
+}
+
+#[inline(never)]
+fn run_find_cmd(v: &mut SheetsView, found: &mut Found, cmd: Cmd) -> serde_json::Value {
+    match cmd {
+        Cmd::Find { query } => {
+            v.find_again(found, &query);
+            serde_json::json!(found
+                .cells
+                .iter()
+                .map(|(s, c)| serde_json::json!({ "sheet": s, "row": c.row, "col": c.col }))
+                .collect::<Vec<_>>())
+        }
+        Cmd::ReplaceMatch { index, text } => {
+            if let Some(m) = found.cells.get(index).copied() {
+                v.replace(&[m], &found.query, &text);
+            }
+            serde_json::Value::Null
+        }
+        Cmd::ReplaceAll { text } => {
+            let count = v.replace(&found.cells, &found.query, &text);
+            serde_json::json!(count)
+        }
+        _ => serde_json::Value::Null,
+    }
+}
+
+#[inline(never)]
+fn run_feature_cmd(v: &mut SheetsView, cmd: Cmd) -> Result<serde_json::Value, String> {
+    let to = if let Cmd::Autofill { target, .. } = &cmd { Some(target.range()) } else { None };
+    Ok(match cmd {
+        Cmd::Protect { sheet, draft } => refused(on_demand::protect_from_json(v, sheet, draft)?),
+        Cmd::HideLines { sheet, rows, from, to, hide } => refused(v.around_shapes(sheet, |v| v.hide_lines(sheet, rows, from..=to, hide))),
+        Cmd::GroupLines { sheet, rows, from, to, group } => refused(v.group_lines(sheet, rows, from..=to, group)),
+        Cmd::FoldGroup { sheet, rows, level, start, fold } => {
+            refused(v.around_shapes(sheet, |v| v.fold_group(sheet, rows, level, start, fold)))
+        }
+        Cmd::ShowLevels { sheet, rows, level } => refused(v.around_shapes(sheet, |v| v.show_levels(sheet, rows, level))),
+        Cmd::ClearOutline { sheet } => refused(v.around_shapes(sheet, |v| v.clear_outline(sheet))),
+        Cmd::SetSummary { sheet, rows, first } => refused(v.set_summary(sheet, rows, first)),
+        Cmd::PageSetup { sheet, patch } => refused(on_demand::set_page_setup_from_json(v, sheet, patch)?),
+        Cmd::Autofill { sheet, source, .. } | Cmd::AutofillDoubleClick { sheet, source } if v.fill_locked(sheet, source.range(), to) => {
+            "locked".into()
+        }
+        Cmd::Autofill { sheet, source, target } => serde_json::json!(v.autofill(sheet, source.range(), target.range())),
+        Cmd::AutofillDoubleClick { sheet, source } => serde_json::json!(v.autofill_double_click(sheet, source.range())),
+        Cmd::AddChart { sheet, range, kind, combine, id } => serde_json::json!(v.add_chart_as(sheet, range.range(), kind, combine, id)),
+        Cmd::SetChart { sheet, index, patch } => serde_json::json!(on_demand::set_chart_from_json(v, sheet, index, patch)?),
+        Cmd::MoveChart { sheet, index, x, y, w, h } => {
+            v.move_chart(sheet, index, x, y, w, h);
+            serde_json::Value::Null
+        }
+        Cmd::DeleteChart { sheet, index } => {
+            v.delete_chart(sheet, index);
+            serde_json::Value::Null
+        }
+        Cmd::SetConditional { sheet, id, rule } => refused(on_demand::set_conditional_from_json(v, sheet, id.as_deref(), rule)?),
+        Cmd::DeleteConditional { sheet, id } => refused(v.delete_conditional(sheet, &id)),
+        Cmd::SetValidation { sheet, range, rule } => refused(on_demand::set_validation_from_json(v, sheet, range.range(), rule)?),
+        Cmd::ClearValidation { sheet, range } => refused(v.clear_validation(sheet, range.range())),
+        Cmd::Sort { sheet, range, keys, header } => refused(on_demand::sort_from_json(v, sheet, range.range(), keys, header)?),
+        Cmd::ToggleFilter { sheet, range } => refused(v.around_shapes(sheet, |v| v.toggle_filter(sheet, range.range()))),
+        Cmd::SetFilter { sheet, row, col, off, condition } => {
+            refused(on_demand::set_filter_from_json(v, sheet, CellRef::new(row, col), &off.unwrap_or_default(), condition)?)
+        }
+        Cmd::ClearFilter { sheet, row, col } => refused(v.around_shapes(sheet, |v| v.clear_filter(sheet, CellRef::new(row, col)))),
+        Cmd::ReapplyFilter { sheet, row, col } => refused(v.around_shapes(sheet, |v| v.reapply_filter(sheet, CellRef::new(row, col)))),
+        Cmd::CreateTable { sheet, range } => match v.create_table(sheet, range.range()) {
+            Ok(name) => serde_json::json!({ "name": name }),
+            Err(e) => serde_json::json!({ "error": e }),
+        },
+        Cmd::SetLink { sheet, range, address } => refused(v.set_link(sheet, range.range(), address.as_deref())),
+        Cmd::LinkTip { sheet, row, col, tip } => {
+            v.set_link_tip(sheet, CellRef::new(row, col), &tip);
+            serde_json::Value::Null
+        }
+        Cmd::LinkTyped { sheet, row, col } => {
+            v.link_typed(sheet, &[CellRef::new(row, col)]);
+            serde_json::Value::Null
+        }
+        Cmd::Comment { sheet, op } => refused(on_demand::comment_from_json(v, sheet, op)?),
+        Cmd::RenameTable { name, to } => refused(v.rename_table(&name, &to)),
+        Cmd::TableAltText { name, alt } => refused(v.set_alt_text(&name, &alt)),
+        _ => serde_json::Value::Null,
+    })
 }
 
 office_wasm::impl_wasm_doc_common!(SheetsDoc);

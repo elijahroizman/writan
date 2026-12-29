@@ -46,7 +46,8 @@ try {
   const opened = () => page.evaluate(() => window.__fake.opened)
 
   await add(0, 0, 'example.com/a')
-  check('an address typed without https:// gets it', (await link(0, 0)) === 'https://example.com/a', await link(0, 0))
+  const firstLink = await settled(() => link(0, 0), (v) => v === 'https://example.com/a')
+  check('an address typed without https:// gets it', firstLink === 'https://example.com/a', firstLink)
   check('the keyboard is back in the cells', await page.evaluate(() => document.activeElement?.classList.contains('sg-input')))
   const look = await page.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 0, 0)))
   check('the text is blue and underlined', look.underline && !!look.color, JSON.stringify([look.underline, look.color]))

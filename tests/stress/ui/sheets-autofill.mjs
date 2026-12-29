@@ -57,6 +57,7 @@ try {
   await input(5, 0, '6')
   await select(2, 1, 3, 3)
   await dragFillTo(5, 3)
+  await page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 4, 1)).display !== '')
   const dates = await Promise.all([2, 3, 4, 5].map((r) => cell(r, 1).then((v) => v.display)))
   const items = await Promise.all([2, 3, 4, 5].map((r) => cell(r, 2).then((v) => v.display)))
   const formulaRow6 = await cell(5, 3)

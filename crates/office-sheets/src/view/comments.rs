@@ -239,6 +239,13 @@ impl SheetsView {
 
     /// A sheet's comments, by row and column.
     pub fn comments(&self, sheet: usize) -> Vec<CommentView> {
+        if self.comment_els(sheet).next().is_none() {
+            return Vec::new();
+        }
+        super::on_demand::comments(self, sheet)
+    }
+
+    pub(super) fn comments_inner(&self, sheet: usize) -> Vec<CommentView> {
         let theme = |name: &str| self.doc.theme.as_ref()?.scheme_color(name);
         let mut out: Vec<CommentView> = self.comment_els(sheet).filter_map(|c| CommentView::read(c, &theme)).collect();
         out.sort_by_key(|c| (c.row, c.col));
@@ -258,6 +265,12 @@ impl SheetsView {
         if last.is_some_and(|((i, origin, merges), s)| *i == sheet && origin.id() == s.origin.id() && *merges == s.merges) {
             return None;
         }
+        let has_any = self.comment_els(sheet).next().is_some();
+        if has_any && !super::on_demand::is_here() {
+            // Trigger on-demand loading without recording the fallback `[]` as sent, so the real
+            // comments are returned once `office_sheets_on_demand.wasm` arrives.
+            return Some(self.comments(sheet));
+        }
         self.comments_sent = s.map(|s| (sheet, s.origin.clone(), s.merges.clone()));
         Some(self.comments(sheet))
     }
@@ -274,6 +287,10 @@ impl SheetsView {
 
     /// Adds, answers, changes, resolves or deletes a comment.
     pub fn comment(&mut self, sheet: usize, op: &CommentOp) -> Result<(), String> {
+        self.comment_inner(sheet, op)
+    }
+
+    pub(super) fn comment_inner(&mut self, sheet: usize, op: &CommentOp) -> Result<(), String> {
         if self.kind == Kind::Csv {
             return Err("CSV files hold only cells. Save as an Excel workbook to add comments.".into());
         }

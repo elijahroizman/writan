@@ -1,21 +1,31 @@
 //! Equations in slides' text, as PowerPoint keeps them: Office Math in an `a14:m`. Each is laid out by
 //! `office_math` and sits in its line as one object. Nothing shows until the app has sent the math font.
 
+#[cfg(feature = "math")]
 use std::rc::Rc;
 
-use office_core::drawing::{Color, Rgb, Rgba};
+use office_core::drawing::Rgba;
+#[cfg(feature = "math")]
+use office_core::drawing::{Color, Rgb};
 use office_core::model::RunProps;
-use office_core::xml::{ns, Element, Node};
-use office_engine::display::{self, r, Item};
+#[cfg(feature = "math")]
+use office_core::xml::Node;
+use office_core::xml::{ns, Element};
+#[cfg(feature = "math")]
+use office_engine::display::r;
+use office_engine::display::{self, Item};
 use office_engine::para::{Align, Ctx};
 use office_engine::pos::Path;
+#[cfg(feature = "math")]
 use office_engine::style::TextStyle;
+#[cfg(feature = "math")]
 use office_math::{CachedPaths, Layout, Prim};
 
 use super::text::Paint;
 
 /// Equations are laid out at this size and scaled: layout is linear in size, so one cached layout
 /// serves every size an equation shows at.
+#[cfg(feature = "math")]
 const LAYOUT_PX: f64 = 100.0;
 
 /// The equation in a raw inline: PowerPoint's, or one Writan put in, which has a wrapper of its own.
@@ -40,6 +50,7 @@ pub(super) fn display_align(equation: &Element) -> Option<Align> {
     })
 }
 
+#[cfg(feature = "math")]
 pub(super) struct Placed {
     para: Path,
     inline: u32,
@@ -49,9 +60,11 @@ pub(super) struct Placed {
 }
 
 /// The equations in a text body, laid out with it, for drawing them.
+#[cfg(feature = "math")]
 #[derive(Default)]
 pub struct Equations(Vec<Placed>);
 
+#[cfg(feature = "math")]
 pub(super) fn place_inner(
     paint: &Paint,
     (para, inline): (&Path, u32),
@@ -72,6 +85,7 @@ pub(super) fn place_inner(
     Some((Placed { para: para.clone(), inline, key, layout, color }, size))
 }
 
+#[cfg(feature = "math")]
 impl Equations {
     /// Lays out the equation at inline `inline` of the paragraph at `para`, in text `px` big and of
     /// `color`, or smaller if it's wider than `room`: PowerPoint starts another line, which isn't done
@@ -91,6 +105,7 @@ impl Equations {
     }
 }
 
+#[cfg(feature = "math")]
 impl display::Objects for &Equations {
     fn object(&mut self, ctx: &mut Ctx, para: &Path, inline: u32, rect: display::Rect, out: &mut Vec<Item>) {
         let Some(e) = self.0.iter().find(|e| e.inline == inline && e.para == *para) else { return };
@@ -100,6 +115,7 @@ impl display::Objects for &Equations {
 }
 
 /// Makes every color in an equation a plain one, as `office_math` doesn't know the theme's.
+#[cfg(feature = "math")]
 pub(super) fn plain_colors(el: &mut Element, paint: &Paint) {
     if el.is(ns::A, "solidFill") {
         if let Some(Rgba { rgb: Rgb(r, g, b), .. }) = Color::in_drawingml(el).map(|c| paint.color(&c)) {
@@ -110,6 +126,7 @@ pub(super) fn plain_colors(el: &mut Element, paint: &Paint) {
 }
 
 /// The color of an equation whose runs all have one, for its lines and marks: the first run's.
+#[cfg(feature = "math")]
 fn whole_color(equation: &Element) -> Option<String> {
     fn runs<'a>(el: &'a Element, out: &mut Vec<Option<&'a str>>) {
         if el.is(ns::M, "r") {
@@ -125,6 +142,7 @@ fn whole_color(equation: &Element) -> Option<String> {
 
 /// Draws an equation into the box `(x, y, w, h)` it was given (its top left, width, and ascent
 /// plus descent), as a group of paths `id` names for selecting. `paths` gives its outlines at a scale.
+#[cfg(feature = "math")]
 pub fn paint_equation(
     ctx: &mut Ctx,
     l: &Layout,
@@ -173,4 +191,28 @@ pub fn paint_equation(
         });
     }
     Item::Group { x, y, w: r(w), h: r(h), rot: 0.0, fh: false, fv: false, clip: false, id, items }
+}
+
+#[cfg(not(feature = "math"))]
+#[derive(Default)]
+pub struct Equations;
+
+#[cfg(not(feature = "math"))]
+impl Equations {
+    pub(super) fn place(
+        &mut self,
+        _paint: &Paint,
+        _at: (&Path, u32),
+        _equation: &Element,
+        _px: f64,
+        _room: f64,
+        _color: Rgba,
+    ) -> Option<(f64, f64, f64)> {
+        None
+    }
+}
+
+#[cfg(not(feature = "math"))]
+impl display::Objects for &Equations {
+    fn object(&mut self, _ctx: &mut Ctx, _para: &Path, _inline: u32, _rect: display::Rect, _out: &mut Vec<Item>) {}
 }

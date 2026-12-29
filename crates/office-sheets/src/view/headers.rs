@@ -721,7 +721,8 @@ mod tests {
     fn a_slicer_follows_the_column_it_picks_from() {
         let mut v = sales();
         let ask = serde_json::json!({ "slicer": "add", "sheet": 0, "of": { "table": "Table1" }, "fields": ["Amount"] });
-        super::super::slicers::answer(&mut v, &mut FixedMeasurer::default(), serde_json::from_value(ask).unwrap()).unwrap();
+        super::super::slicers::answer(&mut v, &mut FixedMeasurer::default(), super::super::pivot::ask::read_tagged(ask, "slicer").unwrap())
+            .unwrap();
         v.set_input(0, at("B1"), "Price");
         let pkg = Package::read(&v.save().unwrap()).unwrap();
         let cache = pkg.part_names().find(|n| n.starts_with(SLICERS)).unwrap().to_string();
