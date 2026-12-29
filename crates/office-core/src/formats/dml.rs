@@ -483,6 +483,22 @@ pub fn write_src_rect(fill: &mut Element, crop: [f64; 4]) {
     fill.place(rect, BLIP_FILL);
 }
 
+/// Has an `a:blip` show another picture. What it said of the old one goes: Office would go on showing the file it's linked
+/// to, or its drawing in SVG.
+pub fn show_picture(blip: &mut Element, relation: &str) {
+    if blip.attr_ns(ns::R, "embed") == Some(relation) {
+        return;
+    }
+    blip.set_attr(ns::R, "embed", relation);
+    blip.remove_attr(ns::R, "link");
+    if let Some(more) = blip.child_mut(ns::A, "extLst") {
+        more.children.retain(|n| !matches!(n, Node::Element(e) if e.elements().any(|s| s.local == "svgBlip")));
+        if more.elements().next().is_none() {
+            blip.clear(ns::A, &["extLst"]);
+        }
+    }
+}
+
 /// The children of a picture's `blipFill` (`p:`, `pic:` or `a:`), in schema order.
 pub const BLIP_FILL: &[&[&str]] = &[&["blip"], &["srcRect"], &["tile", "stretch"]];
 
