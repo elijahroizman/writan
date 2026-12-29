@@ -31,8 +31,17 @@ export function parseVideoLink(raw: string): VideoLink | null {
     }
   }
   if (host === 'vimeo.com' || host === 'player.vimeo.com') {
-    const vid = /(\d{5,})/.exec(url.pathname)?.[1]
-    if (vid) return { url: `https://vimeo.com/${vid}`, embedUrl: `https://player.vimeo.com/video/${vid}?autoplay=1`, thumbnailUrl: null, provider: 'vimeo' }
+    const [, vid, inPath] = /(\d{5,})(?:\/([\da-f]{6,})\/?$)?/.exec(url.pathname) ?? []
+    // An unlisted video only plays with the code from its link, which the player takes first, as `h`.
+    const code = inPath ?? /^[\da-f]+$/.exec(url.searchParams.get('h') ?? '')?.[0]
+    if (vid) {
+      return {
+        url: `https://vimeo.com/${vid}${code ? `/${code}` : ''}`,
+        embedUrl: `https://player.vimeo.com/video/${vid}?${code ? `h=${code}&` : ''}autoplay=1`,
+        thumbnailUrl: null,
+        provider: 'vimeo',
+      }
+    }
   }
   return null
 }

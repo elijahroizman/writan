@@ -1,13 +1,16 @@
 // A video link added to a slide: its poster has a neutral play button, a double-click plays it
 // while editing, a click plays it in the slideshow (over the slide, not behind it), and picking a
-// frame next to it leaves the keyboard on the slide so Delete still removes the frame.
+// frame next to it leaves the keyboard on the slide so Delete still removes the frame. An unlisted
+// Vimeo video keeps the code it needs, in the player and in the saved file.
 // node tests/stress/ui/slides-video.mjs   (ENGINE=webkit for WebKit)
+import JSZip from 'jszip'
 import { launch, start, check, done } from './harness.mjs'
 
 const { browser, context, page, logs } = await launch({ tauri: false })
 // No network: the poster falls back to a plain one, and the player is a stand-in page.
 await context.route('https://i.ytimg.com/**', (route) => route.abort())
 await context.route('https://www.youtube-nocookie.com/**', (route) => route.fulfill({ contentType: 'text/html', body: '<body style="background:#123">player</body>' }))
+await context.route('https://player.vimeo.com/**', (route) => route.fulfill({ contentType: 'text/html', body: '<body style="background:#123">player</body>' }))
 try {
   await start(page)
   await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('pptx'))
@@ -80,6 +83,18 @@ try {
   await page.locator('.sc-frame-overlay iframe').waitFor()
   await page.getByRole('button', { name: 'Remove', exact: true }).click()
   check('removing the link stops it', await page.locator('.sc-frame-overlay').count() === 0)
+
+  await page.getByRole('button', { name: 'Media', exact: true }).click()
+  await field.fill('https://vimeo.com/123456/abcdef0123')
+  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.waitForFunction(() => window.__slides.elements.some((e) => e.link?.url?.includes('vimeo')))
+  await page.mouse.dblclick(center.x, center.y)
+  await page.locator('.sc-frame-overlay iframe').waitFor()
+  const player = await page.locator('.sc-frame-overlay iframe').getAttribute('src')
+  check('an unlisted Vimeo video plays with its code', player === 'https://player.vimeo.com/video/123456?h=abcdef0123&autoplay=1', player)
+  const saved = await JSZip.loadAsync(await page.evaluate(() => Array.from(window.__slides.save())))
+  const rels = await saved.file('ppt/slides/_rels/slide1.xml.rels').async('string')
+  check('and its link in the file keeps the code', rels.includes('"https://vimeo.com/123456/abcdef0123"'), rels)
 } finally {
   await done(browser, logs)
 }
