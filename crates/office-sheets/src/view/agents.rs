@@ -857,21 +857,34 @@ impl Walk {
                 renamed.follow(i, on, s);
             }
         }
+        // A slicer made of a column the agent renamed.
+        for (table, _) in &self.columns {
+            self.without.name_slicers(table);
+        }
         Ok(())
     }
 
     fn set_names(&mut self, step: &CStep) -> Result<(), Stays> {
-        let CStep::Names { before, .. } = step else { return Ok(()) };
+        let CStep::Names { before, after } = step else { return Ok(()) };
         self.names_changed = true;
+        // As they'd be with the columns called what they were.
+        let without = |names: &(Vec<crate::DefinedName>, Origin)| {
+            let mut doc = Document::new(office_core::model::Kind::Sheets);
+            doc.origin = names.1.clone();
+            crate::excel_mut(&mut doc).names = names.0.clone();
+            let mut v = SheetsView::scratch(doc, office_core::model::Kind::Sheets);
+            for (_, renamed) in self.columns.iter().rev() {
+                let back = renamed.clone().back();
+                v.rewrite_names(|_, f| back.formula(f, false).unwrap_or_else(|| f.to_string()));
+            }
+            Box::new((crate::names(&v.doc).to_vec(), v.doc.origin.clone()))
+        };
+        let (before, after) = (without(before), without(after));
         let doc = &self.without.doc;
         if crate::names(doc) != before.0 || !same_origin(&doc.origin, &before.1) {
             return Err(Stays);
         }
-        self.without.apply(step, false);
-        for (_, renamed) in self.columns.iter().rev() {
-            let back = renamed.clone().back();
-            self.without.rewrite_names(|_, f| back.formula(f, false).unwrap_or_else(|| f.to_string()));
-        }
+        self.without.apply(&CStep::Names { before, after }, false);
         Ok(())
     }
 
