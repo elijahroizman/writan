@@ -99,6 +99,7 @@ A comment is a mark's `/Contents`, and a reply is a note with `/IRT`. The rules 
 
 - PDFium can't put an annotation back as it was. So deleting only hides the mark, under the key `WritanRemoved`, and `dropRemoved` takes it out of everything that's written.
 - Editing drops `/RC`, the formatted copy that Acrobat would show instead of the new text.
+- A file's permissions decide about comments, new ones too, but not about marks without one.
 
 ## Crash recovery
 

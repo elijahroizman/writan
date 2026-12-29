@@ -179,6 +179,7 @@ export interface NoteText {
   rich?: string
 }
 
+/** A comment or a reply as it's written: its new name, and what it says. */
 export interface NewReply {
   id: string
   author: string
@@ -449,6 +450,8 @@ export interface Api {
   /** Change what a comment says and nothing else about the mark. Returns what it said. */
   setNote(key: number, mark: MarkRef, text: NoteText): NoteText
   addReply(key: number, to: MarkRef, reply: NewReply): MarkRef
+  /** Add a mark with a comment: a highlight, or a note on its own. With nothing to say, it's only signed. */
+  addComment(key: number, annot: PdfAnnotationObject, note: NewReply): MarkRef
   /** Take marks off the page, with their popups. A reply to one of them then replies to what that one replied to. */
   removeMarks(key: number, marks: MarkRef[]): RemovedMarks
   /** Put them back exactly as they were. */

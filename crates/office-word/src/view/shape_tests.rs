@@ -455,7 +455,7 @@ fn any_act(v: &mut WordView, next: &mut dyn FnMut(u32) -> u32) -> String {
     let text = office_engine::text::flat(p).text;
     let drawn: Vec<usize> = text.match_indices('\u{FFFC}').map(|(i, _)| i).collect();
     let at = |o: usize| Pos::new(Path::top(block), o as u32);
-    let what = next(12);
+    let what = next(14);
     if what > 5 && !drawn.is_empty() {
         let o = drawn[next(drawn.len() as u32) as usize];
         v.set_selection(Selection { anchor: at(o), focus: at(o + 3) });
@@ -485,6 +485,13 @@ fn any_act(v: &mut WordView, next: &mut dyn FnMut(u32) -> u32) -> String {
             act(v, json!({ "do": "looks", "patch": patch }));
         }
         10 => _ = act(v, json!({ "do": "change", "preset": (["star5", "rect"][next(2) as usize]) })),
+        11 => v.crop_picture(&mut host, [f64::from(next(3) * 10), 0.0, 0.0, 0.0], (50 * 9525, 40 * 9525), (i64::from(next(3)) * 9525, 0)),
+        12 => {
+            if let Some(img) = v.state().image {
+                let edited = [PNG, &[next(3) as u8]].concat();
+                v.replace_media(&img.media, edited, "image/png", [None, Some(0.8)][next(2) as usize]);
+            }
+        }
         _ if act(v, json!({ "do": "text" })) => v.insert_text("in"),
         _ => v.nudge_drawing(&mut host, 5.0, 3.0),
     }
@@ -691,4 +698,143 @@ fn typing_in_a_group_stops_when_someone_else_deletes_that_shape() {
         let xml = body(&mut room.views[0]);
         assert!(xml.contains(if typed == taken { ">In<" } else { ">Iny<" }), "{xml}");
     }
+}
+
+fn crop_of(v: &WordView) -> [f64; 4] {
+    let c = v.state().image.expect("a picture is selected").crop;
+    [c.left, c.top, c.right, c.bottom]
+}
+
+#[test]
+fn a_picture_beside_the_text_is_cropped_and_sized() {
+    for to in ["square", "tight", "topAndBottom", "behind", "inFront"] {
+        let mut v = with_picture();
+        let mut host = FixedMeasurer::default();
+        assert!(act(&mut v, wrap(to)));
+        let DrawingBox(_, x, y, ..) = frame(&mut v).unwrap();
+        let before = body(&mut v);
+        // A quarter off the left: what's left of it stays where it was.
+        v.crop_picture(&mut host, [25.0, 0.0, 0.0, 0.0], (60 * 9525, 40 * 9525), (20 * 9525, 0));
+        assert_eq!(crop_of(&v), [25.0, 0.0, 0.0, 0.0], "{to}");
+        let DrawingBox(_, nx, ny, w, h, ..) = frame(&mut v).unwrap();
+        assert!(close([nx, ny, w, h], [x + 20.0, y, 60.0, 40.0]), "{to}: {nx} {ny} {w} {h} from {x} {y}");
+
+        // The same in the file, where it can be cropped again and has its own size back.
+        let mut again = WordView::open(&v.save().unwrap()).unwrap();
+        again.layout(&mut host);
+        again.set_selection(v.selection().clone());
+        again.pick_anchored(0);
+        assert_eq!(crop_of(&again), [25.0, 0.0, 0.0, 0.0], "{to}");
+        again.crop_picture(&mut host, [25.0, 50.0, 0.0, 0.0], (60 * 9525, 20 * 9525), (0, 20 * 9525));
+        assert_eq!(crop_of(&again), [25.0, 50.0, 0.0, 0.0], "{to}");
+        let xml = body(&mut again);
+        assert!(xml.contains(r#"<a:srcRect l="25000" t="50000"/><a:stretch>"#), "{xml}");
+        assert_eq!(xml.matches(r#"cx="571500" cy="190500""#).count(), 2, "{xml}");
+        again.set_image_size(100 * 9525, 50 * 9525);
+        assert_eq!(again.state().image.unwrap().width_emu, 100 * 9525);
+        again.reset_image_size();
+        assert_eq!(again.state().image.unwrap().width_emu, 9525, "its own size is one pixel");
+
+        // Undo takes the whole crop back at once.
+        v.undo();
+        assert_eq!(body(&mut v), before, "{to}");
+    }
+}
+
+#[test]
+fn whats_left_of_an_aligned_picture_stays_where_it_is() {
+    let to = |axis: &str, from: &str, to: &str| {
+        format!(r#"<wp:position{axis} relativeFrom="{from}"><wp:align>{to}</wp:align></wp:position{axis}>"#)
+    };
+    let body = anchored(OVER, &(to("H", "margin", "right") + &to("V", "margin", "bottom")), (80, 40), super::drawing_tests::PICTURE);
+    let (mut v, mut host) = open(&body);
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+    v.pick_anchored(0);
+    let DrawingBox(_, x, y, ..) = frame(&mut v).unwrap();
+    v.crop_picture(&mut host, [0.0, 0.0, 50.0, 50.0], (40 * 9525, 20 * 9525), (0, 0));
+    let DrawingBox(_, nx, ny, w, h, ..) = frame(&mut v).unwrap();
+    assert!(close([nx, ny, w, h], [x, y, 40.0, 20.0]), "{nx} {ny} {w} {h} from {x} {y}");
+}
+
+#[test]
+fn a_picture_beside_the_text_takes_an_edited_one() {
+    let edited = |n: u8| [PNG, &[n]].concat();
+    let shown = |v: &mut WordView| {
+        let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+        let id = xml.split("r:embed=\"").nth(1).unwrap().split('"').next().unwrap();
+        let part = pkg.target("word/document.xml", pkg.rels("word/document.xml").unwrap().get(id).unwrap()).unwrap();
+        pkg.part(&part).unwrap().to_vec()
+    };
+    let mut v = with_picture();
+    let in_text = v.state().image.unwrap().media;
+    assert!(act(&mut v, wrap("square")));
+    v.crop_picture(&mut FixedMeasurer::default(), [25.0, 0.0, 0.0, 0.0], (60 * 9525, 40 * 9525), (0, 0));
+    // Its editor was opened while it was in the text, and it's turned there: a new shape, without the old crop.
+    let first = v.replace_media(&in_text, edited(1), "image/png", Some(2.0)).expect("it's found by the name it had");
+    let now = v.state().image.expect("still selected");
+    assert_eq!((now.media.as_str(), now.width_emu, now.height_emu), (first.as_str(), 60 * 9525, 120 * 9525));
+    assert_eq!(crop_of(&v), [0.0; 4]);
+    assert_eq!(shown(&mut v), edited(1));
+    v.undo();
+    assert_eq!(crop_of(&v), [25.0, 0.0, 0.0, 0.0]);
+    assert_eq!(shown(&mut v), PNG);
+    v.redo();
+
+    // Saved again from the same editor, after going back into the text and after the file is opened again.
+    assert!(act(&mut v, wrap("inline")));
+    let second = v.replace_media(&first, edited(2), "image/png", None).expect("in the text it goes by the same name");
+    assert_eq!(shown(&mut v), edited(2));
+    assert!(act(&mut v, wrap("behind")));
+    assert!(v.replace_media(&second, edited(3), "image/png", None).is_some());
+    let mut again = WordView::open(&v.save().unwrap()).unwrap();
+    again.layout(&mut FixedMeasurer::default());
+    again.set_selection(v.selection().clone());
+    again.pick_anchored(0);
+    let media = again.state().image.unwrap().media;
+    assert!(again.replace_media(&media, edited(4), "image/png", None).is_some());
+    assert_eq!(shown(&mut again), edited(4));
+    assert!(again.replace_media("word/media/none.png", edited(5), "image/png", None).is_none());
+
+    // A copy in the text shows the same picture, so it takes the edited one too, whichever was picked.
+    let mut v = with_picture();
+    let copied = v.copy();
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 0)));
+    v.paste(&copied.0, Some(&copied.1));
+    let pictures = |v: &WordView, media: &str| {
+        super::commands::find_inlines(v.body(), &|i| matches!(i, Inline::Image(img) if img.media == media)).len()
+    };
+    let end = |o| Pos::new(Path::top(0), o);
+    v.set_selection(Selection { anchor: end(5), focus: end(8) });
+    assert!(act(&mut v, wrap("square")));
+    assert_eq!(pictures(&v, &in_text), 1);
+    let beside = v.state().image.unwrap().media;
+    let new = v.replace_media(&beside, edited(6), "image/png", None).unwrap();
+    assert_eq!((pictures(&v, &new), shown(&mut v)), (1, edited(6)));
+}
+
+#[test]
+fn a_picture_in_a_header_takes_an_edited_one_and_a_flipped_one_isnt_cropped() {
+    let pic = anchored(OVER, &at(("page", 20), ("page", 20)), (80, 40), super::drawing_tests::PICTURE);
+    let mut v =
+        WordView::open(&doc(&pic.replace("</pic:blipFill>", r#"</pic:blipFill><pic:spPr><a:xfrm flipH="1"/></pic:spPr>"#), &pic)).unwrap();
+    let mut host = FixedMeasurer::default();
+    v.layout(&mut host);
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+    v.pick_anchored(0);
+    let img = v.state().image.unwrap();
+    assert_eq!((img.media.as_str(), img.can_crop), ("word/media/p.png", false));
+    let before = v.save().unwrap();
+    assert!(v.replace_media("word/media/p.png", PNG, "image/png", Some(1.0)).is_some());
+    let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    for part in ["word/document.xml", "word/header1.xml"] {
+        let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+        let id = xml.split("r:embed=\"").nth(1).unwrap().split('"').next().unwrap();
+        let to = pkg.target(part, pkg.rels(part).unwrap().get(id).unwrap()).unwrap();
+        assert_eq!(pkg.part(&to).unwrap(), PNG, "{part}");
+        assert!(xml.contains(r#"cx="762000" cy="762000""#), "{xml}");
+    }
+    v.undo();
+    let was = |bytes: &[u8]| office_core::opc::Package::read(bytes).unwrap().part("word/header1.xml").unwrap().to_vec();
+    assert_eq!(was(&v.save().unwrap()), was(&before), "one undo takes back both");
 }

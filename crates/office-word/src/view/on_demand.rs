@@ -20,6 +20,7 @@ use serde_json::Value;
 
 use super::border_art;
 use super::controls::{fillable, without_controls};
+use super::drawing_edit::DrawingId;
 use super::drawings::Shapes;
 use super::resolve::resolved_latex_spec;
 use super::shape_make::ShapeDraft;
@@ -273,6 +274,23 @@ on_demand! {
     fn add_bullet(view: &mut WordView, bytes: Vec<u8>, kind: &str) -> Option<String>, else None;
     {
         view.add_bullet_picture(bytes, kind)
+    }
+
+    /// The pictures beside the text that show `media`, and putting `id` in their place (see `WordView::replace_media`).
+    fn pictures_beside(view: &WordView, media: &str) -> Vec<(StoryId, DrawingId)>, else Vec::new();
+    {
+        view.pictures_beside(media)
+    }
+
+    /// What pictures in the text go by that show the part `media`, as one beside it does.
+    fn copies_in_text(view: &WordView, media: &str) -> Vec<String>, else Vec::new();
+    {
+        view.copies_in_text(media)
+    }
+
+    fn swap_beside(view: &mut WordView, found: &[(StoryId, DrawingId)], id: &str, reshape: Option<f64>) -> Option<String>, else None;
+    {
+        view.swap_beside(found, id, reshape)
     }
 
     /// What the format painter copies, and painting it.
