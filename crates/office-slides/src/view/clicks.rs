@@ -2,7 +2,7 @@
 //! action settings have it.
 
 use office_core::formats::common::{rel_attr, slide_ref, SLIDE_JUMP};
-use office_core::model::{Frame, FrameContent, Origin, Slide};
+use office_core::model::{Frame, FrameContent, Inline, Origin, Paragraph, Slide};
 use office_core::opc::Package;
 use office_core::xml::{ns, Element, Node};
 
@@ -22,12 +22,27 @@ fn click_of(f: &Frame) -> Option<&Element> {
 /// Where a click on a frame goes in a slideshow: one of [`PLACES`], or a slide as [`slide_ref`] names it. A link the
 /// frame was given since is in its place. `part` is the slide's.
 pub(super) fn jump_of(pkg: Option<&Package>, part: Option<&str>, f: &Frame) -> Option<String> {
-    let click = click_of(f).filter(|_| f.link.is_none())?;
+    place_of(pkg, part, click_of(f).filter(|_| f.link.is_none())?)
+}
+
+/// Where a click's markup goes in a slideshow, as [`jump_of`] says it.
+fn place_of(pkg: Option<&Package>, part: Option<&str>, click: &Element) -> Option<String> {
     let action = click.attr("action")?;
     if action.eq_ignore_ascii_case(SLIDE_JUMP) {
         return named(pkg, part, rel_attr(click, "id")?);
     }
     action.strip_prefix(SHOW_JUMP).map(str::to_string)
+}
+
+/// Where a click on the text at `offset` goes in a slideshow: an address, or `jump:` and a place as [`jump_of`] says it.
+pub(super) fn link_at(pkg: Option<&Package>, part: Option<&str>, p: &Paragraph, offset: u32) -> Option<String> {
+    let (i, _) = office_engine::text::inline_at(p, offset)?;
+    let Inline::Text(r) = &p.content[i] else { return None };
+    if let Some(link) = &r.link {
+        return link.url.clone();
+    }
+    let click = r.origin.get()?.path(ns::A, &["rPr", "hlinkClick"])?;
+    place_of(pkg, part, click).map(|to| format!("jump:{to}"))
 }
 
 /// The slide a jump's `r:id` names, as [`slide_ref`] does.
@@ -170,6 +185,7 @@ impl SlidesView {
 
 #[cfg(test)]
 mod tests {
+    use office_engine::display::Item;
     use office_engine::measure::FixedMeasurer;
 
     use super::super::tests::{deck, slide_xml};
@@ -232,6 +248,50 @@ mod tests {
             let mut back = SlidesView::open(&bytes).unwrap();
             assert!(jump(&mut back, 0, id).unwrap().starts_with("slide:"));
         }
+    }
+
+    #[test]
+    fn linked_words_say_where_they_go() {
+        fn links(items: &[Item], out: &mut Vec<(String, String)>) {
+            for i in items {
+                match i {
+                    Item::Text { text, link: Some(to), .. } => out.push((text.clone(), to.clone())),
+                    Item::Group { items, .. } => links(items, out),
+                    _ => {}
+                }
+            }
+        }
+        let bytes = deck(&[&["Go on, end, web"], &["Two"]]);
+        let mut pkg = Package::read(&bytes).unwrap();
+        let part = "ppt/slides/slide1.xml";
+        let second = pkg.relate(part, "slide", "ppt/slides/slide2.xml").unwrap();
+        let web = pkg.relate_external(part, "hyperlink", "https://example.com/").unwrap();
+        let run = |text: &str, id: &str, action: &str| {
+            format!(
+                r#"<a:r><a:rPr><a:hlinkClick xmlns:r="{}" r:id="{id}"{action}/></a:rPr><a:t>{text}</a:t></a:r><a:r><a:t>, </a:t></a:r>"#,
+                ns::R
+            )
+        };
+        let text = [
+            run("Go on", &second, r#" action="ppaction://hlinksldjump""#),
+            run("end", "", r#" action="ppaction://hlinkshowjump?jump=endshow""#),
+            run("web", &web, ""),
+        ]
+        .concat();
+        let cell = format!(r#"<a:tc><a:txBody><a:bodyPr/><a:p>{text}</a:p></a:txBody><a:tcPr/></a:tc>"#);
+        let table = format!(
+            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="20" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="6000000" cy="400000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="6000000"/></a:tblGrid><a:tr h="400000">{cell}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:spTree>"#
+        );
+        let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+        let at = (xml.find("<a:r>").unwrap(), xml.rfind("</a:r>").unwrap() + 6);
+        let xml = format!("{}{text}{}", &xml[..at.0], &xml[at.1..]).replace("</p:spTree>", &table);
+        pkg.replace(part, xml.into_bytes()).unwrap();
+        let mut v = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
+        let mut found = Vec::new();
+        links(&v.paint(&mut FixedMeasurer::default(), 0).items, &mut found);
+        let to = [("Go on", "jump:slide:ppt/slides/slide2.xml"), ("end", "jump:endshow"), ("web", "https://example.com/")];
+        let to: Vec<_> = to.iter().chain(&to).map(|(text, to)| (text.to_string(), to.to_string())).collect();
+        assert_eq!(found, to);
     }
 
     #[test]
