@@ -6,12 +6,12 @@
 //! goes by what it's for ([`Growth`]) and makes it anew from the workbook as it is by then ([`SheetsView::planned`]), which
 //! may leave nothing of it. Its author's copy does too.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use office_core::formats::xlsx::escape;
 use office_core::model::{CellRef, Range, SheetCell, Value};
-use office_core::xml::{ns, Element, XmlDoc};
+use office_core::xml::{ns, Element, Node, XmlDoc};
 use office_engine::collab;
 use serde::{Deserialize, Serialize};
 
@@ -35,9 +35,9 @@ pub struct Growth {
     /// The table's part.
     pub(super) part: String,
     pub(super) rows: u32,
-    /// The ids of its new columns, which two people's have in common, and what each is called where its header has a formula:
-    /// that can come to something else on another copy.
-    pub(super) cols: Vec<(String, Option<String>)>,
+    /// The ids of its new columns, which two people's have in common, and where the header of one has a formula, that and what
+    /// it's called: it can come to something else on another copy.
+    pub(super) cols: Vec<(String, Option<HeaderFormula>)>,
     /// The ids of the columns that get a formula.
     pub(super) fills: Vec<String>,
     /// Those steps take it back.
@@ -45,13 +45,16 @@ pub struct Growth {
     pub(super) undone: bool,
 }
 
+/// A header's formula, and what its column is called.
+pub(super) type HeaderFormula = (String, String);
+
 /// What a table should become.
 pub(super) struct Wanted {
     pub to: Range,
     /// The columns to fill with the one formula in them.
     pub fills: Vec<u32>,
     /// The new columns, with what [`Growth::cols`] says of them, unless it's this copy that has the table grow.
-    pub names: Option<BTreeMap<u32, Option<String>>>,
+    pub names: Option<BTreeMap<u32, Option<HeaderFormula>>>,
 }
 
 /// What goes in the cells of a table that grows.
@@ -169,16 +172,19 @@ impl SheetsView {
             others.peek().is_some() && others.all(|c| c.is_none_or(|c| c.value.is_empty() && !crate::cell_has_formula(c)))
         };
         let fills = formula.filter(|at| to.end.row == range.end.row && rows.contains(&at.row) && empty(at));
+        if to == range && fills.is_none() {
+            return;
+        }
         let header = header_row(&xml.root, range);
-        let named_by = |col: u32| header.is_some_and(|row| has_formula(CellRef::new(row, col)));
-        let by_formula: Vec<bool> = (range.end.col + 1..=to.end.col).map(named_by).collect();
+        let formula_of = |col: u32| crate::formula(&self.doc, sheet, CellRef::new(header?, col));
+        let formulas: Vec<Option<String>> = (range.end.col + 1..=to.end.col).map(formula_of).collect();
         let last = *data_rows(&xml.root, range).end();
         let wanted = Wanted { to, fills: fills.map(|at| at.col).into_iter().collect(), names: None };
         let Some((xml, put)) = self.planned(sheet, (*xml).clone(), wanted) else { return };
         let columns: Vec<&Element> = columns(&xml.root).collect();
         let id = fills.and_then(|at| columns.get((at.col - range.start.col) as usize)?.attr("id"));
-        let new = columns[range.cols() as usize..].iter().zip(by_formula);
-        let cols = new.filter_map(|(c, by)| Some((c.attr("id")?.to_string(), by.then(|| named(c))))).collect();
+        let new = columns[range.cols() as usize..].iter().zip(formulas);
+        let cols = new.filter_map(|(c, f)| Some((c.attr("id")?.to_string(), f.map(|f| (f, named(c)))))).collect();
         let rows = to.rows() - range.rows();
         let growth = Growth { part: part.clone(), rows, cols, fills: id.map(str::to_string).into_iter().collect(), undone: false };
         let mut steps = vec![CStep::Grow(growth), self.put_table(&part, &xml.to_bytes()), self.put_cells(sheet, put)];
@@ -202,7 +208,8 @@ impl SheetsView {
         }
         let Some((_, xml, range, _)) = self.table_for(sheet, new).filter(|t| t.2 != t.3) else { return };
         let Some(called) = xml.root.attr("displayName") else { return };
-        for (at, _, cell) in cells.iter_mut().filter(|c| new.contains(&c.0) && !range.contains(c.0)) {
+        let new: HashSet<CellRef> = new.iter().copied().collect();
+        for (at, _, cell) in cells.iter_mut().filter(|c| !range.contains(c.0) && new.contains(&c.0)) {
             let Some(cell) = cell.as_mut().filter(|c| bare(c)) else { continue };
             let f = with_tables(cell.formula.as_deref().map_or("", |f| f), Some(called));
             rewrite_formula(cell, f);
@@ -376,7 +383,7 @@ impl SheetsView {
         table: &mut Element,
         (from, to): (Range, Range),
         header: Option<u32>,
-        names: Option<&BTreeMap<u32, Option<String>>>,
+        names: Option<&BTreeMap<u32, Option<HeaderFormula>>>,
         put: &mut HashMap<CellRef, String>,
     ) -> bool {
         let mut all: BTreeMap<u32, String> = (0..).zip(columns(table).map(named)).collect();
@@ -388,7 +395,7 @@ impl SheetsView {
             let varies = cell.is_some_and(|c| c.spilled.yes() || crate::cell_has_formula(c));
             let says = match (names.filter(|_| varies), at) {
                 (Some(names), _) => match names.get(&col) {
-                    Some(Some(name)) => name.clone(),
+                    Some(Some((f, name))) if at.and_then(|at| crate::formula(&self.doc, sheet, at)).as_ref() == Some(f) => name.clone(),
                     _ => return false,
                 },
                 (None, Some(at)) => self.header_text(sheet, at),
@@ -472,32 +479,35 @@ pub(super) fn new_rows(xml: &XmlDoc, to: Range) -> Option<Rows> {
     Some((*data_rows(&xml.root, range).end(), to))
 }
 
-/// `live`, a table's part, without the rows and columns that a change gave it, or the formulas. `made` is what that made of it.
-/// `None` where others have changed it so that these can't go.
-pub(super) fn without(live: &[u8], made: &[u8], growth: &Growth) -> Option<Vec<u8>> {
-    let mut table = office_core::xml::parse(live).ok()?.root;
-    let made = office_core::xml::parse(made).ok()?.root;
-    let (mut range, sent) = (tables::range(&table)?, tables::range(&made)?);
-    let cols = growth.cols.len();
-    let last = columns(&table).skip((range.cols() as usize).saturating_sub(cols)).map(|c| c.attr("id"));
-    let mine = last.eq(growth.cols.iter().map(|c| Some(c.0.as_str())));
-    let filtered = |t: &Element| t.child(ns::X, "autoFilter").is_some_and(super::filter::filters);
-    if count(&table, "totalsRowCount", 0) > 0 || !mine || cols > 0 && filtered(&table) {
+/// `live`, a table's part, without the rows, columns and formulas that it has in `made` and not in `was`, the same part after
+/// and before it grew. `None` where others have changed it so that these can't go.
+pub(super) fn without(live: &[u8], made: &[u8], was: &[u8]) -> Option<Vec<u8>> {
+    let root = |part| office_core::xml::parse(part).ok().map(|x| x.root);
+    let (mut table, made, was) = (root(live)?, root(made)?, root(was)?);
+    let (mut range, sent, from) = (tables::range(&table)?, tables::range(&made)?, tables::range(&was)?);
+    let id = |c: &Element| c.attr("id").map(str::to_string);
+    let before: HashMap<_, bool> = columns(&was).map(|c| (id(c), c.child(ns::X, "calculatedColumnFormula").is_some())).collect();
+    let added: Vec<_> = columns(&made).map(id).filter(|id| !before.contains_key(id)).collect();
+    let left = (range.cols() as usize).checked_sub(added.len()).filter(|left| *left > 0)?;
+    let filtered = table.child(ns::X, "autoFilter").is_some_and(super::filter::filters);
+    if count(&table, "totalsRowCount", 0) > 0
+        || !columns(&table).skip(left).map(id).eq(added.iter().cloned())
+        || !added.is_empty() && filtered
+    {
         return None;
     }
-    if growth.rows > 0 {
-        // Those may not be the last ones now.
-        if range.rows() != sent.rows() {
-            return None;
-        }
-        range.end.row -= growth.rows;
+    let rows = sent.rows().checked_sub(from.rows())?;
+    // Those may not be the last ones now.
+    if rows > 0 && range.rows() != sent.rows() {
+        return None;
     }
-    range.end.col -= cols as u32;
-    if let Some(list) = table.child_mut(ns::X, "tableColumns") {
-        list.children.truncate(range.cols() as usize);
-        list.set_attr("", "count", range.cols().to_string());
+    (range.end.row, range.end.col) = (range.end.row - rows, range.start.col + left as u32 - 1);
+    if let Some(list) = table.child_mut(ns::X, "tableColumns").filter(|_| !added.is_empty()) {
+        // There can be space between them.
+        list.children.retain(|n| !matches!(n, Node::Element(c) if c.is(ns::X, "tableColumn") && added.contains(&id(c))));
+        list.set_attr("", "count", left.to_string());
     }
-    for c in columns_mut(&mut table).filter(|c| growth.fills.iter().any(|f| c.attr("id") == Some(f))) {
+    for c in columns_mut(&mut table).filter(|c| before.get(&id(c)) == Some(&false)) {
         c.remove_children(ns::X, "calculatedColumnFormula");
     }
     set_range(&mut table, range);
@@ -623,6 +633,22 @@ pub(super) mod tests {
         assert_eq!(table(&v), "B2:E4");
         v.undo();
         assert_eq!((table(&v), v.sheets()[0].value(at("E2"))), ("B2:D4".into(), &Value::Number(2026.0)));
+    }
+
+    #[test]
+    fn a_part_with_space_between_its_columns_keeps_them() {
+        let mut pkg = Package::read(&sales().save().unwrap()).unwrap();
+        let xml =
+            String::from_utf8(pkg.part("xl/tables/table1.xml").unwrap().to_vec()).unwrap().replace("<tableColumn ", "\n  <tableColumn ");
+        pkg.replace("xl/tables/table1.xml", xml.clone().into_bytes()).unwrap();
+        let live = xml.as_bytes();
+        let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "Book.xlsx").unwrap();
+        v.set_input(0, at("E3"), "=[@Bags]");
+        let made = v.doc.package.as_ref().unwrap().part("xl/tables/table1.xml").unwrap().to_vec();
+        v.set_input(0, at("B5"), "1");
+        let longer = v.doc.package.as_ref().unwrap().part("xl/tables/table1.xml").unwrap().to_vec();
+        let back = String::from_utf8(without(&longer, &made, live).unwrap()).unwrap();
+        assert!(back.contains(r#"ref="B2:D5""#) && back.contains(r#"count="3""#) && back.matches("<tableColumn ").count() == 3, "{back}");
     }
 
     #[test]
