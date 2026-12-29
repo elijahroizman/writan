@@ -1,6 +1,6 @@
 use office_core::drawing::look::{FillLook, GradientLook};
 use office_core::drawing::Xfrm;
-use office_core::model::{Body, Document, Frame, Paragraph, Slide};
+use office_core::model::{Body, Document, Frame, Inline, Paragraph, Run, Slide};
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_core::{Compiler, Kind};
@@ -1847,8 +1847,8 @@ fn replace_all_keeps_one_step_per_slide_even_for_interleaved_matches() {
     let labels = ["Item item"; 50];
     let mut v = SlidesView::open(&deck(&[&labels, &labels])).unwrap();
     let before = v.slides().to_vec();
-    let mut matches: Vec<_> = (2..52).flat_map(|id| [(1, id), (0, id)]).collect();
-    matches.extend([(0, 2), (0, 999), (8, 2)]);
+    let mut matches: Vec<_> = (2..52).flat_map(|id| [(1, Some(id)), (0, Some(id))]).collect();
+    matches.extend([(0, Some(2)), (0, Some(999)), (8, Some(2)), (0, None)]);
     assert_eq!(v.replace(&matches, " item ", "item!"), 101);
     for (i, slide) in v.slides().iter().enumerate() {
         for f in &slide.frames {
@@ -1865,6 +1865,54 @@ fn replace_all_keeps_one_step_per_slide_even_for_interleaved_matches() {
     assert!(v.redo());
     assert_eq!(v.slides(), after);
     assert_eq!(v.history.undo().unwrap().steps.len(), 2);
+}
+
+#[test]
+fn replace_reaches_text_of_several_looks_in_groups_tables_and_notes() {
+    let mixed = |parts: &[(&str, bool)]| {
+        let run = |(text, bold): &(&str, bool)| {
+            Inline::Text(Run { text: text.to_string(), props: RunProps { bold: Some(*bold), ..Default::default() }, ..Default::default() })
+        };
+        Paragraph { content: parts.iter().map(run).collect(), ..Default::default() }
+    };
+    let looks = |p: &Paragraph| p.runs().map(|r| (r.text.clone(), r.props.bold.unwrap())).collect::<Vec<_>>();
+    let texts = |parts: &[(&str, bool)]| parts.iter().map(|(t, b)| (t.to_string(), *b)).collect::<Vec<_>>();
+    let half_bold = [("A Bud", true), ("g", false), ("et, a bu", true), ("DGET", false)];
+
+    let mut v = SlidesView::open(&deck(&[&["x", "x"], &["budget"]])).unwrap();
+    v.insert_table(2, 2);
+    v.change_slide(0, None, |s| {
+        for f in &mut s.frames {
+            match &mut f.content {
+                FrameContent::Shape { text: Some(body), .. } => body.paragraphs = vec![mixed(&half_bold)],
+                FrameContent::Table { table } => table.rows[1].cells[1].blocks = vec![Block::Paragraph(mixed(&half_bold))],
+                _ => {}
+            }
+        }
+    });
+    let ids: Vec<u32> = v.slides()[0].frames.iter().map(|f| f.id).collect();
+    v.select_frames(ids[1..].to_vec());
+    v.group(&mut FixedMeasurer::default());
+    v.set_notes(0, "Say the budget\nand go on");
+    let notes = vec![mixed(&half_bold), Paragraph::text("and go on")];
+    crate::set_notes(&mut v.doc, 0, notes.clone());
+
+    let found = v.find("budget");
+    let group = v.slides()[0].frames[1].id;
+    assert_eq!(found, [(0, Some(ids[0])), (0, Some(group)), (0, None), (1, Some(2))]);
+    assert_eq!(v.replace(&found[..3], "budget", "Plan"), 3);
+    let after = texts(&[("A Plan", true), (", a Plan", true)]);
+    let all = v.slides()[0].frames.iter().flat_map(|f| f.paragraphs()).filter(|p| !p.content.is_empty()).map(looks).collect::<Vec<_>>();
+    assert_eq!(all, [after.clone(), after.clone(), after.clone()]);
+    assert_eq!(looks(&crate::notes(&v.doc, 0)[0]), after);
+    assert_eq!(v.find("budget"), [(1, Some(2))]);
+
+    let back = SlidesView::open(&v.save().unwrap()).unwrap();
+    assert_eq!(crate::notes_text(&back.doc, 0), "A Plan, a Plan\nand go on");
+    assert_eq!(back.find("plan").len(), 3);
+    assert!(v.undo());
+    assert_eq!(v.find("budget"), found);
+    assert_eq!(crate::notes(&v.doc, 0), notes);
 }
 
 #[test]

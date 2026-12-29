@@ -527,19 +527,18 @@ fn notes_slice<'a>(doc: &'a Document, part: &str) -> Option<&'a [Paragraph]> {
 
 /// A slide's speaker notes.
 pub fn notes(doc: &Document, slide_index: usize) -> Vec<Paragraph> {
-    let Some(part) = slides(doc).get(slide_index).and_then(|s| s.part.as_deref()) else { return Vec::new() };
-    notes_slice(doc, part).map(<[Paragraph]>::to_vec).unwrap_or_default()
+    notes_of(doc, slide_index).to_vec()
+}
+
+/// [`notes`] without copying them.
+pub(crate) fn notes_of(doc: &Document, slide_index: usize) -> &[Paragraph] {
+    slides(doc).get(slide_index).and_then(|s| notes_slice(doc, s.part.as_deref()?)).unwrap_or_default()
 }
 
 /// Plain text of a slide's speaker notes without cloning paragraphs.
 pub fn notes_text(doc: &Document, slide_index: usize) -> String {
-    let Some(part) = slides(doc).get(slide_index).and_then(|s| s.part.as_deref()) else { return String::new() };
-    let Some(list) = notes_slice(doc, part) else { return String::new() };
-    if list.is_empty() {
-        return String::new();
-    }
     let mut out = String::new();
-    for (i, p) in list.iter().enumerate() {
+    for (i, p) in notes_of(doc, slide_index).iter().enumerate() {
         if i > 0 {
             out.push('\n');
         }

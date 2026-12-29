@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from
 import { Button, IconButton } from '../../../components/ui'
 import { useFieldSpelling } from '../../../lib/fieldSpelling'
 import { when } from '../../../lib/when'
-import type { Annot, PageInfo } from '../engine/protocol'
+import type { Annot, Box, PageInfo } from '../engine/protocol'
 import { canRemove, isEditable, isStatus, noteRemoval, noteText, rootOf, takesReplies, threadOf } from '../notes'
 import type { AnnotationActions } from './layers'
 
@@ -25,11 +25,10 @@ function NoteDate({ date }: { date: unknown }) {
 }
 
 /** Kept on the page (which cuts off what goes past its edges), right of the mark when there's room, else left of it. */
-function place(root: Annot, page: PageInfo, unit: number): CSSProperties {
+function place(b: Box, page: PageInfo, unit: number): CSSProperties {
   const pageW = page.width * unit
   const pageH = page.height * unit
   const width = Math.min(NOTE_WIDTH, Math.max(120, pageW - 16))
-  const b = root.box
   let left = (b.x + b.w) * unit + 8
   if (left + width > pageW - 8) left = b.x * unit - 8 - width
   left = Math.max(8, Math.min(left, pageW - 8 - width))
@@ -83,7 +82,7 @@ export function NotePopup({ annot, annots, index, page, unit, actions }: { annot
       role="dialog"
       aria-label={file && !entries.length ? 'Attached file' : 'Comment'}
       tabIndex={-1}
-      style={place(root, page, unit)}
+      style={place(root.box, page, unit)}
       // A press here selects the note's text, not the page's.
       onPointerDown={(e) => e.stopPropagation()}
     >
@@ -164,6 +163,27 @@ export function NotePopup({ annot, annots, index, page, unit, actions }: { annot
           </span>
         </div>
       )}
+    </div>
+  )
+}
+
+/** The same card for a comment that's being started on `box`, which isn't in the PDF until it's kept. `stay`: the person is still at it. */
+export function NewNote({ box, page, unit, actions, onSubmit, onDone }: { box: Box; page: PageInfo; unit: number; actions: AnnotationActions; onSubmit(text: string, stay: boolean): void; onDone(): void }) {
+  const card = useRef<HTMLDivElement>(null)
+  // Scrolled away, it doesn't come back: what was written is kept by then.
+  const shown = useRef(false)
+  const gone = useRef(onDone)
+  gone.current = onDone
+  useEffect(() => {
+    shown.current = true
+    return () => {
+      shown.current = false
+      window.setTimeout(() => shown.current || gone.current())
+    }
+  }, [])
+  return (
+    <div ref={card} className="annot-note" role="dialog" aria-label="New comment" tabIndex={-1} style={place(box, page, unit)} onPointerDown={(e) => e.stopPropagation()}>
+      <Composer label="Comment" initial="" submit="Comment" actions={actions} onSubmit={(text) => onSubmit(text, !!card.current?.contains(document.activeElement))} onDone={onDone} />
     </div>
   )
 }
