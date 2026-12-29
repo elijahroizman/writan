@@ -144,6 +144,7 @@ mod tests {
             json!({ "cmd": "leaveTextBox" }),
             json!({ "cmd": "cropImage", "left": 0, "top": 1.5, "right": 0, "bottom": 10, "widthEmu": 914400, "heightEmu": 457200 }),
             json!({ "cmd": "altText", "alt": { "text": "A dog", "decorative": false } }),
+            json!({ "cmd": "cropImage", "left": 5, "top": 0, "right": 0, "bottom": 0, "widthEmu": 914400, "heightEmu": 457200, "dx": 9525, "dy": -9525 }),
             json!({ "cmd": "resetImageSize" }),
             json!({ "cmd": "layout", "draft": { "change": "columns", "to": "section", "count": 2, "space": 720, "line": true } }),
             json!({ "cmd": "insertNote", "kind": "footnote" }),

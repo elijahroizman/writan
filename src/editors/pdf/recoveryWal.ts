@@ -28,6 +28,7 @@ export type PdfWalOp =
   | { t: 'removeAnnot'; page: number; target: AnnotLocator }
   | { t: 'setNote'; page: number; target: AnnotLocator; text: NoteText }
   | { t: 'addReply'; page: number; target: AnnotLocator; reply: NewReply }
+  | { t: 'addComment'; page: number; annot: PdfAnnotationObject; note: NewReply }
   /** `removal` names it for a later 'restoreMarks'. */
   | { t: 'removeMarks'; page: number; targets: AnnotLocator[]; removal: number }
   | { t: 'restoreMarks'; page: number; removal: number }
@@ -214,6 +215,8 @@ function validAnnotation(v: unknown) {
     [v.rect.origin.x, v.rect.origin.y, v.rect.size.width, v.rect.size.height].every(Number.isFinite)
 }
 
+const validReply = (v: unknown) => isRecord(v) && !!v.id && [v.id, v.author, v.contents, v.date].every((x) => typeof x === 'string')
+
 function validOp(op: unknown): op is PdfWalOp {
   if (!isRecord(op)) return false
   switch (op.t) {
@@ -227,7 +230,9 @@ function validOp(op: unknown): op is PdfWalOp {
     case 'setNote':
       return isIndex(op.page) && validTarget(op.target) && isRecord(op.text) && [op.text.contents, op.text.modified, op.text.rich].every((x) => x === undefined || typeof x === 'string')
     case 'addReply':
-      return isIndex(op.page) && validTarget(op.target) && isRecord(op.reply) && !!op.reply.id && [op.reply.id, op.reply.author, op.reply.contents, op.reply.date].every((x) => typeof x === 'string')
+      return isIndex(op.page) && validTarget(op.target) && validReply(op.reply)
+    case 'addComment':
+      return isIndex(op.page) && validAnnotation(op.annot) && validReply(op.note)
     case 'removeMarks':
       return isIndex(op.page) && isIndex(op.removal) && Array.isArray(op.targets) && op.targets.length > 0 && op.targets.every(validTarget)
     case 'restoreMarks':
@@ -340,6 +345,13 @@ export async function replayPdfWal(
             if (op.t === 'setNote') await engine.call('setNote', [key, marks[0], op.text], { priority: Priority.action })
             else if (op.t === 'addReply') await engine.call('addReply', [key, marks[0], op.reply], { priority: Priority.action })
             else removals.set(op.removal, await engine.call('removeMarks', [key, marks], { priority: Priority.action }))
+            applied++
+            break
+          }
+          case 'addComment': {
+            const key = keyAt(op.page)
+            if (key === null) throw new Error(`page ${op.page} out of range`)
+            await engine.call('addComment', [key, { ...op.annot, pageIndex: op.page }, op.note], { priority: Priority.action })
             applied++
             break
           }

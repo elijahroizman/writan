@@ -306,6 +306,8 @@ export type SelectedText = { [K in keyof TextLook]: TextLook[K] | null } & {
   highlight: string | null
   /** Times a single line's, or an exact height like `24 pt`. */
   lineSpacing: number | string | null
+  /** In its list, 0 to 8. */
+  level: number | null
   /** Points. */
   spaceBefore: number | null
   spaceAfter: number | null

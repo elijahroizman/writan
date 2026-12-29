@@ -757,18 +757,22 @@ impl SlidesView {
     }
 
     pub fn set_notes(&mut self, index: usize, text_: &str) {
-        let before = crate::notes(&self.doc, index);
+        let before = crate::notes_of(&self.doc, index);
         let after: Vec<Paragraph> = text_.split('\n').map(Paragraph::text).collect();
-        if before.iter().map(|p| p.plain_text()).collect::<Vec<_>>() == after.iter().map(|p| p.plain_text()).collect::<Vec<_>>() {
-            return;
+        if !before.iter().map(|p| p.plain_text()).eq(after.iter().map(|p| p.plain_text())) {
+            self.put_notes(index, after, Some("notes"));
         }
+    }
+
+    fn put_notes(&mut self, index: usize, after: Vec<Paragraph>, kind: Option<&'static str>) {
+        let before = crate::notes(&self.doc, index);
         let sel = self.sel.clone();
         let seed = self.notes_part_seed(index);
         let named = self.slides().get(index).is_some_and(|s| s.part.is_none());
         crate::set_notes_in(&mut self.doc, index, after.clone(), seed.as_deref());
         let part = self.slides().get(index).and_then(|s| s.part.clone());
         self.slides_meta_ver += 1;
-        self.record(vec![SStep::Notes { index, before, after, part, named }], sel, Some("notes"));
+        self.record(vec![SStep::Notes { index, before, after, part, named }], sel, kind);
     }
 
     pub fn set_transition(&mut self, indexes: &[usize], t: Option<crate::Transition>) {
@@ -2659,7 +2663,7 @@ impl SlidesView {
         });
     }
 
-    /// Tab: the next table cell, or a tab character.
+    /// Tab: the next table cell, a list's next level, or a tab character.
     pub fn tab(&mut self, shift: bool) {
         let Some(e) = self.sel.editing.clone() else { return };
         if let Some((_, r, c)) = e.sel.focus.path.cell() {
@@ -2684,7 +2688,7 @@ impl SlidesView {
             }
             return;
         }
-        if !shift {
+        if !self.tab_level(shift) && !shift {
             self.insert_text("\t");
         }
     }
@@ -3033,51 +3037,48 @@ impl SlidesView {
 
     // ---- find and replace ----
 
-    /// Frames whose text holds `query` (any case): (slide, frame id).
-    pub fn find(&self, query: &str) -> Vec<(usize, u32)> {
-        let q = query.trim();
+    /// What holds `query` (any case), slide by slide: each frame, then the speaker notes, which have no frame.
+    pub fn find(&self, query: &str) -> Vec<(usize, Option<u32>)> {
+        let q = text::Needle::new(query.trim());
+        let holds = |p: &Paragraph| q.is_in(&text::flat(p).text);
         let mut out = Vec::new();
-        if q.is_empty() {
-            return out;
-        }
         for (i, s) in self.slides().iter().enumerate() {
-            for f in &s.frames {
-                let t: String = f.paragraphs().iter().map(|p| p.plain_text()).collect::<Vec<_>>().join("\n");
-                if office_engine::text::contains_ci(&t, q) {
-                    out.push((i, f.id));
-                }
+            out.extend(s.frames.iter().filter(|f| f.paragraphs().into_iter().any(holds)).map(|f| (i, Some(f.id))));
+            if crate::notes_of(&self.doc, i).iter().any(holds) {
+                out.push((i, None));
             }
         }
         out
     }
 
-    /// Replaces `query` (any case) with `by` in the frames given, one undo step.
-    /// Returns how many of the frames it changed: a match whose formatting changes partway
-    /// through it isn't replaced, since each run is replaced on its own.
-    pub fn replace(&mut self, matches: &[(usize, u32)], query: &str, by: &str) -> usize {
+    /// Replaces `query` (any case) with `by` in the frames and notes given, one undo step.
+    /// Returns how many of them it changed.
+    pub fn replace(&mut self, matches: &[(usize, Option<u32>)], query: &str, by: &str) -> usize {
         let q = query.trim();
         if q.is_empty() {
             return 0;
         }
         // Keep repeated ids in order. A replacement can itself contain the query.
-        let mut by_slide = BTreeMap::<usize, Vec<u32>>::new();
+        let mut by_slide = BTreeMap::<usize, Vec<Option<u32>>>::new();
         for &(slide, id) in matches {
             by_slide.entry(slide).or_default().push(id);
         }
         let mut changed = 0;
         self.begin_group();
-        for (slide, ids) in by_slide {
+        for (slide, found) in by_slide {
+            if found.contains(&None) {
+                let mut notes = crate::notes_of(&self.doc, slide).to_vec();
+                let did = notes.iter_mut().fold(false, |did, p| replace_in(p, q, by) | did);
+                if did && notes != crate::notes_of(&self.doc, slide) {
+                    self.put_notes(slide, notes, None);
+                }
+                changed += usize::from(did);
+            }
             self.change_slide(slide, None, |s| {
-                for id in ids {
+                for id in found.into_iter().flatten() {
                     let Some(f) = find_frame_mut(&mut s.frames, id) else { continue };
                     let mut did = false;
-                    for_each_paragraph(f, &mut |p| {
-                        for r in p.runs_mut() {
-                            let (new, any) = replace_ci_counted(&r.text, q, by);
-                            did |= any;
-                            r.text = new;
-                        }
-                    });
+                    for_each_paragraph(f, &mut |p| did |= replace_in(p, q, by));
                     changed += usize::from(did);
                 }
             });
@@ -3431,7 +3432,7 @@ pub(super) fn for_each_picture(f: &mut Frame, cb: &mut dyn FnMut(&mut Image)) {
 }
 
 /// Every paragraph in a frame: a shape's text, a table's cells, a group's frames.
-fn for_each_paragraph(f: &mut Frame, cb: &mut dyn FnMut(&mut Paragraph)) {
+pub(super) fn for_each_paragraph(f: &mut Frame, cb: &mut dyn FnMut(&mut Paragraph)) {
     match &mut f.content {
         FrameContent::Shape { text: Some(body), .. } => body.paragraphs.iter_mut().for_each(cb),
         FrameContent::Table { table } => {
@@ -3646,6 +3647,9 @@ fn typed_bullets(blocks: &mut [Block], sel: &Selection) -> Selection {
     sel
 }
 
+/// How far text is from its bullet.
+pub(super) const HANGING: i64 = 342_900;
+
 /// Sets a paragraph's bullet: a character, a number, or none.
 pub(super) fn set_bullet(p: &mut Paragraph, numbered: Option<bool>) {
     let mut origin = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::A, "p"));
@@ -3659,8 +3663,8 @@ pub(super) fn set_bullet(p: &mut Paragraph, numbered: Option<bool>) {
     }
     match numbered {
         Some(n) => {
-            ppr.set_attr("", "marL", "342900");
-            ppr.set_attr("", "indent", "-342900");
+            ppr.set_attr("", "marL", HANGING.to_string());
+            ppr.set_attr("", "indent", (-HANGING).to_string());
             if n {
                 ppr.place(Element::new(ns::A, "buFont").with_attr("", "typeface", "+mj-lt"), PPR);
                 ppr.place(Element::new(ns::A, "buAutoNum").with_attr("", "type", "arabicPeriod"), PPR);
@@ -3668,8 +3672,8 @@ pub(super) fn set_bullet(p: &mut Paragraph, numbered: Option<bool>) {
                 ppr.place(Element::new(ns::A, "buFont").with_attr("", "typeface", "Arial"), PPR);
                 ppr.place(Element::new(ns::A, "buChar").with_attr("", "char", "•"), PPR);
             }
-            p.props.indent_start = Some(Emu(342_900));
-            p.props.indent_first_line = Some(Emu(-342_900));
+            p.props.indent_start = Some(Emu(HANGING));
+            p.props.indent_first_line = Some(Emu(-HANGING));
         }
         None => {
             ppr.place(Element::new(ns::A, "buNone"), PPR);
@@ -3680,7 +3684,36 @@ pub(super) fn set_bullet(p: &mut Paragraph, numbered: Option<bool>) {
     p.origin = Origin::new(origin);
 }
 
-use office_engine::text::replace_ci as replace_ci_counted;
+/// Replaces `query` (any case) with `by` in a paragraph. A match that goes over several runs takes the look of its
+/// first letter, as in PowerPoint.
+fn replace_in(p: &mut Paragraph, query: &str, by: &str) -> bool {
+    let mut found = text::find_ci(&text::flat(p).text, query);
+    let mut end = 0;
+    found.retain(|m| {
+        let apart = m.0 >= end;
+        if apart {
+            end = m.1;
+        }
+        apart
+    });
+    // From the last one, so that those before it stay where they are.
+    for &(from, to) in found.iter().rev() {
+        let mut new = Some(by);
+        let mut at = 0;
+        p.content.retain_mut(|inline| {
+            let start = at;
+            at += text::inline_len(inline) as usize;
+            let Inline::Text(r) = inline else { return true };
+            if to <= start || at <= from {
+                return true;
+            }
+            let first = new.take();
+            r.text.replace_range(from.max(start) - start..to.min(at) - start, first.unwrap_or_default());
+            first.is_some() || !r.text.is_empty()
+        });
+    }
+    !found.is_empty()
+}
 
 /// Text in an editing table's cells, as it's drawn (see `draw::CellText`).
 struct TableText<'a> {
