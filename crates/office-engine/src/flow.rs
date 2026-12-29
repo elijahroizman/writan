@@ -789,7 +789,11 @@ pub fn placed_above(blocks: &[BlockBox], i: usize) -> (f64, f64, Option<usize>) 
 fn space_before(b: &BlockBox) -> f64 {
     match b {
         BlockBox::Para(p) => p.spec.space_before,
-        BlockBox::Preview { flow, .. } => flow.blocks.iter().find(|b| in_text(b)).map_or(0.0, space_before),
+        BlockBox::Preview { flow, .. } => {
+            // (A drop cap has none: it's at the top of the paragraph it's beside.)
+            let first = (0..flow.blocks.len()).find(|&i| in_text(&flow.blocks[i]) && !cap_beside(&flow.blocks, i));
+            first.map_or(0.0, |i| space_before(&flow.blocks[i]))
+        }
         _ => 0.0,
     }
 }
