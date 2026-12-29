@@ -43,8 +43,11 @@ interface Call {
   params: { name?: string; arguments?: Record<string, unknown> } | null
 }
 
-async function answer(call: Call): Promise<unknown> {
+/** Runs a call and gives its answer. `open` says whether agents are still let in the way it came. */
+async function answer(call: Call, open: () => boolean): Promise<unknown> {
   const [{ AgentSession, RENAMED, runTool, ToolError, TOOLS }, { agentFrom }] = await Promise.all([loadTools(), loadIdentity()])
+  // Turned off while those loaded: a new session now would be one nothing ends.
+  if (!open()) return { content: [{ type: 'text', text: 'Agents aren’t let in any more.' }], isError: true }
   if (call.method === 'tools/list') return { tools: TOOLS }
   // Another computer's agents start their own sessions, which can't share an id with this one's.
   const key = call.machine ? `${call.machine}/${call.session}` : call.session
@@ -73,7 +76,7 @@ async function answer(call: Call): Promise<unknown> {
 }
 
 /** A message from the relay's server, answered on the connection it came on. */
-function onMessage(data: string, from: () => Pick<Transport, 'send'> | null, machine?: string) {
+function onMessage(data: string, from: () => Pick<Transport, 'send'> | null, open: () => boolean, machine?: string) {
   let msg: Call | { t: 'end'; session: string }
   try {
     msg = JSON.parse(data)
@@ -89,7 +92,7 @@ function onMessage(data: string, from: () => Pick<Transport, 'send'> | null, mac
   if (msg.t !== 'call') return
   // Only the channel says which computer a call came from.
   const call: Call = machine ? { ...msg, machine } : { ...msg, machine: undefined }
-  void answer(call).then((result) => from()?.send(JSON.stringify({ t: 'result', id: call.id, result })))
+  void answer(call, open).then((result) => from()?.send(JSON.stringify({ t: 'result', id: call.id, result })))
 }
 
 /** Tells the server which tools there are, for agents that ask while Writan is closed. */
@@ -129,7 +132,7 @@ export async function startAgents(token: string, background = false): Promise<vo
     }
     let t: Transport | null = null
     t = await connect(`ws://${base}/bridge/${key}`, {
-      message: (data) => onMessage(data, () => t),
+      message: (data) => onMessage(data, () => t, () => mine === generation),
       closed: (reason) => {
         // Only the connection in use: one that a newer start replaced closes quietly.
         if (!t || bridge !== t) return
@@ -208,12 +211,16 @@ export function followAiSettings(settings: { getState(): Followed; subscribe(f: 
 
 // ── Agents on the person's other computers
 
+/** The last bridge's goodbye to the app. The next one waits for it, so it can't close that one. */
+let left: Promise<unknown> = Promise.resolve()
+
 /**
  * Lets agents on servers and paired computers (lib/remote.ts) into the documents opened from those computers.
  * Their calls reach this page through the app (`remote_bridge`), each with the machine it came
  * from, and the answers go back with `remote_bridge_send`. Only computers this page has tabs
  * from get a bridge (`remote_bridge_machines`), so their agents reach the app that has their
- * files open. `refresh` asks the app to reach them again, after a new one is added.
+ * files open. `refresh` asks the app to reach them again, after a new one is added. `stop` turns
+ * those agents away at once, and has the app close the bridges.
  */
 export function startRemoteBridge(): { refresh(): void; stop(): void } {
   let stopped = false
@@ -223,6 +230,7 @@ export function startRemoteBridge(): { refresh(): void; stop(): void } {
   const heard = new Set<string>()
   let register: Promise<(() => void) | null> = (async () => {
     const { Channel, invoke } = await import('@tauri-apps/api/core')
+    await left
     const reply = (machine: string) => ({
       send: (data: string | Uint8Array) => {
         if (stopped || typeof data !== 'string') return
@@ -236,7 +244,7 @@ export function startRemoteBridge(): { refresh(): void; stop(): void } {
         // That computer lists these tools to its agents.
         void loadTools().then(({ TOOLS }) => reply(m.machine).send(JSON.stringify({ t: 'tools', tools: TOOLS })))
       }
-      onMessage(m.data, () => reply(m.machine), m.machine)
+      onMessage(m.data, () => reply(m.machine), () => !stopped, m.machine)
     })
     const again = () => void invoke('remote_bridge', { events }).catch(() => {})
     if (stopped) return null
@@ -281,6 +289,9 @@ export function startRemoteBridge(): { refresh(): void; stop(): void } {
         s.end()
         sessions.delete(key)
       }
+      left = register
+        .then(async (again) => again && (await import('@tauri-apps/api/core')).invoke('remote_bridge_machines', { machines: [] }))
+        .catch(() => {})
     },
   }
 }
