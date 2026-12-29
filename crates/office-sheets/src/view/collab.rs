@@ -7615,7 +7615,7 @@ mod tests {
         room.sync();
         room.agree();
         assert_eq!(headers(&room), ["mine", "head1", "theirs"]);
-        assert_eq!(room.views[1].cell_info(0, at("G4")).input, "=Table1[[#This Row],[mine]]&Table1[[#This Row],[theirs]]");
+        assert_eq!(room.views[1].cell_info(0, at("G4")).input, "=Table1[@mine]&Table1[@theirs]");
         assert_eq!(inputs(&room.views[0], 1), "A1==COUNTA(Table1[mine]) A2==COUNTA(Table1[theirs])");
         // Each takes back their own.
         assert!(room.views[0].undo());

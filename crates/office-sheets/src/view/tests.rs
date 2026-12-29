@@ -1928,3 +1928,76 @@ fn a_charts_alt_text_leaves_its_part_alone() {
     let read = SheetsView::open(&again.save().unwrap(), "budget.xlsx").unwrap();
     assert!(read.sheets()[sheet].charts.iter().any(|c| c.alt.text == "New"));
 }
+
+#[test]
+fn a_cell_formatted_as_text_keeps_whats_typed() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    let at = |a: &str| CellRef::parse(a).unwrap();
+    v.set_input(0, at("A1"), "7");
+    v.format(0, Range::parse("A1:A9").unwrap(), &FormatPatch { number_format: Some("@".into()), ..Default::default() });
+    let typed = ["58,021.50", "00123", "3/15/2026", "TRUE", "=1+1", " 5%"];
+    for (i, text) in typed.iter().enumerate() {
+        v.set_input(0, CellRef::new(i as u32 + 1, 0), text);
+    }
+    v.set_input(0, at("B1"), "=SUM(A1:A9)");
+    v.set_input(0, at("B2"), "58,021.50");
+    let shows = |v: &SheetsView| (1..=typed.len() as u32).map(|r| v.cell_info(0, CellRef::new(r, 0)).input).collect::<Vec<_>>();
+    assert_eq!(shows(&v), typed);
+    // What was a number before stays one, as in Excel, and the rest don't add up.
+    assert_eq!((v.cell_info(0, at("B1")).display.as_str(), v.sheets()[0].value(at("B2"))), ("7", &Value::Number(58021.5)));
+    assert_eq!(shows(&SheetsView::open(&v.save().unwrap(), "Book.xlsx").unwrap()), typed);
+    v.set_input(0, at("A2"), "");
+    assert_eq!(v.sheets()[0].value(at("A2")), &Value::Empty);
+}
+
+#[test]
+fn a_rules_newer_functions_are_marked_in_the_file() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    let on = Range::parse("A1:A3").unwrap();
+    let spec =
+        crate::rules::RuleSpec { kind: "expression".into(), value1: "=XLOOKUP(A1,$B$1:$B$3,$C$1:$C$3)>2".into(), ..Default::default() };
+    v.set_conditional(0, None, &crate::rules::RuleSpec { range: "A1:A3".into(), ..spec.clone() }).unwrap();
+    let rule = crate::rules::ValidationSpec { kind: "custom".into(), value1: "=ISTEXT(TEXTJOIN(A1,TRUE,B1))".into(), ..Default::default() };
+    v.set_validation(0, on, &rule).unwrap();
+    let xml = sheet_xml(&v.save().unwrap(), "xl/worksheets/sheet1.xml");
+    assert!(xml.contains("<formula>_xlfn.XLOOKUP(A1,") && xml.contains("<formula1>ISTEXT(_xlfn.TEXTJOIN(A1,"), "{xml}");
+    assert_eq!(v.conditional_rules(0)[0].spec.value1, spec.value1);
+    assert_eq!(v.cell_info(0, CellRef::new(0, 0)).validation_rule.unwrap().value1, rule.value1);
+
+    let from = [("num", "=IFNA(5,1)"), ("percent", "80")].map(|(kind, value)| crate::rules::IconFrom {
+        kind: kind.into(),
+        value: value.into(),
+        over: false,
+    });
+    let icons = crate::rules::Icons { set: "3Arrows".into(), from: from.into(), ..Default::default() };
+    let spec = crate::rules::RuleSpec { kind: "iconSet".into(), range: "B1:B3".into(), icons: Some(icons), ..Default::default() };
+    v.set_conditional(0, None, &spec).unwrap();
+    let bytes = v.save().unwrap();
+    let xml = sheet_xml(&bytes, "xl/worksheets/sheet1.xml");
+    assert!(xml.contains(r#"val="_xlfn.IFNA(5,1)""#), "{xml}");
+
+    // A file Writan saved without them gets them.
+    let mut pkg = Package::read(&bytes).unwrap();
+    pkg.replace("xl/worksheets/sheet1.xml", xml.replace("_xlfn.", "").into_bytes()).unwrap();
+    let mut old = SheetsView::open(&pkg.to_bytes().unwrap(), "Book.xlsx").unwrap();
+    assert!(old.conditional_rules(0).iter().any(|r| r.spec.icons.as_ref().is_some_and(|i| i.from[0].value == "IFNA(5,1)")));
+    let marks = |bytes: &[u8]| sheet_xml(bytes, "xl/worksheets/sheet1.xml").matches("_xlfn.").count();
+    let old_bytes = pkg.to_bytes().unwrap();
+    let saved = old.save().unwrap();
+    assert_eq!(marks(&saved), 3);
+
+    // Edits kept for recovery go back on the file as it was, and on the one that was saved.
+    let widen = |v: &mut SheetsView, width: f64| {
+        v.recovery_start();
+        v.set_column_width(0, 0, Some(width));
+        let office_engine::collab::JournalTake::Delta(op) = v.recovery_take() else { panic!("no edits kept") };
+        op
+    };
+    let mut fresh = SheetsView::open(&old_bytes, "Book.xlsx").unwrap();
+    for (bytes, op) in [(&old_bytes, widen(&mut fresh, 20.0)), (&saved, widen(&mut old, 30.0))] {
+        let mut back = SheetsView::open(bytes, "Book.xlsx").unwrap();
+        back.recovery_start();
+        assert!(back.recovery_apply(&op));
+        assert_eq!(marks(&back.save().unwrap()), 3);
+    }
+}

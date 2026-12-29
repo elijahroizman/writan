@@ -1004,7 +1004,8 @@ impl SheetsView {
     ) -> Option<crate::validation::Refusal> {
         let trimmed = input.trim();
         let system = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
-        if trimmed.starts_with('=') || trimmed.is_empty() {
+        let text = self.takes_text(sheet, at);
+        if trimmed.starts_with('=') && !text || trimmed.is_empty() {
             return None;
         }
         // A list's own choice is taken as written, before `001` could read as the number 1.
@@ -1012,7 +1013,7 @@ impl SheetsView {
         if rule.kind == "list" && rule.items(&self.doc, sheet, at, self.now).iter().any(|i| i.to_lowercase() == trimmed.to_lowercase()) {
             return None;
         }
-        let value = if parts.unwrap_or_else(|| self.edited_runs(sheet, at, input, in_place).is_some()) {
+        let value = if text || parts.unwrap_or_else(|| self.edited_runs(sheet, at, input, in_place).is_some()) {
             Value::Text(input.into())
         } else if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
             Value::Bool(trimmed.eq_ignore_ascii_case("true"))
@@ -1045,7 +1046,9 @@ impl SheetsView {
         let trimmed = input.trim();
         let system = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
         let mut format: Option<Cow<'static, str>> = None;
-        let (value, formula) = if let Some(f) = trimmed.strip_prefix('=').filter(|f| !f.is_empty()) {
+        let (value, formula) = if self.takes_text(sheet, at) && !trimmed.is_empty() {
+            (self.edited_runs(sheet, at, input, in_place).map_or_else(|| Value::Text(input.into()), Value::Rich), None)
+        } else if let Some(f) = trimmed.strip_prefix('=').filter(|f| !f.is_empty()) {
             let f = crate::formula::close_brackets(f);
             format = self.formula_date_format(sheet, &f);
             (Value::Empty, Some(f))
@@ -1083,6 +1086,12 @@ impl SheetsView {
             self.put_formula(sheet, at, &formula);
         }
         self.set_general_format(sheet, at, format.as_deref());
+    }
+
+    /// Whether a cell is formatted as Text, which keeps what's typed in it as it is: a number, a date and even a formula.
+    fn takes_text(&self, sheet: usize, at: CellRef) -> bool {
+        let style = self.sheets().get(sheet).map_or(0, |s| super::lines::style_at(s, at));
+        self.kind != office_core::model::Kind::Csv && crate::excel(&self.doc).is_some_and(|x| x.styles.is_text(style))
     }
 
     /// The date format a formula's result shows in, as Excel gives one to a cell formatted

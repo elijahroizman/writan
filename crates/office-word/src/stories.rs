@@ -267,6 +267,79 @@ pub fn write_notes(doc: &Document, pkg: &mut Package, notes: &[Note], before: &[
     Ok(())
 }
 
+/// The highest id Word opens a file's notes with. With a higher one it says the file is damaged.
+pub(crate) const MAX_NOTE_ID: i64 = 32_767;
+
+/// The ids of the separators in a file's notes of one kind, which aren't among the notes.
+pub(crate) fn separator_ids(root: &Element, kind: NoteKind) -> Vec<i64> {
+    let typed = root.children_named(ns::W, notes_part(kind).1).filter(|n| n.attr_ns(ns::W, "type").is_some_and(|t| t != "normal"));
+    typed.filter_map(|n| n.attr_ns(ns::W, "id")?.parse().ok()).collect()
+}
+
+/// Those of the file a document was opened from.
+pub(crate) fn separators(doc: &Document, kind: NoteKind) -> Vec<i64> {
+    let part = related_part(doc, notes_part(kind).0).ok().flatten();
+    let xml = part.and_then(|p| doc.package.as_ref()?.xml_shared(&p).ok());
+    // The ones a new part gets are below 1.
+    xml.map(|x| separator_ids(&x.root, kind)).unwrap_or_default()
+}
+
+/// Gives a file's notes ids Word takes, if one is too high, in the order the text references them. Copies sharing a document
+/// make notes with high ids, so that no two are the same, and go on knowing them by those. Nothing else in a file has a note's id.
+pub fn lower_note_ids(pkg: &mut Package) -> Result<()> {
+    let main = pkg.main_part()?;
+    for kind in [NoteKind::Footnote, NoteKind::Endnote] {
+        let (rel, local) = notes_part(kind);
+        let Some((_, part)) = pkg.related(&main, rel)?.into_iter().next().filter(|(_, p)| pkg.has(p)) else { continue };
+        let id = |e: &Element| e.attr_ns(ns::W, "id").map(str::to_string);
+        let notes = pkg.xml_shared(&part)?;
+        let too_high = |e: &Element| id(e).is_some_and(|id| id.parse().is_ok_and(|n: i64| n > MAX_NOTE_ID));
+        if !notes.root.children_named(ns::W, local).any(too_high) {
+            continue;
+        }
+        let separators = separator_ids(&notes.root, kind);
+        let mut notes = pkg.xml(&part)?;
+        let mut text = pkg.xml(&main)?;
+        let reference = format!("{local}Reference");
+        let mut order = Vec::new();
+        each(&mut text.root, &reference, &mut |e| order.extend(id(e)));
+        order.extend(notes.root.children_named(ns::W, local).filter_map(id));
+        let mut free = (1..).filter(|n| !separators.contains(n));
+        let mut new: std::collections::HashMap<String, i64> = Default::default();
+        for id in order {
+            if !id.parse().is_ok_and(|n| separators.contains(&n)) {
+                new.entry(id).or_insert_with(|| free.next().unwrap());
+            }
+        }
+        let renumber = |e: &mut Element| {
+            if let Some(n) = id(e).and_then(|id| new.get(&id)) {
+                e.set_attr(ns::W, "id", n.to_string());
+            }
+        };
+        each(&mut text.root, &reference, &mut |e| renumber(e));
+        notes.root.elements_mut().filter(|e| e.is(ns::W, local)).for_each(renumber);
+        // LibreOffice pairs them with the references by their order. The separators' ids are the lowest.
+        let rank = |n: &Node| match n {
+            Node::Element(e) if e.is(ns::W, local) => id(e).and_then(|id| id.parse().ok()).unwrap_or(i64::MAX),
+            _ => i64::MIN,
+        };
+        notes.root.children.sort_by_key(rank);
+        for (part, xml) in [(&part, &notes), (&main, &text)] {
+            let media = pkg.content_type(part).unwrap_or(types::XML).to_string();
+            pkg.put_xml(part, xml, &media);
+        }
+    }
+    Ok(())
+}
+
+/// Calls `f` with everything called `local` in some markup, in order.
+fn each(el: &mut Element, local: &str, f: &mut dyn FnMut(&mut Element)) {
+    if el.is(ns::W, local) {
+        f(el);
+    }
+    el.elements_mut().for_each(|e| each(e, local, f));
+}
+
 /// Writes the comments if they changed, making the comments part if the document has none.
 pub fn write_comments(doc: &Document, pkg: &mut Package, comments: &[Comment], before: &[Comment]) -> Result<()> {
     if comments == before {

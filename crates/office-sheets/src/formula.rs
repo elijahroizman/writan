@@ -231,7 +231,9 @@ pub fn file_text(src: &str) -> String {
         match tok {
             Tok::Ident(name) => {
                 let called = next == Some(&Tok::Open);
-                let prefix = if name.starts_with('_') {
+                // Marked already. A name of one's own can start like that, but a dot can't be in it.
+                let marked = name.contains('.') && name.get(..3).is_some_and(|start| start.eq_ignore_ascii_case("_xl"));
+                let prefix = if marked {
                     None
                 } else if local[i] == Local::Name {
                     Some("_xlpm.")
@@ -317,6 +319,76 @@ pub fn may_need_file_text(src: &str) -> bool {
         i += 1;
     }
     false
+}
+
+/// Whether a formula has something about a table that only people write: `@` for the row it's in (`[@Amount]`), or a column
+/// without its table (`[Amount]`). Excel gives `#REF!` for those in a file. See [`with_tables`].
+pub(crate) fn leaves_out_table(src: &str) -> bool {
+    let b = src.as_bytes();
+    let mut i = 0;
+    // The first has to be looked for in every formula of a workbook.
+    while let Some(next) = b[i..].iter().position(|c| matches!(c, b'[' | b'"' | b'\'')) {
+        let at = i + next;
+        if b[at] != b'[' {
+            i = quoted(b, at).min(b.len());
+            continue;
+        }
+        let end = bracket_end(b, at).unwrap_or(b.len());
+        let word = |c: Option<&u8>| c.is_some_and(|c| c.is_ascii_alphanumeric() || !c.is_ascii() || matches!(c, b'_' | b'.' | b'\\'));
+        // Another workbook's number is in brackets too (`[1]Sheet1!A1`).
+        let called = word(at.checked_sub(1).and_then(|j| b.get(j)));
+        if b.get(at + 1) == Some(&b'@') || !called && !word(b.get(end)) && b.get(end) != Some(&b'!') {
+            return true;
+        }
+        i = end;
+    }
+    false
+}
+
+/// A formula with what [`leaves_out_table`] finds as a file says it: `[@Amount]` is `Sales[[#This Row],[Amount]]`. `home` is the
+/// table the formula is in.
+pub(crate) fn with_tables(src: &str, home: Option<&str>) -> String {
+    let Ok(tokens) = lex(src) else { return src.to_string() };
+    let mut edits = Vec::new();
+    for (tok, span) in &tokens {
+        let Tok::Table(r) = tok else { continue };
+        let Some(table) = r.table.as_deref().or(home) else { continue };
+        let brackets = &src[span.start + r.table.as_ref().map_or(0, String::len)..span.end];
+        let text = match brackets.strip_prefix("[@").and_then(|rest| rest.strip_suffix(']')).map(str::trim) {
+            Some("") => format!("{table}[#This Row]"),
+            Some(columns) if columns.starts_with('[') => format!("{table}[[#This Row],{columns}]"),
+            Some(column) => format!("{table}[[#This Row],[{column}]]"),
+            None if r.table.is_none() => format!("{table}{brackets}"),
+            None => continue,
+        };
+        edits.push((span.clone(), text));
+    }
+    edited(src, edits)
+}
+
+/// The other way round, as Excel shows it: `Sales[[#This Row],[Amount]]` is `[@Amount]` in that table and `Sales[@Amount]` elsewhere.
+pub(crate) fn with_at(src: &str, home: impl Fn(&str) -> bool) -> String {
+    let Ok(tokens) = lex(src) else { return src.to_string() };
+    let mut edits = Vec::new();
+    for (tok, span) in &tokens {
+        let Tok::Table(r) = tok else { continue };
+        let Some(table) = r.table.as_deref().filter(|_| r.rows == [TableRows::ThisRow]) else { continue };
+        let brackets = &src[span.start + table.len()..span.end];
+        const ROW: &str = "[#This Row]";
+        let at_row = |s: &str| s.get(..ROW.len()).is_some_and(|s| s.eq_ignore_ascii_case(ROW));
+        let columns = if at_row(brackets) {
+            ""
+        } else {
+            let Some(inside) = brackets.strip_prefix('[').and_then(|s| s.strip_suffix(']')).filter(|s| at_row(s)) else { continue };
+            let Some(columns) = inside[ROW.len()..].trim_start().strip_prefix(',') else { continue };
+            columns.trim()
+        };
+        let plain = |name: &&str| !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_');
+        let columns = columns.strip_prefix('[').and_then(|c| c.strip_suffix(']')).filter(plain).unwrap_or(columns);
+        let table = if home(table) { "" } else { table };
+        edits.push((span.clone(), format!("{table}[@{columns}]")));
+    }
+    edited(src, edits)
 }
 
 /// The formula bar uses Excel's visible names; the model retains the file's text.
@@ -1901,6 +1973,25 @@ mod tests {
             "_xlfn.PERCENTILE.EXC(A1:A9,0.25)+SUM(_xlfn._xlws.SORT(A1:A9))"
         );
         assert_eq!(display_text("_xlfn._xlws.SORT(A1:A9)"), "SORT(A1:A9)");
+        assert_eq!(file_text("LAMBDA(_a,_xlB,_a*_xlB)"), "_xlfn.LAMBDA(_xlpm._a,_xlpm._xlB,_xlpm._a*_xlpm._xlB)");
+        for (typed, stored) in [
+            ("[@Qty]*Sales[@Price]", "Sales[[#This Row],[Qty]]*Sales[[#This Row],[Price]]"),
+            ("[@[Unit price '#1]]", "Sales[[#This Row],[Unit price '#1]]"),
+            ("SUM([@[Jan]:[Mar]])", "SUM(Sales[[#This Row],[Jan]:[Mar]])"),
+            ("COUNTA([@])", "COUNTA(Sales[#This Row])"),
+            (r#"[@Größe]&"[@Qty]""#, r#"Sales[[#This Row],[Größe]]&"[@Qty]""#),
+        ] {
+            assert!(leaves_out_table(typed) && !leaves_out_table(stored), "{typed}");
+            assert_eq!(with_tables(typed, Some("Sales")), stored);
+            assert_eq!(with_at(stored, |t| t == "Sales"), typed.replace("Sales[@Price]", "[@Price]"));
+        }
+        assert_eq!(with_tables("SUM([Qty])", Some("Sales")), "SUM(Sales[Qty])");
+        assert_eq!(with_tables("[@Qty]", None), "[@Qty]");
+        assert_eq!(with_at("Sales[[#this row],[Qty]]", |_| false), "Sales[@Qty]");
+        for whole in ["SUM(Sales[Qty])", "[1]Sheet1!A1", "'[Book.xlsx]S'!A1", r#""[@Qty]""#, "Sales[[#All],[Qty]]", "A1+B1"] {
+            assert!(!leaves_out_table(whole), "{whole}");
+            assert_eq!((with_tables(whole, Some("T")), with_at(whole, |_| true)), (whole.to_string(), whole.to_string()));
+        }
         assert_eq!(display_text("_XLFN._XLWS.FILTER(A1:A2,TRUE)"), "FILTER(A1:A2,TRUE)");
         assert_eq!(parse("_xlfn.STDEV.S(1,3)").unwrap(), parse("STDEV.S(1,3)").unwrap());
         assert_eq!(shift("_xlfn.XLOOKUP(A1,B1:B3,C1:C3)", 1, 0).unwrap(), "_xlfn.XLOOKUP(A2,B2:B4,C2:C4)");
