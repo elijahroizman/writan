@@ -43,7 +43,7 @@ New keys need ⌘ or ⌃ (Ctrl on Windows and Linux), or must be a function key.
 | Change theme | ⌃⌘T (Ctrl+Alt+A on Windows and Linux) |
 | Full screen | ⌃⌘F (F11 on Windows and Linux) |
 
-⌘0 goes to 100% in Excel, CSV and PDF files, and fits the page, slide or picture to the window in the others.
+⌘0 goes to 100% in Excel, CSV and PDF files. In Word, PowerPoint, pictures and LaTeX's PDF it fits the window.
 
 In Markdown and LaTeX, ⌘E goes to the next view. ⌥⌘1 is **Read**, ⌥⌘2 is **Edit with preview** and ⌥⌘3 is **Edit source**.
 
