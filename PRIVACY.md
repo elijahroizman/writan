@@ -6,7 +6,7 @@ This page lists everything Writan sends over the internet and why. If something 
 
 ## Rendering reports
 
-If a document looks wrong, **File → This Document Looks Wrong…** in the app, or **Looks wrong** when editing a shared document in a browser, can send Writan's developer a copy of that document and a screenshot of its document view so the problem can be reproduced. The report is private. It is not published anywhere.
+If a document looks wrong, **This document looks wrong…** in a tab's right-click menu or the command palette in the app, or **Looks wrong** when editing a shared document in a browser, can send Writan's developer a copy of that document and a screenshot of its document view so the problem can be reproduced. The report is private. It is not published anywhere.
 
 A report is never sent automatically. The dialog first prepares everything on your computer and shows the screenshot, the document's file name and size, the small technical details that would be sent, and a place for your note. Nothing is uploaded unless you choose **Send report** in that dialog. Choosing Cancel sends nothing. This choice is separate from anonymous usage data; turning usage data off does not change it, and turning it on never sends documents.
 
