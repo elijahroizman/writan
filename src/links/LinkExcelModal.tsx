@@ -329,7 +329,7 @@ export function LinkExcelModal({ open, onClose, controller, targetLabel }: LinkE
                       </div>
                       {rangePreview.cut && (
                         <div role="status" style={{ marginBottom: 6, fontWeight: 500 }}>
-                          That’s more than a link can hold. {cutNote(rangePreview.cut)}
+                          This range is too big for a link. {cutNote(rangePreview.cut)}
                         </div>
                       )}
                       <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>

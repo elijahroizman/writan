@@ -43,8 +43,8 @@ export interface OpenWorkbook {
 
 /** What a link to a range with this many rows and columns leaves out. */
 export function cutNote([rows, cols]: [number, number]): string {
-  const part = (n: number, most: number, what: string) => (n > most ? [`the first ${most} of ${n.toLocaleString()} ${what}`] : [])
-  return `Shows only ${[...part(rows, MOST_ROWS, 'rows'), ...part(cols, MOST_COLS, 'columns')].join(' and ')}.`
+  const part = (n: number, most: number, what: string) => (n > most ? [`${most} of ${n.toLocaleString()} ${what}`] : [])
+  return `Shows only the first ${[...part(rows, MOST_ROWS, 'rows'), ...part(cols, MOST_COLS, 'columns')].join(' and ')}.`
 }
 
 export function linkLabel(link: ExcelLink): string {

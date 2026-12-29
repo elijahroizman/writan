@@ -16,7 +16,9 @@ Cells arrive as a table, and a chart as a picture.
 
 While the workbook is open in Writan, the link follows its changes. To stop that, select the linked table or chart and turn off **Auto-update** under **Linked Excel** in the inspector.
 
-Writan doesn't watch a workbook that isn't open. If it changed in the meantime, open it, or click **Update now** beside the link. **Update all** does it for every link in the document.
+Writan doesn't watch a workbook that isn't open. If it changed in the meantime, open it, or click **Update now** beside the link. **Update all** does it for every link in the document. If a link can't be updated, both say why.
+
+You can rename, move or change a linked chart, and the link still finds it.
 
 ## Open the workbook or remove the link
 
@@ -24,10 +26,11 @@ Writan doesn't watch a workbook that isn't open. If it changed in the meantime, 
 
 ## Limits
 
-- **A range can have at most 200 rows and 63 columns.** Writan leaves out the rest without saying so.
+- **A range can have at most 200 rows and 63 columns.** The table shows the first ones, and **Linked Excel** says how many there are.
 - **Updating replaces the table.** Changes you made to it in the document, such as bold text, are lost. Format the cells in the workbook instead.
 - The table takes the text, bold, italic, colors, fill and alignment of the cells. Fonts, borders, merged cells and conditional formatting don't come along.
 - The link always shows the same cells. If you add rows below or above them in the workbook, link the new range.
-- A link stops updating, without a message, when you move or rename the workbook, rename the sheet, or change the title of a linked chart. Unlink it and add it again.
+- A link stops updating when you move or rename the workbook or rename the sheet. Unlink it and add it again.
+- Charts from other apps and from Excel 2013 or older can change so much that Writan isn't sure which one is linked. It then leaves the picture as it is. So does a link from an older Writan whose chart was renamed before the link updated.
 - A workbook with a [password](file-types.md#passwords) has to be open for its links to update.
 - Only Writan updates these links. In Word and PowerPoint they're an ordinary table or picture.

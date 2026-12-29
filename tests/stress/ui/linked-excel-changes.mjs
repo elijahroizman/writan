@@ -51,7 +51,7 @@ try {
     check(`${name}: a range that fits has no note`, !(await modal.getByRole('status').count()))
     await modal.locator('[data-testid="excel-link-range"]').fill('A1:BZ300')
     const note = await modal.getByRole('status').textContent()
-    check(`${name}: the dialog says a range is cut`, note.includes('the first 200 of 300 rows and the first 63 of 78 columns'), note)
+    check(`${name}: the dialog says a range is cut`, note.includes('the first 200 of 300 rows and 63 of 78 columns'), note)
     if (shots) await shot(page, `${shots}/${kind}-modal.png`, modal.locator('> div'))
     await modal.locator('[data-testid="excel-link-range"]').fill('A1:C300')
     await modal.locator('[data-testid="excel-link-insert-btn"]').click()
