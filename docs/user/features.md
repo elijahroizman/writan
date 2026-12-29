@@ -1,6 +1,6 @@
 # What each editor can do
 
-Every file opens as a tab across the top. Each kind of document gets its own sidebar on the left and an inspector on the right; ⌘\ and ⌥⌘\ hide them, and **Settings › Sidebars** reorders or hides each type's inspector blocks.
+Every file opens as a tab across the top. Each kind of document gets its own sidebar on the left and an inspector on the right; ⌘\ and ⌥⌘\ hide them, and **Settings › Sidebars** reorders or hides each type's inspector blocks. The inspector starts with the blocks people use most; right-click it to show or hide any of them, such as **Page**, **Check** or **Page setup**.
 
 | Type | Left sidebar | Inspector (right) |
 | --- | --- | --- |
@@ -45,7 +45,7 @@ Home shows no picture of such a file. It can't be shared or opened to AI agents,
 
 In Word, typing `- `, `* `, `1. ` or `1) ` at the start of a paragraph starts a bulleted or numbered list. ⌘Z takes it back.
 
-The inspector's Paragraph section sets a Word paragraph's indents, like Word's Paragraph dialog: from the left and right margins, and a special one for the first line (**First line**) or for every line after it (**Hanging**, for a list of works cited). **Before** and **After** set the space around it. The fields show what the paragraph gets from its style or list, and stay empty where the selected paragraphs differ.
+**Indents and spacing** in the inspector (right-click the inspector to show it) sets a Word paragraph's indents, like Word's Paragraph dialog: from the left and right margins, and a special one for the first line (**First line**) or for every line after it (**Hanging**, for a list of works cited). **Before** and **After** set the space around it. The fields show what the paragraph gets from its style or list, and stay empty where the selected paragraphs differ.
 
 **Contents** in a Word document's inspector, or **Insert table of contents** in the command palette, puts in a table of contents of the headings 1 to 3, with links and page numbers, that Word can update too. ⌘-click an entry (Ctrl-click on Windows and Linux) to go to its heading. Right-click a table of contents or of figures to update it, update only its page numbers, or remove it, and an index or a bibliography to update or remove it. As in Word, a table changes only when you update it, not while you type, save or make a PDF.
 
@@ -192,7 +192,7 @@ Picking a style takes off the borders and shading set on the table or its cells 
 
 ## Borders, shading and tab stops in Word
 
-Three buttons at the end of **Paragraph** in a Word document's inspector open what the selected paragraphs have:
+Three buttons at the end of **Indents and spacing** in a Word document's inspector open what the selected paragraphs have:
 
 - **Borders and shading** puts a line on any side of the paragraphs or between them, and a color behind them. The line can be any of Word's, such as double, dashed, wavy or thick and thin, and each side can have its own line, width and color, as far from the text as you like.
 - **Tab stops** lists where Tab goes, in inches from the margin. Each stop lines text up on its left, center, right or decimal point, and can fill the space before it with dots, dashes or a line.
@@ -644,7 +644,7 @@ The box offers the agents you connected in **Settings › AI agents** and starts
 
 ## Layout check
 
-The **Check** block in the sidebar of a presentation, Word document or workbook lists what's wrong with the layout. Click **Check layout** to start. Writan measures the text with the fonts this computer has and its own layout engine, the same ones that draw the document, so what it finds is what shows. After the first check, the list follows your changes. Click a problem to go to it. Its button fixes it, and undo takes the fix back. Hard-to-read text has no button when no single color would read on everything behind it, and the problem says so.
+The **Check** block in the inspector of a presentation, Word document or workbook lists what's wrong with the layout. Right-click the inspector to show it. Click **Check layout** to start. Writan measures the text with the fonts this computer has and its own layout engine, the same ones that draw the document, so what it finds is what shows. After the first check, the list follows your changes. Click a problem to go to it. Its button fixes it, and undo takes the fix back. Hard-to-read text has no button when no single color would read on everything behind it, and the problem says so.
 
 - **Presentations:** text that runs past its box, titles that sit somewhere else or look different than on the other slides with the same layout, shapes a few pixels off lining up with another, a few shapes in another font than the rest of the deck, titles in another size, text that's hard to read on what's behind it, and fonts this computer doesn't have.
 - **Word documents:** a paragraph's first line alone at the bottom of a page or its last line alone at the top, empty headings, a few paragraphs in another font or size than the rest of their style, and fonts this computer doesn't have.

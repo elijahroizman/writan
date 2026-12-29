@@ -20,11 +20,14 @@ function onSelectedText(x: number, y: number): boolean {
   return [...selection.getRangeAt(0).getClientRects()].some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)
 }
 
+/** Whether a right-click has been answered already, or is one that the web view's own menu is for. */
+export function menuTaken(e: Pick<MouseEvent, 'defaultPrevented' | 'target' | 'clientX' | 'clientY'>): boolean {
+  return e.defaultPrevented || (e.target instanceof Element && editsText(e.target)) || onSelectedText(e.clientX, e.clientY)
+}
+
 /** Turns the web view's menu off everywhere else. */
 export function stopWebMenu() {
   window.addEventListener('contextmenu', (e) => {
-    const target = e.target instanceof Element ? e.target : null
-    if (e.defaultPrevented || (target && editsText(target)) || onSelectedText(e.clientX, e.clientY)) return
-    e.preventDefault()
+    if (!menuTaken(e)) e.preventDefault()
   })
 }

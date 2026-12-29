@@ -85,9 +85,10 @@ export async function acquireBrowser({ engine = ENGINE, scrollbars = false } = {
 }
 
 // `scrollbars` shows classic scrollbars, which take room as on a Mac with a mouse or on Windows.
+// The inspector shows every block, so tests reach them all; `defaultBlocks` leaves it as people first see it.
 // `scale` is 2, as on a Retina Mac, so screenshots are sharp: at 1x a line of the document is 11
 // pixels tall and looks faint and blurred on the screen of whoever reads it. SCALE=1 overrides it.
-export async function launch({ scale = Number(process.env.SCALE) || 2, viewport = { width: 1400, height: 900 }, tauri = true, init, initArg, scrollbars = false, timezoneId, locale } = {}) {
+export async function launch({ scale = Number(process.env.SCALE) || 2, viewport = { width: 1400, height: 900 }, tauri = true, init, initArg, scrollbars = false, timezoneId, locale, defaultBlocks = false } = {}) {
   const browser = await acquireBrowser({ engine: ENGINE, scrollbars })
   const context = await browser.newContext({ viewport, deviceScaleFactor: scale, timezoneId, locale })
   const page = await context.newPage()
@@ -128,7 +129,15 @@ export async function launch({ scale = Number(process.env.SCALE) || 2, viewport 
     await page.addInitScript(fakeTauri)
   }
   if (init) await page.addInitScript(init, initArg)
+  if (!defaultBlocks) await page.addInitScript(showEveryBlock)
   return { browser, context, page, logs }
+}
+
+function showEveryBlock() {
+  const saved = JSON.parse(localStorage.getItem('workspace.settings') ?? '{}')
+  if (saved.sidebars) return
+  const all = { hidden: [] }
+  localStorage.setItem('workspace.settings', JSON.stringify({ ...saved, version: 4, sidebars: { docx: all, pptx: all, xlsx: all, pdf: all, md: all } }))
 }
 
 /** Types an emoji into the focused field as WebKitGTK does: a composition that ends without having started. */

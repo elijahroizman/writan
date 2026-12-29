@@ -18,7 +18,7 @@ import { DEFAULT_THEME_ID } from '../lib/themeRuntime'
 import { allThemes, publishedThemePath, unpublishTheme, useAppearance } from '../state/appearance'
 import { turnOnLatex, useEnabledKinds, useLatex } from '../state/latex'
 import type { SettingsPage, SidebarKind } from '../state/settings'
-import { DEFAULT_SETTINGS, INSPECTOR_BLOCKS, PREVIEW_DELAYS, RECENT_DAYS, SIDEBAR_KINDS, useSettings } from '../state/settings'
+import { DEFAULT_SETTINGS, INSPECTOR_BLOCKS, isDefaultSidebar, PREVIEW_DELAYS, RECENT_DAYS, SIDEBAR_KINDS, sidebarKind, useSettings } from '../state/settings'
 import { INSTALL_CHOICES, offerTexInstall, refreshTex, turnOffLatex } from '../lib/tex'
 import { useTex } from '../state/tex'
 import { MAX_NAME, personName, setPersonName, useName } from '../state/name'
@@ -117,7 +117,7 @@ function useRestore(page: SettingsPage): { changed: boolean; restore: () => void
     case 'history':
       return { changed: s.history !== d.history, restore: () => s.setHistory(d.history) }
     case 'sidebars':
-      return { changed: JSON.stringify(s.sidebars) !== JSON.stringify(d.sidebars), restore: () => s.resetSidebars() }
+      return { changed: SIDEBAR_KINDS.some((k) => !isDefaultSidebar(k, s.sidebars[k])), restore: () => s.resetSidebars() }
     case 'labs':
       return { changed: JSON.stringify(s.labs) !== JSON.stringify(d.labs), restore: () => s.setLabs(d.labs) }
     default:
@@ -865,10 +865,7 @@ function HistoryPage() {
 
 function initialSidebarKind(): SidebarKind {
   const ws = useWorkspace.getState()
-  const active = ws.tabs.find((t) => t.id === ws.activeId)?.kind
-  if (active === 'csv') return 'xlsx'
-  if (active && (SIDEBAR_KINDS as readonly string[]).includes(active)) return active as SidebarKind
-  return 'docx'
+  return sidebarKind(ws.tabs.find((t) => t.id === ws.activeId)?.kind) ?? 'docx'
 }
 
 /** Per document type: reorder and show or hide the inspector's blocks. */
@@ -876,6 +873,7 @@ function SidebarsPage() {
   const [kind, setKind] = useState<SidebarKind>(initialSidebarKind)
   const config = useSettings((s) => s.sidebars[kind])
   const setSidebar = useSettings((s) => s.setSidebar)
+  const showBlock = useSettings((s) => s.showBlock)
   const resetSidebar = useSettings((s) => s.resetSidebar)
   const [dragging, setDragging] = useState<string | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -891,11 +889,6 @@ function SidebarsPage() {
   const byId = new Map(defs.map((d) => [d.id, d]))
   const hidden = new Set(config.hidden)
   const canReorder = config.order.length > 1
-  const kindDefault = DEFAULT_SETTINGS.sidebars[kind]
-  const kindChanged =
-    config.hidden.length !== kindDefault.hidden.length ||
-    config.order.some((id, i) => id !== kindDefault.order[i]) ||
-    config.hidden.some((id, i) => id !== kindDefault.hidden[i])
 
   const move = (id: string, to: number) => {
     const cur = orderRef.current
@@ -907,11 +900,6 @@ function SidebarsPage() {
     next.splice(clamped, 0, id)
     orderRef.current = next
     setSidebar(kind, { order: next, hidden: hiddenRef.current })
-  }
-
-  const toggle = (id: string, on: boolean) => {
-    const next = on ? config.hidden.filter((h) => h !== id) : [...config.hidden, id]
-    setSidebar(kind, { order: config.order, hidden: next })
   }
 
   const startDrag = (id: string, e: ReactPointerEvent<HTMLButtonElement>) => {
@@ -995,7 +983,7 @@ function SidebarsPage() {
             ),
           }))}
         />
-        <Button variant="quiet" disabled={!kindChanged} onClick={() => resetSidebar(kind)}>
+        <Button variant="quiet" disabled={isDefaultSidebar(kind, config)} onClick={() => resetSidebar(kind)}>
           Reset to default
         </Button>
       </div>
@@ -1027,7 +1015,7 @@ function SidebarsPage() {
                   <span className="sidebar-block-name">{def.label}</span>
                   {def.when && <span className="sidebar-block-ctx">{def.when}</span>}
                 </span>
-                <Switch checked={shown} onChange={(on) => toggle(id, on)} label={`Show ${def.label}`} />
+                <Switch checked={shown} onChange={(on) => showBlock(kind, id, on)} label={`Show ${def.label}`} />
               </div>
             )
           })}

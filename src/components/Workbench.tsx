@@ -12,6 +12,7 @@ import { fitPanels, useTileFit } from '../state/tileFit'
 import { usePartHistoryShown } from '../state/partHistory'
 import { Button, IconButton, KindIcon } from './ui'
 import { ConvertedNote } from './ConvertedNote'
+import { Inspector } from './Inspector'
 
 // A part's history loads the first time one opens.
 const PartHistory = lazy(() => import('./PartHistory'))
@@ -189,15 +190,15 @@ export function Workbench({
       </main>
       {rightOpen && (
         <aside className="pane right" aria-label={history ? 'History' : 'Inspector'}>
-          <div className="sidebar-scroll" data-editor={history ? undefined : tab.kind}>
-            {history ? (
+          {history ? (
+            <div className="sidebar-scroll">
               <Suspense fallback={null}>
                 <PartHistory tab={tab} />
               </Suspense>
-            ) : (
-              right
-            )}
-          </div>
+            </div>
+          ) : (
+            <Inspector docKind={tab.kind}>{right}</Inspector>
+          )}
           <Resizer side="right" />
         </aside>
       )}
