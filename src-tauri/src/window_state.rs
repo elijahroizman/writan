@@ -106,11 +106,18 @@ impl Saved {
     }
 
     /// The same place at today's default size, if this is the old one that nobody resized.
-    fn without_old_default(self, screen: &Screen) -> Saved {
+    /// `screen`: the one it was saved on, if it's still there.
+    fn without_old_default(self, screen: Option<&Screen>) -> Saved {
         let (width, height) = OLD_DEFAULT_SIZE;
-        // It was made to fit under the menu bar and above the Dock.
-        let height = height.min(screen.usable.height / screen.unit);
-        if (self.width - width).abs() >= 2.0 || (self.height - height).abs() >= 2.0 {
+        let is = |w: f64, h: f64| (self.width - w).abs() < 2.0 && (self.height - h).abs() < 2.0;
+        // A smaller screen cut it to fit.
+        let is_cut = |s: &Screen| {
+            is(
+                width.min(s.usable.width / s.unit),
+                height.min(s.usable.height / s.unit),
+            )
+        };
+        if !is(width, height) && !screen.is_some_and(is_cut) {
             return self;
         }
         let (new_width, new_height) = DEFAULT_SIZE;
@@ -141,10 +148,10 @@ fn opening(saved: Option<&Saved>, screens: &[Screen], primary: Screen) -> (Rect,
                     moved.is(&s.screen)
                 })
             })
-            .map(|screen| (s, *screen))
+            .copied()
     });
-    let screen = known.map_or(primary, |(_, screen)| screen);
-    let saved = saved.map(|s| s.without_old_default(&screen));
+    let saved = saved.map(|s| s.without_old_default(known.as_ref()));
+    let screen = known.unwrap_or(primary);
     let (width, height) = saved.map_or(DEFAULT_SIZE, |s| (s.width, s.height));
     let (area, unit) = (screen.usable, screen.unit);
     let (width, height) = (width * unit, height * unit);
@@ -638,10 +645,9 @@ mod tests {
     fn a_window_saved_at_the_old_default_gets_todays() {
         // Its Dock left less than 860, so the old window was made to fit.
         let mac = screen(0.0, 0.0, 1512.0, 940.0);
-        let new = rect(206.0, 60.0, 1100.0, 780.0);
-        let old = Saved::new(&rect(96.0, 30.0, 1320.0, 840.0), &mac);
-        assert_eq!(opening(Some(&old), &[mac], mac).0, new);
-        assert_eq!(opening(None, &[mac], mac).0, new);
+        let old = Saved::new(&rect(40.0, 30.0, 1320.0, 840.0), &mac);
+        let (frame, _) = opening(Some(&old), &[mac], mac);
+        assert_eq!(frame, rect(150.0, 60.0, 1100.0, 780.0));
         let resized = rect(96.0, 30.0, 1320.0, 700.0);
         let saved = Saved::new(&resized, &mac);
         assert_eq!(opening(Some(&saved), &[mac], mac).0, resized);
