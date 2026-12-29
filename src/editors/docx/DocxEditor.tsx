@@ -1261,7 +1261,7 @@ function LinkButton() {
  */
 function LinkPopover() {
   const editor = useDocxEditor()
-  const { state, setUrl, commitEdit, close } = useHyperlinkPopup()
+  const { state, commitEdit, close } = useHyperlinkPopup()
   // Closed from its own buttons or keys: put the caret back in the document.
   const refocus = useRef(false)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -1291,14 +1291,10 @@ function LinkPopover() {
     refocus.current = false
     editor?.focus()
   }, [state.mode, editor])
-  const apply = (e: React.SyntheticEvent) => {
-    e.preventDefault()
-    e.stopPropagation()
-    refocus.current = true
+  const apply = () => {
     let url = state.url.trim()
     if (url && !url.startsWith('#') && !/^[a-z][a-z0-9+.-]*:/i.test(url)) url = /^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(url) ? `mailto:${url}` : `https://${url}`
-    setUrl(url)
-    commitEdit(url)
+    refocus.current = commitEdit(url)
   }
   return (
     <div
@@ -1306,24 +1302,18 @@ function LinkPopover() {
       className="docx-link-popover"
       onMouseDown={(e) => e.stopPropagation()}
       onClickCapture={(e) => {
-        const target = e.target as HTMLElement
-        if (target.closest('.docx-hyperlink-popup__apply')) apply(e)
-        else if (target.closest('.docx-hyperlink-popup__url') && state.url) {
-          // Open it in the browser ourselves.
-          e.preventDefault()
-          e.stopPropagation()
-          void openExternal(state.url)
-        } else if (target.closest('button')) refocus.current = true
+        if ((e.target as HTMLElement).closest('button')) refocus.current = true
       }}
       onKeyDownCapture={(e) => {
-        if (e.key === 'Enter' && state.mode === 'editing') apply(e)
-        else if (e.key === 'Escape') {
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
           refocus.current = true
           close()
         }
       }}
     >
-      <DocxEditor.HyperLink />
+      <DocxEditor.HyperLink onApply={apply} onOpen={openExternal} />
     </div>
   )
 }
