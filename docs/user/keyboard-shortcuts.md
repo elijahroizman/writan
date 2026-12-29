@@ -1,60 +1,114 @@
 # Keyboard shortcuts
 
-These are the defaults. **Settings › Keyboard shortcuts** (⌘,) lists every shortcut, including the document and presentation ones. Click one and press new keys to change it. A few can't be changed, and the list marks them: undo, redo, cut, copy, paste, select all, ⌘1 to ⌘9 for tabs, and ⌃⌘F for full screen on a Mac.
+These are the defaults. Use Ctrl for ⌘, Alt for ⌥ and Shift for ⇧ on Windows and Linux, unless a row says otherwise. ⌘K opens the command palette, which shows the shortcut beside each command.
 
-On Windows and Linux, use Ctrl for ⌘, Alt for ⌥ and Shift for ⇧. There, Ctrl+Tab and Ctrl+Shift+Tab go to the next and previous tab, and F11 toggles full screen. On a Mac, full screen is ⌃⌘F.
+## Change a shortcut
 
-Shortcuts follow the characters your keyboard layout types. On a layout without Latin letters, such as Russian or Greek, ⌘ with a letter works by the key's place on a US keyboard: ⌘ and the key where K sits opens the command palette. On Windows, AltGr types its characters and never runs a shortcut.
+Open **Settings › Keyboard shortcuts**, click a shortcut and press the new keys. Backspace removes it. If another command had those keys, it loses them, and Writan says which.
 
-| | |
+New keys need ⌘ or ⌃ (Ctrl on Windows and Linux), or must be a function key. The ones marked **(fixed)** can't change.
+
+## Files and tabs
+
+| Do this | Keys |
 | --- | --- |
-| Command palette: search commands, open tabs and recent files | ⌘K |
-| Ask an agent at the selection (Word, PowerPoint, Excel, in the app) | ⌘J |
-| New file (pick the kind) | ⌘N |
-| Open files or a folder (the dialog's **Open Folder** button, or pick a folder on a Mac) | ⌘O |
-| Show or hide the folder | ⇧⌘E |
-| Save / Save As… | ⌘S / ⇧⌘S |
-| Reload the file from disk (asks first if that loses changes or stops sharing) | ⌘R |
-| Close tab / Reopen closed tab | ⌘W / ⇧⌘T |
-| Home tab | ⌘T or ⌘1 |
-| Go to a tab by its place / next tab / previous tab | ⌘1 to ⌘9 / ⇧⌘] / ⇧⌘[ |
-| Find / find and replace | ⌘F / ⌃H (Ctrl+H on Windows and Linux) |
-| Toggle sidebar / inspector | ⌘\ / ⌥⌘\ |
-| Split view | ⇧⌘\ |
-| Zoom in / out / reset | ⌘+ / ⌘− / ⌘0 |
-| Print, or save as PDF from the print panel | ⌘P |
-| Recognize text in a picture, or save a searchable copy of a scanned PDF (OCR) | ⌥⌘O |
+| New file | ⌘N |
+| Open files or a folder | ⌘O |
+| Save / Save As | ⌘S / ⇧⌘S |
+| Reload the file from disk | ⌘R |
+| Print | ⌘P |
+| Home | ⌘T or ⌘1 |
+| Go to a tab by its place (⌘9 is the last) | ⌘1 to ⌘9 |
+| Next / previous tab | ⇧⌘] / ⇧⌘[ (Ctrl+Tab / Ctrl+Shift+Tab on Windows and Linux) |
 | Duplicate tab | ⇧⌘D |
-| Markdown, LaTeX: next view / read / edit with preview / edit source | ⌘E / ⌥⌘1 / ⌥⌘2 / ⌥⌘3 |
-| Zoom (Word, PowerPoint, PDF) | Pinch on the trackpad, or ⌘ + scroll |
-| Focus mode (Esc also leaves it) / typewriter scrolling | ⌘. / ⌥⌘T |
-| Light / dark appearance | ⇧⌘L |
+| Close tab / reopen closed tab | ⌘W / ⇧⌘T |
+| Recognize text (OCR) | ⌥⌘O |
+| Settings | ⌘, |
+| Quit | ⌘Q (Mac only) |
+
+## View
+
+| Do this | Keys |
+| --- | --- |
+| Command palette | ⌘K |
+| Find | ⌘F |
+| Find and replace | ⌃H (Ctrl+H on Windows and Linux) |
+| Show or hide the folder | ⇧⌘E |
+| Show or hide the sidebar / inspector | ⌘\ / ⌥⌘\ |
+| Split view | ⇧⌘\ |
+| Zoom in / out / fit to window | ⌘+ / ⌘− / ⌘0 |
+| Focus mode | ⌘. |
+| Typewriter scrolling | ⌥⌘T |
+| Switch between light and dark | ⇧⌘L |
 | Change theme | ⌃⌘T (Ctrl+Alt+A on Windows and Linux) |
-| Word, PowerPoint, Excel: copy formatting / paste formatting | ⌥⌘C / ⌥⌘V |
-| Word, PowerPoint, Excel: turn off the format painter | Esc |
-| Word: add a link to the selected text | ⇧⌘K (⌘K opens the command palette) |
-| Word, Excel, PowerPoint: add comment | ⌥⌘A (Ctrl+Alt+M on Windows and Linux) |
-| Excel: add note | ⇧F2 |
-| Excel: add or edit a link | ⇧⌘K |
-| Excel: open a cell's link | ⌘-click (Ctrl+click on Windows and Linux) |
-| Word: open a link in the browser | ⌘-click (Ctrl+click on Windows and Linux) |
-| Word, PowerPoint: insert LaTeX math | ⌥= |
-| PowerPoint: new slide | ⇧⌘N (Ctrl+M on Windows and Linux) |
-| PowerPoint: duplicate the selected objects, or the slides picked in the slide list | ⌘D |
-| PowerPoint: bring to front / send to back | ⇧⌘F / ⇧⌘B |
-| PowerPoint: bring forward / send backward | ⌥⇧⌘F / ⌥⇧⌘B |
-| PowerPoint: group / ungroup | ⌘G / ⇧⌘G |
-| PowerPoint: play from this slide / from the start | ⌘↩ or ⇧F5 / ⇧⌘↩ or F5 |
-| PowerPoint: presenter view, from this slide | ⌥F5 |
-| In a slideshow: next / previous slide | →, ↓, Space, Page Down, Enter or N / ←, ↑, ⌫, Page Up or P |
-| In a slideshow: first / last slide | Home / End |
-| In a slideshow: presenter view on or off / end the show | S / Esc |
-| PDF: select a word / line / paragraph | Double-click / triple-click / click four times |
-| PDF: extend the selection, onto the next page too | ⇧-click, or ⇧ with an arrow key, Home or End (⌥ moves a word, ⌘ to the line's end) |
-| PDF: select every page's text | ⌘A |
+| Full screen | ⌃⌘F (F11 on Windows and Linux) |
 
-In PowerPoint, the keys for slides and for duplicating and grouping do nothing while you type in a text box or the speaker notes. Press Esc first. F5, ⇧F5 and ⌥F5 play the slideshow from there too. So do ⌘↩ and ⇧⌘↩ in a text box on a Mac, but not Ctrl+Enter and Ctrl+Shift+Enter on Windows and Linux. F5 and ⇧F5 stop working for the slideshow when you give **Play from start** or **Play from this slide** other keys.
+In Markdown and LaTeX, ⌘E goes to the next view. ⌥⌘1 is **Read**, ⌥⌘2 is **Edit with preview** and ⌥⌘3 is **Edit source**.
 
-In a question Writan asks (Save changes?, Reload?), Enter picks the highlighted button and Esc cancels. When the other choice throws something away (Reload, Delete), Cancel is the highlighted one.
+## Editing
 
-You can also drop files onto the window or the Dock icon.
+| Do this | Keys |
+| --- | --- |
+| Undo / redo | ⌘Z / ⇧⌘Z |
+| Cut / copy / paste / select all | ⌘X / ⌘C / ⌘V / ⌘A |
+| Ask an agent at the selection (Word, PowerPoint, Excel) | ⌘J |
+| Bold / italic / underline (Word, PowerPoint) | ⌘B / ⌘I / ⌘U |
+| Copy / paste formatting (Word, PowerPoint, Excel) | ⌥⌘C / ⌥⌘V |
+| Add comment (Word, PowerPoint, Excel) | ⌥⌘A (Ctrl+Alt+M on Windows and Linux) |
+| Insert LaTeX math (Word, PowerPoint) | ⌥= |
+
+## Word
+
+| Do this | Keys |
+| --- | --- |
+| Add a link | ⇧⌘K |
+| Open a link | ⌘-click |
+| Insert a column break | ⇧⌘↩ |
+
+## Excel
+
+| Do this | Keys |
+| --- | --- |
+| Paste values only | ⇧⌘V |
+| Add or edit a link | ⇧⌘K |
+| Open a cell's link | ⌘-click |
+| Add a note | ⇧F2 |
+
+## PowerPoint
+
+| Do this | Keys |
+| --- | --- |
+| New slide | ⇧⌘N (Ctrl+M on Windows and Linux) |
+| Duplicate objects or slides | ⌘D |
+| Group / ungroup | ⌘G / ⇧⌘G |
+| Bring to front / send to back | ⇧⌘F / ⇧⌘B |
+| Bring forward / send backward | ⌥⇧⌘F / ⌥⇧⌘B |
+| Play from this slide | ⌘↩ or ⇧F5 |
+| Play from the start | ⇧⌘↩ or F5 |
+| Presenter view | ⌥F5 |
+
+New slide, duplicate, group and ungroup do nothing while you type in a text box. Press Esc first.
+
+During a [slideshow](presenting.md):
+
+| Do this | Keys |
+| --- | --- |
+| Next | → ↓ Space ↩ Page Down or N |
+| Previous | ← ↑ ⌫ Page Up or P |
+| First / last slide | Home / End |
+| Presenter view on or off | S |
+| End the show | Esc |
+
+## PDF
+
+| Do this | Keys |
+| --- | --- |
+| Select a word / line / paragraph | Click two / three / four times |
+| Extend the selection | ⇧-click, or ⇧ with an arrow key |
+| Select all text | ⌘A |
+
+## If a shortcut doesn't work
+
+- Shortcuts follow the characters on your keyboard. On a layout without Latin letters, such as Russian or Greek, use the key where the letter sits on a US keyboard.
+- On Windows, AltGr types its characters and never runs a shortcut. Use Ctrl+Alt.
+- While a dialog such as Settings is open, most shortcuts wait until you close it.
