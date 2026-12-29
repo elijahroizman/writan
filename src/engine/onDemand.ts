@@ -1,18 +1,19 @@
-// The second file of Word's and Excel's WebAssembly modules: drawing that only some documents need,
-// such as charts, shapes and equations (crates/office-word/src/view/on_demand.rs and office-sheets'
-// say what). scripts/engine.mjs takes it out of the module, so opening the others doesn't download
-// it. It runs in the module's own memory.
+// The second file of Word's, PowerPoint's and Excel's WebAssembly modules: drawing and rare
+// editing that only some documents need, such as charts, shapes and equations (each format's
+// `on_demand.rs` says what). scripts/engine.mjs takes it out of the module, so opening normal
+// files doesn't download it. It runs in the module's own memory.
 //
 // Opening a document that needs it waits for it. When something that needs it comes in later (a
 // paste, someone else's edit), a quiet box holds its place until it's here. The module checks
 // before every call into it, so a file that can't be had never stops anyone editing or saving.
 
 import wordOnDemandUrl from './wasm/office_word_on_demand.wasm?url'
+import slidesOnDemandUrl from './wasm/office_slides_on_demand.wasm?url'
 import sheetsOnDemandUrl from './wasm/office_sheets_on_demand.wasm?url'
 import { zipEntries } from '../lib/zip'
 import { compileWasm, engineCode, type Engines } from './load'
 
-type SplitKind = 'word' | 'sheets'
+type SplitKind = 'word' | 'slides' | 'sheets'
 type SplitModule = Engines[SplitKind]
 
 /** The custom section that says which build a file is from (scripts/wasm-tools.mjs). */
@@ -32,7 +33,11 @@ interface Second {
 }
 
 const second = (url: string): Second => ({ url, compiled: null, waiting: new Set(), trying: false })
-const seconds: Record<SplitKind, Second> = { word: second(wordOnDemandUrl), sheets: second(sheetsOnDemandUrl) }
+const seconds: Record<SplitKind, Second> = {
+  word: second(wordOnDemandUrl),
+  slides: second(slidesOnDemandUrl),
+  sheets: second(sheetsOnDemandUrl),
+}
 
 /** Fetches and compiles a format's file, once. A failed fetch is tried again next time. */
 function compile(kind: SplitKind): Promise<WebAssembly.Module> {
@@ -45,11 +50,15 @@ function compile(kind: SplitKind): Promise<WebAssembly.Module> {
 }
 
 /**
- * Starts fetching Word's file for a document whose list of parts has a chart or a diagram, so it comes
- * while the engine starts and reads the rest. What else needs it, only reading tells.
+ * Starts fetching the split module for a document whose zip entries already show charts, diagrams,
+ * comments, or embedded clips, so it downloads while the base engine starts and parses the rest.
  */
-export function startOnDemand(bytes: Uint8Array) {
-  if (zipEntries(bytes)?.some(({ name }) => /^word\/(charts|diagrams)\//.test(name))) void compile('word').catch(() => {})
+export function startOnDemand(bytes: Uint8Array, kind: 'word' | 'slides' = 'word') {
+  const pattern =
+    kind === 'slides'
+      ? /^ppt\/(charts|diagrams|comments)\/|^ppt\/media\/.*\.(mp4|m4v|mov|webm|mp3|m4a|wav|ogg|wma|wmv|avi)$/i
+      : /^word\/(charts|diagrams)\//
+  if (zipEntries(bytes)?.some(({ name }) => pattern.test(name))) void compile(kind).catch(() => {})
 }
 
 const buildOf = (module: WebAssembly.Module) => {

@@ -7,6 +7,7 @@ import type { FillLook, LineLook, Looks } from '../looks'
 import { host, preloadFonts } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
 import { expectKind, loadEngine } from '../load'
+import { loadOnDemand, loadOnDemandToOpen, sendOnDemandIfWanted, startOnDemand, stopWaiting } from '../onDemand'
 import type { PaintItem } from '../paint'
 import { itemsHtml } from '../paint'
 import { darkHtml, darkPage, slidePaper } from '../pageColors'
@@ -15,7 +16,7 @@ import { inCurrentFormat } from '../import/client'
 import { SlidePhotos } from './photos'
 import { letGoOfSlides } from './slideClipboard'
 import { SmallPictures } from './thumbs'
-import { giveMathFont, sendMathFontIfWanted } from '../../math/mathFont'
+import { giveMathFont, mathFont, sendMathFontIfWanted } from '../../math/mathFont'
 import type { SlidesDoc } from '../wasm/office_slides_wasm'
 
 export { DESIGNS }
@@ -419,7 +420,36 @@ interface Setup {
 const NO_ANIMATIONS: AnimationSequence[] = []
 const themeBytesCache = new Map<string, Uint8Array>()
 const themeLoads = new Map<string, Promise<Uint8Array>>()
+const MAX_THEME_CACHE = 4
 const MAX_DRAWN_SLIDES = 256
+const MAX_QUERY_CACHE = 16
+const PURE_TEXT_CMDS = new Set([
+  'insertText',
+  'backspace',
+  'deleteText',
+  'moveCaret',
+  'textClick',
+  'textDrag',
+  'enter',
+  'lineBreak',
+  'tab',
+  'selectAllText',
+])
+
+/** Gives the module the math font, fetched meanwhile, once `code` has loaded what takes it. */
+async function sendMathFont(engine: typeof import('../wasm/office_slides_wasm'), code: Promise<void> | null) {
+  await Promise.all([engine.hasMathFont() ? null : mathFont(), code])
+  if (engine.hasOnDemand()) await giveMathFont(engine)
+}
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit = MAX_QUERY_CACHE) {
+  map.delete(key)
+  map.set(key, value)
+  if (map.size > limit) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+}
 
 /** A slide's HTML for the screen, and its real background when it's drawn for a dark page. */
 export interface ScreenSlide {
@@ -432,7 +462,10 @@ const THEME_URLS = import.meta.glob<string>('../../../crates/office-slides/asset
 
 function fetchThemeBytes(name: string): Promise<Uint8Array> {
   const cached = themeBytesCache.get(name)
-  if (cached) return Promise.resolve(cached)
+  if (cached) {
+    setBounded(themeBytesCache, name, cached, MAX_THEME_CACHE)
+    return Promise.resolve(cached)
+  }
   let pending = themeLoads.get(name)
   if (!pending) {
     const url = THEME_URLS[`../../../crates/office-slides/assets/themes/${name}.pptx`]
@@ -443,7 +476,7 @@ function fetchThemeBytes(name: string): Promise<Uint8Array> {
       })
       .then((buf) => {
         const bytes = new Uint8Array(buf)
-        themeBytesCache.set(name, bytes)
+        setBounded(themeBytesCache, name, bytes, MAX_THEME_CACHE)
         themeLoads.delete(name)
         return bytes
       })
@@ -481,11 +514,21 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   private slidesJson = ''
   private sectionsJson = '[]'
   private elementsJson = ''
+  private elementsActive = -1
   private layoutsJson = ''
   private designsJson = '[]'
   private themeJson = ''
   private inspectedChart?: { slide: number; id: number; revision: number; theme: number; info: ChartInfo | null }
   private lastVersions = [-1, -1, -1, -1, -1]
+  private looksVer = 0
+  private textVer = 0
+  private cellsVer = 0
+  private themeColorsCache = new Map<string, string>()
+  private themeAtCache = new Map<string, { json: string; value: SlidesEngine['theme'] }>()
+  private backgroundCache = new Map<string, Behind>()
+  private looksCache: { key: string; json: string } | null = null
+  private selectedTextCache: { key: string; json: string } | null = null
+  private tableCellsCache: { key: string; json: string } | null = null
   private drawn = new Map<string, { revision: number; html: string; mediaIds: Set<string>; screen?: ScreenSlide & { key: string; from: string } }>()
   private mediaListeners = new Set<() => void>()
   /** Smaller copies of its pictures, for the thumbnails. */
@@ -551,8 +594,35 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
 
   getMediaVersion = () => this.mediaVersion
 
+  private clearQueryCaches() {
+    this.themeColorsCache.clear()
+    this.themeAtCache.clear()
+    this.backgroundCache.clear()
+    this.looksCache = null
+    this.selectedTextCache = null
+    this.tableCellsCache = null
+    this.looksVer++
+    this.textVer++
+    this.cellsVer++
+  }
+
   protected override beforeDispose() {
+    stopWaiting('slides', this.onDemandArrived)
     this.inspectedChart = undefined
+    this.drawn.clear()
+    this.slidesJson = ''
+    this.elementsJson = ''
+    this.sectionsJson = '[]'
+    this.layoutsJson = ''
+    this.designsJson = '[]'
+    this.themeJson = ''
+    this.elementsActive = -1
+    this.slides = []
+    this.elements = []
+    this.layouts = []
+    this.designs = []
+    this.sections = []
+    this.clearQueryCaches()
     this.animated.clear()
     letGoOfSlides(this)
     this.small.dispose()
@@ -568,6 +638,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
       const fontsReady = preloadFonts(BASE_FONTS)
       expectKind(bytes, 'slides')
       if (bytes) bytes = await inCurrentFormat(bytes, 'slides')
+      if (bytes) startOnDemand(bytes, 'slides')
       const [engine] = await Promise.all([engineReady, fontsReady])
       const doc = trackDoc(new engine.SlidesDoc(bytes ?? new Uint8Array(), host))
       // Read initial metadata before super() registers font listeners and a stylesheet.
@@ -575,8 +646,10 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
       const themeJson = doc.theme()
       const theme = JSON.parse(themeJson) as SlidesEngine['theme']
       const themes = JSON.parse(doc.themes()) as string[]
-      // Equations are drawn with the math font, so a deck with any gets it before its first paint.
-      if (doc.hasMath()) await giveMathFont(engine).catch(() => {})
+      // Features whose code lives in office_slides_on_demand.wasm load before first paint, and
+      // equations get their math font once that code is ready.
+      const code = doc.needsOnDemand() ? loadOnDemandToOpen('slides', engine) : null
+      await Promise.all([code, doc.hasMath() ? sendMathFont(engine, code).catch(() => {}) : null])
       const e = track(new SlidesEngine(doc, release, engine, { setup, themeJson, theme, themes }))
       // WordArt is drawn from its letters' outlines, so a deck with any gets them before its first
       // paint, unless their worker is busy (with a long export).
@@ -584,6 +657,47 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
       if (outlined) await Promise.race([outlined, new Promise((done) => setTimeout(done, 1500))])
       e.refresh()
       return e
+    })
+  }
+
+  get commandsHere() {
+    return !!this.module.hasOnDemand()
+  }
+
+  /** Loads `office_slides_on_demand.wasm` for split drawing and editing commands. */
+  loadCommands(): Promise<void> {
+    return loadOnDemand('slides', this.module)
+  }
+
+  /** Whether something was drawn as a placeholder, its on-demand code not being here yet. */
+  get waitsForCode(): boolean {
+    return !this.disposed && this.module.onDemandWanted()
+  }
+
+  /**
+   * Whether everything drawn so far was drawn whole. If not, loads the on-demand module (and the
+   * math font if needed), clears caches, and returns false so the caller redraws (for PDF export / print).
+   */
+  async drewWhole(): Promise<boolean> {
+    if (!this.waitsForCode) return true
+    try {
+      await loadOnDemand('slides', this.module)
+      if (!this.disposed && this.doc.hasMath()) await giveMathFont(this.module)
+    } catch (err) {
+      throw new Error('Something in this presentation couldn’t be drawn. Check your connection and try again.', { cause: err })
+    }
+    this.onDemandArrived()
+    return false
+  }
+
+  private readonly onDemandArrived = () => {
+    if (this.disposed) return
+    this.relay(() => {
+      this.elementsJson = ''
+      this.elementsActive = -1
+      this.clearQueryCaches()
+      this.redraw()
+      this.refresh()
     })
   }
 
@@ -595,7 +709,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
 
   /** Adds a plain master with its layouts, and shows it. */
   async newMaster(): Promise<void> {
-    const bytes = await fetchThemeBytes('Standard')
+    const [bytes] = await Promise.all([fetchThemeBytes('Standard'), this.loadCommands()])
     if (this.disposed) return
     this.doc.newMaster(bytes)
     this.refresh()
@@ -603,6 +717,10 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
 
   /** Pastes shapes from `copyFrames`, or says why they can't be. */
   async pasteFrames(json: string) {
+    if (!this.commandsHere && /"charts":\{|"animations":\[.|"clips":\[./.test(json)) {
+      await this.loadCommands()
+      if (this.disposed) return
+    }
     if (this.run<boolean>({ cmd: 'pasteFrames', json })) return
     const { showError } = await import('../../lib/platform')
     await showError('A chart from another presentation can’t be pasted while you’re sharing this one.', 'Couldn’t paste')
@@ -628,8 +746,32 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
 
   /** Runs a command; returns its result. */
   run<T = unknown>(cmd: Record<string, unknown> & { cmd: string }): T {
+    if (cmd.cmd === 'insertText' && typeof cmd.text === 'string') {
+      this.doc.insertText(cmd.text)
+      this.refresh('insertText')
+      this.ran('insertText', null)
+      return null as T
+    }
+    if (cmd.cmd === 'moveCaret') {
+      this.doc.moveCaret(String(cmd.to), Boolean(cmd.extend))
+      this.refresh('moveCaret')
+      this.ran('moveCaret', null)
+      return null as T
+    }
+    if (cmd.cmd === 'backspace') {
+      this.doc.backspace(Boolean(cmd.word))
+      this.refresh('backspace')
+      this.ran('backspace', null)
+      return null as T
+    }
+    if (cmd.cmd === 'deleteText') {
+      this.doc.deleteText(Boolean(cmd.word))
+      this.refresh('deleteText')
+      this.ran('deleteText', null)
+      return null as T
+    }
     const out = JSON.parse(this.doc.command(JSON.stringify(cmd))) as T
-    this.refresh()
+    this.refresh(cmd.cmd)
     this.ran(cmd.cmd, out)
     return out
   }
@@ -638,15 +780,20 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     // The last choice wins: a theme still downloading doesn't apply after a later pick.
     const choice = ++this.themeChoice
     if (name === 'Default') {
-      return this.run<boolean>({ cmd: 'applyTheme', name })
+      if (this.commandsHere) return this.run<boolean>({ cmd: 'applyTheme', name })
+      return this.loadCommands().then(() => {
+        if (this.disposed || choice !== this.themeChoice) return false
+        return this.run<boolean>({ cmd: 'applyTheme', name })
+      })
     }
     const cached = themeBytesCache.get(name)
-    if (cached) {
+    if (cached && this.commandsHere) {
+      setBounded(themeBytesCache, name, cached, MAX_THEME_CACHE)
       const applied = this.doc.applyThemeBytes(name, cached)
       this.refresh()
       return applied
     }
-    return fetchThemeBytes(name).then((bytes) => {
+    return Promise.all([cached ? Promise.resolve(cached) : fetchThemeBytes(name), this.loadCommands()]).then(([bytes]) => {
       if (this.disposed || choice !== this.themeChoice) return false
       const applied = this.doc.applyThemeBytes(name, bytes)
       this.refresh()
@@ -654,12 +801,18 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     })
   }
 
-  refresh() {
+  refresh(cmd?: string) {
     if (this.disposed) return
     const [tVer, lVer, sVer, eVer, rVer] = JSON.parse(this.doc.versions()) as [number, number, number, number, number]
     const [ptVer, plVer, psVer, peVer, prVer] = this.lastVersions
+    const prevEditing = this.state.editing
+    const prevActive = this.state.active
+    const prevHadCaret = !!prevEditing && this.state.text?.caret != null
     if (tVer !== ptVer) {
       this.inspectedChart = undefined
+      this.themeColorsCache.clear()
+      this.themeAtCache.clear()
+      this.backgroundCache.clear()
       Object.assign(this, JSON.parse(this.doc.setup()) as Setup)
       const theme = this.doc.theme()
       if (theme !== this.themeJson) {
@@ -668,6 +821,9 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
       }
     }
     if (lVer !== plVer) {
+      this.themeColorsCache.clear()
+      this.themeAtCache.clear()
+      this.backgroundCache.clear()
       const layouts = this.doc.layouts()
       if (layouts !== this.layoutsJson) {
         this.layoutsJson = layouts
@@ -725,14 +881,45 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
       }
     }
     this.state = JSON.parse(this.doc.state())
+    if (!cmd || !PURE_TEXT_CMDS.has(cmd) || tVer !== ptVer || lVer !== plVer) {
+      this.looksVer++
+    }
+    const sameCaret = prevHadCaret && this.state.editing === prevEditing && this.state.active === prevActive && this.state.text?.caret != null
+    if (!(cmd === 'insertText' && sameCaret)) {
+      this.textVer++
+    }
+    if (!((cmd === 'insertText' || cmd === 'backspace' || cmd === 'deleteText') && sameCaret)) {
+      this.cellsVer++
+    }
     if (eVer !== peVer) {
-      const elements = this.doc.elements(this.state.active)
-      if (elements !== this.elementsJson) {
-        this.elementsJson = elements
-        this.elements = JSON.parse(elements)
+      if (this.elements.length > 0 && this.elementsActive === this.state.active) {
+        const patchJson = this.doc.elementsPatch(this.state.active)
+        if (patchJson !== undefined) {
+          const patch = JSON.parse(patchJson) as [number, Element][]
+          if (patch.length > 0) {
+            const next = this.elements.slice()
+            for (const [pos, el] of patch) next[pos] = el
+            this.elements = next
+            this.elementsJson = ''
+          }
+        } else {
+          const elements = this.doc.elements(this.state.active)
+          if (elements !== this.elementsJson) {
+            this.elementsJson = elements
+            this.elements = JSON.parse(elements)
+          }
+        }
+      } else {
+        const elements = this.doc.elements(this.state.active)
+        if (elements !== this.elementsJson) {
+          this.elementsJson = elements
+          this.elements = JSON.parse(elements)
+        }
+        this.elementsActive = this.state.active
       }
     }
     this.lastVersions = [tVer, lVer, sVer, eVer, rVer]
+    sendOnDemandIfWanted('slides', this.module, this.onDemandArrived)
     this.notify(true)
   }
 
@@ -741,9 +928,40 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     return index < DESIGNS ? this.slides[index] : this.designs[index - DESIGNS]
   }
 
+  /** The theme's color swatches for `index` as JSON, cached per `(index, layout, themeVer, layoutsVer)`. */
+  themeColorsJson(index = this.state.active): string {
+    if (this.disposed) return '[]'
+    const slide = this.slideAt(index)
+    const layout = slide && 'layout' in slide ? (slide.layout ?? '') : ''
+    const key = `${index}:${layout}:${this.lastVersions[0]}:${this.lastVersions[1]}`
+    const hit = this.themeColorsCache.get(key)
+    if (hit !== undefined) return hit
+    const json = this.doc.themeColors(index)
+    setBounded(this.themeColorsCache, key, json)
+    return json
+  }
+
+  /** The theme what's at `index` is on, as JSON, cached per `(index, layout, themeVer, layoutsVer)`. */
+  themeAtJson(index: number): string {
+    if (this.disposed || !this.slideAt(index)) return ''
+    return this.readThemeAt(index).json
+  }
+
   /** The theme what's at an index is on. */
   themeAt(index: number): SlidesEngine['theme'] {
-    return JSON.parse(this.doc.themeAt(index)) as SlidesEngine['theme']
+    return this.readThemeAt(index).value
+  }
+
+  private readThemeAt(index: number): { json: string; value: SlidesEngine['theme'] } {
+    const slide = this.slideAt(index)
+    const layout = slide && 'layout' in slide ? (slide.layout ?? '') : ''
+    const key = `${index}:${layout}:${this.lastVersions[0]}:${this.lastVersions[1]}`
+    const hit = this.themeAtCache.get(key)
+    if (hit) return hit
+    const json = this.doc.themeAt(index)
+    const entry = { json, value: JSON.parse(json) as SlidesEngine['theme'] }
+    setBounded(this.themeAtCache, key, entry)
+    return entry
   }
 
   /** Whether a layout or master is shown, and not a slide. */
@@ -753,12 +971,48 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
 
   /** What a slide, layout or master shows behind everything. */
   background(index: number): Behind {
-    return (JSON.parse(this.doc.background(index)) as Behind | null) ?? { own: false, color: null, fill: null, master: true }
+    if (this.disposed) return { own: false, color: null, fill: null, master: true }
+    const slide = this.slideAt(index)
+    const key = `${index}:${slide?.revision ?? -1}:${this.lastVersions[0]}:${this.lastVersions[1]}:${this.commandsHere ? 1 : 0}`
+    const hit = this.backgroundCache.get(key)
+    if (hit) return hit
+    const json = this.doc.background(index)
+    sendOnDemandIfWanted('slides', this.module, this.onDemandArrived)
+    const value = (JSON.parse(json) as Behind | null) ?? { own: false, color: null, fill: null, master: true }
+    if (this.commandsHere || !this.module.onDemandWanted()) setBounded(this.backgroundCache, key, value)
+    return value
   }
 
   /** The fill, line and effects of what's selected, as JSON: a new string only when they change. */
   looksJson(): string {
-    return this.disposed || !this.state.frames.length ? '' : this.doc.selectedLooks()
+    if (this.disposed || !this.state.frames.length) return ''
+    const key = `${this.state.active}:${this.state.frames.join(',')}:${this.looksVer}:${this.commandsHere ? 1 : 0}`
+    if (this.looksCache?.key === key) return this.looksCache.json
+    const json = this.doc.selectedLooks()
+    sendOnDemandIfWanted('slides', this.module, this.onDemandArrived)
+    if (this.commandsHere) this.looksCache = { key, json }
+    return json
+  }
+
+  /** The selected text formatting as JSON, cached across plain typing with a collapsed caret. */
+  selectedTextJson(): string {
+    if (this.disposed || (!this.state.frames.length && !this.state.editing)) return 'null'
+    const key = `${this.state.active}:${this.state.editing ?? ''}:${this.state.frames.join(',')}:${this.textVer}`
+    if (this.selectedTextCache?.key === key) return this.selectedTextCache.json
+    const json = this.doc.selectedText()
+    this.selectedTextCache = { key, json }
+    return json
+  }
+
+  /** The selected table cells' look as JSON, cached across plain typing inside the same cell. */
+  tableCellsJson(): string {
+    if (this.disposed || !this.state.frames.length) return 'null'
+    const key = `${this.state.active}:${this.state.editing ?? ''}:${this.state.frames.join(',')}:${this.cellsVer}:${this.commandsHere ? 1 : 0}`
+    if (this.tableCellsCache?.key === key) return this.tableCellsCache.json
+    const json = this.doc.tableCells()
+    sendOnDemandIfWanted('slides', this.module, this.onDemandArrived)
+    if (this.commandsHere) this.tableCellsCache = { key, json }
+    return json
   }
 
   get looks(): Looks | null {
@@ -955,7 +1209,8 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   /** An equation was drawn without the math font (pasted, from a collaborator): send it and redraw. */
   private mathFontIfWanted() {
     this.outlinesIfWanted()
-    sendMathFontIfWanted(this.module, this.mathFontArrived)
+    sendOnDemandIfWanted('slides', this.module, this.onDemandArrived)
+    if (this.module.hasOnDemand()) sendMathFontIfWanted(this.module, this.mathFontArrived)
   }
 
   /** Draws the slides again once the math font arrives. */

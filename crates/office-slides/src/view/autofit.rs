@@ -136,7 +136,7 @@ fn extent(flow: &TextFlow, body: &Body) -> (f64, f64) {
 }
 
 /// Whether a frame can fit its text: it says so itself, or it's a placeholder, which can inherit it.
-fn can_fit(f: &Frame) -> bool {
+pub(super) fn can_fit(f: &Frame) -> bool {
     let FrameContent::Shape { text: Some(body), .. } = &f.content else { return false };
     let own = body.origin.get().and_then(|o| o.child(ns::A, "bodyPr"));
     f.placeholder.is_some() || own.is_some_and(|b| b.child(ns::A, "spAutoFit").is_some())
@@ -222,22 +222,52 @@ impl SlidesView {
     pub fn fit_text(&mut self, host: &mut dyn Measurer) {
         for (index, path) in std::mem::take(&mut self.to_fit) {
             let Some(places) = self.fitted_places(host, index, &path) else { continue };
-            let Some(before) = self.slide(index).cloned() else { continue };
-            let mut after = before.clone();
-            for (depth, x) in places {
-                if let Some(f) = follow_mut(&mut after.frames, &path[..depth]) {
-                    f.shape.xfrm = Some(x);
+            if index < super::DESIGNS {
+                let rev = self.revisions.get(index).copied().unwrap_or(0);
+                let before = match self.last_slide_arc.as_ref() {
+                    Some((i, r, arc)) if *i == index && *r == rev => std::sync::Arc::clone(arc),
+                    _ => {
+                        let Some(s) = self.slides().get(index) else { continue };
+                        std::sync::Arc::new(s.clone())
+                    }
+                };
+                if let Some(s) = self.slides_mut_keeping_cache().get_mut(index) {
+                    for (depth, x) in places {
+                        if let Some(f) = follow_mut(&mut s.frames, &path[..depth]) {
+                            f.shape.xfrm = Some(x);
+                        }
+                    }
                 }
+                if super::connect::any_attached(&self.slides()[index].frames) {
+                    let mut after = self.slides()[index].clone();
+                    self.follow_lines(&before, &mut after);
+                    self.slides_mut_keeping_cache()[index] = after;
+                }
+                let after = std::sync::Arc::new(self.slides()[index].clone());
+                if path.len() == 1 {
+                    self.touch_frame(index, path[0]);
+                } else {
+                    self.touch(index);
+                }
+                let new_rev = self.revisions.get(index).copied().unwrap_or(0);
+                self.last_slide_arc = Some((index, new_rev, std::sync::Arc::clone(&after)));
+                let step = SStep::Slide { index, before, after };
+                self.shared_made(std::slice::from_ref(&step));
+                self.history.join(vec![step]);
+            } else {
+                let Some(before) = self.slide(index).cloned() else { continue };
+                let mut after = before.clone();
+                for (depth, x) in places {
+                    if let Some(f) = follow_mut(&mut after.frames, &path[..depth]) {
+                        f.shape.xfrm = Some(x);
+                    }
+                }
+                self.follow_lines(&before, &mut after);
+                let step = SStep::Template { before: std::sync::Arc::new(before), after: std::sync::Arc::new(after) };
+                self.apply(&step, false);
+                self.shared_made(std::slice::from_ref(&step));
+                self.history.join(vec![step]);
             }
-            self.follow_lines(&before, &mut after);
-            let (before, after) = (Box::new(before), Box::new(after));
-            let step = match index < super::DESIGNS {
-                true => SStep::Slide { index, before, after },
-                false => SStep::Template { before, after },
-            };
-            self.apply(&step, false);
-            self.shared_made(std::slice::from_ref(&step));
-            self.history.join(vec![step]);
         }
     }
 

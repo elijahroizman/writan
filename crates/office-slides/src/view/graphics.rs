@@ -59,7 +59,10 @@ impl Graphics {
         }
         // Preserve the placeholder for malformed or oversized charts. Check the
         // point budget once, without expanding sparse indexes or reading series.
-        let valid = pptx::chart::edited(pkg, &target, edits).is_some_and(|xml| super::chart::has_series(&xml.root));
+        if !super::on_demand::is_here() {
+            return true;
+        }
+        let valid = super::on_demand::chart_has_series(doc, &target, edits);
         remember(&mut self.kinds, id, valid);
         valid
     }

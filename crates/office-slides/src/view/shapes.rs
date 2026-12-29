@@ -200,6 +200,20 @@ impl SlidesView {
             return Vec::new();
         }
         let Some((_, b)) = self.selected_boxes(host).pop() else { return Vec::new() };
+        let Some(f) = self.frame(id) else { return Vec::new() };
+        let geom = geometry_of(f);
+        if let Some(handles) = super::on_demand::basic_handles(&geom, b.w, b.h) {
+            return handles;
+        }
+        super::on_demand::read_adjust_handles(self, host)
+    }
+
+    pub(super) fn adjust_handles_full(&mut self, host: &mut dyn Measurer) -> Vec<(f64, f64)> {
+        let [id] = self.sel.frames[..] else { return Vec::new() };
+        if self.sel.editing.is_some() || !self.frame(id).is_some_and(has_geometry) {
+            return Vec::new();
+        }
+        let Some((_, b)) = self.selected_boxes(host).pop() else { return Vec::new() };
         self.frame(id).map_or(Vec::new(), |f| geometry::handles(&geometry_of(f), b.w, b.h))
     }
 

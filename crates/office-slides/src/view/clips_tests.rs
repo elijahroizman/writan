@@ -18,7 +18,7 @@ fn with_clip(video: bool, bytes: Vec<u8>) -> (SlidesView, u32) {
 
 fn clip(v: &SlidesView, slide: usize, id: u32) -> Clip {
     let s = &v.slides()[slide];
-    clip_of(v.doc.package.as_ref(), s.relationship_part(), s, super::super::find_frame(&s.frames, id).unwrap()).unwrap()
+    clip_of(&v.doc, s.relationship_part(), s, super::super::find_frame(&s.frames, id).unwrap()).unwrap()
 }
 
 /// What PowerPoint 16 writes for a video put in and left as it is (Apache POI's EmbeddedVideo.pptx), but for what's

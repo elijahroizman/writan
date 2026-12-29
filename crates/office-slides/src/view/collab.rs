@@ -43,7 +43,7 @@ impl SStep {
     pub(crate) fn inverse(&self) -> SStep {
         match self {
             SStep::Slide { index, before, after } => {
-                SStep::Slide { index: *index, before: after.clone(), after: Box::new(taken_back(before, after)) }
+                SStep::Slide { index: *index, before: Arc::clone(after), after: Arc::new(taken_back(before, after)) }
             }
             SStep::InsertSlides { at, slides } => {
                 SStep::RemoveSlides { removed: slides.iter().enumerate().map(|(k, s)| (at + k, s.clone())).collect(), fallback: None }
@@ -222,7 +222,7 @@ impl SlidesView {
                     let at = self.lost_slide(before, *index, &at)?;
                     let live = self.slides()[at].clone();
                     let merged = merge_slide(before, &live, after, true)?;
-                    SStep::Slide { index: at, before: Box::new(live), after: Box::new(merged) }
+                    SStep::Slide { index: at, before: Arc::new(live), after: Arc::new(merged) }
                 }
                 SStep::Notes { index, after, part, named, .. } => {
                     let index = self.notes_slide(part, *named, *index, &at)?;
@@ -239,7 +239,7 @@ impl SlidesView {
                 SStep::Template { before, after } => {
                     let live = self.slide(DESIGNS + self.design_index(before.part.as_deref()?)?)?.clone();
                     let merged = merge_slide(before, &live, after, true)?;
-                    SStep::Template { before: Box::new(live), after: Box::new(merged) }
+                    SStep::Template { before: Arc::new(live), after: Arc::new(merged) }
                 }
                 // Moving or deleting it as it is now.
                 SStep::Layout { before: Some(l), after } => {
@@ -301,7 +301,9 @@ impl SlidesView {
         let mut named = Vec::new();
         slide.frames.iter().for_each(|f| super::commands::named_media(f, &mut named));
         named.extend(super::background::picture(slide));
-        named.extend(crate::timing::sounds_named(slide));
+        if crate::timing::has(slide) {
+            named.extend(super::on_demand::read_timing_sounds_named(slide));
+        }
         named.iter().any(|id| self.snapshot_media.contains(id))
     }
 
@@ -318,7 +320,9 @@ impl SlidesView {
             lacks |= matches!(step, SStep::Template { .. }) && self.edits_a_chart(after);
             after.frames.iter().for_each(|f| super::commands::named_media(f, &mut named));
             named.extend(super::background::picture(after));
-            named.extend(crate::timing::sounds_named(after));
+            if crate::timing::has(after) {
+                named.extend(super::on_demand::read_timing_sounds_named(after));
+            }
         }
         lacks |= named.iter().any(|id| self.snapshot_lacks.contains(id));
         named.retain(|id| self.doc.media(id).is_some_and(|m| matches!(m.data, office_core::model::MediaData::Bytes(_))));
@@ -569,7 +573,7 @@ impl SlidesView {
         }
         self.slides_mut()[at] = after.clone();
         self.touch(at);
-        SStep::Slide { index: at, before: Box::new(live), after: Box::new(after) }
+        SStep::Slide { index: at, before: Arc::new(live), after: Arc::new(after) }
     }
 
     /// Undoes or redoes with `step`, whose notes or list of slides someone changed since:
@@ -922,12 +926,12 @@ impl Shared for SlidesView {
                         let back = own.inverse();
                         let redo = self.history.to_redo().rev().flat_map(|steps| steps.iter_mut()).find(|s| s.does(&back));
                         if let Some(SStep::Slide { after, .. }) = redo {
-                            after.frames.extend(theirs);
+                            std::sync::Arc::make_mut(after).frames.extend(theirs);
                             continue;
                         }
                         let undo = self.history.to_undo().rev().flat_map(|steps| steps.iter_mut().rev()).find(|s| s.does(own));
                         if let Some(SStep::Slide { before, .. }) = undo {
-                            before.frames.extend(theirs);
+                            std::sync::Arc::make_mut(before).frames.extend(theirs);
                         }
                     }
                 }
@@ -1073,11 +1077,14 @@ pub(crate) fn merge_slide(base: &Slide, ours: &Slide, theirs: &Slide, prefer: bo
     // Each shape one of them moved took the lines attached to it along, which is no change to those.
     let [ours_frames, theirs_frames] = [ours_frames, theirs_frames].map(|side| super::connect::before_following(&base.frames, side));
     let mut frames = merge::keyed(&base.frames, &ours_frames, &theirs_frames, |f| f.id, |b, o, t| merge_frame(b, o, t, prefer), prefer)?;
-    super::connect::follow(&base.frames, &mut frames, [&|f| f.shape.xfrm.clone(), &|f| f.shape.xfrm.clone()]);
-    let timing = crate::timing::merged(base, ours, theirs, &frames, prefer)?;
+    if super::connect::any_attached(&frames) {
+        super::on_demand::run_connect_follow(&base.frames, &mut frames);
+    }
+    let has_timing = crate::timing::has(base) || crate::timing::has(ours) || crate::timing::has(theirs);
+    let timing = if has_timing { super::on_demand::run_timing_merge(base, ours, theirs, &frames, prefer)? } else { None };
     let mut slide = Slide { frames, ..meta };
     if timing.is_some() {
-        crate::timing::put(&mut slide, timing);
+        super::on_demand::run_timing_put(&mut slide, timing);
     }
     comments::merged(base, ours, theirs, &mut slide);
     Some(slide)

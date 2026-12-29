@@ -2,7 +2,7 @@
 //! pixels, the formatting text and shapes show, tables' shape, slides' layouts, notes and
 //! transitions.
 
-use office_core::drawing::{look, Color, Fill};
+use office_core::drawing::{color::say, Color, Fill};
 use office_core::model::{Align, Block, Frame, FrameContent, RunProps, Strike, Table};
 use office_core::xml::ns;
 use serde::Serialize;
@@ -39,7 +39,7 @@ impl TextLook {
             italic: run.italic == Some(true),
             underline: run.underline.as_deref().is_some_and(|u| u != "none"),
             strikethrough: run.strike.is_some_and(|s| s != Strike::None),
-            color: color.map(|c| look::say(c, paint.color(c))),
+            color: color.map(|c| say(c, paint.color(c))),
             align: match align {
                 Some(Align::Center) => "center",
                 Some(Align::Right) => "right",
@@ -205,8 +205,8 @@ impl SlidesView {
                 title: self.is_title(s),
                 footers: super::footers::shown(s),
                 transition: crate::transition(s).filter(|t| !t.kind.is_empty() || !t.on_click || t.after_ms.is_some()),
-                animated: crate::timing::animates(s),
-                comments: super::comments::views(s),
+                animated: crate::timing::has(s) && super::on_demand::read_timing_animates(s),
+                comments: if super::comments::has_any(s) { super::on_demand::read_comment_views(s) } else { Vec::new() },
                 revision: self.revisions.get(i).copied().unwrap_or(0),
             })
             .collect()
@@ -233,16 +233,95 @@ impl SlidesView {
         }
     }
 
-    /// The slide's frames as the inspector sees them.
+    /// The slide's frames as the inspector sees them. Reuses cached unchanged frames on single-frame edits.
     pub fn elements(&mut self, host: &mut dyn Measurer, index: usize) -> Vec<Element> {
+        let theme_ver = self.theme_ver;
+        let layouts_ver = self.layouts_ver;
+        let can_reuse =
+            self.elements_cache.as_ref().is_some_and(|c| c.index == index && c.theme_ver == theme_ver && c.layouts_ver == layouts_ver);
+        if can_reuse {
+            let mut cache = self.elements_cache.take().unwrap();
+            let caret = self.caret_para(index);
+            let SlidesView { doc, art, tables, measure, styles, cache: flow_cache, graphics, .. } = self;
+            if let Some(slide) = super::designs::slide_in(doc, index) {
+                if cache.items.len() == slide.frames.len() && cache.items.iter().zip(&slide.frames).all(|((id, _), f)| *id == f.id) {
+                    if !cache.dirty_frames.is_empty() {
+                        let mut ctx = Ctx { host, measure, styles };
+                        let mut d = Drawer { doc, art, tables, ctx: &mut ctx, cache: flow_cache, graphics, caret };
+                        let sctx = SlideCtx::new(doc, art, slide);
+                        let part = slide.relationship_part();
+                        for dirty_id in cache.dirty_frames.drain(..) {
+                            if let Some((slot, f)) = cache.items.iter_mut().zip(&slide.frames).find(|((_, _), f)| f.id == dirty_id) {
+                                slot.1 = element(&mut d, &sctx, f, Map::IDENTITY, part);
+                            }
+                        }
+                    }
+                    let out: Vec<Element> = cache.items.iter().map(|(_, el)| el.clone()).collect();
+                    self.elements_cache = Some(cache);
+                    return out;
+                }
+            }
+        }
         let caret = self.caret_para(index);
         let SlidesView { doc, art, tables, measure, styles, cache, graphics, .. } = self;
         let Some(slide) = super::designs::slide_in(doc, index) else { return Vec::new() };
         let mut ctx = Ctx { host, measure, styles };
         let mut d = Drawer { doc, art, tables, ctx: &mut ctx, cache, graphics, caret };
         let sctx = SlideCtx::new(doc, art, slide);
-        slide.frames.iter().map(|f| element(&mut d, &sctx, f, Map::IDENTITY, slide.relationship_part())).collect()
+        let out: Vec<Element> = slide.frames.iter().map(|f| element(&mut d, &sctx, f, Map::IDENTITY, slide.relationship_part())).collect();
+        let items = slide.frames.iter().map(|f| f.id).zip(out.iter().cloned()).collect();
+        self.elements_cache = Some(ElementsCache { index, theme_ver, layouts_ver, items, dirty_frames: Vec::new() });
+        out
     }
+
+    /// When only one or a few frames changed on `index` since the last full `elements()` call,
+    /// recomputes and returns only those updated `(index_in_slide, Element)` pairs; returns `None`
+    /// when a full `elements()` fetch is needed.
+    pub fn elements_patch(&mut self, host: &mut dyn Measurer, index: usize) -> Option<Vec<(usize, Element)>> {
+        let theme_ver = self.theme_ver;
+        let layouts_ver = self.layouts_ver;
+        let valid =
+            self.elements_cache.as_ref().is_some_and(|c| c.index == index && c.theme_ver == theme_ver && c.layouts_ver == layouts_ver);
+        if !valid {
+            return None;
+        }
+        let mut cache = self.elements_cache.take()?;
+        let caret = self.caret_para(index);
+        let SlidesView { doc, art, tables, measure, styles, cache: flow_cache, graphics, .. } = self;
+        let slide = super::designs::slide_in(doc, index)?;
+        if cache.items.len() != slide.frames.len() || !cache.items.iter().zip(&slide.frames).all(|((id, _), f)| *id == f.id) {
+            return None;
+        }
+        let mut patched = Vec::new();
+        if !cache.dirty_frames.is_empty() {
+            let mut ctx = Ctx { host, measure, styles };
+            let mut d = Drawer { doc, art, tables, ctx: &mut ctx, cache: flow_cache, graphics, caret };
+            let sctx = SlideCtx::new(doc, art, slide);
+            let part = slide.relationship_part();
+            let mut seen = Vec::new();
+            for dirty_id in cache.dirty_frames.drain(..) {
+                if seen.contains(&dirty_id) {
+                    continue;
+                }
+                seen.push(dirty_id);
+                if let Some((pos, (slot, f))) = cache.items.iter_mut().zip(&slide.frames).enumerate().find(|(_, (_, f))| f.id == dirty_id) {
+                    let el = element(&mut d, &sctx, f, Map::IDENTITY, part);
+                    slot.1 = el.clone();
+                    patched.push((pos, el));
+                }
+            }
+        }
+        self.elements_cache = Some(cache);
+        Some(patched)
+    }
+}
+
+pub(crate) struct ElementsCache {
+    pub(crate) index: usize,
+    pub(crate) theme_ver: u64,
+    pub(crate) layouts_ver: u64,
+    pub(crate) items: Vec<(u32, Element)>,
+    pub(crate) dirty_frames: Vec<u32>,
 }
 
 fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Option<&str>) -> Element {
@@ -268,10 +347,12 @@ fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Optio
     };
     let text_style = match &f.content {
         FrameContent::Shape { text: Some(body), .. } => {
-            let resolved = crate::resolve_with_templates(d.doc, sctx.tpl_layout, sctx.tpl_master, f);
-            let first = resolved.paragraphs.first();
-            let run =
-                first.and_then(|(_, runs)| runs.first()).or_else(|| body.paragraphs.first()?.mark.as_deref()).cloned().unwrap_or_default();
+            let first = crate::resolve_first_with_templates(d.doc, sctx.tpl_layout, sctx.tpl_master, f);
+            let run = first
+                .as_ref()
+                .and_then(|(_, r)| r.clone())
+                .or_else(|| body.paragraphs.first()?.mark.as_deref().cloned())
+                .unwrap_or_default();
             let shape = shape_look.as_ref().unwrap();
             Some(TextLook::of(&sctx.paint, &run, run.color.as_ref().or(shape.text_color.as_ref()), first.and_then(|(p, _)| p.align)))
         }
@@ -346,7 +427,7 @@ fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Optio
         diagram,
         children,
         media,
-        clip: super::clips::clip_of(d.doc.package.as_ref(), part, sctx.paint.slide(), f),
+        clip: super::clips::clip_of(d.doc, part, sctx.paint.slide(), f),
         crop,
     }
 }

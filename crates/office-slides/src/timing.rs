@@ -1414,7 +1414,7 @@ pub(crate) fn built(slide: &Slide) -> HashMap<u32, Build> {
     out
 }
 
-fn has(slide: &Slide) -> bool {
+pub(crate) fn has(slide: &Slide) -> bool {
     slide.origin.get().is_some_and(|o| o.child(P, "timing").is_some())
 }
 

@@ -2,6 +2,7 @@
 //! and their notes and transitions, and undo.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use office_core::drawing::{Fill, Xfrm};
 use office_core::formats::common::{from_media_ref, from_slide_ref, media_ref, name_pictures};
@@ -179,7 +180,7 @@ impl TextPatch {
             r.strike = Some(if s { Strike::Single } else { Strike::None });
         }
         if let Some(c) = &self.color {
-            r.color = office_core::drawing::look::said(c);
+            r.color = office_core::drawing::color::said(c);
         }
         if let Some(s) = &self.script {
             r.baseline = match s.as_str() {
@@ -189,7 +190,7 @@ impl TextPatch {
             };
         }
         if let Some(c) = &self.highlight {
-            r.highlight = office_core::drawing::look::said(c);
+            r.highlight = office_core::drawing::color::said(c);
         }
     }
 
@@ -242,26 +243,40 @@ impl SlidesView {
         if index >= super::DESIGNS {
             return self.change_design(index, kind, f);
         }
-        let Some(before) = self.slides().get(index) else { return };
+        let rev = self.revisions.get(index).copied().unwrap_or(0);
+        let before = match self.last_slide_arc.as_ref() {
+            Some((i, r, arc)) if *i == index && *r == rev => Arc::clone(arc),
+            _ => {
+                let Some(s) = self.slides().get(index) else { return };
+                Arc::new(s.clone())
+            }
+        };
         let sel = self.sel.clone();
-        let mut after = before.clone();
+        let mut after = (*before).clone();
         f(&mut after);
-        follow_text(before, &mut after);
-        self.follow_lines(before, &mut after);
-        super::comments::follow_cells(before, &mut after);
-        crate::timing::follow(before, &mut after);
+        if super::comments::has_any(&before) {
+            follow_text(&before, &mut after);
+            super::on_demand::run_follow_cells(&before, &mut after);
+        }
+        self.follow_lines(&before, &mut after);
+        if crate::timing::has(&before) {
+            super::on_demand::run_timing_follow(&before, &mut after);
+        }
         // Origins never make two slides unequal, so a change only to a frame's XML (a crop that
         // keeps the picture's box) shows as a new origin.
-        if &after == before && after.origin.id() == before.origin.id() && same_origins(&after.frames, &before.frames) {
+        if after == *before && after.origin.id() == before.origin.id() && same_origins(&after.frames, &before.frames) {
             return;
         }
-        let meta_changed = slide_meta_changed(before, &after);
-        let before = std::mem::replace(&mut self.slides_mut()[index], after.clone());
+        let meta_changed = slide_meta_changed(&before, &after);
+        let after_arc = Arc::new(after);
+        self.slides_mut_keeping_cache()[index] = (*after_arc).clone();
         self.touch(index);
+        let new_rev = self.revisions.get(index).copied().unwrap_or(0);
+        self.last_slide_arc = Some((index, new_rev, Arc::clone(&after_arc)));
         if meta_changed {
             self.slides_meta_ver += 1;
         }
-        self.record(vec![SStep::Slide { index, before: Box::new(before), after: Box::new(after) }], sel, kind);
+        self.record(vec![SStep::Slide { index, before, after: after_arc }], sel, kind);
     }
 
     /// Before slides move: the slide showing an editing-only bullet draws without it. Its new
@@ -376,12 +391,14 @@ impl SlidesView {
                 if let Some(s) = self.slides_mut().get_mut(*index) {
                     *s = if undo { super::collab::taken_back(before, after) } else { (**after).clone() };
                 }
+                self.last_slide_arc = None;
                 self.touch(*index);
                 if slide_meta_changed(before, after) {
                     self.slides_meta_ver += 1;
                 }
             }
             SStep::InsertSlides { at, slides } => {
+                self.last_slide_arc = None;
                 if undo {
                     for _ in 0..slides.len() {
                         if *at < self.slides().len() {
@@ -404,6 +421,7 @@ impl SlidesView {
                 }
             }
             SStep::RemoveSlides { removed, fallback } => {
+                self.last_slide_arc = None;
                 let first = removed.first().map(|(i, _)| *i).unwrap_or(0);
                 if undo {
                     if fallback.is_some() && !self.slides().is_empty() {
@@ -437,6 +455,7 @@ impl SlidesView {
                 }
             }
             SStep::MoveSlide { from, to } => {
+                self.last_slide_arc = None;
                 let (src, dst) = if undo { (*to, *from) } else { (*from, *to) };
                 let n = self.slides().len();
                 if src < n && dst < n && src != dst {
@@ -450,6 +469,7 @@ impl SlidesView {
                 }
             }
             SStep::SetHidden { changes } => {
+                self.last_slide_arc = None;
                 for &(i, before, after) in changes {
                     if let Some(s) = self.slides_mut().get_mut(i) {
                         s.hidden = if undo { before } else { after };
@@ -595,6 +615,7 @@ impl SlidesView {
         self.record_deck_step(before, step, sel);
     }
 
+    #[inline(never)]
     pub fn duplicate_slides(&mut self, indexes: &[usize]) {
         let mut idx: Vec<usize> = indexes.to_vec();
         idx.sort_unstable();
@@ -641,6 +662,7 @@ impl SlidesView {
     }
 
     /// Deletes slides; a deck keeps at least one (deleting them all leaves a blank one).
+    #[inline(never)]
     pub fn delete_slides(&mut self, indexes: &[usize]) {
         let mut idx: Vec<usize> = indexes.to_vec();
         idx.sort_unstable();
@@ -775,6 +797,7 @@ impl SlidesView {
         self.record(vec![SStep::Notes { index, before, after, part, named }], sel, kind);
     }
 
+    #[inline(never)]
     pub fn set_transition(&mut self, indexes: &[usize], t: Option<crate::Transition>) {
         let before_sel = self.sel.clone();
         let mut steps = Vec::new();
@@ -783,9 +806,10 @@ impl SlidesView {
             let mut after = before.clone();
             crate::set_transition(&mut after, t.as_ref());
             self.slides_mut()[index] = after.clone();
+            self.last_slide_arc = None;
             self.touch(index);
             self.slides_meta_ver += 1;
-            steps.push(SStep::Slide { index, before: Box::new(before), after: Box::new(after) });
+            steps.push(SStep::Slide { index, before: Arc::new(before), after: Arc::new(after) });
         }
         if !steps.is_empty() {
             self.record(steps, before_sel, None);
@@ -1113,7 +1137,7 @@ impl SlidesView {
         let seed = self.frame_seed();
         self.change_slide(active, None, |s| {
             let from: Vec<u32> = copies.iter().map(|f| f.id).collect();
-            let animated = crate::timing::copied(s, &from, &mut |id| Some(id.to_string()));
+            let animated = if crate::timing::has(s) { super::on_demand::copy_timing_same(s, &from) } else { Vec::new() };
             let mut ids_alloc = IdAlloc::from_frames(&s.frames, seed);
             let mut copies: Vec<Frame> = copies
                 .into_iter()
@@ -1131,7 +1155,9 @@ impl SlidesView {
             let clips = super::clips::playing_in(s, &copies, &ids_alloc.given);
             s.frames.extend(copies);
             super::clips::add_to(s, &clips);
-            crate::timing::paste(s, &animated, &new_ids, &mut |id| Some(id.to_string()));
+            if !animated.is_empty() {
+                super::on_demand::paste_timing_same(s, &animated, &new_ids);
+            }
         });
         if !new_ids.is_empty() {
             self.sel.frames = new_ids;
@@ -1220,7 +1246,7 @@ impl SlidesView {
                 return Some(None);
             }
             let scope = self.clipboard_scope()?;
-            let carried = super::design::carry_parts(self.doc.package.as_ref()?, &parts)?;
+            let carried = super::on_demand::pack_chart_parts(self.doc.package.as_ref()?, &parts)?;
             Some(Some(ClipboardCharts { scope, parts, carried }))
         })();
         let Some(charts) = charts else { return "[]".into() };
@@ -1241,16 +1267,10 @@ impl SlidesView {
             });
         }
         let clips = if DECK { super::clips::playing_in(s, &frames, &[]) } else { Vec::new() };
-        let animations = if DECK {
+        let animations = if DECK && crate::timing::has(s) {
             // Sounds too.
             let own: Vec<u32> = frames.iter().map(|f| f.id).collect();
-            crate::timing::copied(s, &own, &mut |id| {
-                let media = super::draw::related(self.doc.package.as_ref()?, s.relationship_part().unwrap_or_default(), id)?;
-                self.media(&media)?;
-                self.media_type(&media)?;
-                ids.insert(media.clone());
-                Some(media_ref(&media))
-            })
+            super::on_demand::copy_timing_media(self, s, &own, &mut ids)
         } else {
             Vec::new()
         };
@@ -1287,6 +1307,7 @@ impl SlidesView {
     }
 
     /// Frames from the clipboard, put on the active slide and picked.
+    #[inline(never)]
     pub fn paste_frames(&mut self, json: &str) -> bool {
         self.paste_into::<true>(json)
     }
@@ -1322,11 +1343,11 @@ impl SlidesView {
         let mut parts = match charts {
             Some(charts) if self.chart_clipboard_scope.get() == Some(&Some(charts.scope)) => charts.parts.into_iter(),
             Some(charts) if active >= super::DESIGNS => {
-                let Some(parts) = self.adopt_parts(&charts.parts, &charts.carried) else { return false };
+                let Some(parts) = super::on_demand::adopt_chart_parts(self, &charts.parts, &charts.carried) else { return false };
                 parts.into_iter()
             }
             Some(charts) => {
-                let Some((step, parts)) = self.bring_parts(&charts.parts, &charts.carried) else { return false };
+                let Some((step, parts)) = super::on_demand::import_chart_parts(self, &charts.parts, &charts.carried) else { return false };
                 brought = Some(step);
                 parts.into_iter()
             }
@@ -1368,12 +1389,8 @@ impl SlidesView {
                 Some(id.to_string())
             });
         }
-        let mut heard = |id: &str| {
-            ids.extend(from_media_ref(id).map(str::to_string));
-            Some(id.to_string())
-        };
-        if DECK {
-            animations.iter().for_each(|(.., markup)| crate::timing::sounds_in(markup, &mut heard));
+        if DECK && !animations.is_empty() {
+            super::on_demand::collect_timing_sounds(&animations, &mut ids);
         }
         // Validate the whole payload before adding media or changing the slide.
         if ids.iter().any(|id| !media.contains_key(id)) {
@@ -1419,7 +1436,9 @@ impl SlidesView {
             let pasted = s.frames.iter_mut().filter(|f| new_ids.contains(&f.id));
             pasted.for_each(|f| super::connect::renamed(f, &ids_alloc.given));
             if DECK {
-                crate::timing::paste(s, &animations, &new_ids, &mut |id| Some(media_ref(remap.get(from_media_ref(id)?)?)));
+                if !animations.is_empty() {
+                    super::on_demand::paste_timing_remap(s, &animations, &new_ids, &remap);
+                }
                 let given = |old: u32| ids_alloc.given.iter().find(|g| g.0 == old).map(|g| g.1);
                 super::clips::add_to(s, &clips.iter().filter_map(|(old, how)| Some((given(*old)?, *how))).collect::<Vec<_>>());
             }
@@ -1544,6 +1563,7 @@ impl SlidesView {
     }
 
     /// Groups the selected frames.
+    #[inline(never)]
     pub fn group(&mut self, host: &mut dyn Measurer) {
         // A layout's placeholders have to stay its own.
         if self.sel.active >= super::DESIGNS && self.sel.frames.iter().any(|id| self.frame(*id).is_some_and(|f| f.placeholder.is_some())) {
@@ -1599,6 +1619,7 @@ impl SlidesView {
     }
 
     /// Takes the selected group's frames out of it, in the group's place.
+    #[inline(never)]
     pub fn ungroup(&mut self) {
         let Some(&id) = self.sel.frames.first() else { return };
         let active = self.sel.active;
@@ -1857,6 +1878,7 @@ impl SlidesView {
     }
 
     /// A table of `rows` by `cols`, in PowerPoint's default style with a header row.
+    #[inline(never)]
     pub fn insert_table(&mut self, rows: u32, cols: u32) -> u32 {
         let (w, h) = self.size();
         let (rows, cols) = (rows.clamp(1, 50) as usize, cols.clamp(1, 20) as usize);
@@ -2206,7 +2228,7 @@ impl SlidesView {
         let mut out = Vec::new();
         self.art.parts.values().for_each(|a| collect_linked_tags_in_frames(&a.frames, 0, &mut out));
         if !std::mem::take(&mut out).is_empty() {
-            self.load_designs();
+            super::on_demand::edit_load_designs(self);
         }
         for (si, s) in self.all_slides() {
             collect_linked_tags_in_frames(&s.frames, si, &mut out);
@@ -2288,6 +2310,7 @@ impl SlidesView {
 
     /// Changes the selected table: `header`/`banded` turn those looks on or off, `rows`/`cols`
     /// set the counts, `style` sets its table style.
+    #[inline(never)]
     pub fn table_op(&mut self, op: &str, value: Option<&str>) {
         let Some(&id) = self.sel.frames.first() else { return };
         let active = self.sel.active;
@@ -2527,13 +2550,68 @@ impl SlidesView {
         let Some(e) = self.sel.editing.clone() else { return };
         let active = self.sel.active;
         let mut new_sel = None;
-        self.change_slide(active, kind, |s| {
-            let Some(fr) = s.frames.iter_mut().find(|fr| fr.id == e.frame) else { return };
-            with_frame_blocks(fr, |blocks| {
+        if active >= super::DESIGNS {
+            self.change_slide(active, kind, |s| {
+                let Some(fr) = s.frames.iter_mut().find(|fr| fr.id == e.frame) else { return };
+                with_frame_blocks(fr, |blocks| {
+                    let edit = f(blocks, &e.sel);
+                    new_sel = edit.selection;
+                });
+            });
+        } else {
+            let Some(fi) = self.slides().get(active).and_then(|s| s.frames.iter().position(|fr| fr.id == e.frame)) else {
+                return;
+            };
+            let rev = self.revisions.get(active).copied().unwrap_or(0);
+            let before = match self.last_slide_arc.as_ref() {
+                Some((i, r, arc)) if *i == active && *r == rev => Arc::clone(arc),
+                _ => Arc::new(self.slides()[active].clone()),
+            };
+            let sel = self.sel.clone();
+            with_frame_blocks(&mut self.slides_mut_keeping_cache()[active].frames[fi], |blocks| {
                 let edit = f(blocks, &e.sel);
                 new_sel = edit.selection;
             });
-        });
+            let has_comments = super::comments::has_any(&before);
+            let has_timing = crate::timing::has(&before);
+            if has_comments || has_timing {
+                let slide = &mut self.slides_mut_keeping_cache()[active];
+                if has_comments {
+                    follow_text(&before, slide);
+                    super::on_demand::run_follow_cells(&before, slide);
+                }
+                if has_timing {
+                    super::on_demand::run_timing_follow(&before, slide);
+                }
+            }
+            let cur = &self.slides()[active];
+            let unchanged = cur.frames[fi] == before.frames[fi]
+                && same_origins(std::slice::from_ref(&cur.frames[fi]), std::slice::from_ref(&before.frames[fi]))
+                && cur.origin.id() == before.origin.id();
+            if !unchanged {
+                let meta_changed = has_comments || cur.origin.id() != before.origin.id();
+                let should_fit = super::autofit::can_fit(&cur.frames[fi]);
+                let after = Arc::new(cur.clone());
+                self.touch_frame(active, e.frame);
+                let new_rev = self.revisions.get(active).copied().unwrap_or(0);
+                self.last_slide_arc = Some((active, new_rev, Arc::clone(&after)));
+                if meta_changed {
+                    self.slides_meta_ver += 1;
+                }
+                if should_fit {
+                    self.to_fit.push((active, vec![e.frame]));
+                }
+                let mut steps = vec![SStep::Slide { index: active, before, after }];
+                if !self.placed.is_empty() {
+                    let at = steps.iter().take_while(|s| matches!(s, SStep::Design { .. })).count();
+                    steps.splice(at..at, std::mem::take(&mut self.placed));
+                }
+                let after_sel = self.sel.clone();
+                self.shared_made(&steps);
+                self.history.record(steps, sel, after_sel, kind);
+                self.goal_x = None;
+            }
+        }
         if let Some(sel) = new_sel {
             if let Some(ed) = &mut self.sel.editing {
                 ed.cell = sel.focus.path.cell().map(|(_, r, c)| (r, c));
@@ -3043,6 +3121,7 @@ impl SlidesView {
     // ---- find and replace ----
 
     /// What holds `query` (any case), slide by slide: each frame, then the speaker notes, which have no frame.
+    #[inline(never)]
     pub fn find(&self, query: &str) -> Vec<(usize, Option<u32>)> {
         let q = text::Needle::new(query.trim());
         let holds = |p: &Paragraph| q.is_in(&text::flat(p).text);
@@ -3058,6 +3137,7 @@ impl SlidesView {
 
     /// Replaces `query` (any case) with `by` in the frames and notes given, one undo step.
     /// Returns how many of them it changed.
+    #[inline(never)]
     pub fn replace(&mut self, matches: &[(usize, Option<u32>)], query: &str, by: &str) -> usize {
         let q = query.trim();
         if q.is_empty() {
@@ -3999,7 +4079,7 @@ fn build_slide_math_body(omml_xml: &str, fallback_text: &str) -> Option<TextBody
 
 /// A LaTeX equation frame's drawing: the equation scaled to fit the `w` by `h` frame and centred
 /// in it, as the math font's outlines. Nothing until the app has sent the math font.
-pub(crate) fn paint_math(tag: &str, w: f64, h: f64) -> Vec<display::Item> {
+pub(super) fn paint_math_inner(tag: &str, w: f64, h: f64) -> Vec<display::Item> {
     let Some(raw) = tag.strip_prefix(LATEX_MATH_PREFIX) else { return Vec::new() };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(raw.trim()) else { return Vec::new() };
     let Some(latex) = val.get("latex").and_then(|v| v.as_str()) else { return Vec::new() };

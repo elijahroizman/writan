@@ -153,6 +153,7 @@ try {
   await open('pptx')
   await view.getByRole('textbox', { name: 'Slide', exact: true }).waitFor({ state: 'attached' })
   await page.waitForFunction(() => window.__slides?.slides?.length)
+  await page.evaluate(() => window.__slides.loadCommands())
   const deck = (cmd) => page.evaluate((c) => window.__slides.run(c), cmd)
   const el = (id) => page.evaluate((id) => window.__slides.elements.find((x) => x.id === String(id)), id)
   await deck({ cmd: 'addSlide', after: 1, layout: null })
