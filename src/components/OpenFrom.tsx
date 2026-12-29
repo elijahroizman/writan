@@ -8,7 +8,7 @@ import { ChevronLeft, ChevronRight, Folder, Plus, Search } from 'lucide-react'
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { matchFiles, OPENABLE, relativeDir } from '../lib/folderFiles'
 import { kindFromPath } from '../lib/kinds'
-import { basename, type DirEntry, dirname, listDir, tildify } from '../lib/platform'
+import { basename, type DirEntry, dirname, isIn, listDir, tildify } from '../lib/platform'
 import { relativeTime } from '../lib/relativeTime'
 import { isOffline, isOthersHome, type Machine, machineFolders, parseRemotePath, type RemoteDocument, remoteDocuments, useRemote } from '../lib/remote'
 import { retryServer, useServers } from '../lib/servers'
@@ -226,7 +226,6 @@ function Browse({ machine }: { machine: Machine }) {
 /** The folders a place's documents were looked for in: itself, or each shared one with its name. A drive's `D:\` counts as `D:`. */
 const basesOf = (place: Place | null) =>
   (place?.path ? [{ path: place.path, name: '' }] : (place?.entries ?? [])).map(({ path, name }) => ({ base: path.replace(/[\\/]+$/, ''), name }))
-const isIn = (path: string, base: string) => path.startsWith(base) && /[\\/]/.test(path[base.length] ?? '')
 
 /** Where in a place a document is. In a list of shared folders, that starts with the folder's name. */
 function detailOf(place: Place | null, path: string) {

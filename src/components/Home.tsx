@@ -62,10 +62,12 @@ export const Home = memo(function Home() {
   const group = groups.find((g) => g.id === filter)
   const shownFilter = group ? filter : 'all'
 
-  // Files and folders together, newest first. Folders only show under All.
+  // Files and folders together, newest first. Under All, a folder stands for the files opened from
+  // it; the other filters leave folders out and list those files.
   const shown = useMemo(() => {
-    const all: Recent[] = [...recents, ...folders.map((f) => ({ ...f, kind: 'folder' as const }))]
-    return all.filter((r) => !group || (group.kinds as readonly string[]).includes(r.kind)).sort((a, b) => b.openedAt - a.openedAt)
+    const files = recents.filter((r) => (group ? (group.kinds as readonly string[]).includes(r.kind) : !r.folder))
+    const all: Recent[] = group ? files : [...files, ...folders.map((f) => ({ ...f, kind: 'folder' as const }))]
+    return all.sort((a, b) => b.openedAt - a.openedAt)
   }, [recents, folders, group])
   const open = (r: Recent) => (r.kind === 'folder' ? useFolder.getState().open(r.path) : void openPaths([r.path]))
   useEffect(() => cancelWarm, [])
@@ -247,7 +249,7 @@ export const Home = memo(function Home() {
               onSelect: () => {
                 const at = shown.findIndex((x) => x.path === menu.file.path)
                 if (menu.file.kind === 'folder') useFolder.getState().forgetRecent(menu.file.path)
-                else removeRecent(menu.file.path)
+                removeRecent(menu.file.path)
                 // Keep the user's place: the next card's More (or the previous one, or the filters
                 // once the list is empty) takes the focus the removed card had.
                 requestAnimationFrame(() => {
