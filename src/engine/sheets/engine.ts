@@ -1420,6 +1420,13 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     return !allows(sheet, 'pivotTables')
   }
 
+  /** The cells whose content merging a range would drop: each one's row and column, and what it holds in full. None when it wouldn't merge them. */
+  mergeDrops(sheet: number, range: typeof WHOLE): [number, number, string][] {
+    const cmd = { cmd: 'merge', sheet, range }
+    if (this.readOnly || this.protectionRefuses(cmd) || this.pivotRefuses(cmd)) return []
+    return JSON.parse(this.doc.mergeDrops(sheet, range.r0, range.c0, range.r1, range.c1)) as [number, number, string][]
+  }
+
   /** Why a command can't be run where a PivotTable is, or null. */
   private pivotRefuses(cmd: Record<string, unknown> & { cmd: string }): string | null {
     const sheet = cmd.sheet as number
