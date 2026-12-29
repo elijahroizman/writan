@@ -598,10 +598,14 @@ try {
 
   await a.page.evaluate(() => window.__sheets.run({ cmd: 'format', sheet: 0, range: { r0: 1, c0: 7, r1: 1, c1: 7 }, patch: { locked: false } }))
   await a.page.evaluate(() => window.__sheets.run({ cmd: 'protect', sheet: 0, draft: { on: true, allows: ['selectLockedCells', 'selectUnlockedCells'] } }))
+  // The agent has its own copy of the workbook, which hears of the protection a moment later.
+  const saysProtected = async () => (await codex.call('read_document', { document: book })).text.includes('The sheet is protected')
+  await settled(saysProtected, (on) => on)
   const locked = await codex.call('write_cells', { document: book, cells: { A1: 'x' } })
   const unlocked = await codex.call('write_cells', { document: book, cells: { H2: 'y' } })
   const unformatted = await codex.call('format_cells', { document: book, range: 'H2', bold: true })
   await a.page.evaluate(() => window.__sheets.run({ cmd: 'protect', sheet: 0, draft: { on: false } }))
+  await settled(saysProtected, (on) => !on)
   check('a protected sheet takes from agents only what it allows', locked.error && /protected/.test(locked.text) && !unlocked.error && unformatted.error, `${locked.text}\n${unlocked.text}\n${unformatted.text}`)
 
   await codex.call('edit_name', { document: book, name: 'Prices', refers_to: 'B2:B3' })
@@ -666,7 +670,7 @@ try {
   }
   await codex.call('edit_chart', { document: book, chart: 1, series: { number: 1, trendlines: [], error_bars: [] } })
   await a.page.evaluate(() => window.__sheets.run({ cmd: 'createTable', sheet: 0, range: { r0: 40, c0: 0, r1: 41, c1: 1 } }))
-  await waitFor(() => JSON.parse(window.__sheets.doc.tables(0)).length === 1)
+  await settled(async () => (await codex.call('read_document', { document: book })).text, (text) => text.includes('Table1'))
   const named = await codex.call('edit_sheet_table', { document: book, table: 'Table1', name: 'Dishes', alt_text: 'What dishes cost' })
   const tables = await settled(() => a.page.evaluate(() => JSON.parse(window.__sheets.doc.tables(0))), ([t]) => t.name === 'Dishes')
   check('edit_sheet_table renames a table and gives it alt text', !named.error && /Dishes, A41:B42, TableStyleMedium2, alt text “What dishes cost”/.test(named.text) && tables[0].alt.text === 'What dishes cost', named.text)
