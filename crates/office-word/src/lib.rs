@@ -69,8 +69,6 @@ pub struct Word {
     pub(crate) sources: Option<Element>,
 }
 
-const SETTINGS_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml";
-
 /// Where `w:trackRevisions` goes among the settings: before everything in the second list.
 const SETTINGS_ORDER: &[&[&str]] = &[
     &["trackRevisions"],
@@ -224,6 +222,9 @@ impl Layer for Words {
                 pkg.put_xml(&part, &sheet, types::DOCX_STYLES);
             }
         }
+        if made_before_compat(pkg, &main)? {
+            edit_settings(pkg, &main, &mut |settings| place_setting(settings, office_core::formats::docx::compat()))?;
+        }
         let Some(word) = doc.extensions.get::<Word>() else { return Ok(()) };
         if word.numbering_changed {
             if let Some(xml) = &word.numbering_xml {
@@ -274,9 +275,29 @@ impl Layer for Words {
         }
         stories::write_headers(doc, pkg, &word.headers, &word.read.0)?;
         stories::write_notes(doc, pkg, &word.notes, &word.read.1)?;
+        stories::lower_note_ids(pkg)?;
         stories::write_comments(doc, pkg, &word.comments, &word.read.2)?;
         Ok(())
     }
+}
+
+/// Whether Writan made the document before it said which Word a new one is for, so that Word opens it in Compatibility
+/// Mode. Another app's file that doesn't say keeps the layout that gives it.
+fn made_before_compat(pkg: &Package, main: &str) -> Result<bool> {
+    // Office and most other apps say which app made a file, in here.
+    if pkg.has("docProps/app.xml") {
+        return Ok(false);
+    }
+    let part = |rel: &str| -> Result<Option<std::sync::Arc<XmlDoc>>> {
+        let part = pkg.related(main, rel)?.into_iter().next().map(|(_, p)| p).filter(|p| pkg.has(p));
+        part.map(|p| pkg.xml_shared(&p)).transpose()
+    };
+    if part(kind::SETTINGS)?.is_some_and(|s| s.root.child(ns::W, "compat").is_some()) {
+        return Ok(false);
+    }
+    let defaults = |sheet: &XmlDoc| sheet.root.child(ns::W, "docDefaults").cloned();
+    let own = defaults(&default_styles());
+    Ok(part(kind::STYLES)?.and_then(|s| defaults(&s)).zip(own).is_some_and(|(a, b)| a.same_content(&b)))
 }
 
 /// Changes the document's settings, making the part if there's none.
@@ -288,7 +309,7 @@ pub(crate) fn edit_settings(pkg: &mut Package, main: &str, f: &mut dyn FnMut(&mu
     };
     f(&mut xml.root);
     let part = part.unwrap_or_else(|| "word/settings.xml".to_string());
-    pkg.put_xml(&part, &xml, SETTINGS_TYPE);
+    pkg.put_xml(&part, &xml, types::DOCX_SETTINGS);
     pkg.relate(main, kind::SETTINGS, &part)?;
     Ok(())
 }

@@ -15,4 +15,4 @@ pub use props::{
     write_color, write_shading, PPR, RPR,
 };
 pub use read::{read, read_blocks_in, read_blocks_to_show, read_inlines_in};
-pub use write::{declare_para_ids, default_styles, object_in, object_in_mut, plain_table, write, write_blocks};
+pub use write::{compat, declare_para_ids, default_styles, object_in, object_in_mut, plain_table, write, write_blocks};

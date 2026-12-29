@@ -2310,3 +2310,33 @@ fn chapter_numbers_come_back_with_their_section() {
     }
     assert_eq!((v.sections.len(), v.chapter(0)), (2, Some("1.".to_string())));
 }
+
+#[test]
+fn a_new_document_doesnt_open_in_compatibility_mode() {
+    let settings = |bytes: &[u8]| {
+        let pkg = office_core::opc::Package::read(bytes).unwrap();
+        pkg.part("word/settings.xml").map(|p| String::from_utf8(p.to_vec()).unwrap()).unwrap_or_default()
+    };
+    const MODE: &str =
+        r#"<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>"#;
+    let mut v = WordView::blank(false);
+    v.insert_text("Hello");
+    let bytes = v.save().unwrap();
+    assert!(settings(&bytes).contains(MODE), "{}", settings(&bytes));
+    // With another setting, it's among them in the order Word has them.
+    v.set_tracking(true);
+    let both = settings(&v.save().unwrap());
+    assert!(both.find("<w:trackRevisions").unwrap() < both.find(MODE).unwrap(), "{both}");
+
+    // A document Writan made before gets it, and another app's stays as it is.
+    let without = |app: bool| {
+        let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+        let kind = pkg.content_type("word/settings.xml").unwrap().to_string();
+        pkg.put("word/settings.xml", settings(&bytes).replace(MODE, "").into_bytes(), &kind);
+        if app {
+            pkg.put("docProps/app.xml", b"<Properties/>".to_vec(), "application/vnd.openxmlformats-officedocument.extended-properties+xml");
+        }
+        settings(&WordView::open(&pkg.to_bytes().unwrap()).unwrap().save().unwrap())
+    };
+    assert!(without(false).contains(MODE) && !without(true).contains("compat"));
+}

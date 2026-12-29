@@ -328,6 +328,11 @@ impl WordView {
             if ids.last() == Some(&i64::MAX) {
                 continue;
             }
+            // Notes made while the document was shared, whose ids are too high for Word.
+            if ids.last().is_some_and(|&last| last > crate::stories::MAX_NOTE_ID) {
+                let separators = crate::stories::separators(&self.doc, kind);
+                ids = (1..).filter(|n| !separators.contains(n)).take(ids.len()).collect();
+            }
             let mut new_ids: Vec<(String, String)> = Vec::new();
             for (id, new) in order.into_iter().zip(ids) {
                 if id_rank(&id) != new {
