@@ -2373,11 +2373,6 @@ impl WordView {
         part_at(&self.pages, si, y)
     }
 
-    /// Where on which page a flow position of section `si` is drawn.
-    pub(crate) fn to_page(&self, path: &Path, si: usize, x: f64, y: f64) -> (usize, f64, f64) {
-        to_page(&self.pages, &self.sections, path, si, x, y)
-    }
-
     /// Version token `(revision, marks_version)` for body marks, or `None` when no body marks exist
     /// or the caret is inside a header, footer, or note.
     pub fn marks_key(&self) -> Option<(u64, u64)> {
@@ -2400,15 +2395,14 @@ impl WordView {
             return Overlay { drawing: Some(drawing), ..Overlay::default() };
         }
         let mut out = Overlay::default();
+        let image = self.selected_image_box(host);
         if let StoryId::Story(story) = self.story {
-            return self.story_overlay(host, story);
+            return Overlay { image, ..self.story_overlay(host, story) };
         }
         if let StoryId::Note(note) = self.story {
-            return self.note_overlay(host, note);
+            return Overlay { image, ..self.note_overlay(host, note) };
         }
-        if let Some(img) = self.selected_image_box(host) {
-            out.image = Some(img);
-        }
+        out.image = image;
         let control = self.control_shown();
         let WordView { doc, sections, pages, measure, styles, sel, .. } = self;
         let blocks: &[Block] = match &doc.body {
@@ -2712,11 +2706,10 @@ impl WordView {
     /// The selected picture's box on its page, when the selection is exactly one picture.
     pub(crate) fn selected_image_box(&mut self, host: &mut dyn Measurer) -> Option<(usize, f64, f64, f64, f64)> {
         let (from, to) = self.sel.ordered();
-        if from.path != to.path || self.story != StoryId::Body {
+        if from.path != to.path {
             return None;
         }
-        let blocks = self.blocks(StoryId::Body);
-        let p = pos::para(blocks, &from.path)?;
+        let p = pos::para(self.blocks(self.story), &from.path)?;
         let (i, at) = text::inline_at(p, from.offset)?;
         if at != from.offset || at + text::inline_len(&p.content[i]) != to.offset || !matches!(p.content[i], Inline::Image(_)) {
             return None;
@@ -2724,27 +2717,22 @@ impl WordView {
         self.object_box(host, &from.path, i)
     }
 
-    /// Where something in the body's text is that takes room like a character: its page and box there.
+    /// Where something in the text is that takes room like a character: its page and box there.
     pub(crate) fn object_box(&mut self, host: &mut dyn Measurer, path: &Path, i: usize) -> Option<(usize, f64, f64, f64, f64)> {
-        if self.story != StoryId::Body {
+        // (In a box's text nothing says where it is.) One in turned text shows as selected text: its handles would resize
+        // the wrong side.
+        if matches!(self.story, StoryId::Box(_)) || self.turn_of(host, path) != 0 {
             return None;
         }
-        self.layout(host);
-        let si = self.sections.iter().position(|s| path.0[0] >= s.first && path.0[0] <= s.last)?;
-        let (pb, dx, dy) = self.sections[si].flow.find(path)?;
-        // One in turned text shows as selected text: its handles would resize the wrong side.
-        if self.sections[si].flow.turn_of(path) != 0 {
-            return None;
-        }
-        let pb = pb.clone();
+        let (pb, dx, dy) = self.find_box(host, path)?;
         for line in &pb.layout.lines {
             for f in &line.frags {
                 if let office_engine::para::FragKind::Object { inline, height, depth } = f.kind {
                     if inline as usize == i {
                         let x = dx + f.x;
                         let y = dy + pb.y + line.top + line.baseline - height;
-                        let (page, px, py) = self.to_page(path, si, x, y);
-                        return Some((page, display::r(px), display::r(py), display::r(f.width), display::r(height + depth)));
+                        let (page, ox, oy) = self.box_page_origin(host, path, y);
+                        return Some((page, display::r(ox + x), display::r(oy + y), display::r(f.width), display::r(height + depth)));
                     }
                 }
             }
@@ -2821,7 +2809,7 @@ impl WordView {
         let p = self.pages.get(page).filter(|p| !p.blank)?;
         if y < p.part().band() {
             Some(StoryKind::Header)
-        } else if y > p.body_bottom() && y > p.height - emu_px(self.sections[p.section].section.margin_bottom) {
+        } else if y > p.body_bottom() && y > p.notes_bottom {
             Some(StoryKind::Footer)
         } else {
             None
