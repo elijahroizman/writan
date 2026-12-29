@@ -1,7 +1,8 @@
 // Inline LaTeX math in Word and Slides: live SVG preview, native Office Math (OMML)
 // insertion, vector SVG rendering, inspector recognition, in-place editing, and OOXML save/reopen persistence.
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import JSZip from 'jszip'
 import { launch, open, TMP } from './harness.mjs'
 
 const { browser, page, logs } = await launch()
@@ -93,6 +94,46 @@ try {
     .then(() => true)
     .catch(() => false)
   check('Slides draws the equation on the slide', slideDrawn)
+
+  // 3. An equation in a text box's words, as PowerPoint makes one: a double-click opens it, and it's saved as Office Math.
+  const ns = 'http://schemas.openxmlformats.org'
+  const zip = await JSZip.loadAsync(readFileSync(resolve(import.meta.dirname, '../samples/S2-pptx-css-font-names.pptx')))
+  const slide = 'ppt/slides/slide1.xml'
+  const run = (t) => `<m:r><a:rPr sz="4000"><a:solidFill><a:schemeClr val="accent2"/></a:solidFill><a:latin typeface="Cambria Math"/></a:rPr><m:t>${t}</m:t></m:r>`
+  const equation = `<a14:m><m:oMath xmlns:m="${ns}/officeDocument/2006/math"><m:f><m:num>${run('a')}</m:num><m:den>${run('b')}</m:den></m:f></m:oMath></a14:m>`
+  const shape = `<p:sp><p:nvSpPr><p:cNvPr id="80" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="1000000" y="4000000"/><a:ext cx="6000000" cy="1200000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="4000"/><a:t>Half is </a:t></a:r>${equation}</a:p></p:txBody></p:sp>`
+  const wrapped = `<mc:AlternateContent xmlns:mc="${ns}/markup-compatibility/2006"><mc:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" Requires="a14">${shape}</mc:Choice></mc:AlternateContent>`
+  zip.file(slide, (await zip.file(slide).async('string')).replace('</p:spTree>', `${wrapped}</p:spTree>`))
+  mkdirSync(TMP, { recursive: true })
+  const deck = join(TMP, 'powerpoint-equation.pptx')
+  writeFileSync(deck, await zip.generateAsync({ type: 'nodebuffer' }))
+  await open(page, deck)
+  const drawn = page.locator('.view[data-active=true] .sc-slide .gr[data-id="80"] svg.pa path.ik').first()
+  await drawn.waitFor()
+  const box = await drawn.boundingBox()
+  await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2)
+  const input = page.locator('#writan-latex-input')
+  await input.waitFor()
+  check('A double-click opens PowerPoint’s equation as LaTeX', (await input.inputValue()).replaceAll(' ', '') === '\\frac{a}{b}', await input.inputValue())
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/equation-open.png` })
+  await input.fill('\\frac{a}{c}')
+  await page.locator('[data-testid="latex-math-preview"] svg').waitFor()
+  await page.getByRole('button', { name: 'Update equation' }).click()
+  await input.waitFor({ state: 'detached' })
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/equation-after.png` })
+  const saved = await page.evaluate(() => {
+    let out = ''
+    for (const b of window.__slides.save()) out += String.fromCharCode(b)
+    return btoa(out)
+  })
+  const xml = await (await JSZip.loadAsync(Buffer.from(saved, 'base64'))).file(slide).async('string')
+  const math = xml.match(/<a14:m[ >].*?<\/a14:m>/s)?.[0] ?? ''
+  check('It’s saved as Office Math in its words, in the theme’s color', /Half is/.test(xml) && /<m:t>c<\/m:t>/.test(math) && math.includes('accent2') && !/<m:t>b<\/m:t>/.test(xml), math)
+  await page.locator('.view[data-active=true] button:has-text("Edit equation")').click()
+  await input.waitFor()
+  check('and opens again from the inspector', (await input.inputValue()).replaceAll(' ', '') === '\\frac{a}{c}', await input.inputValue())
+  await page.keyboard.press('Escape')
+  await input.waitFor({ state: 'detached' })
 
   // 4. Markdown: `$…$` and `$$…$$` are drawn with the same math layout; a price stays text.
   mkdirSync(TMP, { recursive: true })

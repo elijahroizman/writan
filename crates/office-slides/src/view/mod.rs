@@ -21,6 +21,7 @@ mod designs;
 mod draw;
 mod effects;
 mod elements;
+mod equations;
 mod fills;
 mod footers;
 mod graphics;

@@ -13,7 +13,7 @@ In Word, you can select LaTeX that's already in the text and press ⌥= to turn 
 
 ## Change an equation
 
-Double-click it, or select it and click **Edit equation** in the inspector. In a Word document that also works for equations made in Word, which open written out as LaTeX.
+Double-click it, or select it and click **Edit equation** in the inspector. That also works for equations made in Word or PowerPoint, which open written out as LaTeX.
 
 ## Number an equation
 
@@ -36,8 +36,8 @@ Most everyday math does, with amsmath's environments, your own `\newcommand` mac
 
 - Every equation is drawn in one font, Latin Modern Math. One set in Cambria Math looks different here than in Word.
 - A long equation doesn't break onto a second line. Split it yourself with `aligned` or `split`.
-- An equation made or changed in PowerPoint shows on its slide, but Writan can't open it for editing.
-- Editing an equation from Word replaces it, so formatting that LaTeX can't express is lost, such as a different font on part of it.
+- In PowerPoint text, an equation with words beside it stays in the line, also when you pick **Display**. One in a group opens once you ungroup it.
+- Editing an equation from Word or PowerPoint replaces it, so formatting that LaTeX can't express is lost, such as a different font on part of it.
 - `\cancelto` reaches Word as a struck-out term, without its value.
 - `\href`, `\class`, `\style` and `\toggle` show their content without the link, style or switching.
 - `\ce` handles common formulas, charges, states and arrows, not all of mhchem.

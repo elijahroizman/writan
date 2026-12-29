@@ -88,7 +88,7 @@ impl display::Objects for &Equations {
 }
 
 /// Makes every color in an equation a plain one, as `office_math` doesn't know the theme's.
-fn plain_colors(el: &mut Element, paint: &Paint) {
+pub(super) fn plain_colors(el: &mut Element, paint: &Paint) {
     if el.is(ns::A, "solidFill") {
         if let Some(Rgba { rgb: Rgb(r, g, b), .. }) = Color::in_drawingml(el).map(|c| paint.color(&c)) {
             el.children = vec![Node::Element(Element::new(ns::A, "srgbClr").with_attr("", "val", format!("{r:02X}{g:02X}{b:02X}")))];
