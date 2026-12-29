@@ -249,7 +249,7 @@ impl WordView {
         let (pb, dx, dy) = self.find_box(host, &at.path)?;
         for line in &pb.layout.lines {
             // The paragraph can go on in another column or on another page.
-            let (at_page, px0, py0) = self.box_page_origin(&at.path, dy + pb.y + line.top + line.height / 2.0);
+            let (at_page, px0, py0) = self.box_page_origin(host, &at.path, dy + pb.y + line.top + line.height / 2.0);
             if at_page != page {
                 continue;
             }
@@ -271,14 +271,19 @@ impl WordView {
 
     /// The top left of the flow containing `path` on the page showing flow y `y`: (page, page x
     /// and y of the flow's x and y 0).
-    pub(super) fn box_page_origin(&self, path: &Path, y: f64) -> (usize, f64, f64) {
+    pub(super) fn box_page_origin(&mut self, host: &mut dyn Measurer, path: &Path, y: f64) -> (usize, f64, f64) {
         match self.story {
             StoryId::Body => {
                 let si = self.sections.iter().position(|s| path.0[0] >= s.first && path.0[0] <= s.last).unwrap_or(0);
                 let (page, p) = self.part_at(si, self.sections[si].flow.page_y(path, y));
                 (page, p.body_x, p.body_y - p.top)
             }
-            StoryId::Story(_) => (self.story_page, self.pages.get(self.story_page).map_or(0.0, |p| p.body_x), 0.0),
+            StoryId::Story(i) => {
+                let page = self.story_page;
+                let height = self.story_flow(host, i, page).map(|f| f.height);
+                let (x, y) = height.map_or((0.0, 0.0), |height| self.story_origin(page, i, height));
+                (page, x, y)
+            }
             StoryId::Note(note) => {
                 let places = self
                     .pages
@@ -338,7 +343,7 @@ impl WordView {
     }
 
     /// Which way the text at `path` in the current story is turned (see `FlowLayout::turn_of`).
-    fn turn_of(&mut self, host: &mut dyn Measurer, path: &Path) -> i8 {
+    pub(super) fn turn_of(&mut self, host: &mut dyn Measurer, path: &Path) -> i8 {
         if path.cell().is_none() {
             return 0;
         }

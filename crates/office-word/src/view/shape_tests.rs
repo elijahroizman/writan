@@ -838,3 +838,45 @@ fn a_picture_in_a_header_takes_an_edited_one_and_a_flipped_one_isnt_cropped() {
     let was = |bytes: &[u8]| office_core::opc::Package::read(bytes).unwrap().part("word/header1.xml").unwrap().to_vec();
     assert_eq!(was(&v.save().unwrap()), was(&before), "one undo takes back both");
 }
+
+#[test]
+fn a_picture_in_a_header_footer_or_note_is_picked_and_cropped() {
+    // Low enough for a page that is mostly margins: the footer's picture reaches above the bottom one.
+    for place in ["header", "footer", "footnote", "endnote"] {
+        let (mut v, mut host) = open(&para("Some text"));
+        v.set_selection(Selection::caret(Pos::new(Path::top(0), 4)));
+        match place {
+            "header" => assert!(v.edit_header_footer(0, crate::StoryKind::Header)),
+            "footer" => assert!(v.edit_header_footer(0, crate::StoryKind::Footer)),
+            "footnote" => assert!(v.insert_note(&mut host, crate::NoteKind::Footnote)),
+            _ => assert!(v.insert_note(&mut host, crate::NoteKind::Endnote)),
+        }
+        v.insert_image(PNG, "image/png", 120.0, 110.0);
+        let to = v.selection().focus.clone();
+        v.set_selection(Selection { anchor: Pos::new(to.path.clone(), to.offset - 3), focus: to });
+        let (page, x, y, w, h) = v.overlay_core(&mut host).image.unwrap_or_else(|| panic!("{place}: no box around it"));
+        let drawn = pictures_on(&mut v, page);
+        assert!(
+            drawn.iter().any(|d| close([d.0, d.1, d.2, d.3], [x, y, w, h])),
+            "{place}: {x} {y} {w} {h} isn't where it's drawn: {drawn:?}"
+        );
+        if place.starts_with(['h', 'f']) && !place.ends_with("note") {
+            assert!(v.in_header_footer(page, y + 5.0).is_some(), "{place}: a click at the picture's top leaves it");
+        }
+
+        // A click anywhere on it picks it.
+        for down in [5.0, h - 5.0] {
+            let end = v.selection().focus.clone();
+            v.set_selection(Selection::caret(end));
+            v.click(&mut host, page, x + w / 2.0, y + down, false, 1);
+            assert!(v.state().image.is_some(), "{place}: a click {down} down it");
+        }
+        v.crop_picture(&mut host, [50.0, 0.0, 0.0, 0.0], (60 * 9525, 110 * 9525), (0, 0));
+        assert_eq!(crop_of(&v), [50.0, 0.0, 0.0, 0.0], "{place}");
+        assert_eq!(v.overlay_core(&mut host).image.map(|b| b.3), Some(60.0), "{place}");
+    }
+}
+
+fn pictures_on(v: &mut WordView, page: usize) -> Vec<(f64, f64, f64, f64)> {
+    super::drawing_tests::pictures(&v.paint(&mut FixedMeasurer::default(), page).items)
+}

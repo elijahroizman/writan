@@ -205,7 +205,7 @@ fn columns_take_widths() {
     let mut host = FixedMeasurer::default();
     v.layout(&mut host);
     let rect = v.sections[0].flow.cell_rect(&Path(vec![1]), 1, 1).unwrap();
-    let (page, x, y) = v.to_page(&Path(vec![1]), 0, rect.0, rect.1 + 5.0);
+    let (page, x, y) = to_page(&v.pages, &v.sections, &Path(vec![1]), 0, rect.0, rect.1 + 5.0);
     let edge = v.table_edge_at(page, x + 2.0, y, 4.0).unwrap();
     assert_eq!((edge.edge, edge.table.as_slice(), edge.widths.len()), (1, &[1][..], 3));
     assert!((edge.x - x).abs() < 0.1 && v.table_edge_at(page, x + 20.0, y, 4.0).is_none());
