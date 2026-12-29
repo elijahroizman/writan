@@ -43,7 +43,7 @@ import { flushAnalytics, track } from './state/analytics'
 import { kindOf } from './lib/analytics/events'
 import { appLaunched, startAnalytics } from './lib/analytics/usage'
 import { dimming, useFocus } from './state/focus'
-import { chooseFolder, useFolder } from './state/folder'
+import { chooseFolder, closeFolderOnQuit, useFolder } from './state/folder'
 import { useSettings } from './state/settings'
 import { useRenderReport } from './state/renderReport'
 import { useName } from './state/name'
@@ -52,7 +52,7 @@ import { useTex } from './state/tex'
 import { syncMenu } from './state/shortcuts'
 import { listenForShortcuts } from './state/keyboard'
 import type { DocTab } from './state/workspace'
-import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, savedOrDiscarded, SPLIT_KINDS, stripEntries, tabOpenedFrom, useWorkspace } from './state/workspace'
+import { collabHooks, forgetSession, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, savedOrDiscarded, SPLIT_KINDS, stripEntries, tabOpenedFrom, useWorkspace } from './state/workspace'
 import { preloadable } from './lib/preloadable'
 
 const CommandPalette = preloadable(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })))
@@ -764,6 +764,9 @@ let restarting = false
  * moment, and what the person discarded mustn't be kept after all. */
 async function leave(go: () => Promise<void>): Promise<void> {
   try {
+    // Before the update: its installer on Windows ends Writan.
+    forgetSession()
+    closeFolderOnQuit(true)
     await installUpdate({ restart: false })
     await flushAnalytics({ final: true })
     await go()
@@ -830,6 +833,8 @@ async function confirmDiscardAll(): Promise<boolean> {
     quitCalledOff = goOnSharing
     stayed = () => {
       sessionFrozen = false
+      persistSession()
+      closeFolderOnQuit(false)
       for (const go of resume) go()
       void import('./lib/recoveryQuit').then((m) => m.resumeRecovery())
     }
@@ -945,7 +950,7 @@ export default function App() {
   /** The last session is open again: opens from Finder or the command line can go ahead. */
   const restored = useRef(false)
 
-  // Startup: restore last session, then open anything Finder handed us.
+  // Startup: restore the last session if Writan didn't quit, then open anything Finder handed us.
   useEffect(() => {
     const unlisteners: Promise<() => void>[] = []
     const drainPending = async () => {

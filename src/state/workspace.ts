@@ -1759,7 +1759,7 @@ export function pruneRecents() {
 }
 
 let lastPersistedSession: string | null = null
-/** Remember which files were open so the next launch picks up where you left off. */
+/** Remember which files are open, for the launch after a crash, a reload or an update's restart. */
 export function persistSession() {
   if (!sessionRestored) return
   const { tabs, activeId, split, splitRatio } = useWorkspace.getState()
@@ -1783,6 +1783,14 @@ export function persistSession() {
   if (serialized === lastPersistedSession) return
   lastPersistedSession = serialized
   localStorage.setItem(STORAGE.session, serialized)
+}
+
+/** Quitting closes everything, so the next launch opens on Home. The tabs are still here when quitting
+ * fails: `persistSession` then remembers them again. */
+export function forgetSession() {
+  if (!sessionRestored) return
+  lastPersistedSession = null
+  localStorage.setItem(STORAGE.session, JSON.stringify({ paths: [], active: null } satisfies Session))
 }
 
 export async function restoreSession() {
