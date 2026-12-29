@@ -36,12 +36,14 @@ New keys need ⌘ or ⌃ (Ctrl on Windows and Linux), or must be a function key.
 | Show or hide the folder | ⇧⌘E |
 | Show or hide the sidebar / inspector | ⌘\ / ⌥⌘\ |
 | Split view | ⇧⌘\ |
-| Zoom in / out / fit to window | ⌘+ / ⌘− / ⌘0 |
+| Zoom in / out / reset zoom | ⌘+ / ⌘− / ⌘0 |
 | Focus mode | ⌘. |
 | Typewriter scrolling | ⌥⌘T |
 | Switch between light and dark | ⇧⌘L |
 | Change theme | ⌃⌘T (Ctrl+Alt+A on Windows and Linux) |
 | Full screen | ⌃⌘F (F11 on Windows and Linux) |
+
+⌘0 goes to 100% in Excel, CSV and PDF files, and fits the page, slide or picture to the window in the others.
 
 In Markdown and LaTeX, ⌘E goes to the next view. ⌥⌘1 is **Read**, ⌥⌘2 is **Edit with preview** and ⌥⌘3 is **Edit source**.
 

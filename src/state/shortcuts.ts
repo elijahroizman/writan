@@ -89,7 +89,7 @@ const DEFAULTS: ShortcutDef[] = [
   { id: 'toggle-right', label: 'Show or hide inspector', group: 'View', scope: 'app', keys: 'Mod+Alt+\\' },
   { id: 'zoom-in', label: 'Zoom in', group: 'View', scope: 'app', keys: 'Mod+=', alternates: ['Mod++'] },
   { id: 'zoom-out', label: 'Zoom out', group: 'View', scope: 'app', keys: 'Mod+-' },
-  { id: 'zoom-reset', label: 'Fit to window', group: 'View', scope: 'app', keys: 'Mod+0' },
+  { id: 'zoom-reset', label: 'Reset zoom', group: 'View', scope: 'app', keys: 'Mod+0' },
   { id: 'focus-mode', label: 'Focus mode', group: 'View', scope: 'app', keys: 'Mod+.' },
   { id: 'typewriter', label: 'Typewriter scrolling', group: 'View', scope: 'app', keys: 'Mod+Alt+T' },
   { id: 'focus-dim', label: 'Dim other paragraphs in focus mode', group: 'View', scope: 'app', keys: '' },

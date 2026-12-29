@@ -122,6 +122,7 @@ export interface LatexInstance {
   texInstalled(): void
   goToLine(line: number): void
   find(): void
+  replace(): void
   zoom(direction: 'in' | 'out' | 'reset'): void
   setView(view: ViewMode): void
   /** The tab closed: release everything. */

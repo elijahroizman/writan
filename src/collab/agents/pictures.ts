@@ -25,7 +25,7 @@ export async function pictureBytes(args: Args, local: boolean, what = 'picture')
     return { bytes, name: path.split(/[\\/]/).pop() || 'Picture' }
   }
   if (url) {
-    if (!/^https?:\/\//i.test(url)) throw new ToolError('Give an http or https address.')
+    if (!/^https:\/\//i.test(url)) throw new ToolError('Give an https address. Writan doesn’t download pictures over http.')
     let bytes: Uint8Array
     try {
       bytes = await fetchBytes(url)

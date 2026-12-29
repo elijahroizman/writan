@@ -16,7 +16,7 @@ Press ⌃H on a Mac, or Ctrl+H on Windows and Linux. You can also click the arro
 2. Press ↩ or click **Replace** to change the highlighted match and go to the next.
 3. Press ⌘↩ or click **All** to change every match. ⌘Z takes it back.
 
-Replace works in Word, PowerPoint, Excel, CSV, Markdown and text files, not in PDFs. Markdown and text files have their own search box, where the buttons look different. LaTeX uses that box too: open it with ⌘F.
+Replace works in Word, PowerPoint, Excel, CSV, Markdown, text and LaTeX files, not in PDFs. Markdown, text and LaTeX have their own search box, where the buttons look different.
 
 ## Limits
 

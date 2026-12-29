@@ -81,6 +81,17 @@ await page.getByText('Compiles with Fake TeX.').waitFor()
 await page.keyboard.press('Escape')
 check('installed outside the editor, the open document compiles by itself', (await says('Compiled at')) && !(await install.isVisible()))
 
+// Find and replace, from the PDF alone: the source shows beside it.
+await page.keyboard.press('Control+h')
+await page.locator('.cm-search input[name=search]').fill('Hello')
+await page.keyboard.press('Control+h')
+check('Ctrl+H goes to the replace field', (await page.evaluate(() => document.activeElement?.getAttribute('name'))) === 'replace')
+await page.keyboard.type('Goodbye')
+await page.locator('.cm-search button[name=replaceAll]').click()
+check('and replaces in the source', (await page.locator('.latex-editor .cm-content').textContent()).includes('Goodbye'))
+check('and the view switch says so', await page.getByRole('radio', { name: 'Source and PDF' }).or(page.getByRole('button', { name: 'Source and PDF' })).first().evaluate((el) => el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-pressed') === 'true' || el.classList.contains('on')))
+await page.keyboard.press('Escape')
+
 await setTex(false)
 // Typing, as nothing else looks for TeX again.
 await page.getByRole('radio', { name: 'Source and PDF' }).or(page.getByRole('button', { name: 'Source and PDF' })).first().click()
