@@ -1222,7 +1222,10 @@ async fn connect_with(
                     Cmd::Close => break,
                 };
                 if res.is_err() {
-                    break;
+                    // The host hung up, or takes nothing any more. What it said last, such as that
+                    // sharing stopped, may still be unread, and `reader` ends once it isn't.
+                    tokio::time::sleep(DRAIN).await;
+                    return "closed".to_owned();
                 }
             }
             finish(&mut send).await;
@@ -2366,6 +2369,69 @@ mod tests {
             let closed = tokio::time::timeout(SILENCE * 3, rx.recv()).await.unwrap();
             assert_eq!(closed.as_deref(), Some("<closed>"));
             assert!(began.elapsed() < SILENCE + Duration::from_secs(6));
+        });
+    }
+
+    /// The host's last words have arrived, and it has stopped listening, before a busy guest looks,
+    /// who has something to send as well. Eight guests, since which one of these they notice first
+    /// is up to chance.
+    #[test]
+    fn a_guest_who_is_typing_still_hears_the_end() {
+        let end = r#"{"reason":"removed","t":"end"}"#;
+        let net = tokio::runtime::Runtime::new().unwrap();
+        // The guests only run while this does. What's sent to them meanwhile waits for them.
+        let guests = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut joined = Vec::new();
+        for _ in 0..8 {
+            let (listens, endpoint) = net.block_on(async {
+                let endpoint = Endpoint::bind(presets::Minimal).await.unwrap();
+                (listening().await, endpoint)
+            });
+            let to = named(&listens);
+            let host = net.spawn(async move {
+                let mut host = Raw::accept(listens).await;
+                host.hear().await.unwrap();
+                host.say(r#"{"ok":true,"token":"tok","seat":"s"}"#).await;
+                host
+            });
+            let (tx, rx) = mpsc::unbounded_channel();
+            let closed = tx.clone();
+            let connecting = connect_with(
+                endpoint,
+                to,
+                coming_back("Lee", "s"),
+                |_| {},
+                move |f| {
+                    if let Frame::Text(t) = f {
+                        drop(tx.send(t.to_owned()));
+                    }
+                },
+                move |_| drop(closed.send("<closed>".into())),
+                std::future::pending(),
+            );
+            let (client, ..) = guests.block_on(connecting).unwrap();
+            joined.push((client, net.block_on(host).unwrap(), rx));
+        }
+        net.block_on(async {
+            for (_, host, _) in &mut joined {
+                host.recv.stop(0u32.into()).unwrap();
+                host.say(end).await;
+                host.send.finish().unwrap();
+            }
+            // For it all to get there. Were it late, this would only miss the bug, not fail.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        });
+        for (client, _, _) in &joined {
+            assert!(client.send(r#"{"t":"op","id":"lee:1","base":0,"steps":[1]}"#.into()));
+        }
+        guests.block_on(async {
+            for (_, _, rx) in &mut joined {
+                assert_eq!(next(rx).await, end);
+                assert_eq!(next(rx).await, "<closed>");
+            }
         });
     }
 
