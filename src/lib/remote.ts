@@ -4,6 +4,7 @@
 // unchanged. The other computer reads and writes the file.
 
 import { create } from 'zustand'
+import { useAi } from '../state/ai'
 import { isTauri, tildify } from './platform'
 
 const PREFIX = 'remote:'
@@ -192,27 +193,31 @@ async function showCode(showing: string, onEvent: (e: PairEvent) => void): Promi
 
 /**
  * Loads the servers and who's paired, and lets agents on those computers into documents opened from them
- * (collab/agents/bridge.ts) once there's one. Returns the undo.
+ * (collab/agents/bridge.ts) while there's one and Settings › AI agents lets agents in. Returns the undo.
  */
 export function startRemote(): () => void {
   if (!isTauri) return () => {}
-  let bridge: Promise<{ refresh(): void; stop(): void } | null> | null = null
-  let disposed = false
+  let bridge: Promise<{ refresh(): void; stop(): void }> | null = null
   let known = 0
-  const unsubscribe = useRemote.subscribe((s) => {
-    const count = s.status?.machines.length ?? 0
-    if (count === known) return
+  const stop = () => {
+    void bridge?.then((b) => b.stop())
+    bridge = null
+  }
+  const follow = () => {
+    const count = useRemote.getState().status?.machines.length ?? 0
     const more = count > known
     known = count
-    if (!count || !more) return
+    if (!count || !useAi.getState().agents) stop()
+    else if (!bridge) bridge = import('../collab/agents/bridge').then((m) => m.startRemoteBridge())
     // A new server or paired computer: reach it too.
-    if (bridge) void bridge.then((b) => b?.refresh())
-    else bridge = import('../collab/agents/bridge').then((m) => (disposed ? null : m.startRemoteBridge()))
-  })
+    else if (more) void bridge.then((b) => b.refresh())
+  }
+  // A page that was reloaded just as agents were turned off may have left its bridges open.
+  if (!useAi.getState().agents) void call('remote_bridge_machines', { machines: [] }).catch(() => {})
+  const unsubscribe = [useRemote.subscribe(follow), useAi.subscribe(follow)]
   void useRemote.getState().load()
   return () => {
-    disposed = true
-    unsubscribe()
-    void bridge?.then((b) => b?.stop())
+    for (const f of unsubscribe) f()
+    stop()
   }
 }
