@@ -50,7 +50,7 @@ The filled area grows and shrinks with the data. If the formula is in C1, `C1#` 
 Writan can't read cells of another workbook from a formula.
 
 - **In a file you open**, such a formula keeps the result Excel saved. It doesn't change when you edit the cells it uses.
-- **A new one you type** shows an error. Copy the values into this workbook instead.
+- **A new one you type** shows an error in Writan. If the file already has a link to that workbook, as in `[1]Rates!$B$2`, Excel works it out when it opens the file. Otherwise, copy the values into this workbook.
 
 To show cells of a workbook in a Word document or presentation, see [Linked Excel](linked-excel.md).
 
