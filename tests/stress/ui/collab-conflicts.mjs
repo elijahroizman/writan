@@ -1,7 +1,7 @@
 // Two people changing the same thing at the same moment while sharing: a Word paragraph, shapes
-// on one slide, one cell. The guest's changes are held back on their way to the relay until the
-// host's have gone, so the host's always come first. Then the guest undoes what the host has changed
-// around, or in, since.
+// on one slide, cells of one table there, one cell of a sheet. The guest's changes are held back on
+// their way to the relay until the host's have gone, so the host's always come first. Then the guest
+// undoes what the host has changed around, or in, since.
 //
 // Shares through a relay of its own (startRelay in harness.mjs), which has to be built first:
 //   cd src-tauri && cargo build -p collab-relay
@@ -181,6 +181,26 @@ try {
   await note(b.page).getByRole('button', { name: 'Put back' }).click()
   const second = await agree(boxes)
   check('putting the move back reaches both copies', second[0][1] === moved[0][1] && second[0][2] === moved[0][2] + 40, JSON.stringify([moved, second]))
+
+  // Different cells of one table. The guest goes on typing where it was.
+  const table = Number(await a.page.evaluate(() => window.__slides.run({ cmd: 'insertTable', rows: 2, cols: 2 })))
+  await b.page.waitForFunction((id) => window.__slides.elements.some((e) => Number(e.id) === id), table)
+  const cells = (page) => page.evaluate((id) => window.__slides.elements.find((e) => Number(e.id) === id).text, table)
+  const inCell = async (page, r, c, text) => {
+    await page.evaluate(([id, at]) => window.__slides.run({ cmd: 'selectText', id, anchor: at, focus: at }), [table, [[0, r, c, 0], 0]])
+    await page.getByRole('textbox', { name: 'Slide', exact: true }).focus()
+    await page.keyboard.type(text)
+  }
+  hold = true
+  await inCell(b.page, 1, 1, 'Bo')
+  await inCell(a.page, 0, 0, 'Ada')
+  await b.page.waitForFunction((id) => window.__slides.elements.find((e) => Number(e.id) === id).text.includes('Ada'), table).catch(() => {})
+  release()
+  await b.page.keyboard.type(' too')
+  await a.page.waitForFunction((id) => window.__slides.elements.find((e) => Number(e.id) === id).text.includes('Bo too'), table).catch(() => {})
+  const typedCells = await agree(cells)
+  check('two people typing in different cells of a table both keep their text', typedCells === 'Ada\n\n\nBo too', JSON.stringify(typedCells))
+  check('nobody is told anything was lost in the table', (await note(a.page).count()) === 0 && (await note(b.page).count()) === 0)
 
   // ── Excel: two values in one cell.
   await a.page.getByRole('tab', { name: 'Home' }).click()
