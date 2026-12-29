@@ -90,8 +90,9 @@ try {
 
   await open('xlsx')
   await page.waitForFunction(() => window.__sheets)
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
     const s = window.__sheets
+    await s.loadCommands()
     s.run({ cmd: 'paste', sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, text: 'Month\tSpent\nMay\t5\nJune\t8' })
     s.run({ cmd: 'addChart', sheet: 0, range: { r0: 0, c0: 0, r1: 2, c1: 1 }, kind: 'column' })
   })

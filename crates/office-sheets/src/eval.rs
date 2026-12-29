@@ -2878,137 +2878,7 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             }
             V::Num(total)
         }
-        "SUMIF" | "COUNTIF" | "AVERAGEIF" => {
-            let first = args.first().ok_or("#VALUE!")?;
-            let criterion = CompiledCriterion::parse(&arg(1, book)?);
-            let sum_arg = (args.len() > 2 && name != "COUNTIF").then(|| &args[2]);
-            let sum_range = sum_arg.and_then(|a| single_ref(a, book));
-            if let Some(r) = single_ref(first, book).as_deref() {
-                if r.end.is_some() {
-                    if let Some(eq_key) = criterion.plain_eq_key() {
-                        let sum_bounds = match sum_range.as_deref() {
-                            None if sum_arg.is_none() => Some(None),
-                            Some(vr) if vr.end.is_some() => Some(Some(ref_bounds(vr, book)?)),
-                            _ => None,
-                        };
-                        if let Some(sb) = sum_bounds {
-                            let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
-                            if let Some(res) = book.eq_aggregate(sheet, r0, r1, c0, c1, sb, eq_key) {
-                                let (count, sum, num_count) = res?;
-                                return Ok(match name {
-                                    "COUNTIF" => V::Num(count as f64),
-                                    "SUMIF" => V::Num(sum),
-                                    _ if num_count == 0 => return Err("#DIV/0!"),
-                                    _ => V::Num(sum / num_count as f64),
-                                });
-                            }
-                        }
-                    }
-                    if let Some(vr) = sum_range.as_deref() {
-                        if vr.end.is_some() && !criterion.matches(&V::Empty) {
-                            let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
-                            let (vs, vr0, vr1, vc0, vc1) = ref_bounds(vr, book)?;
-                            let mut hits = Vec::new();
-                            if let Some(res) = book.visit_range(sheet, r0, r1, c0, c1, &mut |row, col, v| {
-                                if criterion.matches(&v) {
-                                    let (tr, tc) = (vr0 + (row - r0), vc0 + (col - c0));
-                                    if tr <= vr1 && tc <= vc1 {
-                                        hits.push((tr, tc));
-                                    }
-                                }
-                                Ok(())
-                            }) {
-                                res?;
-                                let mut sum = 0.0;
-                                let mut num_count = 0usize;
-                                for (tr, tc) in hits {
-                                    if let V::Num(n) = book.cell(vs, tr, tc) {
-                                        sum += n;
-                                        num_count += 1;
-                                    }
-                                }
-                                return Ok(match name {
-                                    "SUMIF" => V::Num(sum),
-                                    _ if num_count == 0 => return Err("#DIV/0!"),
-                                    _ => V::Num(sum / num_count as f64),
-                                });
-                            }
-                        }
-                    } else if sum_arg.is_none() {
-                        let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
-                        let empty_matches = criterion.matches(&V::Empty);
-                        let mut count = 0u64;
-                        let mut sum = 0.0;
-                        let mut num_count = 0usize;
-                        if let Some(res) = book.visit_range(sheet, r0, r1, c0, c1, &mut |_, _, v| {
-                            if criterion.matches(&v) {
-                                count += 1;
-                                if let V::Num(n) = v {
-                                    sum += n;
-                                    num_count += 1;
-                                }
-                            }
-                            Ok(())
-                        }) {
-                            let visited = res?;
-                            if empty_matches {
-                                // A whole column has a sheet's height of cells, not only its used rows.
-                                let (_, r0, r1, c0, c1) = full_bounds(r);
-                                let total = (r1 - r0 + 1) as u64 * (c1 - c0 + 1) as u64;
-                                count += total.saturating_sub(visited);
-                            }
-                            return Ok(match name {
-                                "COUNTIF" => V::Num(count as f64),
-                                "SUMIF" => V::Num(sum),
-                                _ if num_count == 0 => return Err("#DIV/0!"),
-                                _ => V::Num(sum / num_count as f64),
-                            });
-                        }
-                    }
-                }
-            }
-            let range = grid_of_areas(first, book)?;
-            let (sum_ref, values) = match (sum_arg, sum_range.as_deref()) {
-                (_, Some(sr)) if sr.end.is_some() => (Some(ref_bounds(sr, book)?), None),
-                (Some(sa), _) => (None, Some(grid_of_areas(sa, book)?)),
-                _ => (None, None),
-            };
-            let mut count = 0usize;
-            let mut sum = 0.0;
-            let mut num_count = 0usize;
-            for (r, row) in range.iter().enumerate() {
-                for (c, v) in row.iter().enumerate() {
-                    if criterion.matches(v) {
-                        count += 1;
-                        if name != "COUNTIF" {
-                            let val = if let Some((ss, sr0, sr1, sc0, sc1)) = sum_ref {
-                                let tr = sr0.saturating_add(r as u32);
-                                let tc = sc0.saturating_add(c as u32);
-                                if tr <= sr1 && tc <= sc1 {
-                                    Some(book.cell(ss, tr, tc))
-                                } else {
-                                    None
-                                }
-                            } else if let Some(ref g) = values {
-                                g.get(r).and_then(|x| x.get(c)).cloned()
-                            } else {
-                                Some(v.clone())
-                            };
-                            if let Some(V::Num(n)) = val {
-                                sum += n;
-                                num_count += 1;
-                            }
-                        }
-                    }
-                }
-            }
-            match name {
-                "COUNTIF" => V::Num(count as f64),
-                "SUMIF" => V::Num(sum),
-                _ if num_count == 0 => return Err("#DIV/0!"),
-                _ => V::Num(sum / num_count as f64),
-            }
-        }
+        "SUMIF" | "COUNTIF" | "AVERAGEIF" => sumif_function(name, args, book)?,
         // ---- logic ----
         "AND" | "OR" | "XOR" => {
             let vals: Vec<bool> = flatten(args, book)?
@@ -3038,120 +2908,7 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         "ISNA" => V::Bool(matches!(arg(0, book), Ok(V::Err("#N/A")) | Err("#N/A"))),
         "NA" => return Err("#N/A"),
         // ---- lookup ----
-        "VLOOKUP" | "HLOOKUP" => {
-            need(3, 4)?;
-            let key = arg(0, book)?;
-            let horizontal = name == "HLOOKUP";
-            // A blank to look for matches nothing, not the first blank cell.
-            if matches!(key, V::Empty) && args.get(3).is_some_and(|a| !matches!(a, Expr::Missing)) && !truthy(&arg(3, book)?)? {
-                return Err("#N/A");
-            }
-            if let Some(r) = single_ref(&args[1], book).as_deref() {
-                if r.end.is_some() {
-                    let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
-                    let index = n_arg(2, book)? as usize;
-                    let approximate = args.len() < 4 || truthy(&arg(3, book)?)?;
-                    let width = if horizontal { (r1 - r0 + 1) as usize } else { (c1 - c0 + 1) as usize };
-                    if index < 1 || index > width {
-                        return Err(if index < 1 { "#VALUE!" } else { "#REF!" });
-                    }
-                    if !approximate {
-                        if let Some(res) = book.exact_lookup(sheet, r0, r1, c0, c1, horizontal, &key, true, false) {
-                            let offset = res?.ok_or("#N/A")? as u32;
-                            return Ok(if horizontal {
-                                book.cell(sheet, r0 + index as u32 - 1, c0 + offset)
-                            } else {
-                                book.cell(sheet, r0 + offset, c0 + index as u32 - 1)
-                            });
-                        }
-                    }
-                    let pos = lookup_along((sheet, r0, r1, c0, c1), horizontal, &key, i32::from(approximate), book)? as u32;
-                    return Ok(if horizontal {
-                        book.cell(sheet, r0 + index as u32 - 1, c0 + pos)
-                    } else {
-                        book.cell(sheet, r0 + pos, c0 + index as u32 - 1)
-                    });
-                }
-            }
-            let mut table = grid(&args[1], book)?;
-            if horizontal {
-                table = transpose(table);
-            }
-            let index = n_arg(2, book)? as usize;
-            let approximate = args.len() < 4 || truthy(&arg(3, book)?)?;
-            if index < 1 || table.first().is_none_or(|r| index > r.len()) {
-                return Err(if index < 1 { "#VALUE!" } else { "#REF!" });
-            }
-            let column: Vec<V> = table.iter().map(|r| r[0].clone()).collect();
-            let row = lookup(&key, &column, if approximate { 1 } else { 0 })?;
-            table[row][index - 1].clone()
-        }
-        "MATCH" => {
-            let key = arg(0, book)?;
-            let kind = if args.len() > 2 { n_arg(2, book)? as i32 } else { 1 };
-            // A blank to look for matches nothing, not the first blank cell, as in Excel (the PBO
-            // budget model's DataQ!KE98, MATCH(KE$2,$1:$1,0) of a blank KE2, is #N/A).
-            if kind == 0 && matches!(key, V::Empty) {
-                return Err("#N/A");
-            }
-            let r_expr = args.get(1).ok_or("#N/A")?;
-            if let Some(r) = single_ref(r_expr, book).as_deref() {
-                if r.end.is_some() {
-                    let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
-                    let horizontal = r0 == r1 && c1 > c0;
-                    if kind == 0 {
-                        if let Some(res) = book.exact_lookup(sheet, r0, r1, c0, c1, horizontal, &key, true, false) {
-                            let offset = res?.ok_or("#N/A")?;
-                            return Ok(V::Num((offset + 1) as f64));
-                        }
-                    }
-                    return Ok(V::Num((lookup_along((sheet, r0, r1, c0, c1), horizontal, &key, kind, book)? + 1) as f64));
-                }
-            }
-            let g = grid(r_expr, book)?;
-            let list: Vec<V> = if g.len() == 1 {
-                g.into_iter().next().unwrap()
-            } else {
-                g.into_iter().map(|r| r.into_iter().next().unwrap_or(V::Empty)).collect()
-            };
-            V::Num((lookup(&key, &list, kind)? + 1) as f64)
-        }
-        "INDEX" => {
-            let first = args.first().ok_or("#VALUE!")?;
-            if refers(first, book) {
-                return one_or_range(call_reference(name, args, book)?, book);
-            }
-            if !(2..=4).contains(&args.len()) {
-                return Err("#VALUE!");
-            }
-            let g = whole_grid(first, book)?;
-            let pick = |i: usize, book: &mut Context<'_>| -> Result<Option<f64>, &'static str> {
-                match args.get(i) {
-                    None | Some(Expr::Missing) => Ok(None),
-                    Some(_) => Ok(Some(n_arg(i, book)?)),
-                }
-            };
-            let (rows, cols) = (g.len() as u32, g.first().map_or(0, Vec::len) as u32);
-            let (ri, ci) = index_position(rows, cols, pick(1, book)?, pick(2, book)?, args.len())?;
-            let rows_taken: Vec<&Vec<V>> = if ri == 0 { g.iter().collect() } else { vec![&g[ri as usize - 1]] };
-            let picked: Vec<Vec<V>> =
-                rows_taken.into_iter().map(|row| if ci == 0 { row.clone() } else { vec![row[ci as usize - 1].clone()] }).collect();
-            match picked.as_slice() {
-                [row] if row.len() == 1 => row[0].clone(),
-                _ => V::Range(picked),
-            }
-        }
-        "ROWS" | "COLUMNS" => {
-            let first = args.first().ok_or("#VALUE!")?;
-            if in_arrays(book, |book| refers(first, book)) {
-                if let [r] = references(first, book)?.as_slice() {
-                    let (_, r0, r1, c0, c1) = full_bounds(r);
-                    return Ok(V::Num(if name == "ROWS" { r1 - r0 + 1 } else { c1 - c0 + 1 } as f64));
-                }
-            }
-            let g = whole_grid(first, book)?;
-            V::Num(if name == "ROWS" { g.len() } else { g.first().map_or(0, Vec::len) } as f64)
-        }
+        "VLOOKUP" | "HLOOKUP" | "MATCH" | "INDEX" | "ROWS" | "COLUMNS" => lookup_function(name, args, book)?,
         // ---- references ----
         "OFFSET" | "INDIRECT" | "ANCHORARRAY" => return one_or_range(call_reference(name, args, book)?, book),
         "TRIMRANGE" | "_TRO_ALL" | "_TRO_LEADING" | "_TRO_TRAILING" if args.first().is_some_and(|a| refers(a, book)) => {
@@ -3794,72 +3551,7 @@ fn other_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             })?
         }
         // ---- finance ----
-        "NPV" => {
-            if args.len() < 2 {
-                return Err("#VALUE!");
-            }
-            let rate = n_arg(0, book)?;
-            V::Num(crate::finance::npv(rate, &numbers(&args[1..], book)?)?)
-        }
-        "IRR" => {
-            need(1, 2)?;
-            let guess = match args.get(1) {
-                None | Some(Expr::Missing) => None,
-                Some(_) => Some(n_arg(1, book)?),
-            };
-            V::Num(crate::finance::irr(&numbers(&args[..1], book)?, guess)?)
-        }
-        "XNPV" | "XIRR" => {
-            need(if name == "XNPV" { 3 } else { 2 }, 3)?;
-            let at = usize::from(name == "XNPV");
-            let as_numbers = |g: Vec<Vec<V>>| -> Result<Vec<f64>, &'static str> {
-                g.into_iter()
-                    .flatten()
-                    .map(|v| if let V::Num(n) = v { Ok(n) } else { Err(if let V::Err(e) = v { e } else { "#VALUE!" }) })
-                    .collect()
-            };
-            let values = as_numbers(grid(&args[at], book)?)?;
-            let dates = as_numbers(grid(&args[at + 1], book)?)?;
-            V::Num(if name == "XNPV" {
-                crate::finance::xnpv(n_arg(0, book)?, &values, &dates)?
-            } else {
-                let guess = match args.get(2) {
-                    None | Some(Expr::Missing) => None,
-                    Some(_) => Some(n_arg(2, book)?),
-                };
-                crate::finance::xirr(&values, &dates, guess)?
-            })
-        }
-        "PMT" | "PV" | "FV" | "NPER" => {
-            need(3, 5)?;
-            let (a, b, c) = (n_arg(0, book)?, n_arg(1, book)?, n_arg(2, book)?);
-            let (d, typ) = (optional_num(3, 0.0, book)?, optional_num(4, 0.0, book)?);
-            V::Num(match name {
-                "PMT" => crate::finance::pmt(a, b, c, d, typ)?,
-                "PV" => crate::finance::pv(a, b, c, d, typ)?,
-                "FV" => crate::finance::fv(a, b, c, d, typ)?,
-                _ => crate::finance::nper(a, b, c, d, typ)?,
-            })
-        }
-        "RATE" => {
-            need(3, 6)?;
-            let guess = match args.get(5) {
-                None | Some(Expr::Missing) => None,
-                Some(_) => Some(n_arg(5, book)?),
-            };
-            let (nper, pmt, pv) = (n_arg(0, book)?, n_arg(1, book)?, n_arg(2, book)?);
-            V::Num(crate::finance::rate(nper, pmt, pv, optional_num(3, 0.0, book)?, optional_num(4, 0.0, book)?, guess)?)
-        }
-        "IPMT" | "PPMT" => {
-            need(4, 6)?;
-            let (rate, per, nper, pv) = (n_arg(0, book)?, n_arg(1, book)?, n_arg(2, book)?, n_arg(3, book)?);
-            let (fv, typ) = (optional_num(4, 0.0, book)?, optional_num(5, 0.0, book)?);
-            V::Num(if name == "IPMT" {
-                crate::finance::ipmt(rate, per, nper, pv, fv, typ)?
-            } else {
-                crate::finance::ppmt(rate, per, nper, pv, fv, typ)?
-            })
-        }
+        "NPV" | "IRR" | "XNPV" | "XIRR" | "PMT" | "PV" | "FV" | "NPER" | "RATE" | "IPMT" | "PPMT" => finance_function(name, args, book)?,
         // ---- statistics ----
         "GEOMEAN" => V::Num(crate::stats::geomean(&numbers(args, book)?)?),
         "SLOPE" | "INTERCEPT" => {
@@ -3932,6 +3624,338 @@ fn other_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
     })
 }
 
+/// `SUMIF`, `COUNTIF` and `AVERAGEIF`, kept out of `call_function` so V8/WebKit optimize smaller chunks.
+#[inline(never)]
+fn sumif_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
+    arguments!(args: arg, n_arg, optional_num, need);
+    let _ = (n_arg, optional_num, need);
+    let first = args.first().ok_or("#VALUE!")?;
+    let criterion = CompiledCriterion::parse(&arg(1, book)?);
+    let sum_arg = (args.len() > 2 && name != "COUNTIF").then(|| &args[2]);
+    let sum_range = sum_arg.and_then(|a| single_ref(a, book));
+    if let Some(r) = single_ref(first, book).as_deref() {
+        if r.end.is_some() {
+            if let Some(eq_key) = criterion.plain_eq_key() {
+                let sum_bounds = match sum_range.as_deref() {
+                    None if sum_arg.is_none() => Some(None),
+                    Some(vr) if vr.end.is_some() => Some(Some(ref_bounds(vr, book)?)),
+                    _ => None,
+                };
+                if let Some(sb) = sum_bounds {
+                    let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
+                    if let Some(res) = book.eq_aggregate(sheet, r0, r1, c0, c1, sb, eq_key) {
+                        let (count, sum, num_count) = res?;
+                        return Ok(match name {
+                            "COUNTIF" => V::Num(count as f64),
+                            "SUMIF" => V::Num(sum),
+                            _ if num_count == 0 => return Err("#DIV/0!"),
+                            _ => V::Num(sum / num_count as f64),
+                        });
+                    }
+                }
+            }
+            if let Some(vr) = sum_range.as_deref() {
+                if vr.end.is_some() && !criterion.matches(&V::Empty) {
+                    let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
+                    let (vs, vr0, vr1, vc0, vc1) = ref_bounds(vr, book)?;
+                    let mut hits = Vec::new();
+                    if let Some(res) = book.visit_range(sheet, r0, r1, c0, c1, &mut |row, col, v| {
+                        if criterion.matches(&v) {
+                            let (tr, tc) = (vr0 + (row - r0), vc0 + (col - c0));
+                            if tr <= vr1 && tc <= vc1 {
+                                hits.push((tr, tc));
+                            }
+                        }
+                        Ok(())
+                    }) {
+                        res?;
+                        let mut sum = 0.0;
+                        let mut num_count = 0usize;
+                        for (tr, tc) in hits {
+                            if let V::Num(n) = book.cell(vs, tr, tc) {
+                                sum += n;
+                                num_count += 1;
+                            }
+                        }
+                        return Ok(match name {
+                            "SUMIF" => V::Num(sum),
+                            _ if num_count == 0 => return Err("#DIV/0!"),
+                            _ => V::Num(sum / num_count as f64),
+                        });
+                    }
+                }
+            } else if sum_arg.is_none() {
+                let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
+                let empty_matches = criterion.matches(&V::Empty);
+                let mut count = 0u64;
+                let mut sum = 0.0;
+                let mut num_count = 0usize;
+                if let Some(res) = book.visit_range(sheet, r0, r1, c0, c1, &mut |_, _, v| {
+                    if criterion.matches(&v) {
+                        count += 1;
+                        if let V::Num(n) = v {
+                            sum += n;
+                            num_count += 1;
+                        }
+                    }
+                    Ok(())
+                }) {
+                    let visited = res?;
+                    if empty_matches {
+                        let (_, r0, r1, c0, c1) = full_bounds(r);
+                        let total = (r1 - r0 + 1) as u64 * (c1 - c0 + 1) as u64;
+                        count += total.saturating_sub(visited);
+                    }
+                    return Ok(match name {
+                        "COUNTIF" => V::Num(count as f64),
+                        "SUMIF" => V::Num(sum),
+                        _ if num_count == 0 => return Err("#DIV/0!"),
+                        _ => V::Num(sum / num_count as f64),
+                    });
+                }
+            }
+        }
+    }
+    let range = grid_of_areas(first, book)?;
+    let (sum_ref, values) = match (sum_arg, sum_range.as_deref()) {
+        (_, Some(sr)) if sr.end.is_some() => (Some(ref_bounds(sr, book)?), None),
+        (Some(sa), _) => (None, Some(grid_of_areas(sa, book)?)),
+        _ => (None, None),
+    };
+    let mut count = 0usize;
+    let mut sum = 0.0;
+    let mut num_count = 0usize;
+    for (r, row) in range.iter().enumerate() {
+        for (c, v) in row.iter().enumerate() {
+            if criterion.matches(v) {
+                count += 1;
+                if name != "COUNTIF" {
+                    let val = if let Some((ss, sr0, sr1, sc0, sc1)) = sum_ref {
+                        let tr = sr0.saturating_add(r as u32);
+                        let tc = sc0.saturating_add(c as u32);
+                        if tr <= sr1 && tc <= sc1 {
+                            Some(book.cell(ss, tr, tc))
+                        } else {
+                            None
+                        }
+                    } else if let Some(ref g) = values {
+                        g.get(r).and_then(|x| x.get(c)).cloned()
+                    } else {
+                        Some(v.clone())
+                    };
+                    if let Some(V::Num(n)) = val {
+                        sum += n;
+                        num_count += 1;
+                    }
+                }
+            }
+        }
+    }
+    Ok(match name {
+        "COUNTIF" => V::Num(count as f64),
+        "SUMIF" => V::Num(sum),
+        _ if num_count == 0 => return Err("#DIV/0!"),
+        _ => V::Num(sum / num_count as f64),
+    })
+}
+
+/// Lookup functions (`VLOOKUP`, `HLOOKUP`, `MATCH`, `INDEX`, `ROWS`, `COLUMNS`), kept out of `call_function`.
+#[inline(never)]
+fn lookup_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
+    arguments!(args: arg, n_arg, optional_num, need);
+    let _ = optional_num;
+    Ok(match name {
+        "VLOOKUP" | "HLOOKUP" => {
+            need(3, 4)?;
+            let key = arg(0, book)?;
+            let horizontal = name == "HLOOKUP";
+            if matches!(key, V::Empty) && args.get(3).is_some_and(|a| !matches!(a, Expr::Missing)) && !truthy(&arg(3, book)?)? {
+                return Err("#N/A");
+            }
+            if let Some(r) = single_ref(&args[1], book).as_deref() {
+                if r.end.is_some() {
+                    let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
+                    let index = n_arg(2, book)? as usize;
+                    let approximate = args.len() < 4 || truthy(&arg(3, book)?)?;
+                    let width = if horizontal { (r1 - r0 + 1) as usize } else { (c1 - c0 + 1) as usize };
+                    if index < 1 || index > width {
+                        return Err(if index < 1 { "#VALUE!" } else { "#REF!" });
+                    }
+                    if !approximate {
+                        if let Some(res) = book.exact_lookup(sheet, r0, r1, c0, c1, horizontal, &key, true, false) {
+                            let offset = res?.ok_or("#N/A")? as u32;
+                            return Ok(if horizontal {
+                                book.cell(sheet, r0 + index as u32 - 1, c0 + offset)
+                            } else {
+                                book.cell(sheet, r0 + offset, c0 + index as u32 - 1)
+                            });
+                        }
+                    }
+                    let pos = lookup_along((sheet, r0, r1, c0, c1), horizontal, &key, i32::from(approximate), book)? as u32;
+                    return Ok(if horizontal {
+                        book.cell(sheet, r0 + index as u32 - 1, c0 + pos)
+                    } else {
+                        book.cell(sheet, r0 + pos, c0 + index as u32 - 1)
+                    });
+                }
+            }
+            let mut table = grid(&args[1], book)?;
+            if horizontal {
+                table = transpose(table);
+            }
+            let index = n_arg(2, book)? as usize;
+            let approximate = args.len() < 4 || truthy(&arg(3, book)?)?;
+            if index < 1 || table.first().is_none_or(|r| index > r.len()) {
+                return Err(if index < 1 { "#VALUE!" } else { "#REF!" });
+            }
+            let column: Vec<V> = table.iter().map(|r| r[0].clone()).collect();
+            let row = lookup(&key, &column, if approximate { 1 } else { 0 })?;
+            table[row][index - 1].clone()
+        }
+        "MATCH" => {
+            let key = arg(0, book)?;
+            let kind = if args.len() > 2 { n_arg(2, book)? as i32 } else { 1 };
+            if kind == 0 && matches!(key, V::Empty) {
+                return Err("#N/A");
+            }
+            let r_expr = args.get(1).ok_or("#N/A")?;
+            if let Some(r) = single_ref(r_expr, book).as_deref() {
+                if r.end.is_some() {
+                    let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
+                    let horizontal = r0 == r1 && c1 > c0;
+                    if kind == 0 {
+                        if let Some(res) = book.exact_lookup(sheet, r0, r1, c0, c1, horizontal, &key, true, false) {
+                            let offset = res?.ok_or("#N/A")?;
+                            return Ok(V::Num((offset + 1) as f64));
+                        }
+                    }
+                    return Ok(V::Num((lookup_along((sheet, r0, r1, c0, c1), horizontal, &key, kind, book)? + 1) as f64));
+                }
+            }
+            let g = grid(r_expr, book)?;
+            let list: Vec<V> = if g.len() == 1 {
+                g.into_iter().next().unwrap()
+            } else {
+                g.into_iter().map(|r| r.into_iter().next().unwrap_or(V::Empty)).collect()
+            };
+            V::Num((lookup(&key, &list, kind)? + 1) as f64)
+        }
+        "INDEX" => {
+            let first = args.first().ok_or("#VALUE!")?;
+            if refers(first, book) {
+                return one_or_range(call_reference(name, args, book)?, book);
+            }
+            if !(2..=4).contains(&args.len()) {
+                return Err("#VALUE!");
+            }
+            let g = whole_grid(first, book)?;
+            let pick = |i: usize, book: &mut Context<'_>| -> Result<Option<f64>, &'static str> {
+                match args.get(i) {
+                    None | Some(Expr::Missing) => Ok(None),
+                    Some(_) => Ok(Some(n_arg(i, book)?)),
+                }
+            };
+            let (rows, cols) = (g.len() as u32, g.first().map_or(0, Vec::len) as u32);
+            let (ri, ci) = index_position(rows, cols, pick(1, book)?, pick(2, book)?, args.len())?;
+            let rows_taken: Vec<&Vec<V>> = if ri == 0 { g.iter().collect() } else { vec![&g[ri as usize - 1]] };
+            let picked: Vec<Vec<V>> =
+                rows_taken.into_iter().map(|row| if ci == 0 { row.clone() } else { vec![row[ci as usize - 1].clone()] }).collect();
+            match picked.as_slice() {
+                [row] if row.len() == 1 => row[0].clone(),
+                _ => V::Range(picked),
+            }
+        }
+        "ROWS" | "COLUMNS" => {
+            let first = args.first().ok_or("#VALUE!")?;
+            if in_arrays(book, |book| refers(first, book)) {
+                if let [r] = references(first, book)?.as_slice() {
+                    let (_, r0, r1, c0, c1) = full_bounds(r);
+                    return Ok(V::Num(if name == "ROWS" { r1 - r0 + 1 } else { c1 - c0 + 1 } as f64));
+                }
+            }
+            let g = whole_grid(first, book)?;
+            V::Num(if name == "ROWS" { g.len() } else { g.first().map_or(0, Vec::len) } as f64)
+        }
+        _ => return Err("#NAME?"),
+    })
+}
+
+/// Core finance functions (`NPV`, `IRR`, `XNPV`, `XIRR`, `PMT`, `PV`, `FV`, `NPER`, `RATE`, `IPMT`, `PPMT`).
+#[inline(never)]
+fn finance_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
+    arguments!(args: arg, n_arg, optional_num, need);
+    let _ = arg;
+    Ok(match name {
+        "NPV" => {
+            if args.len() < 2 {
+                return Err("#VALUE!");
+            }
+            let rate = n_arg(0, book)?;
+            V::Num(crate::finance::npv(rate, &numbers(&args[1..], book)?)?)
+        }
+        "IRR" => {
+            need(1, 2)?;
+            let guess = match args.get(1) {
+                None | Some(Expr::Missing) => None,
+                Some(_) => Some(n_arg(1, book)?),
+            };
+            V::Num(crate::finance::irr(&numbers(&args[..1], book)?, guess)?)
+        }
+        "XNPV" | "XIRR" => {
+            need(if name == "XNPV" { 3 } else { 2 }, 3)?;
+            let at = usize::from(name == "XNPV");
+            let as_numbers = |g: Vec<Vec<V>>| -> Result<Vec<f64>, &'static str> {
+                g.into_iter()
+                    .flatten()
+                    .map(|v| if let V::Num(n) = v { Ok(n) } else { Err(if let V::Err(e) = v { e } else { "#VALUE!" }) })
+                    .collect()
+            };
+            let values = as_numbers(grid(&args[at], book)?)?;
+            let dates = as_numbers(grid(&args[at + 1], book)?)?;
+            V::Num(if name == "XNPV" {
+                crate::finance::xnpv(n_arg(0, book)?, &values, &dates)?
+            } else {
+                let guess = match args.get(2) {
+                    None | Some(Expr::Missing) => None,
+                    Some(_) => Some(n_arg(2, book)?),
+                };
+                crate::finance::xirr(&values, &dates, guess)?
+            })
+        }
+        "PMT" | "PV" | "FV" | "NPER" => {
+            need(3, 5)?;
+            let (a, b, c) = (n_arg(0, book)?, n_arg(1, book)?, n_arg(2, book)?);
+            let (d, typ) = (optional_num(3, 0.0, book)?, optional_num(4, 0.0, book)?);
+            V::Num(match name {
+                "PMT" => crate::finance::pmt(a, b, c, d, typ)?,
+                "PV" => crate::finance::pv(a, b, c, d, typ)?,
+                "FV" => crate::finance::fv(a, b, c, d, typ)?,
+                _ => crate::finance::nper(a, b, c, d, typ)?,
+            })
+        }
+        "RATE" => {
+            need(3, 6)?;
+            let guess = match args.get(5) {
+                None | Some(Expr::Missing) => None,
+                Some(_) => Some(n_arg(5, book)?),
+            };
+            let (nper, pmt, pv) = (n_arg(0, book)?, n_arg(1, book)?, n_arg(2, book)?);
+            V::Num(crate::finance::rate(nper, pmt, pv, optional_num(3, 0.0, book)?, optional_num(4, 0.0, book)?, guess)?)
+        }
+        "IPMT" | "PPMT" => {
+            need(4, 6)?;
+            let (rate, per, nper, pv) = (n_arg(0, book)?, n_arg(1, book)?, n_arg(2, book)?, n_arg(3, book)?);
+            let (fv, typ) = (optional_num(4, 0.0, book)?, optional_num(5, 0.0, book)?);
+            V::Num(if name == "IPMT" {
+                crate::finance::ipmt(rate, per, nper, pv, fv, typ)?
+            } else {
+                crate::finance::ppmt(rate, per, nper, pv, fv, typ)?
+            })
+        }
+        _ => return Err("#NAME?"),
+    })
+}
+
 /// An array, or the value it's all of.
 pub(crate) fn shaped(mut rows: Vec<Vec<V>>) -> V {
     if rows.len() == 1 && rows[0].len() == 1 {
@@ -3993,6 +4017,7 @@ pub(crate) fn paired(ys: &Expr, xs: &Expr, book: &mut Context<'_>) -> Result<(Ve
 }
 
 /// IFS aggregates require matching shapes, including the criteria ranges.
+#[inline(never)]
 fn conditional_aggregate(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
     let offset = usize::from(name != "COUNTIFS");
     if args.len() < offset + 2 || !(args.len() - offset).is_multiple_of(2) || args.len() > offset + 254 {
@@ -4170,10 +4195,11 @@ fn conditional_aggregate(name: &str, args: &[Expr], book: &mut Context<'_>) -> R
 }
 
 pub(crate) fn xmatch(key: &V, list: &[V], mode: i32, reverse: bool) -> Result<Option<usize>, &'static str> {
-    let regex = match (mode, key) {
-        (3, V::Text(pattern)) => Some(crate::functions::regex::Regex::new(pattern, false)?),
-        _ => None,
-    };
+    if mode == 3 {
+        if let V::Text(pattern) = key {
+            return crate::view::on_demand::xmatch_regex(pattern, list, reverse);
+        }
+    }
     let mut best = None;
     for step in 0..list.len() {
         let i = if reverse { list.len() - step - 1 } else { step };
@@ -4181,12 +4207,7 @@ pub(crate) fn xmatch(key: &V, list: &[V], mode: i32, reverse: bool) -> Result<Op
         if let V::Err(e) = v {
             return Err(e);
         }
-        if let Some(regex) = &regex {
-            if let V::Text(s) = v {
-                if regex.find(&s.chars().collect::<Vec<_>>(), 0)?.is_some() {
-                    return Ok(Some(i));
-                }
-            }
+        if mode == 3 {
             continue;
         }
         if mode == 2 {

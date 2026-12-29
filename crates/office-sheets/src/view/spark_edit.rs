@@ -11,12 +11,11 @@ use office_core::xml::{Element, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::carried_sparks::{all_sparks, bare, with_sparks};
+use super::carried_sparks::{all_sparks, bare, holding, with_sparks};
 use super::follow::{Place, RuleMove};
 use super::{CStep, SheetsView};
 
 const X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
-const XM: &str = "http://schemas.microsoft.com/office/excel/2006/main";
 
 /// Excel's own limit is the sheet's; this many are made at once.
 const MAX: u32 = 5_000;
@@ -79,7 +78,7 @@ impl From<Cells> for Range {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "spark")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Ask {
     /// The group with a sparkline in one of these cells: a `SparkView`, or null.
     At { sheet: usize, range: Cells },
@@ -156,20 +155,6 @@ fn child<'a>(el: &'a Element, name: &str) -> Option<&'a Element> {
 
 fn flag(g: &Element, name: &str) -> bool {
     g.attr(name).and_then(parse_bool).unwrap_or(false)
-}
-
-fn sparkline(at: CellRef, f: &str) -> Element {
-    let text = |name: &str, text: String| Element::new(XM, name).with_text(text);
-    Element::new(X14, "sparkline").with_child(text("f", f.to_string())).with_child(text("sqref", at.to_string()))
-}
-
-/// A group that looks like `look`, which has no sparklines ([`bare`]), with these, or `None` for none: Excel says an
-/// empty one is damage.
-pub(super) fn holding(mut look: Element, sparks: &[(CellRef, String)]) -> Option<Element> {
-    let mut list = Element::new(X14, "sparklines");
-    sparks.iter().for_each(|(at, f)| _ = list.push(sparkline(*at, f)));
-    look.push(list);
-    (!sparks.is_empty()).then_some(look)
 }
 
 /// A group that's not the one it was made from has no id of that one's.

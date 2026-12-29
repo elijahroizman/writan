@@ -74,6 +74,10 @@ impl SheetsView {
     /// The parts of a sheet to print, each starting on a page of its own: its print area, or
     /// everything up to the last row and column that show something. None for an empty sheet.
     pub fn print_ranges(&mut self, host: &mut dyn Measurer, sheet: usize) -> Vec<PrintRange> {
+        self.print_ranges_inner(host, sheet)
+    }
+
+    pub(super) fn print_ranges_inner(&mut self, host: &mut dyn Measurer, sheet: usize) -> Vec<PrintRange> {
         let Some(Shown { last, filled, text }) = self.shown(host, sheet) else { return Vec::new() };
         let print = |r: Range| PrintRange { range: r, filled: filled.clamp(r.start.col, r.end.col), text };
         // A sheet that's set up for paper has the area's empty cells on it too, unless that's whole rows or columns.
@@ -133,14 +137,12 @@ impl SheetsView {
         for at in grid.sparks.iter().flat_map(super::sparks::Sparks::cells) {
             reach(s.merges.iter().find(|m| m.start == at).map_or(at, |m| m.end));
         }
-        let slicers = super::slicers::frames_of(s);
-        let boxes = s
-            .charts
-            .iter()
-            .map(|c| grid.chart_box(c))
-            .chain(s.pictures.iter().map(|p| super::shape_edit::reaches(self.doc.package.as_ref(), grid, s, p)))
-            .chain(slicers.iter().map(|f| grid.chart_rect(&f.at)))
-            .chain(self.printed_notes(sheet, grid));
+        let extra = if !s.pictures.is_empty() || self.has_slicers() || self.comment_els(sheet).next().is_some() {
+            super::on_demand::print_extra_boxes(self, sheet, grid)
+        } else {
+            Vec::new()
+        };
+        let boxes = s.charts.iter().map(|c| grid.chart_box(c)).chain(extra);
         for (x, y, w, h) in boxes {
             reach(CellRef::new(grid.row_at(y + h - 1.0), grid.col_at(x + w - 1.0)));
         }

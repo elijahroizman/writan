@@ -403,10 +403,6 @@ fn summary(a: &mut Args<'_, '_, '_>, data: &Data, rows: Option<Axis>, cols: Opti
     // The names over the values: the functions', if there are several, over or beside the fields'.
     let many = !totals.down && totals.functions.len() > 1;
     let names = data.names(&totals.values, "Value");
-    let per_column = |of: &dyn Fn(usize, usize) -> V| {
-        let one: Vec<V> = (0..totals.columns()).flat_map(|c| (0..beside).map(move |f| (c, f))).map(|(c, f)| of(c, f)).collect();
-        across.iter().flat_map(|_| one.clone()).collect::<Vec<V>>()
-    };
     if data.shown || many {
         let mut head = match &rows {
             Some(rows) if data.shown => data.names(&rows.fields, "Row Field"),
@@ -416,10 +412,15 @@ fn summary(a: &mut Args<'_, '_, '_>, data: &Data, rows: Option<Axis>, cols: Opti
         head.resize(labels, blank());
         if data.shown && many {
             let mut over = vec![blank(); labels];
-            over.extend(per_column(&|c, _| names[c].clone()));
+            let one: Vec<V> = (0..totals.columns()).flat_map(|c| std::iter::repeat_n(names[c].clone(), beside)).collect();
+            over.extend(across.iter().flat_map(|_| one.clone()));
             out.push(over);
         }
-        head.extend(per_column(&|c, f| if many { totals.names[f].clone() } else { names[c].clone() }));
+        let one: Vec<V> = (0..totals.columns())
+            .flat_map(|c| (0..beside).map(move |f| (c, f)))
+            .map(|(c, f)| if many { totals.names[f].clone() } else { names[c].clone() })
+            .collect();
+        head.extend(across.iter().flat_map(|_| one.clone()));
         out.push(head);
     }
     // Both are in the order of the data.

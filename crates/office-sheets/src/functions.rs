@@ -28,8 +28,23 @@ use args::Args;
 /// as many arguments as it takes.
 pub(crate) fn call(name: &str, list: &[Expr], cx: &mut Context<'_>) -> R {
     let mut a = Args { list, cx };
-    let families = [numbers::call, statistics::call, text::call, arrays::call, info::call];
-    families.into_iter().find_map(|family| family(name, &mut a)).unwrap_or(Err("#NAME?"))
+    let families = [numbers::common, statistics::common, text::common, arrays::common, info::call];
+    if let Some(res) = families.into_iter().find_map(|family| family(name, &mut a)) {
+        return res;
+    }
+    crate::view::on_demand::eval_obscure(name, list, cx)
+}
+
+/// Rarely-used worksheet functions (regex, xpath, ETS forecasting, bonds, complex, special math,
+/// engineering, distributions, regression, GROUPBY/PIVOTBY), loaded on demand in split WASM.
+#[inline(never)]
+pub(crate) fn call_obscure(name: &str, list: &[Expr], cx: &mut Context<'_>) -> R {
+    let mut a = Args { list, cx };
+    numbers::obscure(name, &mut a)
+        .or_else(|| statistics::obscure(name, &mut a))
+        .or_else(|| text::obscure(name, &mut a))
+        .or_else(|| arrays::obscure(name, &mut a))
+        .unwrap_or(Err("#NAME?"))
 }
 
 /// A function and its arguments: how many it takes, and what each one is.

@@ -1538,6 +1538,7 @@ try {
     await page.waitForFunction(() => window.__sheets)
     const stats = await page.evaluate(async () => {
       const e = window.__sheets
+      await e.loadCommands?.()
       const probe = window.__perfProbe
       const at = { r0: 1, c0: 5, r1: 1, c1: 5 }
       const ok = (out) => {
@@ -1586,6 +1587,7 @@ try {
     await page.waitForFunction(() => window.__sheets)
     const stats = await page.evaluate(async () => {
       const e = window.__sheets
+      await e.loadCommands?.()
       const probe = window.__perfProbe
       const run = (cmd) => {
         const out = e.run({ sheet: 0, rows: true, ...cmd })
@@ -1612,6 +1614,7 @@ try {
     await page.waitForFunction(() => window.__sheets)
     const stats = await page.evaluate(async () => {
       const e = window.__sheets
+      await e.loadCommands?.()
       const probe = window.__perfProbe
       for (const kind of ['column', 'line', 'area']) e.run({ cmd: 'addChart', sheet: 0, range: { r0: 0, c0: 4, r1: 5000, c1: 5 }, kind })
       if (e.chartsOf(0).length !== 3) throw Error('Expected three charts')
@@ -1644,6 +1647,7 @@ try {
     await page.waitForFunction(() => window.__sheets)
     const stats = await page.evaluate(async () => {
       const e = window.__sheets
+      await e.loadCommands?.()
       const probe = window.__perfProbe
       const at = e.sheets.length
       e.run({ cmd: 'addSheet' })

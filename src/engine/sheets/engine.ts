@@ -5,7 +5,7 @@ import { host, preloadFonts } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
 import { inCurrentFormat } from '../import/client'
 import { expectKind, loadEngine, timer, type Engines } from '../load'
-import { loadOnDemand, sendOnDemandIfWanted, stopWaiting } from '../onDemand'
+import { loadOnDemand, loadOnDemandToOpen, sendOnDemandIfWanted, stopWaiting } from '../onDemand'
 import { BASE_FONTS } from '../preload'
 import type { AltText } from '../alt'
 import type { FillLook, GradientLook } from '../looks'
@@ -121,8 +121,22 @@ export const HEAD_H = 22
 /** The least room frozen rows and columns leave for the rest, in pixels. */
 const MIN_SCROLLED = 40
 
-/** Sheets whose pictures and drawn shapes are kept. */
+/** Sheet cache size limits so workbooks with many sheets stay bounded in memory. */
+const MAX_GEOMETRY_SHEETS = 32
+const MAX_CHART_SHEETS = 16
 const MAX_PICTURE_SHEETS = 8
+const MAX_RULE_SHEETS = 16
+const MAX_PROTECTION_SHEETS = 32
+const MAX_MARKS_SHEETS = 16
+const MAX_SLICERS_SHEETS = 16
+
+const EMPTY_CHARTS: ChartView[] = []
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, max: number) {
+  map.delete(key)
+  if (map.size >= max) map.delete(map.keys().next().value!)
+  map.set(key, value)
+}
 
 const EMPTY_U32 = new Uint32Array(0)
 const EMPTY_F64 = new Float64Array(0)
@@ -860,10 +874,6 @@ const GUARDED: Record<string, SheetPart | null> = {
 
 /** The commands whose callers say why they didn't run, or needn't. */
 const SAYS_WHY = new Set(['sort', 'toggleFilter', 'createTable', 'linkTyped', 'comment', 'setLink', 'setConditional', 'deleteConditional', 'setValidation', 'clearValidation', 'setFilter', 'clearFilter', 'reapplyFilter', 'hideLines'])
-/** Those that change nothing themselves, or go back over what others changed. */
-const NO_CHANGE = new Set(['select', 'protect', 'undo', 'redo', 'beginGroup', 'endGroup', 'copyFormat', 'cut'])
-/** Those that can take away what a slicer picks from. */
-const TAKES_AWAY = new Set(['shiftRows', 'shiftCols', 'deleteVisibleRows', 'deleteSheet'])
 const WHOLE = { r0: 0, c0: 0, r1: 1_048_575, c1: 16_383 }
 
 export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
@@ -876,12 +886,15 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   readOnly = false
   revision = 0
   gridRevision = 0
+  numberFormatCount = 0
   mediaVersion = 0
   private geometry = new Map<number, { revision: number; g: Geometry }>()
   private chartCache = new Map<number, { revision: number; charts: ChartView[] }>()
   /** Pictures by sheet, and what they were placed and drawn for. */
   private pictureCache = new Map<number, { key: string; pictures: PictureView[] }>()
   private ruleCache = new Map<number, { revision: number; rules: RuleView[] }>()
+  private protectionCache = new Map<number, { revision: number; protection: Protection | null }>()
+  private deferredCopy: { sheet: number; range: { r0: number; c0: number; r1: number; c1: number }; text: string; editRevision: number } | null = null
 
   protected get drawRevision() {
     return this.revision
@@ -910,6 +923,10 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
       t('engine+fonts')
       const doc = trackDoc(new engine.SheetsDoc(bytes ?? new Uint8Array(), name, host, serialNow(), localDateOrder()))
       t('read')
+      if (!engine.hasOnDemand() && doc.needsOnDemand()) {
+        await loadOnDemandToOpen('sheets', engine)
+        if (engine.hasOnDemand()) doc.drawAgain()
+      }
       const e = track(new SheetsEngine(doc, release, engine))
       e.refresh()
       t('state')
@@ -934,6 +951,29 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     return loadOnDemand('sheets', this.module)
   }
 
+  /** Finishes evaluating any formula cells deferred while `office_sheets_on_demand.wasm` loaded, without bumping `editRevision`. */
+  async ensureEvaluated() {
+    if (!this.doc.hasDeferredEval()) return
+    await this.loadCommands()
+    if (this.disposed) throw new Error('The document closed.')
+    if (!this.doc.hasDeferredEval()) return
+    this.relay(() => {
+      this.doc.drawAgain()
+      this.refresh()
+    })
+  }
+
+  /** Runs `fn` immediately when on-demand code is loaded, or once it finishes loading. */
+  afterCommands(fn: () => void, onError?: () => void) {
+    if (this.commandsHere) return fn()
+    void this.loadCommands().then(
+      () => {
+        if (!this.disposed) fn()
+      },
+      onError ?? (() => {}),
+    )
+  }
+
   copyFormat() {
     return this.run<string | null>({ cmd: 'copyFormat', sheet: this.state.sheet, range: this.range })
   }
@@ -943,21 +983,9 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   }
 
   run<T = unknown>(cmd: Record<string, unknown> & { cmd: string }): T {
-    // A version in the history can be looked around, not changed.
-    if (this.readOnly && cmd.cmd !== 'select') return null as T
     const isU32 = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffff_ffff
-    const kept = this.protectionRefuses(cmd)
-    if (!kept && cmd.cmd === 'clear' && this.clearsPivots(cmd)) return null as T
-    const refused = kept ?? this.pivotRefuses(cmd)
-    if (refused) {
-      if (!SAYS_WHY.has(cmd.cmd)) this.onRefused?.(refused)
-      return { error: refused } as T
-    }
-    if (cmd.cmd === 'input' && isU32(cmd.sheet) && isU32(cmd.row) && isU32(cmd.col) && typeof cmd.text === 'string' && !/[\uD800-\uDFFF]/.test(cmd.text)) {
-      this.doc.inputCell(cmd.sheet, cmd.row, cmd.col, cmd.text, cmd.inPlace === true)
-      this.refresh()
-      return null as T
-    }
+    // Selecting cells is always allowed (including in read-only history views), so skip
+    // protection and PivotTable checks on every arrow key and click.
     if (
       cmd.cmd === 'select' &&
       isU32(cmd.sheet) &&
@@ -974,21 +1002,24 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
       this.refresh()
       return null as T
     }
-    if (cmd.cmd === 'addChart') cmd = { ...cmd, id: newChartId() }
-    // Slicers keep their size when the cells under them change theirs, and go with what they pick from.
-    const slicers = !NO_CHANGE.has(cmd.cmd) && this.module.hasOnDemand() && this.doc.hasSlicers()
-    if (slicers) {
-      this.doc.command('{"cmd":"beginGroup"}')
-      this.askSlicers({ slicer: 'hold' })
+    // A version in the history can be looked around, not changed.
+    if (this.readOnly && cmd.cmd !== 'select') return null as T
+    const kept = this.protectionRefuses(cmd)
+    if (!kept && cmd.cmd === 'clear' && this.clearsPivots(cmd)) return null as T
+    const refused = kept ?? this.pivotRefuses(cmd)
+    if (refused) {
+      if (!SAYS_WHY.has(cmd.cmd)) this.onRefused?.(refused)
+      return { error: refused } as T
     }
+    if (cmd.cmd === 'input' && isU32(cmd.sheet) && isU32(cmd.row) && isU32(cmd.col) && typeof cmd.text === 'string' && !/[\uD800-\uDFFF]/.test(cmd.text)) {
+      this.doc.inputCell(cmd.sheet, cmd.row, cmd.col, cmd.text, cmd.inPlace === true)
+      this.refresh()
+      return null as T
+    }
+    if (cmd.cmd === 'addChart') cmd = { ...cmd, id: newChartId() }
     const out = JSON.parse(this.doc.command(JSON.stringify(cmd))) as T
     // Only the engine knows which cells filling goes to.
     if (out === 'locked') this.onRefused?.(PROTECTED)
-    if (slicers) {
-      if (TAKES_AWAY.has(cmd.cmd)) this.askSlicers({ slicer: 'tidy' })
-      this.askSlicers({ slicer: 'settle' })
-      this.doc.command('{"cmd":"endGroup"}')
-    }
     this.refresh()
     this.ran(cmd.cmd, out)
     return out
@@ -997,14 +1028,20 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   refresh() {
     if (this.disposed) return
     const nextRevision = this.doc.revision()
-    if (!this.sheets.length || nextRevision !== this.revision) {
+    const nextGridRevision = this.doc.gridRevision()
+    const first = !this.sheets.length
+    if (first || nextGridRevision !== this.gridRevision) {
       this.sheets = JSON.parse(this.doc.sheets())
+    }
+    if (first || nextRevision !== this.revision) {
+      this.numberFormatCount = this.doc.numberFormatCount()
     }
     this.state = JSON.parse(this.doc.state())
     this.revision = nextRevision
-    this.gridRevision = this.doc.gridRevision()
+    this.gridRevision = nextGridRevision
     const [r, c] = this.state.focus
     this.cell = JSON.parse(this.doc.cell(this.state.sheet, r, c))
+    if (!this.module.hasOnDemand() && (this.module.onDemandWanted() || this.doc.hasDeferredEval())) this.wantShapes()
     this.notify(true)
   }
 
@@ -1012,7 +1049,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     const hit = this.geometry.get(sheet)
     if (hit && hit.revision === this.gridRevision) return hit.g
     const g = new Geometry(JSON.parse(this.doc.grid(sheet)))
-    this.geometry.set(sheet, { revision: this.gridRevision, g })
+    setBounded(this.geometry, sheet, { revision: this.gridRevision, g }, MAX_GEOMETRY_SHEETS)
     // Its PivotTables' styles are drawn by code that loads on demand.
     if (!this.module.hasOnDemand() && this.module.onDemandWanted()) this.wantShapes()
     return g
@@ -1087,8 +1124,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
       this.takeStyles()
       if (!this.module.hasOnDemand()) this.wantShapes()
     }
-    if (this.pictureCache.size >= MAX_PICTURE_SHEETS) this.pictureCache.delete(this.pictureCache.keys().next().value!)
-    this.pictureCache.set(sheet, { key, pictures })
+    setBounded(this.pictureCache, sheet, { key, pictures }, MAX_PICTURE_SHEETS)
     return pictures
   }
 
@@ -1108,6 +1144,9 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   private readonly shapesReady = () => {
     if (this.disposed) return
     this.pictureCache.clear()
+    this.chartCache.clear()
+    this.ruleCache.clear()
+    this.comments = { sheet: -1, revision: -1, list: [] }
     this.mediaVersion++
     this.relay(() => {
       this.doc.drawAgain()
@@ -1182,7 +1221,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     if (hit && hit.revision === revision) return hit.marks
     const any = this.pivotIn(sheet, WHOLE) > 0
     const marks = any ? this.askPivots<PivotMark[]>({ ask: 'marks', sheet }) : []
-    if (marks) this.marks.set(sheet, { revision, marks })
+    if (marks) setBounded(this.marks, sheet, { revision, marks }, MAX_MARKS_SHEETS)
     return marks ?? []
   }
 
@@ -1329,7 +1368,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     const hit = this.slicers.get(sheet)
     if (hit && hit.revision === this.revision) return hit.views
     const views = this.askSlicers<SlicerView[]>({ slicer: 'list', sheet })
-    if (views) this.slicers.set(sheet, { revision: this.revision, views })
+    if (views) setBounded(this.slicers, sheet, { revision: this.revision, views }, MAX_SLICERS_SHEETS)
     return views ?? []
   }
 
@@ -1379,8 +1418,12 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
 
   /** What a sheet lets people do, if it's protected. */
   protectionOf(sheet = this.state.sheet): Protection | null {
+    const hit = this.protectionCache.get(sheet)
+    if (hit && hit.revision === this.gridRevision) return hit.protection
     const out = this.doc.protection(sheet)
-    return out ? (JSON.parse(out) as Protection) : null
+    const protection = out ? (JSON.parse(out) as Protection) : null
+    setBounded(this.protectionCache, sheet, { revision: this.gridRevision, protection }, MAX_PROTECTION_SHEETS)
+    return protection
   }
 
   /** Whether a protected sheet keeps any cell of a range from changing. */
@@ -1507,6 +1550,17 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
 
   protected beforeDispose() {
     stopWaiting('sheets', this.shapesReady)
+    this.geometry.clear()
+    this.chartCache.clear()
+    this.pictureCache.clear()
+    this.ruleCache.clear()
+    this.protectionCache.clear()
+    this.marks.clear()
+    this.slicers.clear()
+    this.comments = { sheet: -1, revision: -1, list: [] }
+    this.shapesHit = null
+    this.pivotHere = { key: '', view: null }
+    this.deferredCopy = null
   }
 
   private takeStyles() {
@@ -1514,21 +1568,48 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     if (fresh) this.styles.add(JSON.parse(fresh))
   }
 
-  /** Why typing `text` into a cell would be refused by its data validation, or null. */
-  validate(sheet: number, row: number, col: number, text: string, inPlace = false, runs?: TextRun[]): Refusal | null {
+  /** Why typing `text` into a cell would be refused by its data validation, `{ deferred: true }` if validation needs the on-demand evaluator first, or null. */
+  validate(sheet: number, row: number, col: number, text: string, inPlace = false, runs?: TextRun[]): Refusal | { deferred: true } | null {
     const parts = runs?.some((r) => Object.keys(r.look).length)
-    return JSON.parse(this.doc.validate(sheet, row, col, text, inPlace, parts)) as Refusal | null
+    return JSON.parse(this.doc.validate(sheet, row, col, text, inPlace, parts)) as Refusal | { deferred: true } | null
   }
 
   /** A range as clipboard data. `moveId` marks a cut, which one paste moves. */
   copy(sheet: number, r: { r0: number; c0: number; r1: number; c1: number }, moveId?: string): SheetClipboard {
     const [text, spreadsheet] = this.doc.copyCells(sheet, r.r0, r.c0, r.r1, r.c1, moveId) as [string, string | null]
+    if (this.doc.hasDeferredEval()) {
+      this.deferredCopy = { sheet, range: { ...r }, text, editRevision: this.editRevision }
+      this.wantShapes()
+    } else {
+      this.deferredCopy = null
+    }
     return { text, spreadsheet }
   }
 
   /** Pastes over a range, the selected cells unless it says. `values` leaves formulas and formats behind. */
   paste(data: SheetClipboard, values = false, { r0, c0, r1, c1 } = this.range, sheet = this.state.sheet) {
     if (this.readOnly) return
+    const target = { r0, c0, r1, c1 }
+    if (values && this.deferredCopy && data.text === this.deferredCopy.text && this.deferredCopy.editRevision === this.editRevision) {
+      const src = this.deferredCopy
+      if (this.doc.hasDeferredEval()) {
+        const editRevision = this.editRevision
+        void this.ensureEvaluated().then(
+          () => {
+            if (this.disposed || this.editRevision !== editRevision) return
+            this.pasteNow(this.copy(src.sheet, src.range), true, target, sheet)
+          },
+          () => {},
+        )
+        return
+      }
+      this.pasteNow(this.copy(src.sheet, src.range), true, target, sheet)
+      return
+    }
+    this.pasteNow(data, values, target, sheet)
+  }
+
+  private pasteNow(data: SheetClipboard, values: boolean, { r0, c0, r1, c1 }: { r0: number; c0: number; r1: number; c1: number }, sheet: number) {
     const guarded = !!this.protectionOf(sheet)
     if (guarded || this.pivotIn(sheet, WHOLE)) {
       // As many cells as were copied, or as the text has lines and tabs.
@@ -1577,7 +1658,11 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     const hit = this.ruleCache.get(sheet)
     if (hit && hit.revision === this.revision) return hit.rules
     const rules = JSON.parse(this.doc.conditionalRules(sheet)) as RuleView[]
-    this.ruleCache.set(sheet, { revision: this.revision, rules })
+    if (!this.module.hasOnDemand() && this.module.onDemandWanted()) {
+      this.wantShapes()
+      return rules
+    }
+    setBounded(this.ruleCache, sheet, { revision: this.revision, rules }, MAX_RULE_SHEETS)
     return rules
   }
 
@@ -1591,7 +1676,17 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     // Its link goes too.
     if (!text) return this.run<void>({ cmd: 'clear', sheet, range: { r0: row, c0: col, r1: row, c1: col } })
     this.run(runs ? { cmd: 'setRuns', sheet, row, col, runs } : { cmd: 'input', sheet, row, col, text, inPlace })
-    if (!text.startsWith('=') && /@|^\s*(https?:|mailto:|www\.)/i.test(text)) this.run({ cmd: 'linkTyped', sheet, row, col })
+    if (!text.startsWith('=') && /@|^\s*(https?:|mailto:|www\.)/i.test(text)) {
+      if (this.module.hasOnDemand()) {
+        this.run({ cmd: 'linkTyped', sheet, row, col })
+      } else {
+        void this.loadCommands()
+          .then(() => {
+            if (!this.disposed) this.run({ cmd: 'linkTyped', sheet, row, col })
+          })
+          .catch(() => {})
+      }
+    }
   }
 
   /** How a cell's text looks, and its parts if they look different. */
@@ -1627,6 +1722,10 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     if (last.sheet === sheet && last.revision === this.revision) return last.list
     const fresh = this.doc.newComments(sheet)
     const list = fresh === undefined && last.sheet === sheet ? last.list : (JSON.parse(fresh ?? '[]') as CellComment[])
+    if (!this.module.hasOnDemand() && this.module.onDemandWanted()) {
+      this.wantShapes()
+      return list
+    }
     this.comments = { sheet, revision: this.revision, list }
     return list
   }
@@ -1638,12 +1737,18 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     return this.run<{ error?: string } | null>({ cmd: 'comment', sheet, op: { ...op, ...made } })?.error ?? null
   }
 
-  /** A sheet's charts, worked out once per change. */
+  /** A sheet's charts, worked out only when their own version changes. */
   chartsOf(sheet: number): ChartView[] {
+    const rev = this.doc.chartsRevision(sheet)
+    if (rev === 0) return EMPTY_CHARTS
     const hit = this.chartCache.get(sheet)
-    if (hit && hit.revision === this.revision) return hit.charts
+    if (hit && hit.revision === rev) return hit.charts
     const charts = JSON.parse(this.doc.charts(sheet)) as ChartView[]
-    this.chartCache.set(sheet, { revision: this.revision, charts })
+    if (!this.module.hasOnDemand() && this.module.onDemandWanted()) {
+      this.wantShapes()
+      return charts
+    }
+    setBounded(this.chartCache, sheet, { revision: this.doc.chartsRevision(sheet), charts }, MAX_CHART_SHEETS)
     return charts
   }
 

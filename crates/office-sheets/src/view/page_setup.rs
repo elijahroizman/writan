@@ -687,6 +687,10 @@ impl SheetsView {
 
     /// How a sheet goes on paper.
     pub fn page_setup(&self, sheet: usize) -> PageSetup {
+        self.page_setup_inner(sheet)
+    }
+
+    pub(super) fn page_setup_inner(&self, sheet: usize) -> PageSetup {
         let empty = Element::new(ns::X, "worksheet");
         let root = self.sheets().get(sheet).and_then(|s: &Sheet| s.origin.get()).unwrap_or(&empty);
         let element = root.child(ns::X, "pageSetup");
@@ -753,6 +757,10 @@ impl SheetsView {
 
     /// Changes a sheet's page setup, as one step. Nothing changes when part of it can't.
     pub fn set_page_setup(&mut self, sheet: usize, patch: &PagePatch) -> Result<(), String> {
+        self.set_page_setup_inner(sheet, patch)
+    }
+
+    pub(super) fn set_page_setup_inner(&mut self, sheet: usize, patch: &PagePatch) -> Result<(), String> {
         self.editable_rules()?;
         let Some(s) = self.sheets().get(sheet) else { return Err("That sheet is gone".into()) };
         let name = office_core::model::quote_sheet(&s.name);
@@ -863,6 +871,17 @@ impl SheetsView {
         fields: &PageFields,
         width: f64,
     ) -> HeaderPaint {
+        self.header_items_inner(host, sheet, which, fields, width)
+    }
+
+    pub(super) fn header_items_inner(
+        &mut self,
+        host: &mut dyn Measurer,
+        sheet: usize,
+        which: HeaderPlace,
+        fields: &PageFields,
+        width: f64,
+    ) -> HeaderPaint {
         let PageSetup { texts, draft, .. } = self.page_setup(sheet);
         let pair = match which.of {
             HeaderOf::First => texts.first,
@@ -947,6 +966,10 @@ impl SheetsView {
 
     /// Adds a picture for a header or footer, and gives the id that says which it is.
     pub fn add_header_picture(&mut self, content_type: &str, bytes: &[u8]) -> String {
+        super::on_demand::add_header_picture(self, content_type, bytes)
+    }
+
+    pub(super) fn add_header_picture_inner(&mut self, content_type: &str, bytes: &[u8]) -> String {
         let id = header_pictures::id_of(bytes);
         if self.doc.media(&id).is_none() {
             let data = office_core::model::MediaData::Bytes(bytes.into());

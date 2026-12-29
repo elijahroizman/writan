@@ -37,12 +37,14 @@ fn combinations(n: f64, k: f64) -> f64 {
     out
 }
 
-pub(super) fn call(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
-    let family = [maths, number_bases, complex_numbers, dates, finance_functions];
-    if let Some(n) = family.into_iter().find_map(|f| f(name, a)) {
-        return Some(n);
-    }
-    matrices(name, a)
+pub(super) fn common(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
+    let family = [maths, dates, matrices];
+    family.into_iter().find_map(|f| f(name, a))
+}
+
+#[inline(never)]
+pub(super) fn obscure(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
+    maths_obscure(name, a).or_else(|| number_bases(name, a)).or_else(|| complex_numbers(name, a)).or_else(|| finance_functions(name, a))
 }
 
 fn number(n: Answer) -> Option<R> {
@@ -61,8 +63,6 @@ fn maths(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
         "SEC" => Some(|x| 1.0 / x.cos()),
         "SECH" => Some(|x| 1.0 / x.cosh()),
         "ACOT" => Some(|x| std::f64::consts::FRAC_PI_2 - x.atan()),
-        "ERF.PRECISE" => Some(special::erf),
-        "ERFC" | "ERFC.PRECISE" => Some(special::erfc),
         _ => None,
     };
     if let Some(f) = one {
@@ -133,19 +133,6 @@ fn maths(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
                 }
                 out
             }
-            "GAMMA" => {
-                let x = a.num(0)?;
-                check(x > 0.0 || x.fract() != 0.0)?;
-                if x.fract() == 0.0 && x <= 171.0 {
-                    return Ok((1..x as u32).map(f64::from).product());
-                }
-                special::tgamma(x)
-            }
-            "GAMMALN" | "GAMMALN.PRECISE" => {
-                let x = a.num(0)?;
-                check(x > 0.0)?;
-                special::lgamma(x)
-            }
             "SERIESSUM" => {
                 let (x, n, m) = (a.num(0)?, a.num(1)?, a.num(2)?);
                 let mut sum = 0.0;
@@ -176,6 +163,34 @@ fn maths(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
                 }
                 part / all
             }
+            "DELTA" => flag(a.num(0)? == a.num_or(1, 0.0)?),
+            "GESTEP" => flag(a.num(0)? >= a.num_or(1, 0.0)?),
+            "ARABIC" => arabic(&a.text(0)?)?,
+            _ => return Err(NOT_HERE),
+        })
+    })())
+    .filter(|r| *r != Err(NOT_HERE))
+}
+
+fn maths_obscure(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
+    let system = a.cx.date_system();
+    number((|| {
+        Ok(match name {
+            "ERF.PRECISE" => special::erf(a.num(0)?),
+            "ERFC" | "ERFC.PRECISE" => special::erfc(a.num(0)?),
+            "GAMMA" => {
+                let x = a.num(0)?;
+                check(x > 0.0 || x.fract() != 0.0)?;
+                if x.fract() == 0.0 && x <= 171.0 {
+                    return Ok((1..x as u32).map(f64::from).product());
+                }
+                special::tgamma(x)
+            }
+            "GAMMALN" | "GAMMALN.PRECISE" => {
+                let x = a.num(0)?;
+                check(x > 0.0)?;
+                special::lgamma(x)
+            }
             "ERF" => {
                 let x = special::erf(a.num(0)?);
                 match a.maybe(1)? {
@@ -187,16 +202,17 @@ fn maths(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
             "BESSELJ" => engineering::bessel_j(a.num(0)?, a.num(1)?)?,
             "BESSELK" => engineering::bessel_k(a.num(0)?, a.num(1)?)?,
             "BESSELY" => engineering::bessel_y(a.num(0)?, a.num(1)?)?,
-            "DELTA" => flag(a.num(0)? == a.num_or(1, 0.0)?),
-            "GESTEP" => flag(a.num(0)? >= a.num_or(1, 0.0)?),
             "CONVERT" => engineering::convert(a.num(0)?, &a.text(1)?, &a.text(2)?)?,
             "EUROCONVERT" => engineering::euro(a.num(0)?, &a.text(1)?, &a.text(2)?, a.truth_or(3, false)?, a.maybe(4)?)?,
-            "ARABIC" => arabic(&a.text(0)?)?,
             "BITAND" => (engineering::bits(a.num(0)?)? & engineering::bits(a.num(1)?)?) as f64,
             "BITOR" => (engineering::bits(a.num(0)?)? | engineering::bits(a.num(1)?)?) as f64,
             "BITXOR" => (engineering::bits(a.num(0)?)? ^ engineering::bits(a.num(1)?)?) as f64,
             "BITLSHIFT" => engineering::shift_left(a.num(0)?, a.num(1)?)?,
             "BITRSHIFT" => engineering::shift_left(a.num(0)?, -a.num(1)?)?,
+            "DAYS360" => {
+                let (from, to) = (a.date(0)?, a.date(1)?);
+                bonds::days_360(from, to, a.truth_or(2, false)?, system)?
+            }
             _ => return Err(NOT_HERE),
         })
     })())
@@ -389,10 +405,6 @@ fn weekend(v: &V) -> Result<[bool; 7], &'static str> {
 fn dates(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
     let system = a.cx.date_system();
     match name {
-        "DAYS360" => number((|| {
-            let (from, to) = (a.date(0)?, a.date(1)?);
-            bonds::days_360(from, to, a.truth_or(2, false)?, system)
-        })()),
         "ISOWEEKNUM" => Some((|| {
             let day = a.date(0)?;
             eval::call("WEEKNUM", &[crate::formula::Expr::Number(day), crate::formula::Expr::Number(21.0)], a.cx)
@@ -460,8 +472,11 @@ fn finance_functions(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
             }
             "PRICE" | "YIELD" => {
                 let t = terms(a, 5)?;
-                let f = if name == "PRICE" { bonds::price } else { bonds::yield_ };
-                f(a.date(0)?, a.date(1)?, a.num(2)?, a.num(3)?, a.num(4)?, &t)?
+                if name == "PRICE" {
+                    bonds::price(a.date(0)?, a.date(1)?, a.num(2)?, a.num(3)?, a.num(4)?, &t)?
+                } else {
+                    bonds::yield_(a.date(0)?, a.date(1)?, a.num(2)?, a.num(3)?, a.num(4)?, &t)?
+                }
             }
             "DURATION" | "MDURATION" => {
                 let t = terms(a, 4)?;
@@ -485,8 +500,11 @@ fn finance_functions(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
             }
             "ODDLPRICE" | "ODDLYIELD" => {
                 let t = terms(a, 6)?;
-                let f = if name == "ODDLPRICE" { bonds::odd_last_price } else { bonds::odd_last_yield };
-                f(a.date(0)?, a.date(1)?, a.date(2)?, a.num(3)?, a.num(4)?, a.num(5)?, &t)?
+                if name == "ODDLPRICE" {
+                    bonds::odd_last_price(a.date(0)?, a.date(1)?, a.date(2)?, a.num(3)?, a.num(4)?, a.num(5)?, &t)?
+                } else {
+                    bonds::odd_last_yield(a.date(0)?, a.date(1)?, a.date(2)?, a.num(3)?, a.num(4)?, a.num(5)?, &t)?
+                }
             }
             "ACCRINT" => {
                 let t = terms(a, 5)?;
@@ -546,8 +564,11 @@ fn finance_functions(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
                 let (bought, first) = (a.date(1)?, a.date(2)?);
                 check(bought <= first)?;
                 let share = stats::yearfrac(bought, first, basis as i32)?;
-                let f = if name == "AMORLINC" { bonds::amor_linear } else { bonds::amor_declining };
-                f(a.num(0)?, share, a.num(3)?, a.num(4)?, a.num(5)?)?
+                if name == "AMORLINC" {
+                    bonds::amor_linear(a.num(0)?, share, a.num(3)?, a.num(4)?, a.num(5)?)?
+                } else {
+                    bonds::amor_declining(a.num(0)?, share, a.num(3)?, a.num(4)?, a.num(5)?)?
+                }
             }
             "CUMIPMT" | "CUMPRINC" => {
                 let (rate, nper, pv) = (a.num(0)?, a.num(1)?.trunc(), a.num(2)?);
@@ -636,10 +657,8 @@ fn finance_functions(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
             }
             "MIRR" => {
                 let (values, pay, earn) = (a.numbers_at(0)?, a.num(1)?, a.num(2)?);
-                let part = |rate: f64, keep: fn(f64) -> f64| {
-                    values.iter().enumerate().map(|(i, v)| keep(*v) / (1.0 + rate).powi(i as i32)).sum::<f64>()
-                };
-                let (earned, paid) = (part(earn, |v| v.max(0.0)), part(pay, |v| v.min(0.0)));
+                let earned: f64 = values.iter().enumerate().map(|(i, v)| v.max(0.0) / (1.0 + earn).powi(i as i32)).sum();
+                let paid: f64 = values.iter().enumerate().map(|(i, v)| v.min(0.0) / (1.0 + pay).powi(i as i32)).sum();
                 if earned == 0.0 || paid == 0.0 || pay == -1.0 || earn == -1.0 {
                     return Err("#DIV/0!");
                 }

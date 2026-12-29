@@ -9,6 +9,8 @@ import { tabOpenedFrom, useWorkspace } from '../../state/workspace'
 
 /** Goes to a place in a workbook, `Sheet2!A1` or a name. */
 async function goTo(engine: SheetsEngine, place: string) {
+  await engine.loadCommands()
+  if (engine.disposed) return
   const [sheet, r0, c0, r1, c1] = engine.doc.findPlace(engine.state.sheet, place)
   if (sheet === undefined || engine.sheets[sheet].hidden) {
     await showMessage(sheet === undefined ? `“${place}” isn’t in this workbook.` : `“${engine.sheets[sheet].name}” is hidden. Show it first.`, 'Can’t open the link')

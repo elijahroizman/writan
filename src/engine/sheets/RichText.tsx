@@ -2,7 +2,9 @@
 
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react'
 import type React from 'react'
-import { joined, lookAt, restyled, sameLook, split, type TextLook, type TextRun } from './runs'
+import { joined, lookAt, lookCss, restyled, sameLook, split, type TextLook, type TextRun } from './runs'
+
+export { lookCss }
 
 export interface RichTextHandle {
   /** Puts text in place of what's selected. */
@@ -14,17 +16,6 @@ export interface RichTextHandle {
 }
 
 const same = (a: TextRun[], b: TextRun[]) => a.length === b.length && a.every((r, i) => r.text === b[i].text && sameLook(r.look, b[i].look))
-
-/** How a look shows, with its size in pixels and its color as CSS. */
-export const lookCss = (look: TextLook, px: string | undefined, color: string | undefined): React.CSSProperties => ({
-  fontFamily: look.font && `"${look.font}"`,
-  fontSize: px,
-  fontWeight: look.bold ? 700 : undefined,
-  fontStyle: look.italic ? 'italic' : undefined,
-  textDecoration: [look.underline && `underline${look.underline === 'double' ? ' double' : ''}`, look.strike && 'line-through'].filter(Boolean).join(' ') || undefined,
-  verticalAlign: look.vert,
-  color,
-})
 
 export function RichText({ runs, css, handle, at, onChange, onSelect, onKeyDown, ...rest }: {
   runs: TextRun[]

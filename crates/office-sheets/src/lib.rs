@@ -908,6 +908,8 @@ pub(crate) struct SubsetEval {
     /// The whole result of each dynamic array that comes to more than one value, for
     /// [`Known::places`].
     pub(crate) spilled: FxHashMap<CellKey, Rc<Vec<Vec<V>>>>,
+    /// Formula cells that called an obscure on-demand function before the second WASM loaded.
+    pub(crate) deferred: Vec<CellKey>,
 }
 
 /// Bound both the computed array and the cells a workbook asks it to fill.
@@ -1041,6 +1043,7 @@ pub(crate) fn evaluate_subset(
         active_subset,
         kept_before,
         kept: FxHashSet::default(),
+        deferred: FxHashSet::default(),
         keep_stored,
         arrays,
         spilled: FxHashMap::default(),
@@ -1080,6 +1083,7 @@ pub(crate) fn evaluate_subset(
         book.done.clear();
         book.spilled.clear();
         book.kept.clear();
+        book.deferred.clear();
         book.reads.clear();
         book.lookup_caches.clear();
         book.lookup_seen.clear();
@@ -1153,7 +1157,9 @@ pub(crate) fn evaluate_subset(
     let (held, mut circular): (Vec<CellKey>, Vec<CellKey>) = circular.into_iter().partition(|k| holds(&book, k));
     circular.sort_unstable();
     let spilled = if places { std::mem::take(&mut book.spilled) } else { FxHashMap::default() };
-    SubsetEval { results, circular: circular.into_iter().map(|(s, r, c)| (s, CellRef::new(r, c))).collect(), kept, held, spilled }
+    let mut deferred: Vec<CellKey> = book.deferred.into_iter().collect();
+    deferred.sort_unstable();
+    SubsetEval { results, circular: circular.into_iter().map(|(s, r, c)| (s, CellRef::new(r, c))).collect(), kept, held, spilled, deferred }
 }
 
 /// The formulas that, through the formulas they read, come back to themselves: every
@@ -1286,6 +1292,8 @@ struct Workbook<'a> {
     /// Formulas in this pass that use something Writan can't work out, or read a formula that
     /// does or that is in `kept_before`.
     kept: FxHashSet<CellKey>,
+    /// Formulas in this pass that called an obscure on-demand function before it loaded.
+    deferred: FxHashSet<CellKey>,
     /// Whether a formula in `kept` gives its stored result (when it has one) rather than the guess.
     keep_stored: bool,
     arrays: &'a Arrays,
@@ -1494,7 +1502,15 @@ impl Workbook<'_> {
         let expr = Rc::clone(expr);
         self.path.push(key);
         self.current.push(s);
+        let prev_deferred = crate::view::on_demand::take_deferred_call();
         let v = eval::eval_cell(&expr, self);
+        let hit_deferred = crate::view::on_demand::take_deferred_call();
+        if hit_deferred {
+            self.deferred.insert(key);
+        }
+        if prev_deferred || hit_deferred {
+            crate::view::on_demand::mark_deferred_call();
+        }
         self.current.pop();
         self.path.pop();
         self.working.remove(&key);

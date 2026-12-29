@@ -126,6 +126,10 @@ impl SheetsView {
 
     /// What sorting `range` would sort, or why it can't.
     pub fn sort_plan(&self, sheet: usize, range: Range) -> Result<SortPlan, String> {
+        super::on_demand::sort_plan(self, sheet, range)
+    }
+
+    pub(super) fn sort_plan_inner(&self, sheet: usize, range: Range) -> Result<SortPlan, String> {
         let s = self.sheets().get(sheet).ok_or("That sheet is gone")?;
         // Cells picked in a filtered list or a table stand for all of it: sorting only some of its
         // columns would split its rows.
@@ -182,6 +186,10 @@ impl SheetsView {
     /// Sorts the rows of `range` by `keys`, the first first. `header` says whether its first row
     /// stays where it is. Rows that don't show stay put, as in Excel.
     pub fn sort(&mut self, sheet: usize, range: Range, keys: &[SortKey], header: Option<bool>) -> Result<(), String> {
+        self.sort_inner(sheet, range, keys, header)
+    }
+
+    pub(super) fn sort_inner(&mut self, sheet: usize, range: Range, keys: &[SortKey], header: Option<bool>) -> Result<(), String> {
         let plan = self.sort_plan(sheet, range)?;
         let header = header.unwrap_or(plan.header) || plan.filter.is_some();
         let mut data = plan.cells;

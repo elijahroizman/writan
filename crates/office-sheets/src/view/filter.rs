@@ -545,6 +545,10 @@ impl SheetsView {
     /// What the filter menu shows for the header cell at `at`: the values in the rows the other
     /// columns leave in, as Excel lists them.
     pub fn filter_column(&self, sheet: usize, at: CellRef) -> Option<FilterColumn> {
+        super::on_demand::filter_column(self, sheet, at)
+    }
+
+    pub(super) fn filter_column_inner(&self, sheet: usize, at: CellRef) -> Option<FilterColumn> {
         let f = self.found(sheet, |f| f.range.contains(at) && f.range.start.row == at.row)?;
         let s = self.sheets().get(sheet)?;
         let criteria = f.criteria();
@@ -604,6 +608,10 @@ impl SheetsView {
     /// Turns filtering on for the cells around `range` (or exactly it, for several cells), or off
     /// when the selection is in a filter already, which shows every row again.
     pub fn toggle_filter(&mut self, sheet: usize, range: Range) -> Result<(), String> {
+        super::on_demand::toggle_filter(self, sheet, range)
+    }
+
+    pub(super) fn toggle_filter_inner(&mut self, sheet: usize, range: Range) -> Result<(), String> {
         self.editable_rules()?;
         if let Some(f) = self.filter_at(sheet, range.start).or_else(|| self.found(sheet, |f| f.home == Home::Sheet)) {
             return self.put_filter(sheet, f, None);
@@ -632,6 +640,16 @@ impl SheetsView {
     /// Filters the column under the header cell at `at` to the values with the labels `off` left
     /// out, or by `condition`, or not at all.
     pub fn set_filter(&mut self, sheet: usize, at: CellRef, off: &[String], condition: Option<&Condition>) -> Result<(), String> {
+        self.set_filter_inner(sheet, at, off, condition)
+    }
+
+    pub(super) fn set_filter_inner(
+        &mut self,
+        sheet: usize,
+        at: CellRef,
+        off: &[String],
+        condition: Option<&Condition>,
+    ) -> Result<(), String> {
         self.editable_rules()?;
         let f = self.found(sheet, |f| f.range.contains(at) && f.range.start.row == at.row).ok_or("That filter is gone")?;
         let system = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
@@ -664,6 +682,10 @@ impl SheetsView {
 
     /// Clears every column's criteria in the filter at `at`, keeping its buttons.
     pub fn clear_filter(&mut self, sheet: usize, at: CellRef) -> Result<(), String> {
+        super::on_demand::clear_filter(self, sheet, at)
+    }
+
+    pub(super) fn clear_filter_inner(&mut self, sheet: usize, at: CellRef) -> Result<(), String> {
         self.editable_rules()?;
         let f = self.filter_at(sheet, at).ok_or("That filter is gone")?;
         let mut el = f.el.clone();
@@ -676,6 +698,10 @@ impl SheetsView {
 
     /// Goes through the rows again with the same criteria, after their cells changed.
     pub fn reapply_filter(&mut self, sheet: usize, at: CellRef) -> Result<(), String> {
+        super::on_demand::reapply_filter(self, sheet, at)
+    }
+
+    pub(super) fn reapply_filter_inner(&mut self, sheet: usize, at: CellRef) -> Result<(), String> {
         self.editable_rules()?;
         let f = self.filter_at(sheet, at).ok_or("That filter is gone")?;
         let el = f.el.clone();

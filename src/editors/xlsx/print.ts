@@ -12,6 +12,7 @@ import type { DocTab } from '../../state/workspace'
 
 /** Draws the open sheet's pages into the print root at their true size, then opens the print panel. */
 export async function printSheet(engine: SheetsEngine, tab: DocTab) {
+  if (engine.disposed) return
   const { sheet } = engine.state
   const letter = await letterPaper()
   // Someone typing all the while would have it start over for good, so after a few times it goes on without a pause.
@@ -43,10 +44,22 @@ async function sheetHtml(engine: SheetsEngine, sheet: number, letter: boolean, f
     }
     if (!engine.disposed && engine.revision !== revision) throw new OutOfDate()
   }
+  const setup = engine.pageSetup(sheet)
+  if (
+    !engine.commandsHere &&
+    (engine.doc.hasShapes() ||
+      engine.doc.hasSlicers() ||
+      engine.doc.chartsRevision(sheet) !== 0 ||
+      setup.blackAndWhite ||
+      setup.comments !== 'none' ||
+      [setup.texts.usual, setup.texts.first, setup.texts.even].some((pair) => pair?.some((t) => t.length > 0)))
+  ) {
+    await engine.loadCommands()
+    if (engine.disposed) return null
+  }
   const ranges = engine.printRanges(sheet, printHost)
   await settleFonts()
   if (engine.disposed || !ranges.length) return null
-  const setup = engine.pageSetup(sheet)
   const g = engine.geometryOf(sheet)
   const layout = layoutSheet(g, ranges, setup, letter)
   const { over, front } = printedOver(engine, sheet, setup, await engine.paintPictures(sheet))

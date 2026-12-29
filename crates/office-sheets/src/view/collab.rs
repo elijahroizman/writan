@@ -8179,7 +8179,7 @@ mod tests {
         let slicer = |v: &mut SheetsView, field: &str| {
             let ask = json!({ "slicer": "add", "sheet": 0, "of": { "table": "Table1" }, "fields": [field] });
             let mut host = office_engine::measure::FixedMeasurer::default();
-            crate::view::slicers::answer(v, &mut host, serde_json::from_value(ask).unwrap()).unwrap();
+            crate::view::slicers::answer(v, &mut host, crate::view::pivot::ask::read_tagged(ask, "slicer").unwrap()).unwrap();
         };
         let said = |v: &SheetsView| -> Vec<String> {
             let pkg = v.doc.package.as_ref().unwrap();
@@ -8225,7 +8225,7 @@ mod tests {
         set(&mut room, 1, "C3", "agent");
         let sort = json!({ "slicer": "change", "sheet": 0, "name": "head0", "op": { "do": "set", "patch": { "descending": true } } });
         let mut host = office_engine::measure::FixedMeasurer::default();
-        crate::view::slicers::answer(&mut room.views[0], &mut host, serde_json::from_value(sort).unwrap()).unwrap();
+        crate::view::slicers::answer(&mut room.views[0], &mut host, crate::view::pivot::ask::read_tagged(sort, "slicer").unwrap()).unwrap();
         room.sync();
         assert!(undo_agent(&mut room).0);
         assert_eq!((headers(&room)[0].as_str(), said(&room.views[1])), ("head0", vec!["head0".to_string()]));
