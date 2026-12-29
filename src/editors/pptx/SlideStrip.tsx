@@ -347,7 +347,9 @@ export const SlideStrip = memo(function SlideStrip({
     }
     const pick = () => now().forEach((index) => onSelect(index, 'only'))
     // It goes in the section of the line above it.
-    startDrag(e, slides[index].id, true, gap, pick, (rows, target) => {
+    // Saving what was typed can have given it another id.
+    const { id } = engine.slides[now()[0]] ?? slides[index]
+    startDrag(e, id, true, gap, pick, (rows, target) => {
       const [index] = now()
       if (index === undefined) return
       const above = rows[Math.max(target, rows[0].section ? 1 : 0) - 1]
