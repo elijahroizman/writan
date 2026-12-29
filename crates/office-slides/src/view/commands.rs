@@ -2240,7 +2240,7 @@ impl SlidesView {
         let mut out = Vec::new();
         self.art.parts.values().for_each(|a| collect_linked_tags_in_frames(&a.frames, 0, &mut out));
         if !std::mem::take(&mut out).is_empty() {
-            super::on_demand::edit_load_designs(self);
+            self.load_designs();
         }
         for (si, s) in self.all_slides() {
             collect_linked_tags_in_frames(&s.frames, si, &mut out);
@@ -4144,7 +4144,10 @@ pub(crate) fn frame_math_tag(f: &Frame) -> Option<&str> {
             }
         }
         let typed = inlines().any(|i| matches!(i, Inline::Text(r) if !r.text.trim().is_empty()));
-        if typed || live().any(|xml| super::on_demand::equation_changed_since(xml, &spec)) {
+        let by_powerpoint = |xml: &Element| {
+            xml.descendant(ns::M, "ctrlPr").is_some() || xml.descendant(ns::A, "latin").is_some_and(|l| l.attr("panose").is_some())
+        };
+        if typed || live().any(|xml| by_powerpoint(xml) && super::on_demand::equation_changed_since(xml, &spec)) {
             return None;
         }
     }

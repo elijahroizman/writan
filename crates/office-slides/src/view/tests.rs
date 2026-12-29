@@ -3336,3 +3336,89 @@ fn editing_footer_text_bumps_slides_meta_version() {
     assert!(v.versions()[2] > meta_before, "editing footer text must bump slides_meta_ver");
     assert!(v.slide_infos()[0].footers.footer.as_deref().is_some_and(|t| t.contains("v2")));
 }
+
+#[test]
+fn layout_excel_links_survive_without_on_demand() {
+    let mut v = SlidesView::open(&deck(&[&["Title"]])).unwrap();
+    v.load_designs();
+    let layout = v.design_infos().into_iter().find(|d| !d.master).unwrap().index;
+    v.set_active(layout);
+    let tag = format!("{EXCEL_LINK_PREFIX}test-link-1");
+    let png = [
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D', b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+        0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, b'I', b'D', b'A', b'T', 0x78, 0x9c, 0x63,
+        0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60,
+        0x82,
+    ];
+    let _id = v.insert_linked_image(&tag, png.to_vec(), "image/png", 100.0, 100.0, "Chart");
+    let saved = v.save().unwrap();
+
+    let _reset = OnDemandReset;
+    on_demand::set_here(false);
+    let mut reopened = SlidesView::open(&saved).unwrap();
+    let tags = reopened.linked_tags();
+    assert!(tags.iter().any(|(_, _, t)| t == &tag), "layout Excel link must be found without on-demand: {tags:?}");
+}
+
+#[test]
+fn powerpoint_edited_equation_tag_not_exposed_before_on_demand() {
+    let tag =
+        format!(r#"{LATEX_MATH_PREFIX}{{"v":1,"latex":"x^2","display":true,"fontSizePt":18,"color":"\#000000"}}"#).replace("\\#", "#");
+    let mut v = SlidesView::open(&deck(&[&["Title"]])).unwrap();
+    let omml = format!(
+        r#"<m:oMathPara xmlns:m="{}" xmlns:a="{}"><m:oMath><m:sSub><m:e><m:r><a:rPr sz="1800"/><m:t>x</m:t></m:r></m:e><m:sub><m:r><a:rPr sz="1800"/><m:t>2</m:t></m:r></m:sub></m:sSub><m:ctrlPr/></m:oMath></m:oMathPara>"#,
+        ns::M,
+        ns::A
+    );
+    let id = v.insert_math(&tag, &omml, "x2", 120.0, 40.0);
+    assert_ne!(id, 0);
+    assert!(v.has_math());
+
+    let _reset = OnDemandReset;
+    on_demand::set_here(false);
+    assert!(
+        commands::frame_math_tag(v.frame(id).unwrap()).is_none(),
+        "PowerPoint-edited equation must not expose stale LaTeX tag before on-demand loads"
+    );
+    assert!(v.needs_on_demand());
+    assert!(v.has_math());
+}
+
+#[test]
+fn non_basic_shape_autofit_skips_instead_of_writing_rect_height_without_on_demand() {
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&deck(&[&["Title"]])).unwrap();
+    let id = v.insert_shape("diamond", true, [false; 2]);
+    v.set_box(&mut host, id, Boxed { x: 100.0, y: 100.0, w: 120.0, h: 80.0, ..Default::default() });
+    if let FrameContent::Shape { text: Some(body), .. } = &mut find_frame_mut(&mut v.slides_mut()[0].frames, id).unwrap().content {
+        let pr = r#"<p:txBody xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:bodyPr><a:spAutoFit/></a:bodyPr></p:txBody>"#;
+        body.origin = office_core::model::Origin::new(office_core::xml::parse_element(pr).unwrap());
+    }
+    let before_xfrm = v.frame(id).unwrap().shape.xfrm.clone();
+
+    let _reset = OnDemandReset;
+    on_demand::set_here(false);
+    v.begin_edit(&mut host, id, None);
+    v.insert_text("Short text inside a diamond");
+    v.fit_text(&mut host);
+    assert_eq!(v.frame(id).unwrap().shape.xfrm, before_xfrm, "autofit must not write rect fallback dimensions on a diamond");
+}
+
+#[test]
+fn cached_math_fallback_is_isolated_per_document() {
+    let mut host = FixedMeasurer::default();
+    let mut eq_view = SlidesView::open(&deck_with_equation(&x_squared())).unwrap();
+    assert!(eq_view.has_math(), "native Office Math must be detected by has_math");
+    let mut plain_view = SlidesView::open(&deck(&[&["Plain slide"]])).unwrap();
+    assert!(!plain_view.has_math());
+
+    let _reset = OnDemandReset;
+    on_demand::set_here(false);
+    on_demand::reset_draw_fallback();
+    let _ = eq_view.paint(&mut host, 0);
+    assert!(eq_view.had_draw_fallback());
+
+    on_demand::reset_draw_fallback();
+    let _ = plain_view.paint(&mut host, 0);
+    assert!(!plain_view.had_draw_fallback(), "unrelated deck must not inherit cached math fallback from another deck");
+}

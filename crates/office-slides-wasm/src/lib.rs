@@ -618,6 +618,12 @@ impl SlidesDoc {
         self.view.on_demand_arrived();
     }
 
+    /// Whether drawing since `resetDrawFallback` used any on-demand placeholder/fallback for this deck.
+    #[wasm_bindgen(js_name = hadDrawFallback)]
+    pub fn had_draw_fallback(&self) -> bool {
+        self.view.had_draw_fallback()
+    }
+
     /// Direct fast paths for hot typing and caret movement, bypassing JSON command serialization.
     #[wasm_bindgen(js_name = insertText)]
     pub fn insert_text(&mut self, text: &str) {
@@ -764,7 +770,7 @@ impl SlidesDoc {
             Cmd::ToggleHidden { indexes } => v.toggle_hidden(&indexes),
             Cmd::ApplyLayout { layout } => v.apply_layout(&layout),
             Cmd::ApplyTheme { name } => out = serde_json::json!(on_demand::apply_theme(v, &name).map_err(err)?),
-            Cmd::LoadDesigns => on_demand::load_designs(v),
+            Cmd::LoadDesigns => v.load_designs(),
             Cmd::EditDesigns => out = serde_json::json!(on_demand::edit_designs(v)),
             Cmd::RenameDesign { index, name } => on_demand::rename_design(v, index, &name),
             Cmd::InsertPlaceholder { kind } => out = serde_json::json!(on_demand::insert_placeholder(v, &kind).map(|id| id.to_string())),
@@ -1067,10 +1073,4 @@ pub fn on_demand_arrived() {
 #[wasm_bindgen(js_name = resetDrawFallback)]
 pub fn reset_draw_fallback() {
     on_demand::reset_draw_fallback();
-}
-
-/// Whether drawing since `resetDrawFallback` used any on-demand placeholder/fallback.
-#[wasm_bindgen(js_name = hadDrawFallback)]
-pub fn had_draw_fallback() -> bool {
-    on_demand::had_draw_fallback()
 }

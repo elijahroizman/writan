@@ -32,8 +32,8 @@ pub use office_engine::on_demand::{arrived, is_here, wanted};
 thread_local! {
     /// Whether any drawing call since the last `reset_draw_fallback` used an on-demand fallback.
     static DRAW_FALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Whether a paragraph flow cached an unloaded equation (so later paints may skip `math_place`).
-    static CACHED_MATH_FALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the current paint cached an unloaded inline equation in `FlowCache`.
+    static MATH_FALLBACK_THIS_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn draw_fallback<T>(value: T) -> T {
@@ -43,21 +43,26 @@ fn draw_fallback<T>(value: T) -> T {
 
 fn math_draw_fallback<T>(value: T) -> T {
     DRAW_FALLBACK.set(true);
-    CACHED_MATH_FALLBACK.set(true);
+    MATH_FALLBACK_THIS_DRAW.set(true);
     value
 }
 
 pub fn reset_draw_fallback() {
     DRAW_FALLBACK.set(false);
+    MATH_FALLBACK_THIS_DRAW.set(false);
 }
 
 pub fn had_draw_fallback() -> bool {
-    DRAW_FALLBACK.get() || (!is_here() && CACHED_MATH_FALLBACK.get())
+    DRAW_FALLBACK.get()
+}
+
+pub(super) fn take_math_fallback() -> bool {
+    MATH_FALLBACK_THIS_DRAW.replace(false)
 }
 
 pub fn clear_cached_fallbacks() {
     DRAW_FALLBACK.set(false);
-    CACHED_MATH_FALLBACK.set(false);
+    MATH_FALLBACK_THIS_DRAW.set(false);
 }
 
 use super::art::{Art, ArtSet};
@@ -456,7 +461,7 @@ on_demand! {
         Some((office_math::omml::to_tex(&math), math.display))
     }
 
-    fn equation_changed_since(live: &Element, spec: &Value) -> bool, else false;
+    fn equation_changed_since(live: &Element, spec: &Value) -> bool, else true;
     {
         crate::view::equations::changed_since(live, spec)
     }
@@ -596,11 +601,6 @@ on_demand! {
     fn edit_open_designs(view: &mut SlidesView) -> bool, else false;
     {
         view.edit_designs()
-    }
-
-    fn edit_load_designs(view: &mut SlidesView) -> (), else ();
-    {
-        view.load_designs();
     }
 
     fn edit_rename_design(view: &mut SlidesView, index: usize, name: &str) -> (), else ();
@@ -832,10 +832,6 @@ pub fn edit_designs(view: &mut SlidesView) -> bool {
     edit_open_designs(view)
 }
 
-pub fn load_designs(view: &mut SlidesView) {
-    edit_load_designs(view);
-}
-
 pub fn rename_design(view: &mut SlidesView, index: usize, name: &str) {
     edit_rename_design(view, index, name);
 }
@@ -932,7 +928,7 @@ fn frame_needs_on_demand(pkg: Option<&Package>, part: Option<&str>, f: &Frame) -
     if connect::attached(f) != [None; 2] || clips::is_video(f).is_some() {
         return true;
     }
-    if super::commands::frame_math_tag(f).is_some() {
+    if f.description.as_deref().is_some_and(|d| d.starts_with(super::commands::LATEX_MATH_PREFIX)) {
         return true;
     }
     if let Some(sp_pr) = f.origin.get().and_then(|o| o.child(ns::P, "spPr")) {
