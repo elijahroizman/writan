@@ -9,8 +9,11 @@ The inspector changes with what's selected. Click an empty part of the slide to 
 - **Add one:** click **+** above the slide list and pick a layout, or press ⇧⌘N (Ctrl+M on Windows and Linux) for a slide with the same layout as the current one.
 - **Move one:** drag it in the slide list.
 - **Pick several:** ⌘-click them, or ⇧-click for all in between. The inspector then changes them together.
+- **Copy to another presentation:** pick the slides, copy them, then click a slide in the other presentation and paste. They go after it.
 - **Duplicate, hide or delete:** right-click a slide. A hidden slide stays in the file, and is left out of the slideshow, print and PDFs.
 - **See older versions of one slide:** right-click it and pick **History**.
+
+Pasted slides take on the look of the presentation they're pasted in, on the layout with the same name or else the closest one. Everything on them comes along, with their notes, animations and transitions. A link to another slide goes along if that slide was copied too.
 
 To give a slide another layout, choose it from the list under **Slide** in the inspector.
 
@@ -59,7 +62,10 @@ Tables, charts and groups can only open a web address. For ready-made buttons, u
 
 ## Limits
 
-- Slides can't be copied to another presentation. Copy what's on them instead: press ⌘A on the slide, copy, and paste in the other presentation. The layout and background don't come along.
+- Pasted slides can't keep the look of the presentation they're from.
+- Slides can be copied between presentations open in Writan, not to or from PowerPoint.
+- Only the words of speaker notes are copied with a slide, not pictures added on its notes page in PowerPoint.
+- More than 16 MB of copied slides, such as ones with a long video, can only be pasted while their presentation is open.
 - Text copied from a slide or pasted into one loses its formatting.
 - Text in a group can't be edited until you ungroup it.
 - Only whole objects can be given a link. Links on words from PowerPoint are kept and work in the slideshow, but can't be added or changed.
