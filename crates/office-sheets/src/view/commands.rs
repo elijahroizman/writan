@@ -1513,6 +1513,30 @@ impl SheetsView {
         );
     }
 
+    /// The cells whose content merging `range` would drop: all with some but the top-left one. None when it
+    /// touches merged cells, which [`SheetsView::toggle_merge`] unmerges instead.
+    pub fn merge_drops(&self, sheet: usize, range: Range) -> Vec<CellRef> {
+        let mut out = Vec::new();
+        let Some(s) = self.sheets().get(sheet).filter(|s| !s.merges.iter().any(|m| overlaps(m, &range))) else { return out };
+        let start_row = s.rows.partition_point(|r| r.index < range.start.row);
+        for r in &s.rows[start_row..] {
+            if r.index > range.end.row {
+                break;
+            }
+            let start_col = r.cells.partition_point(|c| c.col < range.start.col);
+            for c in &r.cells[start_col..] {
+                if c.col > range.end.col {
+                    break;
+                }
+                let at = CellRef::new(r.index, c.col);
+                if at != range.start && (!c.value.is_empty() || crate::cell_has_formula(c)) {
+                    out.push(at);
+                }
+            }
+        }
+        out
+    }
+
     /// Merges a range (keeping the top-left value), or unmerges any merge it touches.
     pub fn toggle_merge(&mut self, sheet: usize, range: Range) {
         let Some(s) = self.sheets().get(sheet) else { return };
@@ -1532,24 +1556,8 @@ impl SheetsView {
         if range.start == range.end {
             return;
         }
-        let mut to_clear = Vec::new();
-        let start_row = s.rows.partition_point(|r| r.index < range.start.row);
-        for r in &s.rows[start_row..] {
-            if r.index > range.end.row {
-                break;
-            }
-            let start_col = r.cells.partition_point(|c| c.col < range.start.col);
-            for c in &r.cells[start_col..] {
-                if c.col > range.end.col {
-                    break;
-                }
-                let at = CellRef::new(r.index, c.col);
-                if at != range.start && (!c.value.is_empty() || crate::cell_has_formula(c)) {
-                    to_clear.push(at);
-                }
-            }
-        }
         let before = s.merges.clone();
+        let to_clear = self.merge_drops(sheet, range);
         let mut steps = Vec::with_capacity(2);
         if !to_clear.is_empty() {
             if let Some(cell_step) = self.cell_changes(sheet, &to_clear, |v, at| {
