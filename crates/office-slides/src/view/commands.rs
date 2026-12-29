@@ -2554,7 +2554,9 @@ impl SlidesView {
         if self.sel.editing.is_some() {
             return self.insert_text(s);
         }
-        let holds_text = |f: &&Frame| matches!(f.content, FrameContent::Shape { connector: false, .. }) && frame_math_tag(f).is_none();
+        // Not in an equation's box, which `begin_edit` doesn't open either.
+        let is_math = |f: &Frame| f.description.as_deref().is_some_and(|d| d.starts_with(LATEX_MATH_PREFIX));
+        let holds_text = |f: &&Frame| matches!(f.content, FrameContent::Shape { connector: false, .. }) && !is_math(f);
         let into = if let [id] = self.sel.frames[..] { self.frame(id).filter(holds_text).map(|f| f.id) } else { None };
         self.begin_group();
         let id = into.unwrap_or_else(|| {
