@@ -288,9 +288,11 @@ on_demand! {
         view.copies_in_text(media)
     }
 
-    fn swap_beside(view: &mut WordView, found: &[(StoryId, DrawingId)], id: &str, reshape: Option<f64>) -> Option<String>, else None;
+    fn swap_beside(
+        view: &mut WordView, found: &[(StoryId, DrawingId)], old: &str, id: &str, reshape: Option<f64>
+    ) -> Option<String>, else None;
     {
-        view.swap_beside(found, id, reshape)
+        view.swap_beside(found, old, id, reshape)
     }
 
     /// What the format painter copies, and painting it.

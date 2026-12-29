@@ -596,6 +596,18 @@ fn follow_outline(drawing: &mut Element) -> Option<()> {
     Some(())
 }
 
+/// In place of which drawing of some markup it is, for one in the text of its boxes.
+const IN_BOX: usize = usize::MAX;
+
+/// Calls `f` with each drawing in the text of some markup's boxes, in the version for older Words too.
+fn each_in_boxes<F: FnMut(&mut Element)>(el: &mut Element, inside: bool, f: &mut F) {
+    let inside = inside || el.local == "txbxContent";
+    if inside && el.in_ns(ns::WP) && matches!(el.local.as_str(), "inline" | "anchor") {
+        f(el);
+    }
+    el.elements_mut().for_each(|e| each_in_boxes(e, inside, f));
+}
+
 impl WordView {
     /// Makes the change `draft` says, as one change. Says whether it could.
     pub(super) fn save_shape(&mut self, host: &mut dyn Measurer, draft: &ShapeDraft) -> bool {
@@ -924,7 +936,14 @@ impl WordView {
         new.filter(|m| self.picture_part(&m.id).as_deref() == Some(name)).map(|m| m.id.clone()).collect()
     }
 
-    /// Where the pictures are that show `media` beside the text.
+    /// Whether a drawing in the part `part` is a picture that shows the part `media`.
+    fn shows(&self, part: &str, drawing: &Element, media: &str) -> bool {
+        let pic = drawings::content(drawing).filter(|c| drawing.in_ns(ns::WP) && c.is(ns::PIC, "pic"));
+        pic.and_then(|pic| self.picture_media(part, pic)).is_some_and(|shown| shown == media)
+    }
+
+    /// Where the pictures are that show `media` beside the text. For one in the text of a box it's the box, with an
+    /// `nth` of [`IN_BOX`].
     pub(super) fn pictures_beside(&self, media: &str) -> Vec<(StoryId, DrawingId)> {
         let Some(name) = self.picture_part(media) else { return Vec::new() };
         let mut out = Vec::new();
@@ -934,26 +953,31 @@ impl WordView {
                 let id = DrawingId { path, inline, nth: 0 };
                 let Some(xml) = self.drawing_xml(story, &id) else { continue };
                 for (nth, place) in places_in(xml).into_iter().enumerate() {
-                    let drawing = at(xml, &place.at).filter(|d| d.in_ns(ns::WP));
-                    let pic = drawing.and_then(drawings::content).filter(|c| c.is(ns::PIC, "pic"));
-                    if pic.and_then(|pic| self.picture_media(&part, pic)).as_ref() == Some(&name) {
+                    if at(xml, &place.at).is_some_and(|drawing| self.shows(&part, drawing, &name)) {
                         out.push((story, DrawingId { nth, ..id.clone() }));
                     }
+                }
+                let mut boxed = false;
+                if drawings::find(xml, "txbxContent").is_some() {
+                    each_in_boxes(&mut xml.clone(), false, &mut |drawing| boxed |= self.shows(&part, drawing, &name));
+                }
+                if boxed {
+                    out.push((story, DrawingId { nth: IN_BOX, ..id }));
                 }
             }
         }
         out
     }
 
-    /// Puts the picture `media` in place of those, and says which part it's in. With `reshape`, each keeps its width,
-    /// takes that height over width and loses its crop.
-    pub(super) fn swap_beside(&mut self, found: &[(StoryId, DrawingId)], media: &str, reshape: Option<f64>) -> Option<String> {
+    /// Puts the picture `media` in place of `old` in those, and says which part it's in. With `reshape`, each keeps its
+    /// width, takes that height over width and loses its crop.
+    pub(super) fn swap_beside(&mut self, found: &[(StoryId, DrawingId)], old: &str, media: &str, reshape: Option<f64>) -> Option<String> {
         let was = self.story;
+        let old = self.picture_part(old)?;
         for (story, id) in found {
             let part = drawings::story_part(&self.doc, *story)?;
             let relation = self.relate_picture(&part, media)?;
-            self.story = *story;
-            self.edit_drawing(id, |drawing| {
+            let swap = |drawing: &mut Element| {
                 if let Some(blip) = super::commands::find_mut(drawing, ns::A, "blip") {
                     office_core::formats::dml::show_picture(blip, &relation);
                 }
@@ -964,7 +988,20 @@ impl WordView {
                 {
                     office_core::formats::dml::write_src_rect(fill, [0.0; 4]);
                 }
-            });
+            };
+            if id.nth == IN_BOX {
+                // The box can be open, and is read again then.
+                let mut xml = self.drawing_xml(*story, id)?.clone();
+                each_in_boxes(&mut xml, false, &mut |drawing| {
+                    if self.shows(&part, drawing, &old) {
+                        swap(drawing);
+                    }
+                });
+                self.change_shape(&Target { story: *story, id: id.clone(), inside: Vec::new() }, xml);
+                continue;
+            }
+            self.story = *story;
+            self.edit_drawing(id, swap);
             self.story = was;
         }
         self.picture_part(media)
