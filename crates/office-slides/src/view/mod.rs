@@ -439,6 +439,8 @@ pub struct SlidesView {
     /// Cached per-frame `Element`s for the active slide so single-frame text edits only
     /// recompute and re-serialize the changed frame.
     pub(crate) elements_cache: Option<elements::ElementsCache>,
+    /// Whether this view's `FlowCache` cached an unloaded inline equation before on-demand arrived.
+    cached_math_fallback: bool,
 }
 
 /// A slide drawn.
@@ -514,6 +516,7 @@ impl SlidesView {
             to_fit: Vec::new(),
             last_slide_arc: None,
             elements_cache: None,
+            cached_math_fallback: false,
         }
     }
 
@@ -555,12 +558,27 @@ impl SlidesView {
         slides_of(&self.doc)
     }
 
-    /// Whether a slide has a LaTeX equation, so the app can send the math font before drawing.
+    /// Whether a slide has a LaTeX or native Office Math equation, so the app can send the math
+    /// font before drawing.
     pub fn has_math(&self) -> bool {
+        fn has_inline_math(p: &Paragraph) -> bool {
+            p.content.iter().any(|i| matches!(i, office_core::model::Inline::Raw { xml } if math::equation(xml).is_some()))
+        }
         fn any(frames: &[Frame]) -> bool {
-            frames.iter().any(|f| match &f.content {
-                FrameContent::Group { frames } => any(frames),
-                _ => commands::frame_math_tag(f).is_some(),
+            frames.iter().any(|f| {
+                if f.description.as_deref().is_some_and(|d| d.starts_with(commands::LATEX_MATH_PREFIX)) {
+                    return true;
+                }
+                match &f.content {
+                    FrameContent::Group { frames } => any(frames),
+                    FrameContent::Shape { text: Some(body), .. } => body.paragraphs.iter().any(has_inline_math),
+                    FrameContent::Table { table } => table
+                        .rows
+                        .iter()
+                        .flat_map(|r| &r.cells)
+                        .any(|c| c.blocks.iter().any(|b| matches!(b, Block::Paragraph(p) if has_inline_math(p)))),
+                    _ => false,
+                }
             })
         }
         self.slides().iter().any(|s| any(&s.frames))
@@ -806,12 +824,15 @@ impl SlidesView {
 
     fn paint_with_caret(&mut self, host: &mut dyn Measurer, index: usize, caret: Option<(u32, u32)>) -> SlidePaint {
         let (w, h) = self.size();
-        let SlidesView { doc, art, tables, measure, styles, cache, graphics, .. } = self;
+        let SlidesView { doc, art, tables, measure, styles, cache, graphics, cached_math_fallback, .. } = self;
         let Some(slide) = designs::slide_in(doc, index) else { return SlidePaint { width: w, height: h, items: Vec::new() } };
         let mut items = Vec::new();
         let mut ctx = Ctx { host, measure, styles };
         let mut d = draw::Drawer { doc, art, tables, ctx: &mut ctx, cache, graphics, caret };
         d.slide(slide, &mut items, w, h);
+        if on_demand::take_math_fallback() {
+            *cached_math_fallback = true;
+        }
         SlidePaint { width: display::r(w), height: display::r(h), items }
     }
 
@@ -834,6 +855,7 @@ impl SlidesView {
     pub fn fonts_changed(&mut self) {
         self.measure.clear();
         self.cache.clear();
+        self.cached_math_fallback = false;
         self.touch_all();
     }
 
@@ -842,9 +864,16 @@ impl SlidesView {
     pub fn on_demand_arrived(&mut self) {
         self.graphics.clear_drawn();
         self.cache.clear();
+        self.cached_math_fallback = false;
         self.elements_cache = None;
         self.touch_all();
         self.slides_meta_ver += 1;
+    }
+
+    /// Whether drawing since `on_demand::reset_draw_fallback` used a fallback, or this document's
+    /// flow cache still holds an unloaded inline equation.
+    pub fn had_draw_fallback(&self) -> bool {
+        on_demand::had_draw_fallback() || (!on_demand::is_here() && self.cached_math_fallback)
     }
 
     /// A picture's bytes: from the presentation's media, or a part in the package (pictures on

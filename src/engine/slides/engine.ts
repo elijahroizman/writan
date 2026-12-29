@@ -701,38 +701,39 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
 
   /**
    * Runs `draw` inside `withFonts` and guarantees the captured output contains no on-demand
-   * placeholders, even if `office_slides_on_demand.wasm` arrives mid-flight during font loading
-   * or an inspector query set the global wanted flag.
+   * placeholders or missing-math-font equations, even if `office_slides_on_demand.wasm` arrives
+   * mid-flight during font loading or an inspector query set the global wanted flag.
    */
   async drawWhole<T>(draw: () => T, { outlines = false } = {}): Promise<T> {
     let incomplete = false
+    let needMathFont = false
     const capture = () => {
       if (this.commandsHere && !this.sawOnDemand) this.onDemandArrived()
       this.module.resetDrawFallback()
       const out = draw()
-      incomplete = this.module.hadDrawFallback()
+      incomplete = this.doc.hadDrawFallback()
+      needMathFont = this.module.mathFontWanted() && !this.module.hasMathFont()
       return out
     }
     let result = await this.withFonts(capture)
-    if (incomplete) {
-      if (!this.commandsHere) {
-        try {
-          await loadOnDemand('slides', this.module)
-          if (!this.disposed && this.doc.hasMath()) await giveMathFont(this.module)
-        } catch (err) {
-          throw new Error('Something in this presentation couldn’t be drawn. Check your connection and try again.', { cause: err })
+    for (let tries = 0; tries < 2 && (incomplete || needMathFont); tries++) {
+      try {
+        if (!this.commandsHere) await loadOnDemand('slides', this.module)
+        if (!this.disposed && !this.module.hasMathFont() && (this.doc.hasMath() || needMathFont || this.module.mathFontWanted())) {
+          await giveMathFont(this.module)
+          if (!this.disposed) this.doc.onDemandReady()
         }
-      } else if (!this.disposed && this.doc.hasMath() && !this.module.hasMathFont()) {
-        await giveMathFont(this.module).catch(() => {})
+      } catch (err) {
+        throw new Error('Something in this presentation couldn’t be drawn. Check your connection and try again.', { cause: err })
       }
       if (this.disposed) throw new Error('The document closed.')
       this.onDemandArrived()
       if (outlines) await this.outlined()
       if (this.disposed) throw new Error('The document closed.')
       result = await this.withFonts(capture)
-      if (incomplete) {
-        throw new Error('Something in this presentation couldn’t be drawn. Check your connection and try again.')
-      }
+    }
+    if (incomplete || needMathFont) {
+      throw new Error('Something in this presentation couldn’t be drawn. Check your connection and try again.')
     }
     return result
   }

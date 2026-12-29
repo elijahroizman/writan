@@ -294,6 +294,9 @@ impl SlidesView {
         }
         let x = crate::resolve_xfrm(doc, slide, f).unwrap_or_default();
         let was = map.apply(Boxed::of(&x));
+        if !super::on_demand::is_here() && super::on_demand::basic_geometry(&super::shapes::geometry_of(f), was.w, was.h).is_none() {
+            return None;
+        }
         let to = d.fitted(slide, f, was, &boxes)?;
         // A size a fraction of a pixel off is how another font measures, not a change.
         if (to.w - was.w).abs() < 0.5 && (to.h - was.h).abs() < 0.5 {
