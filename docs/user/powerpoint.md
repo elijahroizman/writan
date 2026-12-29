@@ -34,6 +34,8 @@ In a list, Tab at the start of an item moves it a level in, and ⇧Tab a level o
 
 Text you paste on a slide gets a text box of its own. If a shape or text box is selected, it goes at the end of the text there instead.
 
+It keeps its formatting, from another slide, a Word document, a web page or another app: bold, italic, underline, color, size, font, lists and links. Between slides, whatever wasn't set on the text itself follows the box you paste in. Press ⇧⌘V (Ctrl+Shift+V) to paste only the words.
+
 **Text** in the inspector formats the selected words, or all the text of the selected objects. **Spacing and columns** below it has line spacing, space between paragraphs, and columns for a text box.
 
 You can also use the [format painter](format-painter.md), [insert equations](equations.md), and [find and replace](find-and-replace.md) text on all slides and in their notes.
@@ -66,7 +68,7 @@ Tables, charts and groups can only open a web address. For ready-made buttons, u
 - Slides can be copied between presentations open in Writan, not to or from PowerPoint.
 - Only the words of speaker notes are copied with a slide, not pictures added on its notes page in PowerPoint.
 - More than 16 MB of copied slides, such as ones with a long video, can only be pasted while their presentation is open.
-- Text copied from a slide or pasted into one loses its formatting.
+- A table pasted from a web page or another app becomes text with tabs between the cells. Pictures in the text are left out.
 - Text in a group can't be edited until you ungroup it.
 - Only whole objects can be given a link. Links on words from PowerPoint are kept and work in the slideshow, but can't be added or changed.
 - Reactions and assigned tasks from PowerPoint show on comments, but can't be added or changed.

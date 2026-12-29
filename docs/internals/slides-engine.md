@@ -11,6 +11,17 @@ What's particular to presentations. The view is in `crates/office-slides/src/vie
 
 Drawings of charts and SmartArt are kept by what they're made of (`graphics.rs`). Fonts, styles and the theme aren't in that key, so a change to those has to call `touch_all()`.
 
+## Text on the clipboard
+
+Text copied from a slide is there four ways, and a paste takes the first it knows:
+
+- **As the slide has it**, for other slides: what the text says itself, which follows the box it's put in as in PowerPoint, and the same with what it inherited written out, for a new box that has nothing to follow (`rich.rs`). Theme colors and fonts stay the theme's in both, so in another presentation they're that one's.
+- **With its look worked out** (`crates/office-engine/src/rich.rs`), for Word documents. Word puts its text there too, for slides.
+- **As HTML**, for other apps. Theirs is read in the page (`src/lib/richText.ts`), never put in it.
+- **As plain text.**
+
+Ink that's only the shape's stays with the shape, and so do a web page's own blacks, whites and grays. White words for a dark shape would be gone on a light slide.
+
 ## Slides from another presentation
 
 A copy is a small presentation with only the picked slides (`copied.rs`). Pasting adds the parts they point at to the package **outside the undo history**, each named by its bytes:
