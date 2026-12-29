@@ -55,14 +55,15 @@ Both use `.github/workflows/build.yml`, the same app ID and the same signing key
 
 A scheduled agent makes one each night if the app changed. Otherwise, only make one when the maintainer asks.
 
-1. In a worktree nobody else is using, go to `main` as it is on GitHub, with its tags:
+1. If a nightly is already being made (`gh run list --workflow nightly.yml --limit 3`), wait until it's done, or its changes end up in your notes too.
+2. In a worktree nobody else is using, go to `main` as it is on GitHub, with its tags:
 
    ```sh
    git fetch origin main --tags
    git switch --detach origin/main
    ```
 
-2. See what changed since the last nightly:
+3. See what changed since the last nightly:
 
    ```sh
    export STABLE_RELEASES="$(gh api --paginate 'repos/elijahroizman/writan/releases?per_page=100' \
@@ -71,9 +72,9 @@ A scheduled agent makes one each night if the app changed. Otherwise, only make 
    ```
 
    If it says nothing in the app has changed, stop. There's no nightly to make.
-3. Check that `ci` passed on that commit. If it's still running, wait for it. If it failed, stop and say what failed.
-4. Write [the highlights](#nightly-highlights) in a file outside the repository, and read the whole text once with `node scripts/nightly.mjs notes <file>`. It refuses highlights that are too many or too long.
-5. Start it for the commit you read and checked, and find its run. It can take a few seconds to be listed:
+4. Check that `ci` passed on that commit. If it's still running, wait for it. If it failed, stop and say what failed.
+5. Write [the highlights](#nightly-highlights) in a file outside the repository, and read the whole text once with `node scripts/nightly.mjs notes <file>`. It refuses highlights that are too many or too long.
+6. Start it for the commit you read and checked, and find its run. It can take a few seconds to be listed. When none for your commit shows within a minute, `main` had moved on already:
 
    ```sh
    commit="$(git rev-parse HEAD)"
@@ -82,7 +83,7 @@ A scheduled agent makes one each night if the app changed. Otherwise, only make 
    ```
 
    The run stops before it builds if `main` has moved on, or if another nightly already has these changes. If `main` moved on, start again from step 1, at most three times.
-6. Follow that run to its end by its id. If a build job fails, rerun the failed jobs once: `gh run rerun <id> --failed`. If it fails again, stop and say which job and why. The nightly stays a draft until every platform's files are on it, so nobody gets half of one. Don't publish or edit the draft by hand.
+7. Follow that run to its end by its id. If a build job fails, rerun the failed jobs once: `gh run rerun <id> --failed`. If it fails again, stop and say which job and why. The nightly stays a draft until every platform's files are on it, so nobody gets half of one. Don't publish or edit the draft by hand.
 
 `-f publish=false` only builds, and also works on another branch.
 
