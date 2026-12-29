@@ -52,8 +52,8 @@ impl Layout {
                 Tok::Open => {
                     let (function, call) = match i.checked_sub(1).map(|j| &tokens[j].0) {
                         Some(Tok::Ident(name)) => (functions::find(plain_name(&name.to_ascii_uppercase())), true),
-                        // `LAMBDA(…)(…)`
-                        Some(Tok::Close) => (None, true),
+                        // `LAMBDA(…)(…)`, `[1]!Convert(…)`
+                        Some(Tok::Close | Tok::SheetName(..)) => (None, true),
                         _ => (None, false),
                     };
                     open.push(out.frames.len());
@@ -135,6 +135,8 @@ fn is_many(tok: &Tok, names: Names<'_>) -> bool {
             !(one_row && r.first_column.is_some() && r.last_column.is_none())
         }
         Tok::Ident(name) => names(name) == Named::Many,
+        // Of a name in another workbook only a table's columns say what they are.
+        Tok::SheetName(on, name) if on.starts_with('[') => name.ends_with(']'),
         Tok::SheetName(_, name) => names(name) == Named::Many,
         _ => false,
     }
