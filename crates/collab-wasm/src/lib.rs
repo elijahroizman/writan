@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr};
-use n0_future::time::timeout;
+use n0_future::time::{sleep, timeout};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use wasm_bindgen::prelude::*;
@@ -205,7 +205,9 @@ pub async fn join(
         let writer = async {
             while let Some(Some(text)) = rx.recv().await {
                 if write_frame(&mut send, text.as_bytes()).await.is_err() {
-                    break;
+                    // The host's last words may still be unread (`connect_with` in p2p.rs).
+                    sleep(Duration::from_secs(2)).await;
+                    return "closed".to_owned();
                 }
             }
             let _ = send.finish();
