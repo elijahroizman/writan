@@ -2,6 +2,7 @@
 //! disagree. A change to a header cell, whatever made it, renames the column in the same step ([`SheetsView::name_columns`]),
 //! with every formula that says its name.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use office_core::formats::xlsx::{escape, unescape};
@@ -144,6 +145,16 @@ fn table(part: &[u8]) -> Option<Element> {
 /// Which column of which table a slicer picks from, by their ids. (The slicers' own code isn't here until something needs it.)
 fn sliced(cache: &Element) -> Option<&Element> {
     cache.elements().flat_map(Element::elements).flat_map(Element::elements).find(|e| e.local == "tableSlicerCache")
+}
+
+/// What the part `name` is with the column it's a slicer of called what `like`, the same part, says. Others stay.
+pub(super) fn slicer_of<'p>(name: &str, part: &'p [u8], like: &[u8]) -> Cow<'p, [u8]> {
+    let read = |part: &[u8]| office_core::xml::parse(part).ok().filter(|x| sliced(&x.root).is_some());
+    let both = if name.starts_with(SLICERS) { read(part).zip(read(like)) } else { None };
+    let Some((mut xml, like)) = both else { return part.into() };
+    let Some(called) = like.root.attr("sourceName").filter(|n| xml.root.attr("sourceName") != Some(*n)) else { return part.into() };
+    xml.root.set_attr("", "sourceName", called);
+    xml.to_bytes().into()
 }
 
 fn called(table: &Element) -> Vec<String> {
