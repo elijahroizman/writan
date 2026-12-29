@@ -772,7 +772,7 @@ function LatexSection() {
     <SettingsSection title="LaTeX">
       <SettingsRow
         label="Write LaTeX"
-        hint={`Edit .tex files with the PDF beside them. ${on && status?.installed ? `Compiles with ${status.distribution ?? 'the TeX on your computer'}.` : 'Needs TeX, which Writan can install.'}`}
+        hint={`Edit .tex files with the PDF beside them. ${on && status?.installed ? `Compiles with ${status.distribution ?? 'the TeX on your computer'}.` : status?.canInstall === false ? 'Needs TeX.' : 'Needs TeX, which Writan can install.'}`}
       >
         <Switch label="Write LaTeX" checked={on} onChange={(v) => (v ? turnOnLatex() : void turnOffLatex())} />
       </SettingsRow>

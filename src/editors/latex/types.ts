@@ -49,6 +49,10 @@ export interface TexStatus {
   distribution?: string
   /** Engines found: pdflatex, xelatex, lualatex. */
   engines: string[]
+  /** False where Writan can't install TeX (a Linux system without apt). */
+  canInstall?: boolean
+  /** What to run in a terminal there, when Writan knows it. */
+  installCommand?: string | null
 }
 
 export interface TexResult {
