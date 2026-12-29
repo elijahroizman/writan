@@ -13,19 +13,24 @@
 //                                             The version a release tag stands for: v1.0.0 is
 //                                             1.0.0, v1.1.0-nightly-2026-11-28-0930 is
 //                                             1.1.0-nightly.202611280930.
-//   node scripts/nightly.mjs notes            The pre-release's notes, in Markdown: the NOTES
-//                                             environment variable, then each feat PR merged since
-//                                             the previous nightly since the latest published
-//                                             stable minor release, or else that stable release,
-//                                             as a highlight, and a count of the rest.
+//   node scripts/nightly.mjs changes          What's new for whoever writes the highlights: each
+//                                             commit since the previous nightly since the latest
+//                                             published stable minor release, or else that stable
+//                                             release, that changes the app. Exits 3 when none do,
+//                                             so there's nothing to build a nightly for.
+//   node scripts/nightly.mjs notes [file]     The pre-release's notes, in Markdown: the highlights
+//                                             in the file, or else in the NOTES environment
+//                                             variable, then a count of the fixes and a link to
+//                                             every change. Fails when the highlights are too many
+//                                             or too long. docs/internals/releasing.md says how to
+//                                             write them.
 //   node scripts/nightly.mjs newer <a> <b>    Exits 0 when version a is newer than b.
 //
 // The latest published stable release comes from STABLE_RELEASES: the tags of the GitHub
 // releases that are public and not pre-releases, which the workflow reads with gh. A stable tag
 // whose release never published doesn't count, so a nightly built while v1.1.0's build is failing
 // stays a 1.1.0 nightly, and 1.1.0 still replaces it in the nightly feed once it's out. Without
-// STABLE_RELEASES, outside GitHub Actions, `version`, `names` and `notes` use the git tags
-// instead, for a dry run.
+// STABLE_RELEASES, outside GitHub Actions, the commands use the git tags instead, for a dry run.
 //
 // A nightly is a pre-release of the next minor version: after 1.0.0, and after a 1.0.1 hotfix
 // too, it's 1.1.0-nightly.<stamp>. It sorts after the stable release it follows and before the
@@ -45,6 +50,7 @@
 // tests this script.
 
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 
@@ -138,40 +144,23 @@ export function tagVersion(tag) {
   return /^v\d/.test(tag) ? tag.slice(1) : tag
 }
 
-// PR titles follow Conventional Commits (.github/workflows/pr-checks.yml), and squash merges make
-// them the commit subjects.
-const TITLE = /^(\w+)(?:\(([a-z0-9][a-z0-9-]*)\))?(!)?: (.+?)(?: \(#\d+\))?$/
+/** Most highlights in a nightly's notes, and most words in each: they show in the app's update panel. */
+export const MOST_HIGHLIGHTS = 6
+export const MOST_WORDS = 35
 
-// Scopes that aren't written as a capitalised word.
-const LABELS = { ai: 'AI', mcp: 'MCP', ocr: 'OCR', pdf: 'PDF', latex: 'LaTeX', ui: 'UI', cli: 'CLI', macos: 'macOS' }
-
-const sentence = (text) => {
-  const s = text.trim().replace(/[.\s]+$/, '')
-  return `${s.charAt(0).toUpperCase()}${s.slice(1)}.`
+/** What's wrong with the highlights someone wrote for a nightly, or null. */
+export function highlightsProblem(text) {
+  const lines = text.split('\n').filter((line) => line.trim())
+  const odd = lines.find((line) => !/^- \*\*[^*]+[.!?]\*\* \S/.test(line))
+  if (odd) return `Every line has to look like "- **PDF tables that stay tables.** Converting a PDF to Word now keeps them.", and this one doesn't: ${odd}`
+  if (lines.length > MOST_HIGHLIGHTS) return `${lines.length} highlights, and at most ${MOST_HIGHLIGHTS} fit. Join the ones that belong together and leave out the small ones: the notes count and link to everything.`
+  const long = lines.find((line) => line.split(/\s+/).length - 1 > MOST_WORDS)
+  if (long) return `At most ${MOST_WORDS} words in a highlight: ${long}`
+  return null
 }
 
-/**
- * The release-notes body for a list of commit subjects, the way T3 Code writes its releases: each
- * `feat` PR as a bold-labelled highlight, then one line counting everything else.
- */
-export function summarise(subjects) {
-  const highlights = []
-  for (const subject of subjects) {
-    const m = TITLE.exec(subject)
-    if (!m || m[1] !== 'feat') continue
-    const [, , scope, breaking, summary] = m
-    const label = scope ? `**${LABELS[scope] ?? sentence(scope).slice(0, -1)}.** ` : ''
-    highlights.push(`- ${label}${breaking ? 'Breaking: ' : ''}${sentence(summary)}`)
-  }
-  const rest = subjects.length - highlights.length
-  const out = []
-  if (highlights.length) out.push(highlights.join('\n'))
-  if (rest) {
-    const what = `${rest} ${highlights.length ? 'more ' : ''}${rest === 1 ? 'fix or improvement' : 'fixes and improvements'}`
-    out.push(`### ${highlights.length ? 'Plus ' : ''}${what}.`)
-  }
-  return out
-}
+/** What the app is built from. A nightly with changes only elsewhere would be the same app again. */
+const APP = ['src', 'crates', 'src-tauri', 'public', 'index.html', 'headless.html', 'package-lock.json', 'vite.config.ts']
 
 /**
  * Where a nightly's list of changes starts: the newest earlier nightly this commit has since the
@@ -190,7 +179,7 @@ function notesBaseline(stable) {
     .filter((tag) => NIGHTLY_TAG.test(tag) || OLD_NIGHTLY_TAG.test(tag))
     .filter((tag) => compareVersions(tagVersion(tag), minorRelease) > 0)
     .sort((a, b) => compareVersions(tagVersion(a), tagVersion(b)))
-  if (nightlies.length) return { since: nightlies.at(-1), label: 'the previous nightly' }
+  if (nightlies.length) return { since: nightlies.at(-1), label: 'the last nightly' }
   try {
     git('rev-parse', '--quiet', '--verify', `refs/tags/v${stable}`)
     return { since: `v${stable}`, label: `v${stable}` }
@@ -200,22 +189,36 @@ function notesBaseline(stable) {
   }
 }
 
-function notes() {
-  const { since, label } = notesBaseline(latestStable())
-  const range = since ? [`${since}..HEAD`] : ['HEAD']
-  const subjects = git('log', '--no-merges', '--format=%s', ...range)
+/** The commits since the last nightly, newest first, without merges: all of them, or those that change `paths`. */
+function commitsSince(since, paths = []) {
+  const range = since ? `${since}..HEAD` : 'HEAD'
+  return git('log', '--no-merges', '--format=%h %s', range, '--', ...paths)
     .split('\n')
     .filter(Boolean)
-  const sha = git('rev-parse', 'HEAD')
+}
+
+const plural = (n, one, more) => `${n} ${n === 1 ? one : more}`
+
+function changes() {
+  const { since, label } = notesBaseline(latestStable())
+  const commits = commitsSince(since, APP)
+  if (!commits.length) return null
+  return `${plural(commits.length, 'change', 'changes')} to the app${since ? ` since ${since}` : ''}\n\n${commits.join('\n')}\n`
+}
+
+function notes(file) {
+  const { since, label } = notesBaseline(latestStable())
+  const commits = commitsSince(since)
   const repo = process.env.GITHUB_REPOSITORY || 'elijahroizman/writan'
-  const count = `${subjects.length} ${subjects.length === 1 ? 'change' : 'changes'}`
-  const out = [
-    `Nightly build of \`main\` at [\`${sha.slice(0, 7)}\`](https://github.com/${repo}/commit/${sha}) · ${count}${since ? ` since [${label}](https://github.com/${repo}/releases/tag/${since})` : ''}.`,
-  ]
-  const extra = (process.env.NOTES || '').trim()
-  if (extra) out.push(extra)
-  if (subjects.length) out.push(...summarise(subjects))
-  else out.push('No changes since the previous build.')
+  const highlights = (file ? readFileSync(file, 'utf8') : process.env.NOTES || '').trim()
+  const problem = highlights && highlightsProblem(highlights)
+  if (problem) throw new Error(problem)
+  const out = highlights ? [highlights] : []
+  const fixes = commits.filter((commit) => /^\S+ (?:fix|perf)(?:\([^)]*\))?!?:/.test(commit)).length
+  if (fixes) out.push(`**${highlights ? 'Plus ' : ''}${fixes} ${highlights ? 'more ' : ''}bug ${fixes === 1 ? 'fix or performance improvement' : 'fixes and performance improvements'}.**`)
+  const all = plural(commits.length, 'change', 'changes')
+  const tag = process.env.TAG
+  out.push(since ? `[${all}](https://github.com/${repo}/compare/${since}...${tag || git('rev-parse', 'HEAD')}) since ${label}` : all)
   return out.join('\n\n') + '\n'
 }
 
@@ -228,12 +231,19 @@ try {
     process.stdout.write(Object.entries(names).map(([key, value]) => `${key}=${value}\n`).join(''))
   } else if (command === 'tag-version' && args.length === 1) {
     process.stdout.write(tagVersion(args[0]) + '\n')
-  } else if (command === 'notes') {
-    process.stdout.write(notes())
+  } else if (command === 'changes') {
+    const list = changes()
+    if (list) process.stdout.write(list)
+    else {
+      console.error('Nothing in the app has changed since the last nightly.')
+      process.exit(3)
+    }
+  } else if (command === 'notes' && args.length <= 1) {
+    process.stdout.write(notes(args[0]))
   } else if (command === 'newer' && args.length === 2) {
     process.exit(compareVersions(args[0], args[1]) > 0 ? 0 : 1)
   } else if (command !== undefined) {
-    console.error('usage: node scripts/nightly.mjs version | names [version] | tag-version <tag> | notes | newer <a> <b>')
+    console.error('usage: node scripts/nightly.mjs version | names [version] | tag-version <tag> | changes | notes [file] | newer <a> <b>')
     process.exit(2)
   }
 } catch (err) {
