@@ -62,6 +62,7 @@ Tables, charts and groups can only open a web address. For ready-made buttons, u
 
 - Pasted slides can't keep the look of the presentation they're from.
 - Slides can be copied between presentations open in Writan, not to or from PowerPoint.
+- More than 16 MB of copied slides, such as ones with a long video, can only be pasted while their presentation is open.
 - Text copied from a slide or pasted into one loses its formatting.
 - Text in a group can't be edited until you ungroup it.
 - Tab types a tab in a text box. There's no control for the level of a bullet.
