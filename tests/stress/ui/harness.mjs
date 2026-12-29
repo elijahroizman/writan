@@ -128,8 +128,12 @@ export async function launch({ scale = Number(process.env.SCALE) || 2, viewport 
     await context.exposeBinding('__windowSnapshot', async ({ page: from }) => (await from.screenshot({ animations: 'disabled' })).toString('base64'))
     await page.addInitScript(fakeTauri)
   }
-  if (init) await page.addInitScript(init, initArg)
-  if (!defaultBlocks) await page.addInitScript(showEveryBlock)
+  if (defaultBlocks) {
+    if (init) await page.addInitScript(init, initArg)
+  } else {
+    // One script, since separate ones run in no promised order and a test's own settings come first.
+    await page.addInitScript({ content: `${init ? `(${init})(${JSON.stringify(initArg)});` : ''}(${showEveryBlock})()` })
+  }
   return { browser, context, page, logs }
 }
 

@@ -178,8 +178,8 @@ export function validateSidebars(raw: unknown): SidebarsSettings {
 
 /**
  * Every block showed by default before version 4, and settings were stored whole, so a sidebar with
- * nothing hidden or moved was almost always that default and takes the new one. Where Paragraph
- * was hidden, Indents and spacing, which was part of it, is too.
+ * nothing hidden or moved was almost always that default and takes the new one. A block split
+ * from one that was hidden is hidden too.
  */
 function upgradeSidebars(sidebars: SidebarsSettings): SidebarsSettings {
   const out = { ...sidebars }
@@ -187,7 +187,8 @@ function upgradeSidebars(sidebars: SidebarsSettings): SidebarsSettings {
     const { order, hidden } = out[kind]
     if (!hidden.length && INSPECTOR_BLOCKS[kind].every((b, i) => b.id === order[i])) out[kind] = defaultSidebar(kind)
   }
-  if (out.docx.hidden.includes('paragraph')) out.docx = { ...out.docx, hidden: [...out.docx.hidden, 'spacing'] }
+  if (sidebars.docx.hidden.includes('paragraph')) out.docx = { ...out.docx, hidden: [...out.docx.hidden, 'spacing'] }
+  if (sidebars.xlsx.hidden.includes('sheet')) out.xlsx = { ...out.xlsx, hidden: [...out.xlsx.hidden, 'encoding'] }
   return out
 }
 
