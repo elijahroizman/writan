@@ -764,11 +764,15 @@ let restarting = false
  * moment, and what the person discarded mustn't be kept after all. */
 async function leave(go: () => Promise<void>): Promise<void> {
   try {
-    // Before the update: its installer on Windows ends Writan.
-    closeTabsOnQuit(true)
-    closeFolderOnQuit(true)
-    await installUpdate({ restart: false })
+    // As late as it can be, so a crash until then still brings everything back.
+    const closeAll = () => {
+      closeTabsOnQuit(true)
+      closeFolderOnQuit(true)
+    }
+    // The installer on Windows ends Writan.
+    await installUpdate({ restart: false, keep: async () => (closeAll(), true) })
     await flushAnalytics({ final: true })
+    closeAll()
     await go()
   } catch (err) {
     stayed()
