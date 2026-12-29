@@ -249,6 +249,8 @@ try {
     window.__workspace.useWorkspace.getState().activate(was)
   }, other.was)
   const brought = await codex.call('add_slide', { document: deck, copy: 2, from: other.id, after: 0 })
+  // Letting the agent in there opened it again.
+  await a.page.evaluate(() => (window.__slides = window.__deck) && null)
   await waitFor((k) => window.__slides.slides.length === k, before + 1)
   check('add_slide copies a slide of another presentation', !brought.error && (await a.page.evaluate(() => window.__slides.slides[0].notes)) === 'From elsewhere', brought.text)
   const mixed = await codex.call('add_slide', { document: deck, copy: 2, from: other.id, title: 'No' })

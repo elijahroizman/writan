@@ -209,7 +209,7 @@ fn links_go_to_copies_or_to_slides_that_are_there() {
     let to = slide_name(&v, 1);
     let copy = v.copy_slides(&[0]).unwrap();
     v.paste_slides(copy.clone().into(), 2).unwrap();
-    assert_eq!(jumps_to(&mut v, 3), [to.clone()]);
+    assert_eq!(jumps_to(&mut v, 3), std::slice::from_ref(&to));
     let saved = v.save().unwrap();
     assert_eq!(jumps_to(&mut SlidesView::open(&saved).unwrap(), 3), [to]);
     // In another presentation it goes nowhere, whatever its slides are called.

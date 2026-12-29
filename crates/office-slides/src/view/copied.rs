@@ -224,20 +224,21 @@ impl SlidesView {
     /// name, of the same kind, or with the places that fit it best.
     fn closest_layout(&self, from: &SlidesView, index: usize, after: usize) -> Option<String> {
         let slide = &from.slides()[index];
-        let near = self.near_layouts(after);
         let was = crate::template(&from.doc, slide.layout.as_deref());
-        let named = |l: &&&Template| was.is_some_and(|w| !w.name.is_empty() && w.name.eq_ignore_ascii_case(&l.name));
+        let named = |l: &Template| was.is_some_and(|w| !w.name.is_empty() && w.name.eq_ignore_ascii_case(&l.name));
         let kind = was.and_then(|w| w.layout_type.as_deref()).filter(|k| !matches!(*k, "cust" | "userDrawn"));
-        let fit = |l: &&&Template| {
+        let alike = |l: &Template| kind.is_some() && l.layout_type.as_deref() == kind;
+        // The text left without a place counts most, then the places left empty.
+        let misfit = |l: &Template| {
             let taken = places(from, slide, l).len();
             let filled = slide.frames.iter().filter(|f| f.placeholder.is_some() && kind_of(f).is_none()).count();
             let there = l.placeholders.iter().filter(|p| family(&p.kind) != "other").count();
             (filled - taken, there - taken)
         };
-        let found = near.iter().find(named).or_else(|| near.iter().find(|l| kind.is_some() && l.layout_type.as_deref() == kind));
-        let anywhere = || crate::layouts(&self.doc).into_iter().find(|l| named(&&l));
-        let layout = near.iter().find(named).copied().or_else(anywhere).or(found.copied()).or_else(|| near.iter().min_by_key(fit).copied());
-        layout.map(|l| l.part.clone())
+        let (near, all) = (self.near_layouts(after), crate::layouts(&self.doc));
+        let first = |of: &[&Template], is: &dyn Fn(&Template) -> bool| of.iter().find(|l| is(l)).map(|l| l.part.clone());
+        let layout = first(&near, &named).or_else(|| first(&all, &named)).or_else(|| first(&near, &alike));
+        layout.or_else(|| near.iter().min_by_key(|l| misfit(l)).map(|l| l.part.clone()))
     }
 
     /// Has a slide of a new deck, whose text is in plain boxes, fill the places of the layout among `layouts` it's like, as a
