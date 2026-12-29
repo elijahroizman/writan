@@ -907,10 +907,7 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
           if (touches) e.run({ cmd: 'merge', sheet: s, range: r })
           if (merge && (r.r1 > r.r0 || r.c1 > r.c0)) {
             const drops = e.mergeDrops(s, r)
-            const had = drops.slice(0, 40).map(([row, c]) => {
-              const cell = cellOf(e, s, row, c)
-              return `${refName(row, c)}: ${cell.input || cell.display}`
-            })
+            const had = drops.slice(0, 40).map(([row, c, held]) => `${refName(row, c)}: ${held}`)
             if (had.length) dropped = ` Merging kept only ${refName(r.r0, r.c0)} and dropped what the other cells had: ${had.join(' | ')}${drops.length > 40 ? ` (and ${drops.length - 40} more)` : ''}`
             e.run({ cmd: 'merge', sheet: s, range: r })
           }

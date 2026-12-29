@@ -1537,6 +1537,12 @@ impl SheetsView {
         out
     }
 
+    /// What a cell holds, whatever its format shows of it: its formula, or its value in full.
+    pub fn stored(&self, sheet: usize, at: CellRef) -> String {
+        let cell = self.sheets().get(sheet).and_then(|s| s.cell(at));
+        cell.map_or(String::new(), |c| c.formula.as_ref().map_or_else(|| c.value.display(), |f| format!("={f}")))
+    }
+
     /// Merges a range (keeping the top-left value), or unmerges any merge it touches.
     pub fn toggle_merge(&mut self, sheet: usize, range: Range) {
         let Some(s) = self.sheets().get(sheet) else { return };
