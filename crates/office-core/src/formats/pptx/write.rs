@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::comments::Saved;
 use crate::drawing::{alt, AltText, Theme};
-use crate::formats::common::{main_type, origin_as, put_if_changed, rel_attr, Out, PartCtx};
+use crate::formats::common::{from_media_ref, main_type, origin_as, put_if_changed, rel_attr, Out, PartCtx};
 use crate::formats::dml::{write_paragraph, write_text_body};
 use crate::model::{Block, Body, Document, Frame, FrameContent, Image, Kind, MediaData, Placeholder, Slide, SlideSize, Table};
 use crate::opc::content_types::types;
@@ -837,7 +837,14 @@ fn write_picture(frame: &Frame, image: &Image, id: u32, ctx: &mut PartCtx, out: 
     }
     let rid = ctx.image(out, &image.media)?;
     let blip = el.child_or_insert(ns::P, "blipFill").child_or_insert(ns::A, "blip");
-    if rel_attr(blip, "embed") != Some(rid.as_str()) {
+    // One that's pasted names its media itself, and a file can have two relationships to the same picture.
+    let another = rel_attr(blip, "embed").is_some_and(|was| match from_media_ref(was) {
+        Some(media) => media != image.media,
+        None => ctx.rels.get(was).is_some() && !ctx.same_part(was, &rid),
+    });
+    if another {
+        crate::formats::dml::show_picture(blip, &rid);
+    } else if rel_attr(blip, "embed") != Some(rid.as_str()) {
         blip.set_attr(ns::R, "embed", rid);
     }
     let mut shape = frame.shape.clone();
