@@ -3,7 +3,7 @@
 // Colours, radii and type come from the tokens at the top of styles/app.css (the brand board's
 // light and dark palettes), which themes override.
 
-import { Check, ChevronDown, FileText } from 'lucide-react'
+import { Check, ChevronDown, Copy, FileText } from 'lucide-react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, InputHTMLAttributes, TextareaHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { createContext, Fragment, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -94,6 +94,24 @@ export function Button({
     <button type="button" className={`btn ${variantClass} ${block ? 'block' : ''} ${className}`} {...rest}>
       {children}
     </button>
+  )
+}
+
+/** Copies `text`, and says so for a moment. */
+export function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <Button
+      onClick={() => {
+        const done = () => {
+          setCopied(true)
+          window.setTimeout(() => setCopied(false), 1500)
+        }
+        void navigator.clipboard.writeText(text).then(done, () => {})
+      }}
+    >
+      {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? 'Copied' : label}
+    </Button>
   )
 }
 

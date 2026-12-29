@@ -67,6 +67,10 @@ pub struct TexStatus {
     installed: bool,
     distribution: Option<String>,
     engines: Vec<String>,
+    /// Whether Writan can install TeX on this system.
+    can_install: bool,
+    /// What to run in a terminal instead, where Writan can't and knows the packages.
+    install_command: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -118,6 +122,9 @@ fn search_dirs() -> Vec<PathBuf> {
     if let Some(path) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&path));
     }
+    // Arch's biber, in a folder only login shells have on their PATH.
+    #[cfg(target_os = "linux")]
+    dirs.push("/usr/bin/vendor_perl".into());
     dirs
 }
 
@@ -243,10 +250,60 @@ fn status() -> TexStatus {
         .first()
         .and_then(|e| find(e))
         .and_then(|p| distribution(&p));
+    let (can_install, install_command) = installer();
     TexStatus {
         installed: !engines.is_empty(),
         distribution,
         engines,
+        can_install,
+        install_command,
+    }
+}
+
+/// Whether Writan can install TeX here, and otherwise the command that does.
+#[cfg(target_os = "linux")]
+fn installer() -> (bool, Option<String>) {
+    let release = fs::read_to_string("/etc/os-release").unwrap_or_default();
+    // An image-based system, such as Fedora Silverblue: its package manager can't add to it.
+    if Path::new("/run/ostree-booted").exists() {
+        return (false, None);
+    }
+    if let Some(command) = distribution_command(&release) {
+        return (false, Some(command.into()));
+    }
+    if !Path::new("/usr/bin/apt-get").is_file() {
+        return (false, None);
+    }
+    if find("pkexec").is_some() {
+        return (true, None);
+    }
+    let command = format!("sudo apt install {}", apt_packages("texlive"));
+    (false, Some(command))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn installer() -> (bool, Option<String>) {
+    (cfg!(any(target_os = "macos", windows)), None)
+}
+
+/// The command for a distribution without apt, from its /etc/os-release: about what
+/// `apt_packages` installs. RHEL and its rebuilds say they're like Fedora but lack these packages,
+/// and SteamOS says it's like Arch but is read-only.
+#[cfg(target_os = "linux")]
+fn distribution_command(os_release: &str) -> Option<&'static str> {
+    let ids: Vec<&str> = os_release
+        .lines()
+        .filter_map(|l| l.strip_prefix("ID=").or(l.strip_prefix("ID_LIKE=")))
+        .flat_map(|v| v.trim().trim_matches(['"', '\'']).split_whitespace())
+        .collect();
+    if ids.contains(&"arch") && !ids.contains(&"steamos") {
+        Some("sudo pacman -S --needed texlive-latexextra texlive-fontsrecommended texlive-xetex texlive-luatex texlive-bibtexextra biber")
+    } else if ids.contains(&"fedora") && !ids.contains(&"rhel") {
+        Some("sudo dnf install texlive-scheme-basic texlive-collection-latexrecommended texlive-collection-latexextra texlive-collection-fontsrecommended texlive-collection-xetex texlive-collection-luatex texlive-biblatex biber")
+    } else if ids.contains(&"opensuse") {
+        Some("sudo zypper install texlive-scheme-basic texlive-collection-latexrecommended texlive-collection-latexextra texlive-collection-fontsrecommended texlive-collection-xetex texlive-collection-luatex texlive-biblatex texlive-biber")
+    } else {
+        None
     }
 }
 
@@ -258,6 +315,8 @@ pub async fn tex_status() -> TexStatus {
             installed: false,
             distribution: None,
             engines: Vec::new(),
+            can_install: false,
+            install_command: None,
         })
 }
 
@@ -2046,6 +2105,30 @@ mod tests {
             .contains("was stopped"));
         std::thread::sleep(Duration::from_millis(1200));
         assert!(!went_on.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn names_the_package_manager_the_distribution_has() {
+        let starts = |release: &str, with: &str| {
+            distribution_command(release).is_some_and(|c| c.starts_with(with))
+        };
+        assert!(starts("NAME=\"Arch Linux\"\nID=arch\n", "sudo pacman "));
+        assert!(starts("ID=cachyos\nID_LIKE=arch\n", "sudo pacman "));
+        assert!(starts("ID=fedora\nVERSION_ID=43\n", "sudo dnf "));
+        assert!(starts(
+            "ID=\"opensuse-leap\"\nID_LIKE=\"suse opensuse\"\n",
+            "sudo zypper "
+        ));
+        for other in [
+            "ID=ubuntu\nID_LIKE=debian\n",
+            "ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\n",
+            "ID=steamos\nID_LIKE=arch\n",
+            "ID=void\n",
+            "",
+        ] {
+            assert_eq!(distribution_command(other), None, "{other}");
+        }
     }
 
     /// Needs pdfLaTeX and synctex on the PATH.
