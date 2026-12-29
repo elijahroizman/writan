@@ -25,6 +25,7 @@ export const OUTSIDE = [
   'src/engine/fonts/**',
   'src/editors/pptx/Inspector.tsx',
   'tests/stress/samples/**',
+  'tests/office-validator/**',
   'scripts/engine-samples.mjs',
   'scripts/engine-tests.mjs',
   '.github/workflows/ci.yml',

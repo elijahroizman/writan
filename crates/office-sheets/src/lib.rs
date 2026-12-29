@@ -221,9 +221,15 @@ impl Layer for Sheets {
         }
         let Body::Workbook { sheets } = &doc.body else { return false };
         for sheet in sheets {
+            if sheet.origin.get().and_then(rules::with_marks).is_some() {
+                return true;
+            }
             for row in &sheet.rows {
                 for cell in &row.cells {
                     if let Some(f) = &cell.formula {
+                        if formula::leaves_out_table(f) {
+                            return true;
+                        }
                         if !formula::may_need_file_text(f) {
                             continue;
                         }
@@ -241,10 +247,22 @@ impl Layer for Sheets {
     fn before_write(&self, doc: &mut Document, to: Kind) -> Result<()> {
         if to == Kind::Sheets {
             if let Body::Workbook { sheets } = &mut doc.body {
-                for sheet in sheets {
+                let tables = doc.package.as_ref().map(|pkg| Table::read(pkg, sheets)).unwrap_or_default();
+                for (index, sheet) in sheets.iter_mut().enumerate() {
+                    if let Some(root) = sheet.origin.get().and_then(rules::with_marks) {
+                        sheet.origin = Origin::new(root);
+                    }
                     for row in &mut sheet.rows {
                         for cell in &mut row.cells {
                             if let Some(f) = &mut cell.formula {
+                                // Also what's as it was in the file, which Writan wrote like that once.
+                                // A shared one's other cells go by its markup, which stays as it is.
+                                if formula::leaves_out_table(f) && shared(&cell.origin).is_none() {
+                                    let here = Some((index, CellRef::new(row.index, cell.col)));
+                                    let home = Table::find(&tables, None, here).map(Table::called);
+                                    **f = formula::with_tables(&formula::file_text(f), home);
+                                    continue;
+                                }
                                 if !formula::may_need_file_text(f) {
                                     continue;
                                 }
@@ -345,6 +363,24 @@ fn parse_size(formula: &str) -> Option<(u32, u32)> {
     (r >= 1 && c >= 1).then_some((r.min(MAX_ROWS), c.min(MAX_COLS)))
 }
 
+/// Puts the extensions with these `uris` in their order, in the places they have among the others. Whether that changed anything.
+pub(crate) fn in_order(exts: &mut Element, uris: &[&str]) -> bool {
+    let rank = |n: &Node| match n {
+        Node::Element(e) => uris.iter().position(|u| e.attr("uri").is_some_and(|uri| uri.eq_ignore_ascii_case(u))),
+        _ => None,
+    };
+    let places: Vec<usize> = (0..exts.children.len()).filter(|&i| rank(&exts.children[i]).is_some()).collect();
+    if places.is_sorted_by_key(|&i| rank(&exts.children[i])) {
+        return false;
+    }
+    let mut own: Vec<Node> = places.iter().map(|&i| exts.children[i].clone()).collect();
+    own.sort_by_key(rank);
+    for (i, ext) in places.into_iter().zip(own) {
+        exts.children[i] = ext;
+    }
+    true
+}
+
 /// Puts each sheet's size in the workbook's names, by the sheet's position when written.
 fn write_sizes(doc: &Document, pkg: &mut Package) -> Result<()> {
     let Body::Workbook { sheets } = &doc.body else { return Ok(()) };
@@ -364,11 +400,13 @@ fn write_sizes(doc: &Document, pkg: &mut Package) -> Result<()> {
             )
         })
         .collect();
+    // Files saved with a table's slicers before a PivotTable's lose the table's in Excel.
+    let ordered = workbook.root.child_mut(ns::X, "extLst").is_some_and(|exts| in_order(exts, &view::slicers::IN_BOOK_ORDER));
     let named = |e: &Element| e.attr("name").is_some_and(|v| v.eq_ignore_ascii_case(SIZE_NAME));
     let is_size = |n: &Node| matches!(n, Node::Element(e) if named(e));
     let existing: Vec<Element> =
         workbook.root.child(ns::X, "definedNames").map(|d| d.elements().filter(|e| named(e)).cloned().collect()).unwrap_or_default();
-    if existing == wanted {
+    if existing == wanted && !ordered {
         return Ok(());
     }
     let mut names = workbook.root.child(ns::X, "definedNames").cloned().unwrap_or_else(|| Element::new(ns::X, "definedNames"));

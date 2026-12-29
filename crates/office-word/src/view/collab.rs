@@ -235,7 +235,10 @@ impl WordView {
     }
 
     pub fn recovery_start(&mut self) {
-        if self.replica.is_some() {
+        // Notes made while sharing have other ids in the file, if sharing ended as it was being saved, so edits to them
+        // couldn't go on top of it.
+        let too_high = |n: &crate::Note| n.id.parse().is_ok_and(|id: i64| id > crate::stories::MAX_NOTE_ID);
+        if self.replica.is_some() || word(&self.doc).is_some_and(|w| w.notes.iter().any(too_high)) {
             self.journal = None;
             return;
         }
@@ -2186,6 +2189,87 @@ mod tests {
                 .collect();
             assert_eq!(notes, [" first note", " second note"]);
         }
+    }
+
+    /// The ids of a file's footnotes, without the separators, and of the references to them.
+    fn note_ids(bytes: &[u8]) -> (Vec<i64>, Vec<i64>) {
+        fn below(el: &Element, local: &str, out: &mut Vec<i64>) {
+            if el.is(ns::W, local) && el.attr_ns(ns::W, "type").is_none() {
+                out.push(el.attr_ns(ns::W, "id").unwrap().parse().unwrap());
+            }
+            el.elements().for_each(|e| below(e, local, out));
+        }
+        let pkg = office_core::opc::Package::read(bytes).unwrap();
+        let (mut notes, mut refs) = (Vec::new(), Vec::new());
+        below(&pkg.xml("word/footnotes.xml").unwrap().root, "footnote", &mut notes);
+        below(&pkg.xml("word/document.xml").unwrap().root, "footnoteReference", &mut refs);
+        (notes, refs)
+    }
+
+    /// Two copies with a footnote each, the first one's after the second one's.
+    fn noted_together() -> Room {
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let mut room = Room::new(&["one", "two"], 2);
+        for (i, at, text) in [(0usize, 1, "in two"), (1, 0, "in one")] {
+            let v = &mut room.views[i];
+            v.set_selection(Selection::caret(Pos::new(Path::top(at), 3)));
+            assert!(v.insert_note(&mut host, NoteKind::Footnote));
+            v.insert_text(text);
+            v.exit_header_footer();
+            room.sync();
+        }
+        room.agree();
+        room
+    }
+
+    #[test]
+    fn notes_made_while_sharing_have_ids_word_takes_in_the_file() {
+        let mut room = noted_together();
+        let made = word(&room.views[0].doc).unwrap().notes.iter().map(|n| n.id.clone()).collect::<Vec<_>>();
+        assert!(made.iter().any(|id| id.parse::<i64>().unwrap() > crate::stories::MAX_NOTE_ID), "{made:?}");
+        let bytes = room.views[0].save().unwrap();
+        assert_eq!(note_ids(&bytes), (vec![1, 2], vec![1, 2]));
+        let texts = |v: &WordView| {
+            let notes = word(&v.doc).unwrap().notes.iter();
+            notes.map(|n| office_core::model::blocks_text(&n.blocks).replace('\u{fffc}', "").trim().to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(texts(&WordView::open(&bytes).unwrap()), ["in one", "in two"]);
+        // The copies go on knowing them as they did.
+        assert_eq!(word(&room.views[0].doc).unwrap().notes.iter().map(|n| n.id.clone()).collect::<Vec<_>>(), made);
+        room.views[1].set_selection(Selection::caret(Pos::new(Path::top(0), 1)));
+        room.views[1].insert_text("n");
+        room.sync();
+        room.agree();
+
+        // Sharing that ends while a file is being written leaves it with ids that aren't the copy's, which edits kept to go on
+        // top of it would name. The whole document is kept instead, until they're the same.
+        let v = &mut room.views[0];
+        v.collab_stop();
+        v.recovery_start();
+        assert!(matches!(v.recovery_take(), collab::JournalTake::Invalidated));
+        v.save().unwrap();
+        v.recovery_start();
+        assert!(matches!(v.recovery_take(), collab::JournalTake::Empty));
+
+        // A file Writan saved with the high ones is right again once it's saved, and so is recovery from then on.
+        let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+        for part in ["word/footnotes.xml", "word/document.xml"] {
+            let kind = pkg.content_type(part).unwrap().to_string();
+            let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+            let high = |xml: String, tag: &str| xml.replace(&format!("<w:{tag} w:id=\"2\""), &format!("<w:{tag} w:id=\"456304\""));
+            pkg.put(part, high(high(xml, "footnote"), "footnoteReference").into_bytes(), &kind);
+        }
+        let old = pkg.to_bytes().unwrap();
+        assert_eq!(note_ids(&old), (vec![1, 456304], vec![1, 456304]));
+        let mut old = WordView::open(&old).unwrap();
+        assert_eq!(note_ids(&old.save().unwrap()), (vec![1, 2], vec![1, 2]));
+        assert_eq!(word(&old.doc).unwrap().notes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["1", "2"]);
+    }
+
+    #[test]
+    #[ignore = "needs dotnet"]
+    fn documents_fit_offices_formats() {
+        office_engine::testing::fits_office("document.docx", &noted_together().views[0].save().unwrap());
     }
 
     #[test]

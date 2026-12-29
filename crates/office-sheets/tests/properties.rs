@@ -671,8 +671,8 @@ proptest! {
         let mut pkg = Package::read(FIXTURE).unwrap();
         let mut xml = pkg.xml(TABLE).unwrap();
         let col_el = xml.root.child_mut(ns::X, "tableColumns").unwrap().elements_mut().nth(1).unwrap();
-        let first = "SUM(G2,$G$1,Summary!B2,RefTable[@Item])";
-        let second = "SUM(G3,$G$1,Summary!B3,RefTable[@Item])";
+        let first = "SUM(G2,$G$1,Summary!B2,RefTable[[#This Row],[Item]])";
+        let second = "SUM(G3,$G$1,Summary!B3,RefTable[[#This Row],[Item]])";
         col_el.child_mut(ns::X, "calculatedColumnFormula").unwrap().children = vec![Node::Text(first.into())];
         col_el.push(Element::new(ns::X, "totalsRowFormula").with_text("SUM($G$2:G3,Summary!$B$2)"));
         pkg.replace(TABLE, xml.to_bytes()).unwrap();

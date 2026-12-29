@@ -82,6 +82,7 @@ jobs:
               - 'src/engine/fonts/**'
               - 'src/editors/pptx/Inspector.tsx'
               - 'tests/stress/samples/**'
+              - 'tests/office-validator/**'
               - 'scripts/engine-samples.mjs'
               - 'scripts/engine-tests.mjs'
               - 'crates/.config/**'

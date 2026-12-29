@@ -111,8 +111,15 @@ impl Listed {
         list.push(entry);
         ext.push(list);
         exts.push(ext);
+        let order = if IN_SHEET_ORDER.contains(&self.uri) { IN_SHEET_ORDER } else { IN_BOOK_ORDER };
+        crate::in_order(exts, &order);
     }
 }
+
+/// The order Excel has them in. With a table's slicers listed in the workbook before a PivotTable's, it repairs the file and takes
+/// the table's out.
+const IN_SHEET_ORDER: [&str; 3] = [IN_SHEET[0].uri, IN_SHEET[1].uri, IN_SHEET[2].uri];
+pub(crate) const IN_BOOK_ORDER: [&str; 3] = [IN_BOOK[0].uri, IN_BOOK[2].uri, IN_BOOK[1].uri];
 
 /// `name`, or with the first number that makes it one nothing has.
 fn free(name: &str, between: &str, taken: impl Fn(&str) -> bool) -> String {

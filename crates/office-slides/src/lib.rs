@@ -19,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 use office_core::drawing::{Color, Rgba, Theme, Xfrm};
 use office_core::formats::common::{PartCtx, PartRels};
 use office_core::formats::dml::{read_paragraph, write_paragraph};
+use office_core::formats::pptx::SLIDE_ORDER;
 use office_core::model::{
     Body, Document, Frame, FrameContent, Inline, Kind, Origin, ParaProps, Paragraph, Placeholder as Ph, RunProps, Slide, TextBody,
 };
@@ -920,7 +921,7 @@ pub fn set_transition(slide: &mut Slide, t: Option<&Transition>) {
         } else {
             el
         };
-        root.place(content, &[&["cSld"], &["clrMapOvr"], &["transition", "AlternateContent"], &["timing"], &["extLst"]]);
+        root.place(content, SLIDE_ORDER);
     }
     slide.origin = Origin::new(root);
 }

@@ -503,3 +503,63 @@ fn said(v: &mut SheetsView) -> serde_json::Value {
     });
     all.collect()
 }
+
+/// A list of days, regions and bags in a table, with a slicer of it, and then a PivotTable with a timeline and a slicer.
+fn sliced_both_ways() -> SheetsView {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    for (r, row) in [["Day", "Region", "Bags"], ["1/2/2026", "North", "4"], ["2/3/2026", "South", "6"]].iter().enumerate() {
+        for (c, text) in row.iter().enumerate() {
+            v.set_input(0, CellRef::new(r as u32, c as u32), text);
+        }
+    }
+    v.create_table(0, Range::parse("A1:C3").unwrap()).unwrap();
+    let add = |v: &mut SheetsView, of: &serde_json::Value, field: &str, timeline: bool| {
+        let add = serde_json::json!({ "ask": "slicers", "slicer": "add", "sheet": 0, "of": of, "fields": [field], "timeline": timeline });
+        let made = ask(v, add);
+        assert!(made.get("error").is_none(), "{made}");
+    };
+    add(&mut v, &serde_json::json!({ "table": "Table1" }), "Region", false);
+    let made = ask(&mut v, serde_json::json!({ "ask": "create", "sheet": 0, "source": "Table1", "to": [0, 0, 8] }));
+    let of = serde_json::json!({ "on": 0, "pivot": made["name"] });
+    add(&mut v, &of, "Day", true);
+    add(&mut v, &of, "Region", false);
+    v
+}
+
+/// What's listed in the extensions of a part, in order.
+fn listed(bytes: &[u8], part: &str) -> Vec<String> {
+    let root = Package::read(bytes).unwrap().xml(part).unwrap().root;
+    let exts = root.child(MAIN, "extLst").unwrap().elements();
+    exts.map(|e| format!("{} {}", e.elements().next().unwrap().local, &e.attr("uri").unwrap()[1..5])).collect()
+}
+
+#[test]
+fn a_pivot_tables_slicers_are_listed_before_a_tables() {
+    let mut v = sliced_both_ways();
+    let bytes = v.save().unwrap();
+    let order = ["slicerCaches BBE1", "timelineCacheRefs D0CA", "slicerCaches 46BE"];
+    assert_eq!(listed(&bytes, "xl/workbook.xml"), order);
+    assert_eq!(listed(&bytes, "xl/worksheets/sheet1.xml"), ["slicerList A876", "slicerList 3A4C", "timelineRefs 7E03"]);
+
+    // A file Writan saved in the order they were made gets Excel's.
+    let mut pkg = Package::read(&bytes).unwrap();
+    let mut workbook = pkg.xml("xl/workbook.xml").unwrap();
+    workbook.root.child_mut(MAIN, "extLst").unwrap().children.reverse();
+    let kind = pkg.content_type("xl/workbook.xml").unwrap().to_string();
+    pkg.put_xml("xl/workbook.xml", &workbook, &kind);
+    let old = pkg.to_bytes().unwrap();
+    assert_ne!(listed(&old, "xl/workbook.xml"), order);
+    let mut old = SheetsView::open(&old, "Book.xlsx").unwrap();
+    assert_eq!(listed(&old.save().unwrap(), "xl/workbook.xml"), order);
+}
+
+#[test]
+#[ignore = "needs dotnet"]
+fn workbooks_fit_offices_formats() {
+    let mut v = sliced_both_ways();
+    v.set_input(0, CellRef::parse("E2").unwrap(), "=SUM(Table1[Bags])");
+    v.set_input(0, CellRef::parse("E3").unwrap(), "=SORT(Table1[Region])");
+    let name = names::Name { name: "TWICE".into(), sheet: None, refers: "=LAMBDA(x,x*2)".into() };
+    v.set_name(None, Some(name), 0).unwrap();
+    office_engine::testing::fits_office("workbook.xlsx", &v.save().unwrap());
+}

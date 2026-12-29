@@ -27,6 +27,24 @@ pub fn each_case<T: Copy + Send + Sync + Debug>(cases: impl IntoIterator<Item = 
     assert!(failed.is_empty(), "{} of {} cases fail: {:?}", failed.len(), cases.len(), &failed[..failed.len().min(20)]);
 }
 
+/// Checks a file with Microsoft's own validator (`tests/office-validator`), which knows more of what Office takes than that
+/// another app opens it. It needs `dotnet`, so the tests that call this are ignored by default:
+/// `cargo test -- --ignored fit_offices_formats`.
+pub fn fits_office(name: &str, bytes: &[u8]) {
+    let dir = std::env::temp_dir().join(format!("office-validator-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(name);
+    std::fs::write(&file, bytes).unwrap();
+    let project = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/office-validator");
+    // It's built the first time, which two tests can't do at once.
+    let turn = std::fs::File::create(std::env::temp_dir().join("office-validator.lock")).unwrap();
+    turn.lock().unwrap();
+    let run = std::process::Command::new("dotnet").args(["run", "--project", project, "--"]).arg(&file).output();
+    let out = run.expect("dotnet should be on the PATH");
+    _ = std::fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

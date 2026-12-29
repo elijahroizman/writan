@@ -227,7 +227,8 @@ impl SheetsView {
         column.remove_children(ns::X, "totalsRowFormula");
         let custom = |column: &mut Element, f: String| {
             column.set_attr("", "totalsRowFunction", "custom");
-            let el = Element::new(ns::X, "totalsRowFormula").with_text(f);
+            let el =
+                Element::new(ns::X, "totalsRowFormula").with_text(crate::formula::with_tables(&crate::formula::file_text(&f), Some(table)));
             column.place(el, &[&["calculatedColumnFormula"], &["totalsRowFormula"], &["xmlColumnPr"], &["extLst"]]);
         };
         let name = unescape(column.attr("name").unwrap_or(""));
@@ -377,6 +378,12 @@ mod tests {
         assert!(table(&mut v).contains(r#"totalsRowFunction="custom"><totalsRowFormula>SUM(C3:C4)*2</totalsRowFormula>"#));
         set(&mut v, TablePatch { total: Some(true), ..Default::default() }).unwrap();
         assert_eq!(shows(&v, &["B5", "C5"]), ["In all", "10"]);
+        // It's kept as a file says it.
+        v.set_input(0, CellRef::parse("C5").unwrap(), "=SUM([Amount])*2");
+        set(&mut v, TablePatch { total: Some(false), ..Default::default() }).unwrap();
+        assert!(table(&mut v).contains("<totalsRowFormula>SUM(Table1[Amount])*2</totalsRowFormula>"));
+        set(&mut v, TablePatch { total: Some(true), ..Default::default() }).unwrap();
+        assert_eq!(shows(&v, &["C5"]), ["10"]);
         for (typed, value) in [("123.456", Value::Number(123.456)), ("", Value::Empty)] {
             v.set_input(0, CellRef::parse("B5").unwrap(), "");
             v.set_input(0, CellRef::parse("C5").unwrap(), typed);

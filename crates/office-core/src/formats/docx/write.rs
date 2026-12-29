@@ -791,7 +791,25 @@ fn scaffold(theme: &Theme) -> Result<Package> {
     pkg.relate(main, kind::STYLES, "word/styles.xml")?;
     pkg.put_xml("word/theme/theme1.xml", &theme.to_xml(), types::THEME);
     pkg.relate(main, kind::THEME, "word/theme/theme1.xml")?;
+    pkg.put_xml("word/settings.xml", &XmlDoc::new(new_settings()), types::DOCX_SETTINGS);
+    pkg.relate(main, kind::SETTINGS, "word/settings.xml")?;
     Ok(pkg)
+}
+
+/// The settings of a new document.
+fn new_settings() -> Element {
+    let mut settings = Element::new(ns::W, "settings").with_child(compat());
+    settings.declare(Some("w"), ns::W);
+    settings
+}
+
+/// Says a document is for Word 2013 and newer (`w:compat`). Word opens one that doesn't in Compatibility Mode.
+pub fn compat() -> Element {
+    let mode = Element::new(ns::W, "compatSetting")
+        .with_attr(ns::W, "name", "compatibilityMode")
+        .with_attr(ns::W, "uri", "http://schemas.microsoft.com/office/word")
+        .with_attr(ns::W, "val", "15");
+    Element::new(ns::W, "compat").with_child(mode)
 }
 
 /// The style sheet a new document gets: Word's defaults (Calibri 11 from the theme, 8 pt after
