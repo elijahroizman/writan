@@ -16,10 +16,12 @@ Press ⌃H on a Mac, or Ctrl+H on Windows and Linux. You can also click the arro
 2. Press ↩ or click **Replace** to change the highlighted match and go to the next.
 3. Press ⌘↩ or click **All** to change every match. ⌘Z takes it back.
 
+A match with several looks, such as a half-bold word, takes the look of its first letter.
+
 Replace works in Word, PowerPoint, Excel, CSV, Markdown, text and LaTeX files, not in PDFs. Markdown, text and LaTeX have their own search box, where the buttons look different.
 
 ## Limits
 
 - **Word**: Find looks through the part you're in. For a header, footer or note, click into it first.
-- **PowerPoint**: speaker notes aren't searched. Text whose formatting changes partway through a match isn't replaced.
+- **PowerPoint**: Find goes from object to object, and to the speaker notes of each slide. **Replace** changes every match in the highlighted object or notes.
 - **Excel**: Find looks at what cells show, on every sheet. Replace changes typed values, not formulas or PivotTables.
