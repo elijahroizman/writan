@@ -40,17 +40,19 @@ pub(super) fn read_charts(pkg: &Package, sheet_part: &str) -> Result<Vec<Chart>>
         let rels = PartRels::new(pkg, &drawing)?;
         for anchor in doc.root.elements() {
             let Some(at) = read_anchor(anchor) else { continue };
-            for (part, within, alt) in charts_in(anchor, &rels) {
+            for Shown { part, within, alt, id, number } in charts_in(anchor, &rels) {
                 let Ok(xml) = pkg.xml(&part) else { continue };
                 let Some(mut chart) = read_chart(&xml.root) else { continue };
                 chart_plots::read_plots(&xml.root, &mut chart);
                 chart.anchor = at;
                 chart.alt = alt;
+                chart.id = id;
                 chart.pivot = xml.root.child(ns::C, "pivotSource").and_then(|p| pivot_cell(pkg, &p.child(ns::C, "name")?.text()));
                 chart.source = Some(ChartSource {
                     drawing: drawing.clone(),
                     part,
                     read_as: Box::new(chart.clone()),
+                    number,
                     refs: part_refs(&xml.root),
                     within,
                 });
@@ -199,10 +201,19 @@ fn set_series(root: &mut Element, chart: &Chart, sheets: Option<&[Sheet]>) {
     }
 }
 
-/// A chart part, its place in a group, and its alt text.
-type Shown = (String, Option<[f64; 4]>, AltText);
+/// A chart in a drawing: its part, its place in a group, and what its frame says of it.
+pub(super) struct Shown {
+    part: String,
+    within: Option<[f64; 4]>,
+    alt: AltText,
+    id: Option<String>,
+    number: u32,
+}
 
-/// The chart parts an anchor shows, where in its box each is when they're in a group, and its alt text.
+const CREATION: &str = "http://schemas.microsoft.com/office/drawing/2014/main";
+const CREATION_URI: &str = "{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}";
+
+/// The charts an anchor shows.
 pub(super) fn charts_in(anchor: &Element, rels: &PartRels) -> Vec<Shown> {
     fn visit(el: &Element, rels: &PartRels, group: Option<&dyn Fn(Xfrm) -> [f64; 4]>, depth: usize, out: &mut Vec<Shown>) {
         if depth > 32 {
@@ -212,8 +223,14 @@ pub(super) fn charts_in(anchor: &Element, rels: &PartRels) -> Vec<Shown> {
             let place = |x: Option<&Element>| group.and_then(|g| Some(g(Xfrm::parse(x?))).filter(|b| b.iter().all(|v| v.is_finite())));
             if e.is(ns::XDR, "graphicFrame") {
                 let part = frame_chart(e).and_then(|id| rels.part(id)).filter(|p| rels.pkg.has(p));
-                let alt = e.path(ns::XDR, &["nvGraphicFramePr", "cNvPr"]).map(AltText::read).unwrap_or_default();
-                out.extend(part.map(|p| (p, place(e.child(ns::XDR, "xfrm")).filter(|b| b[2] > 0.0 && b[3] > 0.0), alt)));
+                let props = e.path(ns::XDR, &["nvGraphicFramePr", "cNvPr"]);
+                out.extend(part.map(|part| Shown {
+                    part,
+                    within: place(e.child(ns::XDR, "xfrm")).filter(|b| b[2] > 0.0 && b[3] > 0.0),
+                    alt: props.map(AltText::read).unwrap_or_default(),
+                    id: props.and_then(|p| p.descendant(CREATION, "creationId")?.attr("id")).map(str::to_string),
+                    number: props.and_then(|p| p.attr("id")?.parse().ok()).unwrap_or(0),
+                }));
             } else if e.is(ns::XDR, "grpSp") {
                 let xfrm = e.path(ns::XDR, &["grpSpPr"]).and_then(|p| p.child(ns::A, "xfrm"));
                 let [left, top, width, height] = place(xfrm).unwrap_or([0.0, 0.0, 1.0, 1.0]);
@@ -616,7 +633,7 @@ pub(super) fn write_charts(
     let shown: Vec<Vec<String>> = doc
         .root
         .elements()
-        .map(|a| if read_anchor(a).is_some() { charts_in(a, &rels).into_iter().map(|(p, ..)| p).collect() } else { Vec::new() })
+        .map(|a| if read_anchor(a).is_some() { charts_in(a, &rels).into_iter().map(|c| c.part).collect() } else { Vec::new() })
         .collect();
     drop(rels);
     let kept: HashSet<&str> =
@@ -1142,6 +1159,12 @@ fn new_anchor(chart: &Chart, rid: &str, id: u32) -> Element {
     c.declare(Some("r"), ns::R);
     let name = format!("Chart {}", id.saturating_sub(1));
     let mut props = xdr("cNvPr").with_attr("", "id", id.to_string()).with_attr("", "name", name);
+    if let Some(id) = &chart.id {
+        let mut made = Element::new(CREATION, "creationId").with_attr("", "id", id);
+        made.declare(Some("a16"), CREATION);
+        let ext = Element::new(ns::A, "ext").with_attr("", "uri", CREATION_URI).with_child(made);
+        props.push(Element::new(ns::A, "extLst").with_child(ext));
+    }
     alt::patch(&mut props, chart.alt.description().as_deref(), chart.alt.decorative);
     let frame = xdr("graphicFrame")
         .with_attr("", "macro", "")

@@ -231,6 +231,7 @@ enum Cmd {
         kind: ChartKind,
         #[serde(default)]
         combine: bool,
+        id: Option<String>,
     },
     SetChart {
         sheet: usize,
@@ -995,7 +996,9 @@ impl SheetsDoc {
                     v.replace(&[m], &self.found.query, &text);
                 }
             }
-            Cmd::AddChart { sheet, range, kind, combine } => out = serde_json::json!(v.add_chart_as(sheet, range.range(), kind, combine)),
+            Cmd::AddChart { sheet, range, kind, combine, id } => {
+                out = serde_json::json!(v.add_chart_as(sheet, range.range(), kind, combine, id))
+            }
             Cmd::SetChart { sheet, index, patch } => out = serde_json::json!(v.set_chart(sheet, index, &patch)),
             Cmd::MoveChart { sheet, index, x, y, w, h } => v.move_chart(sheet, index, x, y, w, h),
             Cmd::DeleteChart { sheet, index } => v.delete_chart(sheet, index),

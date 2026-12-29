@@ -60,6 +60,7 @@ enum Ask {
         kind: office_core::model::ChartKind,
         #[serde(default)]
         combine: bool,
+        id: Option<String>,
     },
     /// The buttons on a sheet's tables.
     Marks {
@@ -133,7 +134,7 @@ fn reply(v: &mut SheetsView, host: &mut dyn Measurer, ask: Ask) -> Result<Value,
         Ask::Tables { of } => crate::view::table_edit::answer(v, of)?,
         Ask::Names { of } => crate::view::names::answer(v, of)?,
         Ask::List { sheet } => to_json(&v.pivot_list(sheet)),
-        Ask::Chart { sheet, name, kind, combine } => json!({ "chart": v.chart_pivot(sheet, &name, kind, combine)? }),
+        Ask::Chart { sheet, name, kind, combine, id } => json!({ "chart": v.chart_pivot(sheet, &name, kind, combine, id)? }),
         Ask::Marks { sheet } => to_json(&v.pivot_marks(sheet)),
         Ask::Styles => to_json(&v.pivot_styles()),
         Ask::Items { sheet, name, field } => to_json(&v.pivot_items(sheet, &name, field)),

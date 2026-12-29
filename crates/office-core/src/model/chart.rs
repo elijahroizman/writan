@@ -383,6 +383,10 @@ pub struct Chart {
     #[serde(default, skip_serializing_if = "AltText::is_none")]
     pub alt: AltText,
     pub anchor: ChartAnchor,
+    /// Its `creationId`, which no other chart gets and it keeps whatever changes, so that links find it again. Files
+    /// from before Excel 2016 and from other apps don't have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// For a PivotChart, the first cell of the PivotTable it plots (`Sheet2!$A$3`), so that it goes wherever
     /// that does. A file has the table's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -399,6 +403,9 @@ pub struct ChartSource {
     pub drawing: String,
     pub part: String,
     pub read_as: Box<Chart>,
+    /// Its shape's number in the drawing, or 0. A new chart can get the one of a deleted chart.
+    #[serde(default)]
+    pub number: u32,
     /// Every reference in the part, in its order, as read and as they are now that rows moved or a
     /// sheet was renamed. They include ones the model doesn't hold, such as the title's cell.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -366,7 +366,14 @@ impl SheetsView {
     }
 
     /// Makes a chart of a pivot table, beside it: its place among the sheet's charts.
-    pub(super) fn chart_pivot(&mut self, sheet: usize, name: &str, kind: ChartKind, combine: bool) -> Result<usize, String> {
+    pub(super) fn chart_pivot(
+        &mut self,
+        sheet: usize,
+        name: &str,
+        kind: ChartKind,
+        combine: bool,
+        id: Option<String>,
+    ) -> Result<usize, String> {
         self.editable_rules()?;
         if matches!(kind, ChartKind::Scatter | ChartKind::Bubble | ChartKind::Stock) {
             return Err("That kind of chart can’t plot a PivotTable. Pick another type.".into());
@@ -386,6 +393,7 @@ impl SheetsView {
             legend: Some(office_core::model::LegendPosition::Right),
             series,
             pivot: Some(make_ref(&own, start)),
+            id,
             ..Default::default()
         };
         let how = ChartPatch { kind: (!combine).then_some(kind), combine, ..Default::default() };

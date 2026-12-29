@@ -672,6 +672,10 @@ export interface ChartView {
   /** Whether it plots a PivotTable, which a scatter chart can't. */
   pivot: boolean
   alt: AltText
+  /** What a link knows it by: its own id, its number in the file's drawing, and the first cell each series plots. */
+  id?: string
+  number?: number
+  cells: string
   x: number
   y: number
   w: number
@@ -805,9 +809,15 @@ export interface RangeCellSnapshot {
 
 export interface RangeSnapshot {
   sheet: string
+  /** All that was asked for, even when `rows` is only the start of it. */
   range: string
   rows: RangeCellSnapshot[][]
+  /** How many rows and columns `range` has, when `rows` doesn't have them all. */
+  cut?: [number, number]
 }
+
+/** An id for a new chart, as Excel gives each. */
+const newChartId = () => `{${crypto.randomUUID().toUpperCase()}}`
 
 /** The order this computer writes dates in, for reading text such as 20/09/2026 as a date. */
 function localDateOrder(): 'dmy' | 'mdy' | 'ymd' {
@@ -957,6 +967,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
       this.refresh()
       return null as T
     }
+    if (cmd.cmd === 'addChart') cmd = { ...cmd, id: newChartId() }
     // Slicers keep their size when the cells under them change theirs, and go with what they pick from.
     const slicers = !NO_CHANGE.has(cmd.cmd) && this.module.hasOnDemand() && this.doc.hasSlicers()
     if (slicers) {
@@ -1212,7 +1223,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
 
   /** Makes a chart of a PivotTable, which goes on plotting all of it. Its place among the sheet's. */
   chartPivot(sheet: number, name: string, kind: ChartKind, combine = false) {
-    return this.pivotDo<{ chart: number }>({ ask: 'chart', sheet, name, kind, combine })
+    return this.pivotDo<{ chart: number }>({ ask: 'chart', sheet, name, kind, combine, id: newChartId() })
   }
 
   // ── Tables
