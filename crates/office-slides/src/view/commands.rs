@@ -3641,6 +3641,9 @@ fn typed_bullets(blocks: &mut [Block], sel: &Selection) -> Selection {
     sel
 }
 
+/// How far text is from its bullet.
+pub(super) const HANGING: i64 = 342_900;
+
 /// Sets a paragraph's bullet: a character, a number, or none.
 pub(super) fn set_bullet(p: &mut Paragraph, numbered: Option<bool>) {
     let mut origin = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::A, "p"));
@@ -3654,8 +3657,8 @@ pub(super) fn set_bullet(p: &mut Paragraph, numbered: Option<bool>) {
     }
     match numbered {
         Some(n) => {
-            ppr.set_attr("", "marL", "342900");
-            ppr.set_attr("", "indent", "-342900");
+            ppr.set_attr("", "marL", HANGING.to_string());
+            ppr.set_attr("", "indent", (-HANGING).to_string());
             if n {
                 ppr.place(Element::new(ns::A, "buFont").with_attr("", "typeface", "+mj-lt"), PPR);
                 ppr.place(Element::new(ns::A, "buAutoNum").with_attr("", "type", "arabicPeriod"), PPR);
@@ -3663,8 +3666,8 @@ pub(super) fn set_bullet(p: &mut Paragraph, numbered: Option<bool>) {
                 ppr.place(Element::new(ns::A, "buFont").with_attr("", "typeface", "Arial"), PPR);
                 ppr.place(Element::new(ns::A, "buChar").with_attr("", "char", "•"), PPR);
             }
-            p.props.indent_start = Some(Emu(342_900));
-            p.props.indent_first_line = Some(Emu(-342_900));
+            p.props.indent_start = Some(Emu(HANGING));
+            p.props.indent_first_line = Some(Emu(-HANGING));
         }
         None => {
             ppr.place(Element::new(ns::A, "buNone"), PPR);
