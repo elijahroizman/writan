@@ -198,11 +198,12 @@ export async function resolveExcelLink(link: ExcelLink): Promise<ResolvedLinkDat
         if (!snap || !snap.rows.length) throw new LinkProblem(`${linkLabel(link)} isn’t a range Writan can read. ${AGAIN}`)
         return { kind: 'range', range: snap, resolvedSheet: snap.sheet }
       }
-      const known = engine.knownCharts(sheetIdx)
+      // All read before the first wait, during which an open workbook can change.
+      const [known, charts] = [engine.knownCharts(sheetIdx), engine.chartsOf(sheetIdx)]
       const at = findLinkedChart(known, link)
       if (at === null) throw new LinkProblem(`Writan can’t find the chart “${linkLabel(link)}” on “${link.sheet}”. It was deleted, or changed so much that it isn’t clear which one it is. ${AGAIN}`)
       const { renderChartToPng } = await import('./chartImage')
-      const rendered = await renderChartToPng(engine.chartsOf(sheetIdx)[at])
+      const rendered = await renderChartToPng(charts[at])
       return { kind: 'chart', chart: { ...rendered, is: rememberChart(known[at], at) }, resolvedSheet: link.sheet }
     })
   } catch (err) {
@@ -373,12 +374,14 @@ export function useExcelLinks(
 
   /** Puts what a link shows now in the document. What changes in the link then, or why it can't be updated. */
   const refresh = useCallback(async (link: ExcelLink): Promise<{ now: Partial<ExcelLink> } | { problem: string }> => {
+    const tag = linkTagFor(link.id)
+    const gone = { problem: `The linked ${link.kind === 'range' ? 'table' : 'picture'} isn’t in this document anymore.` }
+    if (!targetRef.current?.linkedTags().includes(tag)) return gone
     const data = await resolveExcelLink(link)
     if ('problem' in data) return data
-    const tag = linkTagFor(link.id)
     const t = targetRef.current
     const done = data.range ? t?.updateLinkedTable(tag, data.range.rows) : data.chart && t?.updateLinkedImage(tag, data.chart.bytes, 'image/png')
-    return done ? { now: shown(data) } : { problem: `The linked ${link.kind === 'range' ? 'table' : 'picture'} isn’t in this document anymore.` }
+    return done ? { now: shown(data) } : gone
   }, [])
 
   const updateLink = useCallback(
@@ -427,15 +430,14 @@ export function useExcelLinks(
     setUpdating(true)
     try {
       const presentTags = new Set(targetRef.current.linkedTags())
-      const activeLinks = currentLinks.filter((l) => presentTags.has(linkTagFor(l.id)))
       const updates = new Map<string, Partial<ExcelLink>>()
       const problems: string[] = []
-      for (const link of activeLinks) {
+      for (const link of currentLinks) {
         const out = await refresh(link)
         if ('problem' in out) problems.push(`${linkLabel(link)}: ${out.problem}`)
         else updates.set(link.id, out.now)
       }
-      if (updates.size > 0 || activeLinks.length !== linksRef.current.length) {
+      if (updates.size > 0 || currentLinks.some((l) => !presentTags.has(linkTagFor(l.id)))) {
         setLinks((prev) =>
           prev
             .filter((l) => presentTags.has(linkTagFor(l.id)))
@@ -556,8 +558,11 @@ export function useExcelLinks(
         0,
         workbook.engine.sheets.findIndex((s) => s.name === sheet),
       )
+      // All read before the first wait, during which the workbook can change.
       const chart = workbook.engine.chartsOf(sheetIdx)[chartIndex]
       if (!chart) return null
+      const is = rememberChart(workbook.engine.knownCharts(sheetIdx)[chartIndex], chartIndex)
+      const sheetName = workbook.engine.sheets[sheetIdx].name
       const { renderChartToPng } = await import('./chartImage')
     const rendered = await renderChartToPng(chart)
       const id = makeLinkId()
@@ -568,8 +573,8 @@ export function useExcelLinks(
         workbookName: workbook.name,
         workbookPath: workbook.path,
         workbookTabId: workbook.tabId,
-        sheet: workbook.engine.sheets[sheetIdx]?.name ?? sheet,
-        ...rememberChart(workbook.engine.knownCharts(sheetIdx)[chartIndex], chartIndex),
+        sheet: sheetName,
+        ...is,
         autoUpdate,
         lastUpdatedAt: Date.now(),
       }

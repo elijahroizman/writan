@@ -262,7 +262,9 @@ pub fn known_by(charts: &[Chart], pkg: Option<&Package>) -> Vec<(Option<String>,
     let known = charts.iter().map(|c| {
         let Some(source) = &c.source else { return (c.id.clone(), None) };
         let shown = drawings.entry(&source.drawing).or_insert_with(|| read(&source.drawing).unwrap_or_default());
-        let frame = shown.iter().find(|s| s.part == source.part);
+        // Nothing says which of two frames with one chart it is.
+        let mut frames = shown.iter().filter(|s| s.part == source.part);
+        let frame = frames.next().filter(|_| frames.next().is_none());
         (frame.and_then(|s| s.id.clone()), frame.map(|s| s.number).filter(|n| *n > 0))
     });
     known.collect()

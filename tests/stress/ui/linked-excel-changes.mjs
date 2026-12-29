@@ -134,6 +134,14 @@ try {
   await section.locator('button[title="Update now"]').first().click()
   const broken = await said()
   check('a file that isn’t a workbook is the reason', /“Book” couldn’t be read:/.test(broken), broken)
+  const deleted = await page.evaluate(() => {
+    window.__docxEditor.updateLinkedImage = () => false
+    window.__docxEditor.linkedTags = () => []
+    return window.__docxLinks.links.length
+  })
+  await section.locator('[data-testid="update-all-excel-links"]').click()
+  const missing = await said()
+  check('links whose table or picture was deleted go, and it says so', deleted === 2 && /The linked table isn’t in this document/.test(missing) && /The linked picture isn’t/.test(missing) && (await linksOf('__docxLinks')).length === 0, missing)
   await closeActive()
 } finally {
   await done(browser, logs)
