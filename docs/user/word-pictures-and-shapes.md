@@ -52,7 +52,7 @@ Fill in **Alt text** while it's selected. See [alt text](alt-text.md).
 
 ## Limits
 
-- A picture turned or flipped in Word can't be cropped on the page.
+- A picture that's turned or flipped, or in a turned text box, can't be cropped on the page.
 - Shapes don't have the yellow handles Office uses to adjust them. A single shape in a group can't be turned.
 - Footnotes and endnotes can't hold new shapes or text boxes.
 - Shapes saved by Word 2007 or earlier can be moved, sized and turned, and their text edited, but not recolored or wrapped another way.
