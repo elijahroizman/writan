@@ -211,8 +211,13 @@ export function followAiSettings(settings: { getState(): Followed; subscribe(f: 
 
 // ── Agents on the person's other computers
 
-/** The last bridge's goodbye to the app. The next one waits for it, so it can't close that one. */
-let left: Promise<unknown> = Promise.resolve()
+let bridgeCalls: Promise<unknown> = Promise.resolve()
+
+/** Tells the app about bridges, one call at a time in the order the page asked, so that after a quick
+ * switch off and on it has what was said last. */
+function tellBridges(cmd: 'remote_bridge' | 'remote_bridge_machines', args: Record<string, unknown>) {
+  bridgeCalls = bridgeCalls.then(async () => (await import('@tauri-apps/api/core')).invoke(cmd, args)).catch(() => {})
+}
 
 /**
  * Lets agents on servers and paired computers (lib/remote.ts) into the documents opened from those computers.
@@ -230,7 +235,6 @@ export function startRemoteBridge(): { refresh(): void; stop(): void } {
   const heard = new Set<string>()
   let register: Promise<(() => void) | null> = (async () => {
     const { Channel, invoke } = await import('@tauri-apps/api/core')
-    await left
     const reply = (machine: string) => ({
       send: (data: string | Uint8Array) => {
         if (stopped || typeof data !== 'string') return
@@ -246,11 +250,12 @@ export function startRemoteBridge(): { refresh(): void; stop(): void } {
       }
       onMessage(m.data, () => reply(m.machine), () => !stopped, m.machine)
     })
-    const again = () => void invoke('remote_bridge', { events }).catch(() => {})
+    const again = () => tellBridges('remote_bridge', { events })
     if (stopped) return null
     again()
     // The computers this page has tabs from, restored ones included, told again when they change.
-    let told = ''
+    // Told once even without any: a page before this one may have had some.
+    let told: string | null = null
     let seen: unknown = null
     const tell = () => {
       const tabs = useWorkspace.getState().tabs
@@ -259,13 +264,13 @@ export function startRemoteBridge(): { refresh(): void; stop(): void } {
       const machines = [...new Set(tabs.flatMap((t) => parseRemotePath(t.path ?? '')?.id ?? []))].sort()
       if (stopped || machines.join() === told) return
       told = machines.join()
-      void invoke('remote_bridge_machines', { machines }).catch(() => {})
+      tellBridges('remote_bridge_machines', { machines })
     }
     tell()
     unwatch = useWorkspace.subscribe(tell)
     // A computer paired again was forgotten in between, and the app dropped it from the set.
     retell = () => {
-      told = ''
+      told = null
       seen = null
       tell()
     }
@@ -289,9 +294,7 @@ export function startRemoteBridge(): { refresh(): void; stop(): void } {
         s.end()
         sessions.delete(key)
       }
-      left = register
-        .then(async (again) => again && (await import('@tauri-apps/api/core')).invoke('remote_bridge_machines', { machines: [] }))
-        .catch(() => {})
+      tellBridges('remote_bridge_machines', { machines: [] })
     },
   }
 }

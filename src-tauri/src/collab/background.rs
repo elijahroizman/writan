@@ -28,6 +28,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -63,19 +64,23 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Only one change to the server at a time.
 static LOCK: Mutex<()> = Mutex::new(());
 
+/// How often agents were turned off, so that sharing on the tailnet that was asked for before that
+/// doesn't count after it.
+static TURNED_OFF: AtomicUsize = AtomicUsize::new(0);
+
 /// Set by `writan serve`: no app on this computer, so a call never opens one and the server keeps
 /// running with nothing to serve yet.
-static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HEADLESS: AtomicBool = AtomicBool::new(false);
 
 /// What agents on a computer without the app hear while no paired Writan has its files open.
 const HEADLESS_CLOSED: &str = "No Writan has this computer's files open. Ask your person to open a folder from this computer in Writan on another computer.";
 
 pub fn set_headless() {
-    HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+    HEADLESS.store(true, Ordering::Relaxed);
 }
 
 fn headless() -> bool {
-    HEADLESS.load(std::sync::atomic::Ordering::Relaxed)
+    HEADLESS.load(Ordering::Relaxed)
 }
 
 /// What the app and the server share, in `mcp.json`.
@@ -400,14 +405,14 @@ fn run_current(mut config: Config) -> Result<Config, String> {
 }
 
 /// Stops letting agents in: the server quits and no longer starts at login, unless it still
-/// shares folders, when it only stops serving MCP. It leaves the tailnet too.
+/// shares folders, when it only stops serving MCP. It leaves the tailnet too. The app also calls
+/// this at each start with agents off, in case something failed, such as Tailscale being away.
 pub fn disable() {
     let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut config) = Config::load() else {
         return;
     };
-    // The app calls this at each start with agents off, and Tailscale needs asking only once.
-    let shared = config.tailnet != Some(false);
+    TURNED_OFF.fetch_add(1, Ordering::Relaxed);
     let port = config.port;
     config.enabled = false;
     config.tailnet = Some(false);
@@ -419,14 +424,14 @@ pub fn disable() {
         login_item(None);
     }
     drop(guard);
-    if shared && tailnet::status(port).on {
+    if tailnet::status(port).on {
         let _ = tailnet::set(port, false, |_| {});
     }
 }
 
 /// Whether the server takes what Tailscale passes on.
 pub fn on_tailnet() -> bool {
-    Config::load().is_none_or(|c| c.tailnet != Some(false))
+    Config::load().is_some_and(|c| c.tailnet != Some(false))
 }
 
 /// Whether agents on the person's other devices can reach the server through Tailscale.
@@ -446,14 +451,17 @@ pub fn tailnet_status() -> Tailnet {
 /// follow first.
 pub fn share_on_tailnet(on: bool, open_link: impl Fn(&str)) -> Result<Tailnet, String> {
     let port = port();
+    let turned_off = TURNED_OFF.load(Ordering::Relaxed);
     let status = tailnet::set(port, on, open_link)?;
     let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut config = Config::load().ok_or("Agents aren't let in.")?;
-    if on && !config.enabled {
-        // Turned off while Tailscale waited for the person.
+    if on && turned_off != TURNED_OFF.load(Ordering::Relaxed) {
+        // Turned off while Tailscale waited for the person. They may have shared it again since.
         drop(guard);
-        let _ = tailnet::set(port, false, |_| {});
-        return Err("Agents aren't let in.".into());
+        if config.tailnet != Some(true) {
+            let _ = tailnet::set(port, false, |_| {});
+        }
+        return Err("Agents were turned off meanwhile. Share it again.".into());
     }
     config.tailnet = Some(on);
     config.save()?;
