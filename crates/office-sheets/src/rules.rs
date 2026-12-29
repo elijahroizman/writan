@@ -166,7 +166,11 @@ fn icons_of(el: &Element) -> Option<Icons> {
     }
     let from = body.elements().filter(|e| e.local == "cfvo").skip(1).map(|e| IconFrom {
         kind: e.attr("type").unwrap_or("percent").to_string(),
-        value: e.attr("val").map(str::to_string).or_else(|| e.elements().find(|f| f.local == "f").map(Element::text)).unwrap_or_default(),
+        value: e
+            .attr("val")
+            .map(crate::formula::display_text)
+            .or_else(|| e.elements().find(|f| f.local == "f").map(shown))
+            .unwrap_or_default(),
         over: e.attr("gte").is_some_and(|v| v == "0" || v == "false"),
     });
     let set = body.attr("iconSet").unwrap_or("3TrafficLights1").to_string();
@@ -225,6 +229,7 @@ fn icon_set(icons: &Icons, newer: bool) -> Result<Element, &'static str> {
             ("num" | "formula", _) if !value.is_empty() => fixed(value)?,
             _ => return Err("Type a number for each icon"),
         };
+        let value = crate::formula::file_text(&value);
         let mut mark = el("cfvo").with_attr("", "type", &f.kind);
         if newer {
             mark.push(Element::new(XM, "f").with_text(value));
@@ -337,6 +342,36 @@ pub fn formula_value(f: &str) -> String {
 fn hex(doc: &Document, c: &Color) -> String {
     let theme = doc.theme.as_ref();
     c.resolve(&|n| theme?.scheme_color(n)).rgb.hex()
+}
+
+/// Marks the newer functions in a sheet's rules as a file does, which Writan used to save without. `None` if they all are.
+pub(crate) fn with_marks(root: &Element) -> Option<Element> {
+    use crate::formula::file_text;
+    let lists = |e: &Element| matches!(e.local.as_str(), "conditionalFormatting" | "dataValidations" | "extLst");
+    let has_text = |e: &Element| matches!(e.local.as_str(), "formula" | "formula1" | "formula2" | "f") && e.elements().next().is_none();
+    let value = |e: &Element| e.attr("val").filter(|_| e.local == "cfvo").map(str::to_string);
+    fn any(e: &Element, unmarked: &dyn Fn(&Element) -> bool) -> bool {
+        unmarked(e) || e.elements().any(|e| any(e, unmarked))
+    }
+    fn each(e: &mut Element, f: &dyn Fn(&mut Element)) {
+        f(e);
+        e.elements_mut().for_each(|e| each(e, f));
+    }
+    let unmarked = |e: &Element| has_text(e).then(|| e.text()).or_else(|| value(e)).is_some_and(|f| file_text(&f) != f);
+    if !root.elements().filter(|e| lists(e)).any(|e| any(e, &unmarked)) {
+        return None;
+    }
+    let mut root = root.clone();
+    for list in root.elements_mut().filter(|e| lists(e)) {
+        each(list, &|e| {
+            if let Some(v) = value(e) {
+                e.set_attr("", "val", file_text(&v));
+            } else if has_text(e) {
+                e.children = vec![Node::Text(file_text(&e.text()))];
+            }
+        });
+    }
+    Some(root)
 }
 
 /// A rule's formula as people write it.

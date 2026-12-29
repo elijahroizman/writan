@@ -21,7 +21,7 @@ mod edit;
 mod make;
 pub(super) use ask::{answer, iso, Ask};
 pub(super) use edit::{Held, X15};
-pub(crate) use make::order_in_book;
+pub(crate) use make::IN_BOOK_ORDER;
 
 use super::controls::{bar, body, group, Font, Parts, BUTTON};
 use super::filter;

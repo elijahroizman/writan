@@ -235,7 +235,10 @@ impl WordView {
     }
 
     pub fn recovery_start(&mut self) {
-        if self.replica.is_some() {
+        // Notes made while sharing have other ids in the file, if sharing ended as it was being saved, so edits to them
+        // couldn't go on top of it.
+        let too_high = |n: &crate::Note| n.id.parse().is_ok_and(|id: i64| id > crate::stories::MAX_NOTE_ID);
+        if self.replica.is_some() || word(&self.doc).is_some_and(|w| w.notes.iter().any(too_high)) {
             self.journal = None;
             return;
         }
@@ -2237,6 +2240,16 @@ mod tests {
         room.views[1].insert_text("n");
         room.sync();
         room.agree();
+
+        // Sharing that ends while a file is being written leaves it with ids that aren't the copy's, which edits kept to go on
+        // top of it would name. The whole document is kept instead, until they're the same.
+        let v = &mut room.views[0];
+        v.collab_stop();
+        v.recovery_start();
+        assert!(matches!(v.recovery_take(), collab::JournalTake::Invalidated));
+        v.save().unwrap();
+        v.recovery_start();
+        assert!(matches!(v.recovery_take(), collab::JournalTake::Empty));
 
         // A file Writan saved with the high ones is right again once it's saved, and so is recovery from then on.
         let mut pkg = office_core::opc::Package::read(&bytes).unwrap();

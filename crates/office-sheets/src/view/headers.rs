@@ -617,6 +617,13 @@ mod tests {
         assert_eq!([input(&back, 0, "C2"), input(&back, 0, "C3")], ["=[@Amount]*2", "=SUM(Table1[Amount])+[@Amount]"]);
         assert_eq!(back.cell_info(0, at("C3")).display, "11");
 
+        // One that fills more cells is still marked as one that does.
+        let mut fills = sales();
+        fills.set_input(0, at("E2"), "=SEQUENCE(Table1[@Amount])");
+        let pkg = Package::read(&fills.save().unwrap()).unwrap();
+        let sheet = String::from_utf8(pkg.part("xl/worksheets/sheet1.xml").unwrap().to_vec()).unwrap();
+        assert!(sheet.contains(r#"<f t="array" ref="E2:E4">_xlfn.SEQUENCE(Table1[[#This Row],[Amount]])</f>"#), "{sheet}");
+
         // A file Writan saved the way it was typed is right again once it's saved.
         let mut pkg = Package::read(&bytes).unwrap();
         let sheet = String::from_utf8(pkg.part("xl/worksheets/sheet1.xml").unwrap().to_vec()).unwrap();
