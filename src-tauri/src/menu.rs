@@ -5,6 +5,9 @@
 //! Windows and Linux have no native menu: File, View and Help are buttons in the
 //! tab strip (src/components/TitleBar.tsx), and the frontend handles every shortcut.
 //!
+//! The menus hold the common commands, not every one: the command palette (⌘K) has them all. An app
+//! shortcut without an item here goes in NOT_IN_MENU in src/state/shortcuts.ts, or it does nothing.
+//!
 //! Shortcuts changed in Settings arrive through `set_menu_shortcuts`, which
 //! rebuilds the menu with them.
 
@@ -96,35 +99,14 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
         keys,
         &[
             Item("new-tab", "New Tab", Some("CmdOrCtrl+T")),
-            Item("duplicate-tab", "Duplicate Tab", Some("CmdOrCtrl+Shift+D")),
             Item("new", "New…", Some("CmdOrCtrl+N")),
             Item("open", "Open…", Some("CmdOrCtrl+O")),
-            Item("open-folder", "Open Folder…", None),
-            Item("open-from-computer", "Open from Another Computer…", None),
-            Item("close-folder", "Close Folder", None),
             Sep,
             Item("save", "Save", Some("CmdOrCtrl+S")),
             Item("save-as", "Save As…", Some("CmdOrCtrl+Shift+S")),
-            Item("revert", "Reload from Disk", Some("CmdOrCtrl+R")),
-            Item("version-history", "Version History…", None),
-            Item("password", "Password…", None),
-            Item("report-render", "This Document Looks Wrong…", None),
-            Item("share", "Share…", None),
             Sep,
-            Item("convert-file", "Convert File…", None),
-            Item("edit-as-word", "Edit PDF as Word Document", None),
-            Item(
-                "ocr-document",
-                "Recognize Text (OCR)…",
-                Some("CmdOrCtrl+Alt+O"),
-            ),
-            Item("copy-markdown", "Copy as Markdown (for LLMs)", None),
             Item("export-pdf", "Export as PDF", None),
-            Item("bundle-pdf", "Bundle Open Files to PDF…", None),
-            Sep,
             Item("print", "Print…", Some("CmdOrCtrl+P")),
-            Sep,
-            Item("reveal", "Show in Finder", None),
             Sep,
             Item("close-tab", "Close Tab", Some("CmdOrCtrl+W")),
             Item("reopen-tab", "Reopen Closed Tab", Some("CmdOrCtrl+Shift+T")),
@@ -154,20 +136,6 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
     )?
     .build()?;
 
-    let markdown_menu = append_entries(
-        SubmenuBuilder::new(app, "Source and Preview"),
-        app,
-        keys,
-        &[
-            Item("view-read", "Preview Only", Some("CmdOrCtrl+Alt+1")),
-            Item("view-split", "Source and Preview", Some("CmdOrCtrl+Alt+2")),
-            Item("view-write", "Source Only", Some("CmdOrCtrl+Alt+3")),
-            Sep,
-            Item("view-cycle", "Next View", Some("CmdOrCtrl+E")),
-        ],
-    )?
-    .build()?;
-
     let view_menu = append_entries(
         SubmenuBuilder::new(app, "View")
             .item(&item(
@@ -177,18 +145,10 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
                 "Command Palette…",
                 Some("CmdOrCtrl+K"),
             )?)
-            .separator()
-            .item(&markdown_menu),
+            .separator(),
         app,
         keys,
         &[
-            Sep,
-            Item(
-                "toggle-explorer",
-                "Toggle Folder",
-                Some("CmdOrCtrl+Shift+E"),
-            ),
-            Item("split-view", "Split View", Some("CmdOrCtrl+Shift+\\")),
             Item("toggle-left", "Toggle Sidebar", Some("CmdOrCtrl+\\")),
             Item("toggle-right", "Toggle Inspector", Some("CmdOrCtrl+Alt+\\")),
             Sep,
@@ -197,19 +157,6 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
             Item("zoom-reset", "Actual Size", Some("CmdOrCtrl+0")),
             Sep,
             Item("focus-mode", "Focus Mode", Some("CmdOrCtrl+.")),
-            Item(
-                "typewriter",
-                "Typewriter Scrolling",
-                Some("CmdOrCtrl+Alt+T"),
-            ),
-            Item("focus-dim", "Dim Other Paragraphs", None),
-            Sep,
-            Item(
-                "toggle-theme",
-                "Toggle Light/Dark",
-                Some("CmdOrCtrl+Shift+L"),
-            ),
-            Item("change-theme", "Change Theme…", Some("Ctrl+Cmd+T")),
             Sep,
         ],
     )?;
@@ -257,7 +204,6 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
     if !DEV_COPY {
         app_items.push(Item("check-updates", "Check for Updates…", None));
     }
-    app_items.push(Item("install-cli", "Install Command Line Tool…", None));
     let app_menu = append_entries(
         SubmenuBuilder::new(app, APP)
             .about_with_text(format!("About {APP}"), Some(about))

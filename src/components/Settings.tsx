@@ -25,7 +25,7 @@ import { MAX_NAME, personName, setPersonName, useName } from '../state/name'
 import { useSetup } from '../state/setup'
 import { analyticsShownOn, setAnalytics, useAnalytics } from '../state/analytics'
 import type { ShortcutDef } from '../state/shortcuts'
-import { SHORTCUTS, clashes, isValidKeys, keysFor, shortcutLabel, syncMenu, useShortcuts } from '../state/shortcuts'
+import { SHORTCUTS, clashes, isValidKeys, keysFor, pressedShortcut, shortcutLabel, syncMenu, useShortcuts } from '../state/shortcuts'
 import { useHotkeyRecorder } from '@tanstack/react-hotkeys'
 import { KEY_PLATFORM, keyCaps, keyLabel } from '../lib/keys'
 import { useFolder } from '../state/folder'
@@ -144,6 +144,11 @@ export default function SettingsPanel() {
         if (document.querySelector('.add-theme, .menu-backdrop, .pair-dialog') || target?.closest('[data-theme-editor]') || document.documentElement.classList.contains('theme-picking')) return
         e.stopPropagation()
         setOpen(false)
+      }
+      // The other shortcuts wait until Settings closes, but the Appearance page says this one works.
+      if (!recording && pressedShortcut(e, 'toggle-theme')) {
+        e.preventDefault()
+        void runCommand('toggle-theme')
       }
       // “/” searches the settings, unless someone is typing.
       if (e.key === '/' && !recording && !e.metaKey && !e.ctrlKey && !e.altKey) {

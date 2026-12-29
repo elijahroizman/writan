@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type { HotkeyChord, ParsedHotkeyChord } from '@tanstack/react-hotkeys'
 import { areHotkeysEqual, formatForDisplay, matchesKeyboardEvent, normalizeHotkey, parseHotkey, validateHotkey } from '@tanstack/react-hotkeys'
 import { KEY_PLATFORM, keyLabel } from '../lib/keys'
-import { isMac, isTauri } from '../lib/platform'
+import { isMac, isTauri, revealLabel } from '../lib/platform'
 
 /**
  * Every keyboard shortcut Writan knows about, and the user's changes to them.
@@ -65,6 +65,7 @@ const DEFAULTS: ShortcutDef[] = [
   { id: 'close-tab', label: 'Close tab', group: 'Files and tabs', scope: 'app', keys: 'Mod+W' },
   { id: 'reopen-tab', label: 'Reopen closed tab', group: 'Files and tabs', scope: 'app', keys: 'Mod+Shift+T' },
   { id: 'version-history', label: 'Version history…', group: 'Files and tabs', scope: 'app', keys: '' },
+  { id: 'reveal', label: revealLabel, group: 'Files and tabs', scope: 'app', keys: '' },
   { id: 'password', label: 'Password…', group: 'Files and tabs', scope: 'app', keys: '' },
   { id: 'report-render', label: 'This document looks wrong…', group: 'Files and tabs', scope: 'app', keys: '' },
   { id: 'share', label: 'Share…', group: 'Files and tabs', scope: 'app', keys: '' },
@@ -428,7 +429,18 @@ export function movedBuiltIn(e: KeyboardEvent, scope: Scope | null): ShortcutDef
   return SHORTCUTS.find((s) => s.builtIn && !engineRuns(s) && scopesOverlap(s.scope, scope) && pressed(e, engineKeysOf(s)!))
 }
 
-// ── The Mac menu bar owns app shortcuts; tell it about changes.
+// ── The Mac menu bar runs the app shortcuts it has items for; tell it about changes.
+
+/**
+ * App shortcuts left out of the Mac's menu bar (src-tauri/src/menu.rs) to keep it short. The page
+ * runs their keys there, as it does everywhere else. scripts/check-menu-shortcuts.mjs checks that
+ * every app shortcut is in one or the other.
+ */
+export const NOT_IN_MENU = new Set([
+  'duplicate-tab', 'open-folder', 'open-from-computer', 'close-folder', 'revert', 'version-history', 'password', 'report-render',
+  'share', 'reveal', 'convert-file', 'edit-as-word', 'ocr-document', 'copy-markdown', 'bundle-pdf', 'install-cli', 'toggle-explorer',
+  'split-view', 'view-read', 'view-split', 'view-write', 'view-cycle', 'typewriter', 'focus-dim', 'toggle-theme', 'change-theme',
+])
 
 // Tauri's names for keys Hotkeys names otherwise, and the shifted symbols of a US keyboard.
 const ACCELERATOR_KEYS: Record<string, string> = { ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down' }
@@ -461,7 +473,7 @@ export async function syncMenu({ paused = false } = {}) {
   const custom = useShortcuts.getState().custom
   const accelerators: Record<string, string> = {}
   for (const s of SHORTCUTS) {
-    if (s.scope !== 'app' || s.fixed) continue
+    if (s.scope !== 'app' || s.fixed || NOT_IN_MENU.has(s.id)) continue
     if (paused) accelerators[s.id] = ''
     else if (s.id in custom) accelerators[s.id] = custom[s.id] ? toAccelerator(custom[s.id]) : ''
   }

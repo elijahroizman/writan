@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// On a Mac, the native menu bar (src-tauri/src/menu.rs) runs every app-wide shortcut: App.tsx leaves
-// those keys to the menu, so a shortcut in src/state/shortcuts.ts with no menu item silently does
-// nothing there. Every remappable app-scope shortcut needs a menu Item with the same id. When the
+// On a Mac, the native menu bar (src-tauri/src/menu.rs) runs app-wide shortcuts: the page leaves
+// those keys to the menu, except the ids in NOT_IN_MENU (src/state/shortcuts.ts), which it runs
+// itself. A shortcut in neither silently does nothing there, so every remappable app-scope shortcut
+// needs a menu Item with the same id or a place in NOT_IN_MENU, and not both. When the
 // shortcut has default keys, the item needs the same keys (Mod → CmdOrCtrl, Control → Ctrl, and a
 // key's place such as [Backslash] → \).
 // Only the macOS menu counts: an item that only Windows builds is no help on a Mac.
@@ -139,18 +140,30 @@ export function normalize(keys) {
   return [...parts.map((p) => MODS[p.toLowerCase()] ?? p.toLowerCase()).sort(), named].join('+')
 }
 
+/** The ids in NOT_IN_MENU, which the page runs on a Mac too. */
+export function notInMenu(source) {
+  const list = /\bNOT_IN_MENU = new Set\(\[([^\]]*)\]/.exec(source)?.[1] ?? ''
+  return new Set([...list.matchAll(/'([^']+)'/g)].map((m) => m[1]))
+}
+
 export function check(repo) {
-  const shortcuts = shortcutsNeedingMenu(readFileSync(join(repo, 'src/state/shortcuts.ts'), 'utf8'))
+  const source = readFileSync(join(repo, 'src/state/shortcuts.ts'), 'utf8')
+  const shortcuts = shortcutsNeedingMenu(source)
+  const left = notInMenu(source)
   const menu = menuItems(macOnly(readFileSync(join(repo, 'src-tauri/src/menu.rs'), 'utf8')))
   const problems = []
   for (const s of shortcuts) {
     const where = `src/state/shortcuts.ts:${s.line}`
     const accels = menu.get(s.id)
+    if (left.has(s.id)) {
+      if (accels) problems.push(`${where}: "${s.id}" is in NOT_IN_MENU but has a menu item in src-tauri/src/menu.rs. Take it out of one of them.`)
+      continue
+    }
     if (!accels) {
       const problem =
         s.keys === ''
-          ? `${where}: "${s.id}" can be given keys in Settings but has no menu item with that id in src-tauri/src/menu.rs, so they do nothing on a Mac. Add one.`
-          : `${where}: "${s.id}" has keys but no menu item with that id in src-tauri/src/menu.rs, so the shortcut does nothing on a Mac. Add one.`
+          ? `${where}: "${s.id}" can be given keys in Settings but has no menu item with that id in src-tauri/src/menu.rs, so they do nothing on a Mac. Add one, or add the id to NOT_IN_MENU.`
+          : `${where}: "${s.id}" has keys but no menu item with that id in src-tauri/src/menu.rs, so the shortcut does nothing on a Mac. Add one, or add the id to NOT_IN_MENU.`
       problems.push(problem)
     } else if (s.keys === '') {
       if (!accels.some((a) => a === undefined || a === null)) {
@@ -169,5 +182,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const problems = check(process.argv[2] ?? process.cwd())
   for (const p of problems) console.log(process.env.GITHUB_ACTIONS ? `::error::${p}` : p)
   if (problems.length) process.exit(1)
-  console.log('OK: every app shortcut has a matching native menu item')
+  console.log('OK: every app shortcut has a matching native menu item or is in NOT_IN_MENU')
 }
