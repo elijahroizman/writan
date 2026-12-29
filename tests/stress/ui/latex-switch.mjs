@@ -16,7 +16,7 @@ const { browser, page, logs } = await launch({
   init: (pdf) => {
     if (!localStorage.getItem('workspace.settings')) localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, previewDelay: 1 }))
     window.__tex = false
-    const status = () => (window.__tex ? { installed: true, distribution: 'Fake TeX', engines: ['pdflatex'] } : { installed: false, engines: [] })
+    const status = () => (window.__tex ? { installed: true, distribution: 'Fake TeX', engines: ['pdflatex'], ...window.__texSystem } : { installed: false, engines: [], ...window.__texSystem })
     window.__texFake = {
       status: async () => status(),
       // As src-tauri/src/tex.rs says it when the program is gone.
@@ -105,8 +105,19 @@ const section = page.locator('.settings-section', { has: page.getByRole('heading
 await section.getByRole('button', { name: 'Install TeX…' }).waitFor()
 check('General offers it too', true)
 if (process.env.SHOT_MISSING) await section.screenshot({ path: process.env.SHOT_MISSING })
+
+// A system where Writan can't install TeX (src-tauri/src/tex.rs `installer`): the command, and no button that would fail.
+await page.evaluate(() => (window.__texSystem = { canInstall: false, installCommand: 'sudo pacman -S texlive' }))
+await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+await section.getByText('Needs TeX.', { exact: false }).waitFor()
+await section.getByRole('button', { name: 'Install TeX…' }).click()
+const offer = dialog('Install TeX for LaTeX documents?')
+await offer.getByText('sudo pacman -S texlive').waitFor()
+check('without apt, it shows the command instead', (await offer.locator('.tex-install-choice').count()) === 0 && (await offer.getByRole('button', { name: 'Copy command' }).isVisible()))
 await setTex(true)
 await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+await offer.waitFor({ state: 'detached' })
+check('and closes once TeX is there', true)
 await section.getByText('Compiles with Fake TeX.').waitFor()
 check('and stops once it’s back', (await section.getByRole('button', { name: 'Install TeX…' }).count()) === 0)
 if (process.env.SHOT) await section.screenshot({ path: process.env.SHOT })

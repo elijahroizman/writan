@@ -1,28 +1,13 @@
 // Settings › AI agents. For now: letting AI agents into open documents through Writan's MCP server,
 // and setting that up in the agent someone uses. Later AI settings go on this page too.
 
-import { Bot, Check, Copy } from 'lucide-react'
+import { Bot, Check } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { AGENT_IDS, AGENTS, type AgentId } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
 import { type CliStatus, cliStatus, COMMAND, confirmDialog, isTauri, setCliInstalled, showError } from '../lib/platform'
 import { useAi } from '../state/ai'
-import { Button, SettingsSection, Spinner, Switch } from './ui'
-
-function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
-  const [copied, setCopied] = useState(false)
-  return (
-    <Button
-      onClick={() => {
-        void navigator.clipboard.writeText(text).catch(() => {})
-        setCopied(true)
-        window.setTimeout(() => setCopied(false), 1500)
-      }}
-    >
-      {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? 'Copied' : label}
-    </Button>
-  )
-}
+import { Button, CopyButton, SettingsSection, Spinner, Switch } from './ui'
 
 /** The browser's standalone relay has a secret in its address (`/mcp/<token>`): most of it is
  * hidden on screen. The app's address has none and shows whole. */

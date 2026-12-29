@@ -28,6 +28,15 @@
   gap: 8px;
 }
 
+.tex-install-command {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  line-height: 1.5;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 .tex-install-choice {
   display: flex;
   flex-direction: column;
