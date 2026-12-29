@@ -1,4 +1,4 @@
-// One-click file conversion (File › Convert File…, Export as PDF, Edit as Word document), Copy as
+// One-click file conversion (Convert file…, Export as PDF, Edit as Word document), Copy as
 // Markdown, and bundling open tabs into a single PDF. Conversions go only into a format made for
 // the content: convertMeta.ts lists them.
 

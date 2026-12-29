@@ -1,4 +1,4 @@
-// File › Password…: gives the Office document in front a password, or changes or removes the one it
+// Password… in the command palette: gives the Office document in front a password, or changes or removes the one it
 // has. That saves the file (lib/protection.ts).
 
 import './share.css'
