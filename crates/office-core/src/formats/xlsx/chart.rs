@@ -66,7 +66,7 @@ fn pivot_cell(pkg: &Package, named: &str) -> Option<String> {
     let (sheet, table) = named.rsplit_once('!')?;
     let sheet = sheet.trim_matches('\'').rsplit(']').next()?.replace("''", "'");
     let main = pkg.main_part().ok()?;
-    let book = pkg.xml_shared(&main).ok()?;
+    let book = pkg.xml(&main).ok()?;
     let entry = book.root.child(ns::X, "sheets")?.elements().find(|s| s.attr("name").is_some_and(|n| n.eq_ignore_ascii_case(&sheet)))?;
     let part = pkg.target(&main, pkg.rels(&main).ok()?.get(rel_attr(entry, "id")?)?)?;
     let start = pivots_on(pkg, &part).into_iter().find(|(name, _)| name.eq_ignore_ascii_case(table))?.1;
@@ -76,7 +76,7 @@ fn pivot_cell(pkg: &Package, named: &str) -> Option<String> {
 /// The PivotTables of a sheet's part: the name of each and its first cell.
 fn pivots_on(pkg: &Package, sheet_part: &str) -> Vec<(String, CellRef)> {
     let one = |part: String| {
-        let xml = pkg.xml_shared(&part).ok()?;
+        let xml = pkg.xml(&part).ok()?;
         let at = Range::parse(xml.root.child(ns::X, "location")?.attr("ref")?)?;
         Some((super::props::unescape(xml.root.attr("name")?), at.start))
     };

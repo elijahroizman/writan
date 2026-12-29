@@ -807,6 +807,22 @@ impl SheetsView {
         let Body::Workbook { sheets } = &doc.body else { return Vec::new() };
         let Some(s) = sheets.get(sheet) else { return Vec::new() };
         let mut ctx = Ctx { host, measure, styles };
+        // Hold each distinct drawing part for the duration of this paint pass so an oversized
+        // drawing above Package's persistent cache cap is parsed once rather than once per shape.
+        let mut _pinned = Vec::new();
+        if let Some(pkg) = doc.package.as_ref() {
+            let mut seen: Vec<&str> = Vec::new();
+            for p in s.pictures.iter().filter(|p| p.media.is_empty() && p.xml.get().is_none()) {
+                if let Some(part) = p.source.as_ref().map(|src| src.part.as_str()) {
+                    if !seen.contains(&part) {
+                        seen.push(part);
+                        if let Ok(xml) = pkg.xml_shared(part) {
+                            _pinned.push(xml);
+                        }
+                    }
+                }
+            }
+        }
         let shapes = s.pictures.iter().enumerate().filter(|(_, p)| p.media.is_empty());
         let mut out: Vec<(usize, Vec<Item>)> = shapes
             .map(|(i, p)| {

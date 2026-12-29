@@ -140,6 +140,27 @@ pub struct XmlDoc {
     pub after: Vec<Node>,
 }
 
+impl XmlDoc {
+    /// Rough heap + inline footprint of the full parsed XML document in bytes, including its XML
+    /// declaration and any comments, processing instructions, or whitespace outside the root.
+    pub fn approx_bytes(&self) -> usize {
+        let decl = self.declaration.as_ref().map_or(0, |d| d.version.len() + d.standalone.as_ref().map_or(0, String::len));
+        let before: usize = std::mem::size_of_val(self.before.as_slice()) + self.before.iter().map(Node::approx_bytes).sum::<usize>();
+        let after: usize = std::mem::size_of_val(self.after.as_slice()) + self.after.iter().map(Node::approx_bytes).sum::<usize>();
+        std::mem::size_of::<Self>() + decl + before + self.root.approx_bytes() + after
+    }
+}
+
+impl Node {
+    fn approx_bytes(&self) -> usize {
+        match self {
+            Node::Element(sub) => sub.approx_bytes(),
+            Node::Text(t) | Node::CData(t) | Node::Comment(t) | Node::DocType(t) => t.len(),
+            Node::Pi(target, rest) => target.len() + rest.len(),
+        }
+    }
+}
+
 /// `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`. Written back as UTF-8 whatever
 /// encoding the part was read in.
 #[derive(Clone, Debug, PartialEq)]
@@ -217,11 +238,7 @@ impl Element {
             + self.attrs.iter().map(|a| a.value.len()).sum::<usize>()
             + std::mem::size_of_val(self.children.as_slice());
         for child in &self.children {
-            match child {
-                Node::Element(sub) => bytes += sub.approx_bytes(),
-                Node::Text(t) | Node::CData(t) | Node::Comment(t) | Node::DocType(t) => bytes += t.len(),
-                Node::Pi(target, rest) => bytes += target.len() + rest.len(),
-            }
+            bytes += child.approx_bytes();
         }
         bytes
     }

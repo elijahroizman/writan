@@ -87,11 +87,13 @@ const tools = cache && toolsKey(crates, [
 ], env)
 const scripts = tools && [script, join(dirname(script), 'wasm-tools.mjs')].map(sha256File)
 
-// Built on its own, Word's is as small as it can be in office-slides: what that draws in Word, it
-// mostly draws once, so compiling it takes the browser longer than running it. PowerPoint's module
-// stays quick.
+// Built on their own, Word's and Excel's modules compile office-slides at opt-level="z": what they
+// draw with it is mostly drawn once, so compiling it takes the browser longer than running it.
+// PowerPoint's module keeps the release default so slide rendering stays quick.
 const cargoArgsFor = (job, builtProfile = profile) =>
-  job.pkg === 'office-word-wasm' && builtProfile === 'release' ? ['--config', 'profile.release.package.office-slides.opt-level="z"'] : []
+  (job.pkg === 'office-word-wasm' || job.pkg === 'office-sheets-wasm') && builtProfile === 'release'
+    ? ['--config', 'profile.release.package.office-slides.opt-level="z"']
+    : []
 
 function keyFor(job, builtProfile = profile) {
   return moduleKey(crates, job.pkg, { tools, scripts, profile: builtProfile, simd: job.simd, flags: job.flags, cargoArgs: cargoArgsFor(job, builtProfile) })
@@ -250,9 +252,9 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
       if (wasmOptPath) {
         const bgWasm = join(stageDir, `${job.name}_bg.wasm`)
         const optWasm = `${bgWasm}.opt`
-        // Every document loads Word's, so functions that differ only in a constant are one there, which
-        // is 27 KB less. The others are read once their format is opened.
-        const smaller = job.pkg === 'office-word-wasm' ? ['--merge-similar-functions'] : []
+        // Fold functions that differ only in a constant across every editor module to shrink WASM
+        // download size and browser JIT memory.
+        const smaller = EDITORS.includes(job.pkg) ? ['--merge-similar-functions'] : []
         await run(wasmOptPath, [...inlining, ...wasmOptFlags, ...smaller, splits ? '-g' : '--strip-debug', bgWasm, '-o', optWasm])
         renameSync(optWasm, bgWasm)
         didWasmOpt = true
@@ -355,13 +357,13 @@ const sheetsSplit = {
   entries: 'office_sheets::view::on_demand::split::',
   // Not all of `draw` and `geometry`: what reads a color or a fill for text, and works out a shape's points, is called
   // through a table, and stays.
-  moved: ['office_slides::view::draw::Drawer>::', 'office_slides::view::draw::paint', 'office_sheets::view::controls::', 'office_sheets::view::pivot::', 'office_sheets::view::slicers::', 'office_sheets::view::SheetsView>::read_look', 'office_sheets::view::SheetsView>::give_look', 'office_sheets::view::SheetsView>::paint_rest', 'office_sheets::view::SheetsView>::paint_rules', 'office_sheets::view::SheetsView>::copy_rules', 'office_engine::geometry::preset', 'office_engine::geometry::read_table', 'office_engine::geometry::Definition>::from_table'],
+  moved: ['office_slides::view::draw::Drawer>::', 'office_slides::view::draw::paint', 'office_sheets::view::controls::', 'office_sheets::view::pivot::', 'office_sheets::view::slicers::draw_in', 'office_sheets::view::slicers::shape', 'office_sheets::view::slicers::named', 'office_sheets::view::slicers::Made>::', 'office_sheets::view::slicers::make::', 'office_sheets::view::slicers::ask::', 'office_sheets::view::slicers::edit::', 'office_sheets::view::SheetsView>::read_look', 'office_sheets::view::SheetsView>::give_look', 'office_sheets::view::SheetsView>::paint_rest', 'office_sheets::view::SheetsView>::paint_rules', 'office_sheets::view::SheetsView>::copy_rules', 'office_engine::geometry::preset', 'office_engine::geometry::read_table', 'office_engine::geometry::Definition>::from_table'],
   data: [join(crates, 'office-engine/src/geometry/presets.dat'), join(crates, 'office-sheets/src/view/pivot/styles.dat')],
 }
 const wordJobs = [makeJob('office-word-wasm', 'src/engine/wasm', [...sharedCrates, ...word], reset, { split: wordSplit })]
+const sheetsJobs = [makeJob('office-sheets-wasm', 'src/engine/wasm', [...sharedCrates, ...sheets], reset, { split: sheetsSplit })]
 const officeJobs = [
   makeJob('office-slides-wasm', 'src/engine/wasm', [...sharedCrates, ...slides], reset),
-  makeJob('office-sheets-wasm', 'src/engine/wasm', [...sharedCrates, ...sheets], reset, { split: sheetsSplit }),
   makeJob('office-convert-wasm', 'src/engine/wasm', [...sharedCrates, ...convert], []),
   // Both convert older formats (src/engine/import), and share a folder.
   makeJob('office-ppt-wasm', 'src/engine/ppt/wasm', ['office-legacy', 'office-ppt-wasm'], []),
@@ -383,10 +385,12 @@ const idJson = `${JSON.stringify({ engine: engineId(root) })}\n`
 // Modules of another engine aren't this source's, whatever the files' times say.
 const sameEngine = existsSync(idFile) && readFileSync(idFile, 'utf8') === idJson
 const oldOffice = officeJobs.filter(job => !isFresh(job) || (!sameEngine && EDITORS.includes(job.pkg)))
+const oldSheets = sheetsJobs.filter(job => !isFresh(job) || !sameEngine)
 const oldWord = wordJobs.filter(job => !isFresh(job) || !sameEngine)
 // Until all of these are this source's.
-if (oldOffice.length || oldWord.length) rmSync(idFile, { force: true })
+if (oldOffice.length || oldSheets.length || oldWord.length) rmSync(idFile, { force: true })
 const staleOffice = notKept(oldOffice)
+const staleSheets = notKept(oldSheets)
 const staleWord = notKept(oldWord)
 const stalePdf = notKept(pdfJobs.filter(job => !isFresh(job)))
 const staleMath = notKept(mathJobs.filter(job => !isFresh(job)))
@@ -415,7 +419,10 @@ if (process.argv.includes('--web')) {
 // in parallel in its own target dir.
 await Promise.all([
   (async () => {
-    if (part !== 'word') await build(staleOffice, officeJobs)
+    if (part !== 'word') {
+      await build(staleOffice, officeJobs)
+      await build(staleSheets, sheetsJobs)
+    }
     if (part === 'office') return
     await build(staleWord, wordJobs)
     await build(stalePdf, pdfJobs)

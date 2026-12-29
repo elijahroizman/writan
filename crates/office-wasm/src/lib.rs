@@ -10,6 +10,8 @@
 //! Text is measured by the app (`Host`), with the same fonts the page draws in, so what the
 //! engine lays out is exactly what shows.
 
+pub mod command;
+
 use office_engine::measure::{Font, Measurer, Metrics};
 use wasm_bindgen::prelude::*;
 
