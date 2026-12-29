@@ -2,7 +2,7 @@
 
 Writan adds **Open in Writan** to folders and the file types it opens, and **Open as Word document in Writan** to PDFs. Each system has its own way to add them, but all of them end in the same queue as a double-click (`PendingOpens` in `src-tauri/src/lib.rs`).
 
-When you add a file type, add it to every list below that names types.
+When you add a file type, add it to every list below that names types. `tests/repo/check-kinds.test.mjs` fails for a list that misses one.
 
 ## The command behind them
 
@@ -16,6 +16,7 @@ On a Mac, a command can hand the app only paths. For `--as`, it writes a small r
 
 - `services::install` has to run in the app's setup. When a service starts Writan, AppKit sends the message right after launch.
 - The file types leave out `public.plain-text`, because source code conforms to it and would get the menu too.
+- `.tex`, `.emf` and `.wmf` are left out too: macOS has no type of its own for them to name.
 - The empty `NSRequiredContext` shows the services without the person turning them on.
 - macOS reads the list after the app's first launch from Applications, so a build run from elsewhere may not show them.
 
