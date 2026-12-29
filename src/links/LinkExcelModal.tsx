@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChartSvg } from '../engine/sheets/Chart'
 import type { ExcelLinksController, OpenWorkbook } from './excelLinks'
-import { selectionToA1 } from './excelLinks'
+import { cutNote, selectionToA1 } from './excelLinks'
 
 interface LinkExcelModalProps {
   open: boolean
@@ -327,6 +327,11 @@ export function LinkExcelModal({ open, onClose, controller, targetLabel }: LinkE
                       <div style={{ marginBottom: 6, fontSize: 11, color: 'var(--fg-muted)' }}>
                         Preview: {rangePreview.rows.length} × {rangePreview.rows[0]?.length ?? 0} cells ({rangePreview.sheet}!{rangePreview.range})
                       </div>
+                      {rangePreview.cut && (
+                        <div role="status" style={{ marginBottom: 6, fontWeight: 500 }}>
+                          This range is too big for a link. {cutNote(rangePreview.cut)}
+                        </div>
+                      )}
                       <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
                         <tbody>
                           {rangePreview.rows.slice(0, 6).map((row, ri) => (

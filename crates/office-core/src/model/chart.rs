@@ -383,6 +383,10 @@ pub struct Chart {
     #[serde(default, skip_serializing_if = "AltText::is_none")]
     pub alt: AltText,
     pub anchor: ChartAnchor,
+    /// The `creationId` a chart made here is saved with. One read from a file leaves it out, as logs for crash recovery
+    /// check charts by all that's in here: [`known_by`](crate::formats::xlsx::chart::known_by) reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// For a PivotChart, the first cell of the PivotTable it plots (`Sheet2!$A$3`), so that it goes wherever
     /// that does. A file has the table's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]

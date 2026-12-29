@@ -779,6 +779,17 @@ export interface SeriesInk {
   other?: [string, string | null]
 }
 
+/** What a link finds a chart by. */
+export interface KnownChart {
+  title: string | null
+  /** Its own, which it keeps. Only some files have them. */
+  id?: string
+  /** Its number in the file's drawing. */
+  number?: number
+  /** The first cell each series plots. */
+  cells: string
+}
+
 export interface SheetState {
   sheet: number
   anchor: [number, number]
@@ -805,9 +816,15 @@ export interface RangeCellSnapshot {
 
 export interface RangeSnapshot {
   sheet: string
+  /** All that was asked for, even when `rows` is only the start of it. */
   range: string
   rows: RangeCellSnapshot[][]
+  /** How many rows and columns `range` has, when `rows` doesn't have them all. */
+  cut?: [number, number]
 }
+
+/** An id for a new chart, as Excel gives each. */
+const newChartId = () => `{${crypto.randomUUID().toUpperCase()}}`
 
 /** The order this computer writes dates in, for reading text such as 20/09/2026 as a date. */
 function localDateOrder(): 'dmy' | 'mdy' | 'ymd' {
@@ -957,6 +974,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
       this.refresh()
       return null as T
     }
+    if (cmd.cmd === 'addChart') cmd = { ...cmd, id: newChartId() }
     // Slicers keep their size when the cells under them change theirs, and go with what they pick from.
     const slicers = !NO_CHANGE.has(cmd.cmd) && this.module.hasOnDemand() && this.doc.hasSlicers()
     if (slicers) {
@@ -1212,7 +1230,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
 
   /** Makes a chart of a PivotTable, which goes on plotting all of it. Its place among the sheet's. */
   chartPivot(sheet: number, name: string, kind: ChartKind, combine = false) {
-    return this.pivotDo<{ chart: number }>({ ask: 'chart', sheet, name, kind, combine })
+    return this.pivotDo<{ chart: number }>({ ask: 'chart', sheet, name, kind, combine, id: newChartId() })
   }
 
   // ── Tables
@@ -1627,6 +1645,11 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     const charts = JSON.parse(this.doc.charts(sheet)) as ChartView[]
     this.chartCache.set(sheet, { revision: this.revision, charts })
     return charts
+  }
+
+  /** What links find each of a sheet's charts by, in the order of `chartsOf`. */
+  knownCharts(sheet: number): KnownChart[] {
+    return JSON.parse(this.doc.knownCharts(sheet)) as KnownChart[]
   }
 
   /** Evaluated display text and basic styling for `rangeA1` on `sheet`, for linked tables. */
