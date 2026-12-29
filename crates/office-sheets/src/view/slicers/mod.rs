@@ -172,7 +172,7 @@ fn find(pkg: &Package, source: &str, kind: &str, is: impl Fn(&Element) -> bool) 
 }
 
 /// The first element called `local`, in any namespace, in `el`.
-fn within<'a>(el: &'a Element, local: &str) -> Option<&'a Element> {
+pub(super) fn within<'a>(el: &'a Element, local: &str) -> Option<&'a Element> {
     el.elements().find_map(|e| if e.local == local { Some(e) } else { within(e, local) })
 }
 
