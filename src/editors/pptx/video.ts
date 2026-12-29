@@ -4,10 +4,10 @@ export interface VideoLink {
   url: string
   embedUrl: string
   thumbnailUrl: string | null
-  provider: 'youtube' | 'vimeo' | 'other'
+  provider: 'youtube' | 'vimeo'
 }
 
-/** Recognise YouTube and Vimeo links in any of their usual shapes. */
+/** Recognise YouTube and Vimeo links in any of their usual shapes. Null for any other address. */
 export function parseVideoLink(raw: string): VideoLink | null {
   let url: URL
   try {
@@ -34,7 +34,6 @@ export function parseVideoLink(raw: string): VideoLink | null {
     const vid = /(\d{5,})/.exec(url.pathname)?.[1]
     if (vid) return { url: `https://vimeo.com/${vid}`, embedUrl: `https://player.vimeo.com/video/${vid}?autoplay=1`, thumbnailUrl: null, provider: 'vimeo' }
   }
-  if (url.protocol === 'https:' || url.protocol === 'http:') return { url: url.toString(), embedUrl: url.toString(), thumbnailUrl: null, provider: 'other' }
   return null
 }
 
