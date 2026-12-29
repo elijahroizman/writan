@@ -162,7 +162,7 @@ export function highlightsProblem(text) {
 /** What the app is built from. A nightly with changes only elsewhere would be the same app again. */
 const APP = [
   ...['src', 'crates', 'src-tauri', 'public', 'assets', 'index.html', 'headless.html', 'vite.config.ts', 'package.json', 'package-lock.json'],
-  ...['engine', 'wasm-tools', 'licenses'].map((script) => `scripts/${script}.mjs`),
+  ...['engine.mjs', 'wasm-tools.mjs', 'licenses.mjs', 'debian-repack.sh', 'arch-package.sh'].map((script) => `scripts/${script}`),
 ]
 
 /**
