@@ -530,13 +530,17 @@ impl SheetsView {
         let sel = self.sel;
         let before = if book { self.sheets().to_vec() } else { vec![self.sheets()[sheet].clone()] };
         let mut steps = self.shift_all(sheet, &name, axis, at, n, !book, f);
+        let after = if book { self.sheets().to_vec() } else { vec![self.sheets()[sheet].clone()] };
+        if matches!(axis, Axis::Col) && n > 0 {
+            self.head_columns(sheet, &mut steps);
+        }
         let shift = Some(super::Shift { sheet, rows: matches!(axis, Axis::Row), at, n, with: steps.len() as i32 });
         let moved = shift.map(|s| vec![s]);
         let main = if book {
-            CStep::Book { before, after: self.sheets().to_vec(), shift, moved, stale: false }
+            CStep::Book { before, after, shift, moved, stale: false }
         } else {
-            let before = before.into_iter().next().unwrap();
-            CStep::Sheet { sheet, before: Box::new(before), after: Box::new(self.sheets()[sheet].clone()), shift, moved }
+            let [before, after] = [before, after].map(|sheets| Box::new(sheets.into_iter().next().unwrap()));
+            CStep::Sheet { sheet, before, after, shift, moved }
         };
         steps.insert(0, main);
         self.changed(if book || steps.len() > 1 { None } else { Some(sheet) });
@@ -627,6 +631,9 @@ impl SheetsView {
             let (before, after) = (Box::new(before[sheet].clone()), Box::new(self.sheets()[sheet].clone()));
             CStep::Sheet { sheet, before, after, shift, moved }
         };
+        if shifts.iter().any(|s| !s.rows && s.n > 0) {
+            self.head_columns(sheet, &mut companions);
+        }
         Some((main, companions))
     }
 
