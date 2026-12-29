@@ -3080,7 +3080,7 @@ impl WordView {
             self.record(splices, None, None);
         }
         self.story = prev_story;
-        if let Some(part) = super::on_demand::swap_beside(self, &beside, &id, reshaped).filter(|_| !in_text) {
+        if let Some(part) = super::on_demand::swap_beside(self, &beside, media, &id, reshaped).filter(|_| !in_text) {
             id = part;
         }
         if grouped {
@@ -3188,7 +3188,7 @@ impl WordView {
             self.record(splices, None, None);
             self.story = prev_story;
         }
-        done |= !beside.is_empty() && super::on_demand::swap_beside(self, &beside, &media, None).is_some();
+        done |= !beside.is_empty() && super::on_demand::swap_beside(self, &beside, tag, &media, None).is_some();
         self.end_group();
         done
     }
