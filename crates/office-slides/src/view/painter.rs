@@ -193,7 +193,7 @@ impl SlidesView {
 
     /// Where the selection in the text being edited starts and ends, without a paragraph it only
     /// touches the start of.
-    fn text_reach(&self, blocks: &[Block]) -> Option<(Pos, Pos)> {
+    pub(super) fn text_reach(&self, blocks: &[Block]) -> Option<(Pos, Pos)> {
         let (from, mut to) = self.sel.editing.as_ref()?.sel.ordered();
         if from.path != to.path && to.offset == 0 {
             if let Some(path) = pos::prev_para(blocks, &to.path) {

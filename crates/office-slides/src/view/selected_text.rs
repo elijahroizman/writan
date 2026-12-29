@@ -20,7 +20,7 @@ const POINT: f64 = 12_700.0;
 /// The space between new columns: with none, as PowerPoint has it, their lines run into each other.
 const GAP: i64 = 228_600;
 
-fn is_text(f: &Frame) -> bool {
+pub(super) fn is_text(f: &Frame) -> bool {
     matches!(f.content, FrameContent::Shape { connector: false, .. } | FrameContent::Table { .. }) && frame_math_tag(f).is_none()
 }
 
@@ -159,6 +159,7 @@ impl SlidesView {
             Some(LineSpacing::Multiple(m)) => json!((m.fraction() * 100.0).round() / 100.0),
             None => json!(1.0),
         };
+        look["level"] = json!(p.props.level.unwrap_or(0));
         look["spaceBefore"] = json!(space("spcBef"));
         look["spaceAfter"] = json!(space("spcAft"));
         if cell.is_none() {
