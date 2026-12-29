@@ -1,4 +1,4 @@
-import { ExternalLink, FileSpreadsheet, Link2, RefreshCw, Unlink } from 'lucide-react'
+import { CircleAlert, ExternalLink, FileSpreadsheet, Link2, RefreshCw, Unlink } from 'lucide-react'
 import type { ExcelLink, ExcelLinksController } from './excelLinks'
 import { cutNote, findOpenWorkbook, linkLabel } from './excelLinks'
 
@@ -35,9 +35,20 @@ const iconBtnStyle: React.CSSProperties = {
   cursor: 'pointer',
 }
 
+/** Why a link couldn't update. */
+function Problem({ why }: { why: string | undefined }) {
+  if (!why) return null
+  return (
+    <div role="status" style={{ display: 'flex', gap: 5, fontSize: 11, color: 'var(--danger)', overflowWrap: 'anywhere' }}>
+      <CircleAlert size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+      <span style={{ minWidth: 0 }}>{why}</span>
+    </div>
+  )
+}
+
 export function LinkedExcelSection({ controller, activeTag, onOpenInsert, onOpenSource }: LinkedExcelSectionProps) {
   const active = controller.getByTag(activeTag)
-  const { links, updating } = controller
+  const { links, problems, updating } = controller
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }} data-testid="linked-excel-section">
@@ -77,6 +88,7 @@ export function LinkedExcelSection({ controller, activeTag, onOpenInsert, onOpen
             {active.workbookName} · {linkLabel(active)}
           </div>
           {active.cut && <div style={{ fontSize: 11, color: 'var(--fg-muted)' }}>{cutNote(active.cut)}</div>}
+          <Problem why={problems.get(active.id)} />
           <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--fg-muted)', cursor: 'pointer' }}>
             <input
               type="checkbox"
@@ -189,6 +201,7 @@ export function LinkedExcelSection({ controller, activeTag, onOpenInsert, onOpen
                     {link.kind === 'range' ? 'Range' : 'Chart'} · {live ? 'Live' : link.workbookPath ? 'On disk' : 'Offline'}
                   </div>
                   {link.cut && <div style={{ fontSize: 10, color: 'var(--fg-muted)' }}>{cutNote(link.cut)}</div>}
+                  {link !== active && <Problem why={problems.get(link.id)} />}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
                   <button

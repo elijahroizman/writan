@@ -14,7 +14,7 @@ Cells arrive as a table, and a chart as a picture.
 
 ## Keep it up to date
 
-While the workbook is open in Writan, the link follows its changes. To stop that, select the linked table or chart and turn off **Auto-update** under **Linked Excel** in the inspector.
+While the workbook is open in Writan, the link follows its changes. If it can't, **Linked Excel** shows why under the link. To stop that, select the linked table or chart and turn off **Auto-update** under **Linked Excel** in the inspector.
 
 Writan doesn't watch a workbook that isn't open. If it changed in the meantime, open it, or click **Update now** beside the link. **Update all** does it for every link in the document. If a link can't be updated, both say why.
 
