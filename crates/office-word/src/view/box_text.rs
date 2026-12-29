@@ -578,6 +578,16 @@ impl WordView {
         area.text().find(path).map(|(p, x, y)| (p.clone(), x, y))
     }
 
+    /// Whether the open box's text is turned on the page.
+    pub(super) fn in_turned_box(&mut self, host: &mut dyn Measurer) -> bool {
+        self.editing_box() && self.open_area(host).is_some_and(|(_, area, _)| area.turn.degrees().abs() > 0.01)
+    }
+
+    /// Which way the text at `path` in it is turned in its table cell.
+    pub(super) fn turn_in_box(&mut self, host: &mut dyn Measurer, path: &Path) -> i8 {
+        self.open_area(host).map_or(0, |(_, area, _)| area.text().turn_of(path))
+    }
+
     pub(super) fn box_blocks(&self) -> &[Block] {
         self.open.as_ref().map_or(&[], |o| &o.blocks)
     }

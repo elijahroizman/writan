@@ -362,7 +362,7 @@ impl WordView {
             StoryId::Body => self.sections.iter().find(|s| path.0[0] >= s.first && path.0[0] <= s.last).map_or(0, |s| s.flow.turn_of(path)),
             StoryId::Story(i) => self.story_flow(host, i, self.story_page).map_or(0, |f| f.turn_of(path)),
             StoryId::Note(i) => self.note_shown(host, i, None).map_or(0, |n| n.flow.turn_of(path)),
-            StoryId::Box(_) => 0,
+            StoryId::Box(_) => self.turn_in_box(host, path),
         }
     }
 
