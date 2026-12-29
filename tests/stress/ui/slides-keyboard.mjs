@@ -101,6 +101,31 @@ try {
   await show.waitFor({ state: 'detached' })
   await page.waitForTimeout(500)
   check('Escape before the show fills the screen leaves nothing full screen', !(await full()))
+
+  // Caps Lock makes N and P capitals. With Ctrl they're the app's own keys, not the show's.
+  const place = async () => (await page.locator('.present-hud').textContent()).trim()[0]
+  await page.keyboard.press('F5')
+  await show.waitFor()
+  const places = []
+  for (const key of ['N', 'n', 'P', 'p']) {
+    await page.keyboard.press(key)
+    places.push(await place())
+  }
+  check('N and P turn the slides, with Caps Lock too', places.join('') === '2321', places.join(''))
+  await page.keyboard.press('Escape')
+  await show.waitFor({ state: 'detached' })
+
+  // From a hidden slide, the show starts at the visible one after it, or else before it.
+  for (const [hidden, slide] of [[1, 2], [2, 2]]) {
+    await run({ cmd: 'toggleHidden', indexes: [hidden] })
+    await run({ cmd: 'setActive', index: hidden })
+    await page.keyboard.press('Shift+F5')
+    await show.waitFor()
+    check(`from hidden slide ${hidden + 1} of 3, the show starts at the nearest one`, (await place()) === String(slide), await place())
+    await page.keyboard.press('Escape')
+    await show.waitFor({ state: 'detached' })
+    await run({ cmd: 'toggleHidden', indexes: [hidden] })
+  }
 } finally {
   await done(browser, logs)
 }

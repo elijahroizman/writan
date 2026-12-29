@@ -52,7 +52,9 @@ export function PresentMode({
   const order = useMemo(() => slides.map((s, i) => ({ s, i })).filter(({ s }) => !s.hidden), [slides])
   // Track the shown slide by ID so reorders keep us on it, with a clamped fallback if it disappears.
   const [target, setTarget] = useState<{ id: string | null; fallbackPos: number }>(() => {
-    const initial = Math.max(0, order.findIndex(({ i }) => i >= startIndex))
+    // From a hidden slide, the visible one after it, or else the last one before it.
+    const from = order.findIndex(({ i }) => i >= startIndex)
+    const initial = Math.max(0, from < 0 ? order.length - 1 : from)
     return { id: order[initial]?.s.id ?? null, fallbackPos: initial }
   })
   const pos = useMemo(() => {
@@ -315,14 +317,15 @@ export function PresentMode({
     const onKey = (e: KeyboardEvent) => {
       // Typing in a field over the show, such as the command palette's.
       if (typingIn(e.target)) return
-      // A key with ⌘, Ctrl or Alt is a command, never a letter of the slideshow's.
-      if ((e.key.toLowerCase() === 's' && !e.metaKey && !e.ctrlKey && !e.altKey) || pressedShortcut(e, 'pptx.presenter')) {
+      // A key with ⌘, Ctrl or Alt is a command, never a letter of the slideshow's. Caps Lock makes letters capitals.
+      const letter = e.metaKey || e.ctrlKey || e.altKey ? '' : e.key.toLowerCase()
+      if (letter === 's' || pressedShortcut(e, 'pptx.presenter')) {
         if (!e.repeat) togglePresenter()
       }
       // A presenter's button reached with Tab answers its own keys.
       else if ((e.key === 'Enter' || e.key === ' ') && (e.target as Partial<HTMLElement> | null)?.closest?.('.presenter button')) return
-      else if (['ArrowRight', 'ArrowDown', ' ', 'PageDown', 'Enter', 'n'].includes(e.key)) go(1)
-      else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace', 'p'].includes(e.key)) go(-1)
+      else if (['ArrowRight', 'ArrowDown', ' ', 'PageDown', 'Enter'].includes(e.key) || letter === 'n') go(1)
+      else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].includes(e.key) || letter === 'p') go(-1)
       else if (e.key === 'Home') jump(0)
       else if (e.key === 'End') jump(order.length - 1)
       else if (e.key === 'Escape') escapeRef.current()
@@ -382,7 +385,7 @@ export function PresentMode({
     const url = hit?.link?.url
     if (hit && url) {
       const videoLink = parseVideoLink(url)
-      if (videoLink && videoLink.provider !== 'other') {
+      if (videoLink) {
         setVideo({ embed: videoLink.embedUrl, rect: { left: left + hit.x * scale, top: top + hit.y * scale, width: hit.width * scale, height: hit.height * scale } })
       } else {
         void platform.openExternal(url)
