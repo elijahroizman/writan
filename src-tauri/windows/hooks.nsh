@@ -167,6 +167,7 @@
   !insertmacro ${macro} ".xlsb"
   !insertmacro ${macro} ".ods"
   !insertmacro ${macro} ".csv"
+  !insertmacro ${macro} ".tsv"
   !insertmacro ${macro} ".pdf"
   !insertmacro ${macro} ".md"
   !insertmacro ${macro} ".markdown"
