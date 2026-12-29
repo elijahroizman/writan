@@ -437,12 +437,11 @@ export function useExcelLinks(
         if ('problem' in out) problems.push(`${linkLabel(link)}: ${out.problem}`)
         else updates.set(link.id, out.now)
       }
-      if (updates.size > 0 || currentLinks.some((l) => !presentTags.has(linkTagFor(l.id)))) {
-        setLinks((prev) =>
-          prev
-            .filter((l) => presentTags.has(linkTagFor(l.id)))
-            .map((l) => ({ ...l, ...updates.get(l.id) })),
-        )
+      const gone = new Map(currentLinks.filter((l) => !presentTags.has(linkTagFor(l.id))).map((l) => [l.id, l]))
+      // Undo can still bring back what they were on.
+      for (const [id, link] of gone) unlinkedHistoryRef.current.set(id, link)
+      if (updates.size > 0 || gone.size > 0) {
+        setLinks((prev) => prev.filter((l) => !gone.has(l.id)).map((l) => ({ ...l, ...updates.get(l.id) })))
         if (updates.size > 0) onMutatedRef.current?.()
       }
       if (problems.length) void showMessage(problems.join('\n'), problems.length > 1 ? 'Can’t update these links' : 'Can’t update this link')
