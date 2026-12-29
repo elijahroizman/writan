@@ -9,7 +9,10 @@
 // Each request is one RPC call to the object. Every RPC method runs without awaiting, so the
 // object's one-request-at-a-time guarantee makes each check and change atomic, and the ones that
 // write several rows do it in a transaction. Old rows are deleted by the object's alarm, which is
-// set for when the oldest row may go. Wrong codes are counted in memory and write nothing.
+// set for when the next row may go. Wrong codes are counted in memory and write nothing.
+//
+// PRIVACY.md says how long the addresses of computers that create codes are kept. Whenever there's
+// a create event, the alarm is set for when it has to go.
 
 import { DurableObject } from "cloudflare:workers";
 
@@ -23,12 +26,21 @@ const MAX_ADDR_BYTES = 8192;
 const MAX_BODY_BYTES = 2 * MAX_ADDR_BYTES;
 // The alarm time is rounded up to this, so rows that may go within the same hour go in one alarm.
 const PRUNE_ROUND_MS = 60 * 60 * 1000;
+// The same for create events, which hold IP addresses, so they go within 12 minutes. However many
+// codes are made, that's at most one alarm every two minutes.
+const EVENT_ROUND_MS = 2 * 60 * 1000;
 // An alarm this late is taken to be gone, and the next request asks storage about it.
 const ALARM_LATE_MS = 10 * 60 * 1000;
 // At most this many addresses' wrong codes are tracked at once (a few MB).
 const MAX_TRACKED_ADDRESSES = 20_000;
 
 const CODE_RE = /^\d{6}$/;
+
+// `keepUntil` is the last moment a row must stay. It may go from the next millisecond, so its alarm
+// is the first whole `round` after that.
+const alarmAfter = (keepUntil, round) => Math.ceil((keepUntil + 1) / round) * round;
+const roomAlarm = (expiresAt) => alarmAfter(expiresAt + RETENTION_MS, PRUNE_ROUND_MS);
+const eventAlarm = (ts) => alarmAfter(ts + CREATE_WINDOW_MS, EVENT_ROUND_MS);
 
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
@@ -189,22 +201,32 @@ export class RoomDirectory extends DurableObject {
       this.alarmAt = await ctx.storage.getAlarm();
       // Rows from before alarms existed, or after a lost alarm, still get an alarm.
       if (this.alarmAt === null) this.scheduleNextPrune();
+      // The version before this one left events waiting for the rooms' alarm.
+      else this.scheduleEvents();
     });
   }
 
   // Keeps expired rooms a day so a host that slept can still renew or rotate with its hostSecret;
   // lookups only see rooms that haven't run out. Older versions also kept wrong codes here, as
   // `miss` events; they go the same way. Only the alarm prunes, so `expires_at` and `ts` have no
-  // index: one would add a row write to every renewal to save reads a few times a day.
+  // index: one would add a row write to every renewal to save reads in the alarm. Reads the rooms
+  // once when none may go yet, as in most alarms for create events. Returns when the oldest room
+  // left runs out, or null.
   prune(now) {
-    this.sql.exec("DELETE FROM rooms WHERE expires_at < ?", now - RETENTION_MS);
     this.sql.exec("DELETE FROM rate_limits WHERE ts < ?", now - CREATE_WINDOW_MS);
+    const oldest = this.oldest("rooms", "expires_at");
+    if (oldest === null || oldest >= now - RETENTION_MS) return oldest;
+    this.sql.exec("DELETE FROM rooms WHERE expires_at < ?", now - RETENTION_MS);
+    return this.oldest("rooms", "expires_at");
   }
 
-  // `keepUntil` is the last moment a row must stay. `prune` deletes it from the next millisecond,
-  // so the alarm is the first whole hour after that.
-  setAlarmAt(keepUntil) {
-    const when = Math.ceil((keepUntil + 1) / PRUNE_ROUND_MS) * PRUNE_ROUND_MS;
+  oldest(table, column) {
+    const t = this.sql.exec(`SELECT MIN(${column}) AS t FROM ${table}`).toArray()[0]?.t;
+    return t === null || t === undefined ? null : Number(t);
+  }
+
+  // Sets the alarm, unless there's one by then. Only ever moves it earlier.
+  setAlarmAt(when) {
     if (this.alarmAt !== null && this.alarmAt <= when) return;
     this.alarmAt = when;
     // Requests don't await it: the output gate holds the response until the alarm is stored, and
@@ -225,30 +247,36 @@ export class RoomDirectory extends DurableObject {
     return write;
   }
 
-  // After a write: the alarm only has to exist, since each alarm sets the next one from what's
-  // left. So one alarm covers every row written before it fires.
-  noteWrite(keepUntil) {
-    if (this.alarmAt === null && !this.alarmFailed) this.setAlarmAt(keepUntil);
+  // After a write that needs an alarm by `when`. The next creates and renewals find that one set
+  // and write none: each alarm sets the next one from what's left.
+  noteWrite(when) {
+    if (!this.alarmFailed) this.setAlarmAt(when);
   }
 
-  // Sets the alarm for when the oldest room may go, or with no rooms, the oldest rate-limit event.
-  // Rate-limit events wait for the rooms' alarm: deleting them sooner gains nothing, since the
-  // checks only count recent ones. Only ever moves the alarm earlier. Reads both tables, since
-  // `expires_at` and `ts` have no index, so it only runs in the alarm and on a cold start without
-  // an alarm. Returns the alarm write, if any.
-  scheduleNextPrune() {
-    const room = this.sql.exec("SELECT MIN(expires_at) AS t FROM rooms").toArray()[0]?.t;
-    if (room !== null && room !== undefined) return this.setAlarmAt(Number(room) + RETENTION_MS);
-    const event = this.sql.exec("SELECT MIN(ts) AS t FROM rate_limits").toArray()[0]?.t;
-    if (event !== null && event !== undefined) return this.setAlarmAt(Number(event) + CREATE_WINDOW_MS);
+  // Sets the alarm for when the next row may go, given when the oldest room runs out. Reads the
+  // tables, since `expires_at` and `ts` have no index, so it only runs in the alarm and on a cold
+  // start without an alarm. Returns the alarm write, if any.
+  scheduleNextPrune(room = this.oldest("rooms", "expires_at")) {
+    const event = this.oldest("rate_limits", "ts");
+    const times = [];
+    if (room !== null) times.push(roomAlarm(room));
+    if (event !== null) times.push(eventAlarm(event));
+    if (times.length) return this.setAlarmAt(Math.min(...times));
+  }
+
+  // Moves the alarm earlier if there are create events it would keep too long. They're few: only
+  // those of the last minutes. Never sets one for right now, which would replace a retry Cloudflare
+  // has pending.
+  scheduleEvents() {
+    const event = this.oldest("rate_limits", "ts");
+    if (event !== null) this.setAlarmAt(Math.max(eventAlarm(event), Date.now() + EVENT_ROUND_MS));
   }
 
   // Cloudflare retries a failed alarm up to six times, then drops it.
   async alarm() {
     this.alarmAt = null;
     try {
-      this.prune(Date.now());
-      await this.scheduleNextPrune();
+      await this.scheduleNextPrune(this.prune(Date.now()));
       this.alarmFailed = false;
     } catch (e) {
       this.alarmFailed = true;
@@ -256,11 +284,12 @@ export class RoomDirectory extends DurableObject {
     }
   }
 
-  // With no alarm but rows left, sets one for the next hour. It only checks whether a row exists:
-  // finding the oldest reads the whole table, so the alarm does that.
+  // With no alarm but rows left, sets one: for the create events, or else for the next hour. It
+  // only checks whether a room exists: finding the oldest reads them all, so the alarm does that.
   repairAlarm(now) {
     if (this.alarmAt !== null || this.alarmFailed) return;
-    if (this.hasRow("rooms") || this.hasRow("rate_limits")) this.setAlarmAt(now);
+    this.scheduleEvents();
+    if (this.hasRow("rooms")) this.setAlarmAt(alarmAfter(now, PRUNE_ROUND_MS));
   }
 
   // Before each request, after a failure: asks storage for the alarm. A retry Cloudflare has
@@ -278,12 +307,13 @@ export class RoomDirectory extends DurableObject {
       .then((stored) => {
         if (stored !== null) {
           this.alarmAt = stored;
+          // The write that failed may have been the one for the create events.
+          this.scheduleEvents();
           return;
         }
         this.alarmAt = null;
-        const rowsLeft = this.hasRow("rooms") || this.hasRow("rate_limits");
         this.alarmFailed = false;
-        if (rowsLeft) this.setAlarmAt(Date.now());
+        this.repairAlarm(Date.now());
       })
       .catch(() => {})
       .finally(() => {
@@ -395,7 +425,7 @@ export class RoomDirectory extends DurableObject {
       this.sql.exec("INSERT INTO rate_limits (ip, kind, ts) VALUES (?, 'create', ?)", ip, now);
       return { status: 201, code, expiresAt, ttlSecs: ROOM_TTL_MS / 1000, hostSecret };
     });
-    if (res.status === 201) this.noteWrite(res.expiresAt + RETENTION_MS);
+    if (res.status === 201) this.noteWrite(eventAlarm(now));
     return res;
   }
 
@@ -441,7 +471,7 @@ export class RoomDirectory extends DurableObject {
       const expiresAt = this.insertRoom(code, addr ?? String(row.endpoint_addr), secret, now);
       return { status: 200, code, expiresAt, ttlSecs: ROOM_TTL_MS / 1000 };
     });
-    if (res.status === 200) this.noteWrite(res.expiresAt + RETENTION_MS);
+    if (res.status === 200) this.noteWrite(roomAlarm(res.expiresAt));
     return res;
   }
 
@@ -453,7 +483,7 @@ export class RoomDirectory extends DurableObject {
     if (!this.hostRow(code, secret, now)) return { status: 404 };
     const expiresAt = now + ROOM_TTL_MS;
     this.sql.exec("UPDATE rooms SET expires_at = ? WHERE code = ?", expiresAt, code);
-    this.noteWrite(expiresAt + RETENTION_MS);
+    this.noteWrite(roomAlarm(expiresAt));
     return { status: 200, expiresAt, ttlSecs: ROOM_TTL_MS / 1000 };
   }
 
@@ -464,16 +494,10 @@ export class RoomDirectory extends DurableObject {
     this.sql.exec("DELETE FROM rooms WHERE code = ?", code);
     if (this.alarmAt === null) {
       this.repairAlarm(now);
-    } else if (!this.hasRow("rooms")) {
-      // The last room gone: the create events can go when their window ends, not a day later, and
-      // with nothing left there's nothing to wake for. Checks for any row rather than the oldest,
-      // which would read the whole table on every delete.
-      if (this.hasRow("rate_limits")) {
-        this.setAlarmAt(now + CREATE_WINDOW_MS);
-      } else {
-        this.alarmAt = null;
-        this.ctx.storage.deleteAlarm();
-      }
+    } else if (!this.hasRow("rooms") && !this.hasRow("rate_limits")) {
+      // With nothing left there's nothing to wake for. Create events have their alarm already.
+      this.alarmAt = null;
+      this.ctx.storage.deleteAlarm();
     }
     return { status: 204 };
   }
