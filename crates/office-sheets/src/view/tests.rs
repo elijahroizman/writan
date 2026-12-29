@@ -1930,6 +1930,34 @@ fn a_charts_alt_text_leaves_its_part_alone() {
 }
 
 #[test]
+fn a_new_chart_keeps_its_id_in_the_file() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    for (i, text) in ["Sales", "1", "2"].iter().enumerate() {
+        v.set_input(0, CellRef::new(i as u32, 0), text);
+    }
+    let id = "{1E5C0A6B-0A0B-4C0D-8E0F-101112131415}";
+    let column = office_core::model::ChartKind::Column;
+    v.add_chart_as(0, Range::parse("A1:A3").unwrap(), column, false, Some(id.into())).unwrap();
+    v.set_chart(0, 0, &crate::view::ChartPatch { alt: Some(office_core::drawing::AltText::new(None, true)), ..Default::default() });
+    let mut read = SheetsView::open(&v.save().unwrap(), "book.xlsx").unwrap();
+    read.set_chart(0, 0, &crate::view::ChartPatch { title: Some("Revenue".into()), ..Default::default() });
+    let charts = SheetsView::open(&read.save().unwrap(), "book.xlsx").unwrap().charts(0);
+    assert_eq!((charts[0].id.as_deref(), charts[0].title.as_deref()), (Some(id), Some("Revenue")));
+    assert!(charts[0].alt.decorative && charts[0].number.is_some() && charts[0].cells == "Sheet1!$A$2", "{:?}", charts[0]);
+}
+
+#[test]
+fn a_linked_range_says_when_its_cut() {
+    let v = SheetsView::blank(Kind::Sheets);
+    let of = |range: &str| {
+        let s = v.range_snapshot(0, Range::parse(range).unwrap()).unwrap();
+        (s.rows.len(), s.rows[0].len(), s.range, s.cut)
+    };
+    assert_eq!(of("B2:BL201"), (200, 63, "B2:BL201".into(), None));
+    assert_eq!(of("B2:BM301"), (200, 63, "B2:BM301".into(), Some([300, 64])));
+}
+
+#[test]
 fn a_cell_formatted_as_text_keeps_whats_typed() {
     let mut v = SheetsView::blank(Kind::Sheets);
     let at = |a: &str| CellRef::parse(a).unwrap();

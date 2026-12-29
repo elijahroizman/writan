@@ -41,6 +41,12 @@ pub struct ChartView {
     /// Whether it plots a PivotTable, which a scatter chart can't.
     pub pivot: bool,
     pub alt: AltText,
+    /// What links know it by: its own id, its number in the drawing, and the first cell each series plots.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
+    pub cells: String,
     /// Grid pixels.
     pub x: f64,
     pub y: f64,
@@ -1117,6 +1123,9 @@ impl SheetsView {
                     legend: c.legend,
                     pivot: c.pivot.is_some(),
                     alt: c.alt.clone(),
+                    id: c.id.clone(),
+                    number: c.source.as_ref().map(|s| s.number).filter(|n| *n > 0),
+                    cells: c.series.iter().map(|s| s.values.split(':').next().unwrap_or_default()).collect::<Vec<_>>().join(","),
                     x,
                     y,
                     w,
@@ -1223,16 +1232,17 @@ impl SheetsView {
     /// Makes a chart of the cells in `range` (or, for one cell, the block of filled cells around
     /// it), beside them. Returns its index, or none if there's nothing to plot, or not what it takes.
     pub fn add_chart(&mut self, sheet: usize, range: Range, kind: ChartKind) -> Option<usize> {
-        self.add_chart_as(sheet, range, kind, false)
+        self.add_chart_as(sheet, range, kind, false, None)
     }
 
-    /// [`SheetsView::add_chart`], or with `combine` a combination chart, with the last series as a line.
-    pub fn add_chart_as(&mut self, sheet: usize, range: Range, kind: ChartKind, combine: bool) -> Option<usize> {
+    /// [`SheetsView::add_chart`], or with `combine` a combination chart, with the last series as a line. `id` is its
+    /// [`Chart::id`].
+    pub fn add_chart_as(&mut self, sheet: usize, range: Range, kind: ChartKind, combine: bool, id: Option<String>) -> Option<usize> {
         let s = self.sheets().get(sheet)?;
         let range = if range.start == range.end { current_region(s, range.start) } else { range };
         let (series, title) = self.series_for(sheet, range, kind)?;
         let legend = (series.len() > 1 || !kind.has_axes()).then_some(LegendPosition::Bottom);
-        let chart = Chart { title, legend, series, ..Default::default() };
+        let chart = Chart { title, legend, series, id, ..Default::default() };
         let chart = plotted(chart, &ChartPatch { kind: (!combine).then_some(kind), combine, ..Default::default() })?;
         Some(self.put_chart_at(sheet, chart, CellRef::new(range.start.row, range.end.col.saturating_add(1))))
     }

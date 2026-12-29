@@ -2396,14 +2396,14 @@ impl SheetsView {
         }
     }
 
-    /// Evaluated display text and basic styling for every cell in `range` (clamped to 200x63),
-    /// for embedding a linked Excel range into Word or Slides.
+    /// Evaluated display text and basic styling for the cells in `range`, up to its first 200 rows and 63
+    /// columns, for embedding a linked Excel range into Word or Slides.
     pub fn range_snapshot(&self, sheet: usize, range: Range) -> Option<RangeSnapshot> {
         let s = self.sheets().get(sheet)?;
         let r0 = range.start.row.min(range.end.row);
         let c0 = range.start.col.min(range.end.col);
-        let r1 = range.start.row.max(range.end.row).min(r0 + 199);
-        let c1 = range.start.col.max(range.end.col).min(c0 + 62);
+        let end = CellRef::new(range.start.row.max(range.end.row), range.start.col.max(range.end.col));
+        let (r1, c1) = (end.row.min(r0 + 199), end.col.min(c0 + 62));
         let theme = self.doc.theme.clone();
         let css = |c: &office_core::drawing::Color| c.resolve(&|n| theme.as_ref()?.scheme_color(n)).rgb.hex();
         let mut rows = Vec::with_capacity((r1 - r0 + 1) as usize);
@@ -2429,8 +2429,9 @@ impl SheetsView {
             }
             rows.push(cells);
         }
-        let norm = Range { start: CellRef::new(r0, c0), end: CellRef::new(r1, c1) };
-        Some(RangeSnapshot { sheet: s.name.clone(), range: norm.to_string(), rows })
+        let whole = Range { start: CellRef::new(r0, c0), end };
+        let cut = (end != CellRef::new(r1, c1)).then(|| [whole.rows(), whole.cols()]);
+        Some(RangeSnapshot { sheet: s.name.clone(), range: whole.to_string(), rows, cut })
     }
 }
 
@@ -2455,8 +2456,12 @@ pub struct RangeCellSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct RangeSnapshot {
     pub sheet: String,
+    /// All that was asked for, even when `rows` is only the start of it.
     pub range: String,
     pub rows: Vec<Vec<RangeCellSnapshot>>,
+    /// How many rows and columns `range` has, when `rows` doesn't have them all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cut: Option<[u32; 2]>,
 }
 
 /// What a sheet's view says about `name`, on or off.

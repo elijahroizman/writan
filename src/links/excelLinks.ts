@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ChartView, RangeCellSnapshot, RangeSnapshot, SheetsEngine } from '../engine/sheets/engine'
+import type { RangeCellSnapshot, RangeSnapshot, SheetsEngine } from '../engine/sheets/engine'
 import { columnName } from '../lib/columnName'
-import { readFile } from '../lib/platform'
+import { isProtected } from '../lib/officeTypes'
+import { pathExists, readFile, showMessage } from '../lib/platform'
+import { findLinkedChart, type LinkedChart, rememberChart } from './findChart'
 
 export const EXCEL_LINK_PREFIX = 'writan:excel-link:'
 export const EXCEL_LINKS_PART = 'writan/excel-links.json'
 export const EXCEL_LINK_CLIPBOARD = 'application/x-writan-excel-link'
 
-export interface ExcelLink {
+/** The most rows and columns of a linked range that are shown (`range_snapshot` in the engine). */
+const [MOST_ROWS, MOST_COLS] = [200, 63]
+
+export interface ExcelLink extends LinkedChart {
   id: string
   kind: 'range' | 'chart'
   workbookName: string
@@ -15,8 +20,8 @@ export interface ExcelLink {
   workbookTabId?: string
   sheet: string
   range?: string
-  chartIndex?: number
-  chartTitle?: string
+  /** How many rows and columns `range` has, when that's more than are shown. */
+  cut?: [number, number]
   autoUpdate: boolean
   lastUpdatedAt: number
 }
@@ -34,6 +39,17 @@ export interface OpenWorkbook {
   name: string
   path: string | null
   engine: SheetsEngine
+}
+
+/** What a link to a range with this many rows and columns leaves out. */
+export function cutNote([rows, cols]: [number, number]): string {
+  const part = (n: number, most: number, what: string) => (n > most ? [`the first ${most} of ${n.toLocaleString()} ${what}`] : [])
+  return `Shows only ${[...part(rows, MOST_ROWS, 'rows'), ...part(cols, MOST_COLS, 'columns')].join(' and ')}.`
+}
+
+export function linkLabel(link: ExcelLink): string {
+  if (link.kind === 'range') return `${link.sheet}!${link.range ?? 'A1'}`
+  return link.chartTitle || `Chart ${(link.chartIndex ?? 0) + 1}`
 }
 
 export function linkTagFor(id: string): string {
@@ -137,63 +153,72 @@ export function findOpenWorkbook(link: Pick<ExcelLink, 'workbookPath' | 'workboo
 export interface ResolvedLinkData {
   kind: 'range' | 'chart'
   range?: RangeSnapshot
-  chart?: { bytes: Uint8Array; width: number; height: number; title: string }
+  chart?: { bytes: Uint8Array; width: number; height: number; is: LinkedChart }
   resolvedSheet: string
-  resolvedRange?: string
 }
+
+/** Why a link can't be updated, to show. */
+class LinkProblem extends Error {}
+
+const AGAIN = 'Unlink it and link it again.'
 
 async function withWorkbookEngine<T>(
   link: Pick<ExcelLink, 'workbookPath' | 'workbookTabId' | 'workbookName'>,
   fn: (engine: SheetsEngine) => Promise<T>,
-): Promise<T | null> {
+): Promise<T> {
   const open = findOpenWorkbook(link)
   if (open) return fn(open.engine)
-  if (!link.workbookPath) return null
+  const name = `“${link.workbookName}”`
+  if (!link.workbookPath) throw new LinkProblem(`${name} isn’t open, and it wasn’t saved yet when this was linked. If you saved it since, open it, then unlink this and link it again.`)
+  let bytes: Uint8Array
   try {
-    const [bytes, { SheetsEngine }] = await Promise.all([readFile(link.workbookPath), import('../engine/sheets/engine')])
-    const engine = await SheetsEngine.open(bytes, link.workbookName)
-    try {
-      return await fn(engine)
-    } finally {
-      engine.dispose()
-    }
-  } catch {
-    return null
+    bytes = await readFile(link.workbookPath)
+  } catch (err) {
+    if (!(await pathExists(link.workbookPath).catch(() => true))) throw new LinkProblem(`${name} isn’t at ${link.workbookPath} anymore. If it was moved or renamed, open it where it is now, then unlink this and link it again.`)
+    throw err
+  }
+  if (isProtected(bytes)) throw new LinkProblem(`${name} has a password. Open it in Writan first.`)
+  const { SheetsEngine } = await import('../engine/sheets/engine')
+  const engine = await SheetsEngine.open(bytes, link.workbookName)
+  try {
+    return await fn(engine)
+  } finally {
+    engine.dispose()
   }
 }
 
-function findChartOnSheet(engine: SheetsEngine, sheetIdx: number, chartIndex?: number, chartTitle?: string): ChartView | null {
-  const charts = engine.chartsOf(sheetIdx)
-  if (!charts.length) return null
-  if (chartTitle) {
-    if (chartIndex != null && charts[chartIndex]?.title === chartTitle) return charts[chartIndex]
-    return charts.find((c) => c.title === chartTitle) ?? null
+/** What a link shows now, or why that can't be had. */
+export async function resolveExcelLink(link: ExcelLink): Promise<ResolvedLinkData | { problem: string }> {
+  try {
+    return await withWorkbookEngine(link, async (engine): Promise<ResolvedLinkData> => {
+      const sheetIdx = engine.sheets.findIndex((s) => s.name === link.sheet)
+      if (sheetIdx < 0) throw new LinkProblem(`“${link.workbookName}” has no sheet called “${link.sheet}” anymore. If it was renamed, unlink this and link it again.`)
+      if (link.kind === 'range') {
+        const snap = engine.rangeSnapshot(sheetIdx, link.range || 'A1')
+        if (!snap || !snap.rows.length) throw new LinkProblem(`${linkLabel(link)} isn’t a range Writan can read. ${AGAIN}`)
+        return { kind: 'range', range: snap, resolvedSheet: snap.sheet }
+      }
+      const charts = engine.chartsOf(sheetIdx)
+      const at = findLinkedChart(charts, link)
+      if (at === null) throw new LinkProblem(`Writan can’t find the chart “${linkLabel(link)}” on “${link.sheet}”. It was deleted, or changed so much that it isn’t clear which one it is. ${AGAIN}`)
+      const { renderChartToPng } = await import('./chartImage')
+      const rendered = await renderChartToPng(charts[at])
+      return { kind: 'chart', chart: { ...rendered, is: rememberChart(charts[at], at) }, resolvedSheet: link.sheet }
+    })
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err)
+    return { problem: err instanceof LinkProblem ? why : `“${link.workbookName}” couldn’t be read: ${why}` }
   }
-  if (chartIndex != null) return charts[chartIndex] ?? null
-  return charts[0] ?? null
 }
 
-export async function resolveExcelLink(link: ExcelLink): Promise<ResolvedLinkData | null> {
-  return withWorkbookEngine(link, async (engine) => {
-    const sheetIdx = engine.sheets.findIndex((s) => s.name === link.sheet)
-    if (sheetIdx < 0) return null
-    const resolvedSheet = engine.sheets[sheetIdx].name
-    if (link.kind === 'range') {
-      const snap = engine.rangeSnapshot(sheetIdx, link.range || 'A1')
-      if (!snap || !snap.rows.length) return null
-      return { kind: 'range', range: snap, resolvedSheet: snap.sheet, resolvedRange: snap.range }
-    }
-    const chart = findChartOnSheet(engine, sheetIdx, link.chartIndex, link.chartTitle)
-    if (!chart) return null
-    const { renderChartToPng } = await import('./chartImage')
-    const rendered = await renderChartToPng(chart)
-    return {
-      kind: 'chart',
-      chart: { ...rendered, title: chart.title ?? link.chartTitle ?? 'Linked Chart' },
-      resolvedSheet,
-    }
-  })
-}
+/** A link once the document shows `data`. */
+const updated = (link: ExcelLink, data: ResolvedLinkData): ExcelLink => ({
+  ...link,
+  lastUpdatedAt: Date.now(),
+  sheet: data.resolvedSheet,
+  ...(data.range && { range: data.range.range, cut: data.range.cut }),
+  ...data.chart?.is,
+})
 
 // ---- OOXML zip persistence (`writan/excel-links.json`) ----
 
@@ -303,6 +328,7 @@ export interface ExcelLinksController {
   insertRange(source: { workbook: OpenWorkbook; sheet: string; range: string; autoUpdate?: boolean }): Promise<ExcelLink | null>
   insertChart(source: { workbook: OpenWorkbook; sheet: string; chartIndex: number; autoUpdate?: boolean }): Promise<ExcelLink | null>
   insertFromClipboard(clip: ExcelClipboardLink): Promise<ExcelLink | null>
+  /** Both say why when they can't, in a dialog. */
   updateLink(id: string): Promise<boolean>
   updateAll(): Promise<number>
   unlink(id: string): void
@@ -346,17 +372,14 @@ export function useExcelLinks(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dep])
 
-  const applyResolved = useCallback((link: ExcelLink, data: ResolvedLinkData): boolean => {
-    const t = targetRef.current
-    if (!t) return false
+  /** Puts what a link shows now in the document. The link as it is then, or why it can't be updated. */
+  const refresh = useCallback(async (link: ExcelLink): Promise<{ data: ResolvedLinkData } | { problem: string }> => {
+    const data = await resolveExcelLink(link)
+    if ('problem' in data) return data
     const tag = linkTagFor(link.id)
-    if (data.kind === 'range' && data.range) {
-      return t.updateLinkedTable(tag, data.range.rows)
-    }
-    if (data.kind === 'chart' && data.chart) {
-      return t.updateLinkedImage(tag, data.chart.bytes, 'image/png')
-    }
-    return false
+    const t = targetRef.current
+    const done = data.range ? t?.updateLinkedTable(tag, data.range.rows) : data.chart && t?.updateLinkedImage(tag, data.chart.bytes, 'image/png')
+    return done ? { data } : { problem: `The linked ${link.kind === 'range' ? 'table' : 'picture'} isn’t in this document anymore.` }
   }, [])
 
   const updateLink = useCallback(
@@ -365,26 +388,19 @@ export function useExcelLinks(
       if (!link || !targetRef.current) return false
       setUpdating(true)
       try {
-        const resolved = await resolveExcelLink(link)
-        if (!resolved) return false
-        const ok = applyResolved(link, resolved)
-        if (ok) {
-          const now = Date.now()
-          setLinks((prev) =>
-            prev.map((l) =>
-              l.id === id
-                ? { ...l, lastUpdatedAt: now, sheet: resolved.resolvedSheet, range: resolved.resolvedRange ?? l.range }
-                : l,
-            ),
-          )
-          onMutatedRef.current?.()
+        const out = await refresh(link)
+        if ('problem' in out) {
+          void showMessage(out.problem, 'Can’t update this link')
+          return false
         }
-        return ok
+        setLinks((prev) => prev.map((l) => (l.id === id ? updated(l, out.data) : l)))
+        onMutatedRef.current?.()
+        return true
       } finally {
         setUpdating(false)
       }
     },
-    [applyResolved],
+    [refresh],
   )
 
   const syncRestoredLinks = useCallback((): ExcelLink[] => {
@@ -410,34 +426,33 @@ export function useExcelLinks(
     const currentLinks = syncRestoredLinks()
     if (!targetRef.current || !currentLinks.length) return 0
     setUpdating(true)
-    let count = 0
     try {
       const presentTags = new Set(targetRef.current.linkedTags())
       const activeLinks = currentLinks.filter((l) => presentTags.has(linkTagFor(l.id)))
-      const updates = new Map<string, { now: number; sheet: string; range?: string }>()
+      const updates = new Map<string, ResolvedLinkData>()
+      const problems: string[] = []
       for (const link of activeLinks) {
-        const resolved = await resolveExcelLink(link)
-        if (resolved && applyResolved(link, resolved)) {
-          count++
-          updates.set(link.id, { now: Date.now(), sheet: resolved.resolvedSheet, range: resolved.resolvedRange })
-        }
+        const out = await refresh(link)
+        if ('problem' in out) problems.push(`${linkLabel(link)}: ${out.problem}`)
+        else updates.set(link.id, out.data)
       }
       if (updates.size > 0 || activeLinks.length !== linksRef.current.length) {
         setLinks((prev) =>
           prev
             .filter((l) => presentTags.has(linkTagFor(l.id)))
             .map((l) => {
-              const u = updates.get(l.id)
-              return u ? { ...l, lastUpdatedAt: u.now, sheet: u.sheet, range: u.range ?? l.range } : l
+              const data = updates.get(l.id)
+              return data ? updated(l, data) : l
             }),
         )
-        if (count > 0) onMutatedRef.current?.()
+        if (updates.size > 0) onMutatedRef.current?.()
       }
-      return count
+      if (problems.length) void showMessage(problems.join('\n'), problems.length > 1 ? 'Can’t update these links' : 'Can’t update this link')
+      return updates.size
     } finally {
       setUpdating(false)
     }
-  }, [applyResolved])
+  }, [refresh, syncRestoredLinks])
 
   // Subscribe to open workbook changes and auto-update matching links (debounced 120ms).
   useEffect(() => {
@@ -456,17 +471,18 @@ export function useExcelLinks(
         return open != null && (tabs.length === 0 || tabs.includes(open.tabId))
       })
       if (!matching.length) return
-      let changed = false
-      const updated = new Map<string, number>()
+      const updates = new Map<string, ResolvedLinkData>()
       for (const link of matching) {
-        const resolved = await resolveExcelLink(link)
-        if (resolved && applyResolved(link, resolved)) {
-          changed = true
-          updated.set(link.id, Date.now())
-        }
+        const out = await refresh(link)
+        if ('data' in out) updates.set(link.id, out.data)
       }
-      if (changed) {
-        setLinks((prev) => prev.map((l) => (updated.has(l.id) ? { ...l, lastUpdatedAt: updated.get(l.id)! } : l)))
+      if (updates.size) {
+        setLinks((prev) =>
+          prev.map((l) => {
+            const data = updates.get(l.id)
+            return data ? updated(l, data) : l
+          }),
+        )
         onMutatedRef.current?.()
       }
     }
@@ -488,7 +504,7 @@ export function useExcelLinks(
       unsub()
       if (timer) clearTimeout(timer)
     }
-  }, [applyResolved])
+  }, [refresh, syncRestoredLinks])
 
   const insertRange = useCallback(
     async ({
@@ -519,6 +535,7 @@ export function useExcelLinks(
         workbookTabId: workbook.tabId,
         sheet: snap.sheet,
         range: snap.range,
+        cut: snap.cut,
         autoUpdate,
         lastUpdatedAt: Date.now(),
       }
@@ -561,8 +578,7 @@ export function useExcelLinks(
         workbookPath: workbook.path,
         workbookTabId: workbook.tabId,
         sheet: workbook.engine.sheets[sheetIdx]?.name ?? sheet,
-        chartIndex,
-        chartTitle: chart.title || undefined,
+        ...rememberChart(chart, chartIndex),
         autoUpdate,
         lastUpdatedAt: Date.now(),
       }
