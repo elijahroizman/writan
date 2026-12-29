@@ -34,17 +34,20 @@ try {
         [app, engine, path],
       )
     const run = (cmd) => page.evaluate(([engine, cmd]) => window[engine].run(cmd), [engine, cmd])
-    const remove = async () => {
-      if (kind === 'docx') await run({ cmd: 'selectAll' })
-      await run(kind === 'docx' ? { cmd: 'delete', word: false } : { cmd: 'delete' })
-    }
 
     await view.locator('button[title="Link a live range or chart from an open Excel workbook"]').click()
     await modal.locator('[data-testid="excel-link-range"]').fill('A1:B2')
     await modal.locator('[data-testid="excel-link-insert-btn"]').click()
     await modal.waitFor({ state: 'detached' })
     await rows.waitFor()
-    await remove()
+    if (kind === 'docx') {
+      await run({ cmd: 'selectAll' })
+      await run({ cmd: 'delete', word: false })
+    } else {
+      // With its slide, so undo doesn't select it.
+      await run({ cmd: 'addSlide', after: 0 })
+      await run({ cmd: 'deleteSlides', indexes: [0] })
+    }
     check(`${name}: the table is deleted`, (await tags()) === 0)
 
     await view.locator('[data-testid="update-all-excel-links"]').click()
