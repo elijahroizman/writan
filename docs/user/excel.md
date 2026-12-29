@@ -29,7 +29,7 @@ Drag the small square at the corner of the selection over the cells to fill. Wri
 - **Whole rows and columns:** click their headings first. New cells in them take the format.
 - **Copy a format:** use the [format painter](format-painter.md).
 
-Merging keeps only the content of the top-left cell, and Writan doesn't ask first. Undo brings the rest back.
+Merging keeps only the content of the top-left cell. Writan asks first when other cells have something in them, and undo brings it back.
 
 ## Change rows and columns
 
