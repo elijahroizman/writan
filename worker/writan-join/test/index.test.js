@@ -526,12 +526,15 @@ test("wrong codes write no rows, and a flood of addresses fails closed", async (
 
 test("a failed alarm write is tried again by the next request", async () => {
   const shard = createEnv();
-  let failures = 2;
+  // Refuses every write until told otherwise: one repair may write twice, for the create events and
+  // then for an hour that ends sooner.
+  let refusing = true;
+  let refused = 0;
   const dir = await shard.live();
   const realSet = dir.ctx.storage.setAlarm;
   dir.ctx.storage.setAlarm = async (when) => {
-    if (failures > 0) {
-      failures--;
+    if (refusing) {
+      refused++;
       throw new Error("write refused");
     }
     return realSet(when);
@@ -541,10 +544,14 @@ test("a failed alarm write is tried again by the next request", async () => {
   assert.equal(dir.alarmAt, null);
   assert.equal(dir.alarmFailed, true);
   // The next request tries again, and fails again.
+  const before = refused;
   await worker.fetch(req(`/rooms/${created.code}`), shard.env);
   await new Promise((r) => setImmediate(r));
+  assert.ok(refused > before);
   assert.equal(dir.alarmAt, null);
+  assert.equal(dir.alarmFailed, true);
   // Writes work again: a lookup puts the alarm back.
+  refusing = false;
   await worker.fetch(req(`/rooms/${created.code}`), shard.env);
   await new Promise((r) => setImmediate(r));
   const { ts } = shard.db.prepare("SELECT ts FROM rate_limits").get();
