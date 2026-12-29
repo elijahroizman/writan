@@ -50,6 +50,33 @@ try {
   check('text fields keep it, for paste and spelling', await webMenu('textarea[aria-label="Speaker notes"]'))
   await page.locator('.slide-item').first().click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'Duplicate slide' }).waitFor()
+  await page.keyboard.press('Escape')
+
+  // A table's last row or column goes at once when it's empty. With text in it, Writan asks.
+  await run({ cmd: 'insertTable', rows: 3, cols: 3 })
+  const table = await last()
+  const size = async () => Object.values((await last()).table).slice(0, 2).join('x')
+  const ask = page.getByRole('alertdialog')
+  const fewer = (what) => page.getByRole('button', { name: `Fewer ${what}` }).click()
+  await fewer('rows')
+  await fewer('columns')
+  check('an empty last row and column go at once', (await size()) === '2x2' && !(await ask.count()), await size())
+  await run({ cmd: 'beginEdit', id: Number(table.id), x: null, y: null })
+  for (let i = 0; i < 3; i++) await run({ cmd: 'tab', shift: false })
+  await run({ cmd: 'insertText', text: 'kept' })
+  await run({ cmd: 'endEdit' })
+  for (const [what, left] of [['rows', '1x2'], ['columns', '2x1']]) {
+    await fewer(what)
+    const asked = await ask.waitFor({ timeout: 3000 }).then(() => true, () => false)
+    if (asked) await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    check(`fewer ${what} asks before it deletes text, and Cancel keeps it`, asked && (await size()) === '2x2' && (await last()).text.includes('kept'), await size())
+    if (!asked) { await run({ cmd: 'undo' }); continue }
+    await fewer(what)
+    await ask.getByRole('button', { name: 'Delete', exact: true }).click()
+    await page.waitForTimeout(100)
+    check(`and Delete deletes the ${what === 'rows' ? 'row' : 'column'}`, (await size()) === left, await size())
+    await run({ cmd: 'undo' })
+  }
 } finally {
   await done(browser, logs)
 }
