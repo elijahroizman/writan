@@ -3,7 +3,7 @@
 // Colours, radii and type come from the tokens at the top of styles/app.css (the brand board's
 // light and dark palettes), which themes override.
 
-import { ChevronDown, FileText } from 'lucide-react'
+import { Check, ChevronDown, FileText } from 'lucide-react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, InputHTMLAttributes, TextareaHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { createContext, Fragment, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -483,7 +483,9 @@ export interface MenuEntry {
   separatorBefore?: boolean
   danger?: boolean
   disabled?: boolean
-  /** Starts a group under this title, in a menu with columns. */
+  /** For one that turns something on or off. Picking it leaves the menu open, to change several. */
+  checked?: boolean
+  /** Starts a group under this title. */
   heading?: string
   /** Optional warm-up triggered on pointerdown or after a brief hover/focus dwell. */
   onIntent?: () => void
@@ -611,7 +613,8 @@ export function PopoverMenu({
             {item.heading && <div className="menu-heading">{item.heading}</div>}
             <button
               type="button"
-              role="menuitem"
+              role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+              aria-checked={item.checked}
               title={columns ? item.label : undefined}
               aria-label={columns ? item.label : undefined}
               className={`menu-item ${item.danger ? 'danger' : ''}`}
@@ -630,10 +633,11 @@ export function PopoverMenu({
               }
               onClick={() => {
                 clearIntent()
-                onClose()
+                if (item.checked === undefined) onClose()
                 item.onSelect()
               }}
             >
+              {item.checked !== undefined && <Check size={14} aria-hidden style={{ visibility: item.checked ? undefined : 'hidden' }} />}
               {item.icon}
               {!columns && <span className="label">{item.label}</span>}
               <Kbd keys={item.shortcut} />

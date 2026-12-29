@@ -1098,6 +1098,10 @@ function Inspector({
               // Nothing set on the paragraph itself: it spaces lines as its style says.
               placeholder="From style"
             />
+          </Section>
+        ),
+        spacing: (
+          <Section title="Indents and spacing">
             <IndentFields value={editor ? indents.value : null} set={indents.set} onEnter={backToDocument} />
             <ParagraphFormat />
           </Section>
@@ -1184,8 +1188,8 @@ function Inspector({
             <TrackedChanges />
           </CommentsSection>
         ),
-        'linked-excel': (
-          <Section title="Linked Excel" collapsible defaultOpen={excelLinks.links.length > 0 || !!editor?.state.linkTag}>
+        'linked-excel': (excelLinks.links.length > 0 || !!editor?.state.linkTag) && (
+          <Section title="Linked Excel" collapsible>
             <LinkedExcelSection
               controller={excelLinks}
               activeTag={editor?.state.linkTag}
