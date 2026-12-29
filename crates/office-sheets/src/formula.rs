@@ -1550,6 +1550,122 @@ pub fn rename_table(src: &str, old: &str, new: &str) -> Option<String> {
     rename_word(src, old, new, |sheet, after| sheet.is_none() && after != Some(b'('))
 }
 
+/// A column's name as a formula has it between brackets.
+pub(crate) fn column_text(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if matches!(c, '[' | ']' | '#' | '\'' | '@') {
+            out.push('\'');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The formula with a table's columns called what `new` says, where it calls one something else. `is_it` tells the table by
+/// its name, or by `None` where the formula means the one it's in. `None` when that changes nothing. As with
+/// [`rename_table`], one the evaluator can't read still follows.
+pub(crate) fn rename_columns<'n>(src: &str, is_it: impl Fn(Option<&str>) -> bool, new: impl Fn(&str) -> Option<&'n str>) -> Option<String> {
+    if !src.contains('[') {
+        return None;
+    }
+    let b = src.as_bytes();
+    let (mut out, mut from, mut i) = (String::new(), 0, 0);
+    // The name just before.
+    let mut word = None;
+    while i < b.len() {
+        let table = word.take();
+        match b[i] {
+            b'"' | b'\'' => i = quoted(b, i),
+            b'[' => match table_reference(&src[i..], table.map(str::to_string)) {
+                Ok((r, len)) => {
+                    // One in another workbook (`Book.xlsx!Sales[Amount]`) isn't it.
+                    let before = i.checked_sub(1 + table.map_or(0, str::len)).map(|j| b[j]);
+                    if !matches!(before, Some(b'!' | b']')) && r.first_column.is_some() && is_it(table) {
+                        if let Some(text) = columns_renamed(&src[i..i + len], &new) {
+                            out.push_str(&src[from..i]);
+                            out.push_str(&text);
+                            from = i + len;
+                        }
+                    }
+                    i += len;
+                }
+                Err(_) => i = bracket_end(b, i).unwrap_or(b.len()),
+            },
+            _ => {
+                let ident = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '\\');
+                let rest = &src[i..];
+                let len = rest.find(|c| !ident(c)).unwrap_or(rest.len());
+                if len > 0 {
+                    word = Some(&rest[..len]);
+                }
+                i += len.max(rest.chars().next().filter(|_| len == 0).map_or(0, char::len_utf8));
+            }
+        }
+    }
+    (from > 0).then(|| out + &src[from..])
+}
+
+/// Past a string or a quoted sheet name that starts at `i`: `""` and `''` are their own quotes.
+fn quoted(b: &[u8], mut i: usize) -> usize {
+    let q = b[i];
+    i += 1;
+    while i < b.len() {
+        if b[i] == q && b.get(i + 1) != Some(&q) {
+            break;
+        }
+        i += if b[i] == q { 2 } else { 1 };
+    }
+    i + 1
+}
+
+/// What's in a table reference's brackets (`[Amount]`, `[@Amount]`, `[[#Data],[Name]:[Amount]]`), and those, for
+/// [`rename_columns`].
+fn columns_renamed<'n>(src: &str, new: &impl Fn(&str) -> Option<&'n str>) -> Option<String> {
+    let b = src.as_bytes();
+    let row = b.get(1) == Some(&b'@');
+    let start = 1 + usize::from(row);
+    let nested = src[start..].trim_start().starts_with('[');
+    let (mut out, mut from) = (String::new(), 0);
+    let mut i = if nested { start } else { start - 1 };
+    loop {
+        let open = if nested { i + src[i..].find('[')? } else { i };
+        let first = open + 1;
+        let mut end = first;
+        while b.get(end).is_some_and(|c| *c != b']') {
+            end += if b[end] == b'\'' { 2 } else { 1 };
+        }
+        let text = src.get(first..end)?;
+        let mut chars = text.chars();
+        let name: String = std::iter::from_fn(|| chars.next().and_then(|c| if c == '\'' { chars.next() } else { Some(c) })).collect();
+        if let Some(new) = new(&name).filter(|_| !text.starts_with('#')) {
+            let text = column_text(new);
+            out.push_str(&src[from..first]);
+            // `[@Unit price]` needs brackets of its own.
+            if row && !nested && !new.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                out.push_str(&format!("[{text}]"));
+            } else {
+                out.push_str(&text);
+            }
+            from = end;
+        }
+        i = end + 1;
+        if !nested || !src.get(i..)?.contains('[') {
+            break;
+        }
+    }
+    if from == 0 {
+        return None;
+    }
+    out.push_str(&src[from..]);
+    // Nor do they stay when it no longer needs them, so that a name that changes back leaves the formula as it was.
+    let bare = |name: &&str| !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_');
+    Some(match out.strip_prefix("[@[").and_then(|rest| rest.strip_suffix("]]")).filter(bare) {
+        Some(name) => format!("[@{name}]"),
+        None => out,
+    })
+}
+
 /// The same for what `is_it` says yes to, given the sheet that's written before it (`Data!Sales`), if there is one, and what
 /// comes after it.
 pub(crate) fn rename_word(src: &str, old: &str, new: &str, is_it: impl Fn(Option<&str>, Option<u8>) -> bool) -> Option<String> {
