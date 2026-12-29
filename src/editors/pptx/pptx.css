@@ -220,6 +220,11 @@
   cursor: default;
 }
 
+.present .slide-surface .ln {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
 .present-video {
   position: absolute;
   /* Above the slide's swap layers, which stack with z-index 1 and 2. */

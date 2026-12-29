@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use office_core::drawing::{Color, Fill, Line, Rgb, Rgba, Xfrm};
 use office_core::formats::common::from_media_ref;
-use office_core::model::{Document, Frame, FrameContent, Slide, Table};
+use office_core::model::{Block, Document, Frame, FrameContent, Slide, Table};
 use office_core::opc::Package;
 use office_core::xml::{ns, Element};
 use office_engine::display::{self, r, Item, Layer, NoObjects, Objects, Sink};
@@ -689,7 +689,11 @@ impl Drawer<'_, '_, '_> {
         let (x, y, settings, flow) = self.text_flow_with_rect::<DIAGRAM>(sctx, f, body, b, look, c, rect);
         let space = b.for_text(settings.vertical);
         let mut items = Vec::new();
-        let links = |_: &Path, _: u32| None;
+        let doc = self.doc;
+        let clicked =
+            |at: &Path, offset: u32| super::clicks::link_at(doc.package.as_ref(), part, body.paragraphs.get(at.block() as usize)?, offset);
+        // SmartArt's text has none, and Word draws it too.
+        let links: display::Links = if DIAGRAM { &|_, _| None } else { &clicked };
         // WordArt fills the whole box. The one being edited shows flat, but its outlines are asked for.
         let bent = if DIAGRAM {
             None
@@ -739,14 +743,7 @@ impl Drawer<'_, '_, '_> {
                 let (mut words, mut lines) = (Vec::new(), Lines::default());
                 for &(from, to, left) in &flow.columns {
                     let (x, y) = (x + left, -top - from.max(0.0));
-                    display::paint_para(
-                        self.ctx,
-                        p,
-                        x,
-                        y,
-                        (from, to),
-                        &mut Sink { objects: &mut &flow.equations, links: &links, out: &mut words },
-                    );
+                    display::paint_para(self.ctx, p, x, y, (from, to), &mut Sink { objects: &mut &flow.equations, links, out: &mut words });
                     lines.para(self.ctx, p, x, y, (from, to));
                 }
                 let words = self.shadowed(words);
@@ -768,7 +765,7 @@ impl Drawer<'_, '_, '_> {
                 let (x, y) = (x + left, y - from.max(0.0));
                 // Word draws SmartArt, and whatever a `dyn` leads to is in the file it starts with.
                 let objects: &mut dyn Objects = if DIAGRAM { &mut NoObjects } else { &mut &flow.equations };
-                let sink = &mut Sink { objects, links: &links, out: &mut items };
+                let sink = &mut Sink { objects, links, out: &mut items };
                 display::paint_flow(self.ctx, &flow.flow, x, y, (from, to), sink);
                 if dressed {
                     lines.flow(self.ctx, &flow.flow, x, y, (from, to));
@@ -819,7 +816,14 @@ impl Drawer<'_, '_, '_> {
         let flow = flow::layout_table(self.ctx, self.cache, &mut resolver, t, Path::top(0), b.w);
         let (fills, equations) = (std::mem::take(&mut resolver.fills), std::mem::take(&mut resolver.equations));
         let found = fills.iter().filter_map(|(at, rich)| Some((*at, self.found(rich, part, sctx.art_master)?))).collect();
-        let links = |_: &Path, _: u32| None;
+        let doc = self.doc;
+        let links = |at: &Path, offset: u32| {
+            let (_, row, col) = at.cell()?;
+            match t.rows.get(row as usize)?.cells.get(col as usize)?.blocks.get(at.block() as usize)? {
+                Block::Paragraph(p) => super::clicks::link_at(doc.package.as_ref(), part, p, offset),
+                _ => None,
+            }
+        };
         let mut items = Vec::new();
         let all = (f64::MIN, f64::MAX);
         let mut cells = RichCells { fills, found, b, equations: &equations };

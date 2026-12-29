@@ -24,7 +24,7 @@ const NO_CLIPS: { slide?: string; clips: ClipsPlaying } = { clips: {} }
 
 /**
  * Full-screen slideshow. Arrow keys, space or a click advance; esc ends. Clicking an object
- * with a link opens it, and video links play right on the slide. Moving forward plays the
+ * or words with a link opens it, and video links play right on the slide. Moving forward plays the
  * slide's animations a click at a time, clicking a trigger shape plays its own animation,
  * then the next slide's transition, and a slide set to advance after a time does so.
  *
@@ -375,6 +375,9 @@ export function PresentMode({
 
   const onClick = (e: React.MouseEvent) => {
     if (!current) return
+    // Linked words are the only thing drawn on a slide that a pointer finds (pptx.css).
+    const words = (e.target as HTMLElement).closest<HTMLElement>('[data-link]')?.dataset.link
+    if (words) return words.startsWith('jump:') ? follow(words.slice(5)) : void platform.openExternal(words)
     // Hit-test linked objects, topmost first.
     const stage = stageRef.current!.getBoundingClientRect()
     const x = (e.clientX - stage.left - left) / scale
