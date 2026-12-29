@@ -62,6 +62,8 @@ cd src-tauri && cargo test
 cd crates && cargo test
 ```
 
+`tests/office-validator` checks a file against Office's formats with Microsoft's Open XML SDK, which catches much of what makes Office offer to repair a file. The engines' `fit_offices_formats` tests run it on files they save, in CI and with `cargo test --lib -- --ignored fit_offices_formats` (it needs .NET 8 or newer). For any file: `dotnet run --project tests/office-validator -- file.xlsx`. It misses some things, such as the order of a workbook's lists of slicers, so open files in Office before a release.
+
 Type checking uses [tsc-rs](https://github.com/pingdotgg/ts-rust) rather than `tsc` because it was fastest here on 8 cores in Nov 2026 (0.19 s vs 0.22 s `tsrs`, 0.23 s `tsc-ts`, 0.50 s TypeScript 7.1 beta). Version 0.9.0 cut the app check from 0.55 s to 0.23 s, and its peak memory from 380 MB to 193 MB, on 4 cores in Dec 2026. Its `--fast` flag made no difference here.
 
 ## Testing in a browser

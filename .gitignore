@@ -7,6 +7,8 @@ public/licenses.json
 release
 crates/target
 crates/collab-wasm/target
+tests/office-validator/bin
+tests/office-validator/obj
 src/engine/wasm
 src/lib/pdf/wasm
 src/math/wasm
