@@ -1166,7 +1166,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     return mayComment.current
   }
   const startComment = async (marks: CommentDraft['marks']) => {
-    const author = marks.length ? await actions.signer() : null
+    const author = await actions.signer()
     if (!author) return
     setSelected(null)
     setComment({ author, marks })
@@ -1202,14 +1202,20 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     void perform(
       async () => {
         added = []
-        for (const { key, box, annot, note } of notes) {
-          const pageIdx = indexOfKey(key)
-          const mark = await call((s) => s.engine.call('addComment', [key, annot, note], { priority: Priority.action }))
-          added.push(marksRemoval(key, [mark]))
-          walRef.current.rememberCreated(key, mark.id)
-          if (pageIdx >= 0) walRef.current.record({ t: 'addComment', page: pageIdx, annot: { ...annot, id: note.id, pageIndex: pageIdx }, note })
-          else walRef.current.invalidate()
-          touch(key, annot.type === PdfAnnotationSubtype.HIGHLIGHT ? box : undefined)
+        try {
+          for (const { key, box, annot, note } of notes) {
+            const pageIdx = indexOfKey(key)
+            const mark = await call((s) => s.engine.call('addComment', [key, annot, note], { priority: Priority.action }))
+            added.push(marksRemoval(key, [mark]))
+            walRef.current.rememberCreated(key, mark.id)
+            if (pageIdx >= 0) walRef.current.record({ t: 'addComment', page: pageIdx, annot: { ...annot, id: note.id, pageIndex: pageIdx }, note })
+            else walRef.current.invalidate()
+            touch(key, annot.type === PdfAnnotationSubtype.HIGHLIGHT ? box : undefined)
+          }
+        } catch (err) {
+          // All of it or none: what's in without a step couldn't be undone.
+          for (const mark of added) await mark.remove()
+          throw err
         }
       },
       async () => {
@@ -1566,7 +1572,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       // With text selected, the comment goes on that.
       if (selectionRef.current && !selectionRef.current.empty) {
         setTool('select')
-        void takeHighlights().then(startComment)
+        // (Pages without text can be selected too.)
+        void takeHighlights().then((marks) => (marks.length ? startComment(marks) : setTool('comment')))
         return
       }
     }
