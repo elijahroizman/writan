@@ -11,6 +11,15 @@ What's particular to presentations. The view is in `crates/office-slides/src/vie
 
 Drawings of charts and SmartArt are kept by what they're made of (`graphics.rs`). Fonts, styles and the theme aren't in that key, so a change to those has to call `touch_all()`.
 
+## Slides from another presentation
+
+A copy is a small presentation with only the picked slides (`copied.rs`). Pasting adds the parts they point at to the package **outside the undo history**, each named by its bytes:
+
+- Everyone sharing the deck gets the same names, and the parts go in the change's `extra`, all of them each time. One that was too big to send can have been dropped since.
+- Saving leaves out what no slide shows. Until then they stay for redo, also when undoing a theme puts back an older package (`put_design`).
+- A pasted slide's `relationship_source` is a part that holds only relationships, so its markup keeps its ids.
+- An edited chart keeps its name when it's saved. So a part with the right name can hold something else, and `Brought::put` compares them.
+
 ## Two people on one slide
 
 Changes merge by frame, then by paragraph, table cell or part of a shape's look (`merge_slide` in `collab.rs`). Traps:

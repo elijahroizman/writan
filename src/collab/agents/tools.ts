@@ -604,7 +604,11 @@ async function runOn(session: AgentSession, copy: Copy, engine: Engine, name: st
         copy.kind === 'docx'
           ? await wordTool(engine as WordEngine, name, args, local, copy.history)
           : copy.kind === 'pptx'
-            ? await slidesTool(engine as SlidesEngine, name, args, local, session.who.name)
+            ? await slidesTool(engine as SlidesEngine, name, args, local, session.who.name, async (document) => {
+                const { copy: other, engine } = await session.copy(document)
+                if (other.kind !== 'pptx') throw new ToolError(`${document} isn’t a presentation.`)
+                return engine as SlidesEngine
+              })
             : name === 'add_picture'
               ? await addPictureTo(engine as SheetsEngine, args, local)
               : name === 'edit_sheet_shape' || name === 'add_sheet_shape'

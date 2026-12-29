@@ -16,6 +16,7 @@ mod collab;
 mod commands;
 mod comments;
 mod connect;
+mod copied;
 mod design;
 mod designs;
 mod draw;
@@ -492,11 +493,14 @@ impl SlidesView {
     }
 
     pub fn save(&mut self) -> office_core::Result<Vec<u8>> {
-        let compiler = Compiler::new().with_layer(Decks);
+        Compiler::new().with_layer(Decks).write_as::<Pptx>(&self.to_write())
+    }
+
+    /// The document as it goes in a file: in a group, a placeholder is one only while it's open here.
+    fn to_write(&self) -> std::borrow::Cow<'_, Document> {
         if !self.slides().iter().any(placeholder::grouped) {
-            return compiler.write_as::<Pptx>(&self.doc);
+            return std::borrow::Cow::Borrowed(&self.doc);
         }
-        // In a group, a placeholder is one only while it's open here.
         let mut doc = self.doc.clone();
         if let Body::Slides { slides, .. } = &mut doc.body {
             for (slide, own) in slides.iter_mut().zip(self.slides()) {
@@ -505,7 +509,7 @@ impl SlidesView {
                 }
             }
         }
-        compiler.write_as::<Pptx>(&doc)
+        std::borrow::Cow::Owned(doc)
     }
 
     pub fn mark_saved(&mut self) {

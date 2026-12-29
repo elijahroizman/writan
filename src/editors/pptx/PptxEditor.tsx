@@ -40,6 +40,7 @@ import type { Element, SlideInfo } from '../../engine/slides/engine'
 import { DESIGNS, SlidesEngine } from '../../engine/slides/engine'
 import { slidesPdfSnapshot } from '../../engine/slides/pdf'
 import { SlideCanvas, SLIDES_CLIPBOARD, toggleText } from '../../engine/slides/SlideCanvas'
+import { copySlidesFromMenu, keptSlides, slidesIn } from '../../engine/slides/slideClipboard'
 import { editPicture } from '../../lib/editPicture'
 import { usePinchZoom } from '../../lib/pinch'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
@@ -401,13 +402,30 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   }
   const insertImage = async () => addImages(await platform.pickImages({ multiple: true }))
 
-  // Pasting an image anywhere in the deck (not in a text field) puts it on the slide.
+  /** Puts copied slides after the one at `after`, and picks them. */
+  const pasteSlides = async (slides: Uint8Array | 'gone', after: number) => {
+    const count = await engine.pasteSlides(slides, after)
+    if (!count) return
+    pickAnchor.current = after + 1
+    setPicked(engine.slides.slice(after + 1, after + 1 + count).map((s) => s.id))
+  }
+  const pasteSlidesRef = useRef(pasteSlides)
+  pasteSlidesRef.current = pasteSlides
+
+  // Pasting an image anywhere in the deck (not in a text field) puts it on the slide, and slides go after the ones picked.
   const addImagesRef = useRef(addImages)
   addImagesRef.current = addImages
   useEffect(() => {
     if (!active) return
     const onPaste = (e: ClipboardEvent) => {
       if (isTextTarget(e.target) || document.querySelector('.present, .presenter')) return
+      const slides = engine.state.editing ? null : slidesIn(e.clipboardData)
+      if (slides) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        if (!engine.onDesigns) void pasteSlidesRef.current(slides, Math.max(...currentSelectedSlides()))
+        return
+      }
       const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'))
       const missing = missingPicture(e.clipboardData, SLIDES_CLIPBOARD)
       if (!files.length && !missing) return
@@ -481,6 +499,12 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const slideMenu = (index: number, x: number, y: number) => {
     const slides = engine.slides
     const selectedSlides = currentSelectedSlides()
+    const kept = keptSlides()
+    const clipboard: MenuEntry[] = [
+      { label: 'Cut', icon: <Scissors size={14} />, shortcut: 'Mod+X', onSelect: () => copySlidesFromMenu(engine, selectedSlides) && deleteSlides(selectedSlides) },
+      { label: 'Copy', icon: <Copy size={14} />, shortcut: 'Mod+C', onSelect: () => copySlidesFromMenu(engine, selectedSlides) },
+      ...(kept ? [{ label: 'Paste', icon: <ClipboardPaste size={14} />, shortcut: 'Mod+V', onSelect: () => void pasteSlides(kept, Math.max(...selectedSlides)) }] : []),
+    ]
     const group = selectedSlides.includes(index) && selectedSlides.length > 1 ? selectedSlides : null
     if (group) {
       const allHidden = group.every((i) => slides[i]?.hidden)
@@ -488,7 +512,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         x,
         y,
         items: [
-          { label: `Duplicate ${group.length} slides`, icon: <Copy size={14} />, onSelect: () => engine.run({ cmd: 'duplicateSlides', indexes: group }) },
+          ...clipboard,
+          { label: `Duplicate ${group.length} slides`, separatorBefore: true, icon: <Copy size={14} />, onSelect: () => engine.run({ cmd: 'duplicateSlides', indexes: group }) },
           { label: allHidden ? 'Show in slideshow' : 'Hide in slideshow', icon: <EyeOff size={14} />, onSelect: () => engine.run({ cmd: 'toggleHidden', indexes: group }) },
           { label: `Delete ${group.length} slides`, icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => deleteSlides(group) },
         ],
@@ -499,8 +524,10 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       x,
       y,
       items: [
+        ...clipboard,
         {
           label: 'New slide after',
+          separatorBefore: true,
           icon: <Plus size={14} />,
           onSelect: () => {
             // New slides go after the current one.

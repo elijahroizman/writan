@@ -102,7 +102,12 @@ impl SlidesView {
     }
 
     pub(super) fn put_design(&mut self, design: &Design) {
-        self.doc.package = design.package.clone();
+        let was = std::mem::replace(&mut self.doc.package, design.package.clone());
+        // What slides brought along since isn't part of the design, and undo can bring those slides back.
+        if let (Some(was), Some(pkg)) = (was, &mut self.doc.package) {
+            pkg.add_from(&was, office_core::formats::common::named_by_bytes);
+            super::table_style::add_styles(pkg, &super::table_style::all_markup(&was));
+        }
         self.doc.origin = design.origin.clone();
         self.doc.theme = design.theme.clone();
         let ppt = crate::ppt_mut(&mut self.doc);
@@ -360,9 +365,9 @@ fn add_fallback_layout(
     Template::read(pkg, part)
 }
 
-struct PlainStarter {
-    name: &'static str,
-    frames: Vec<Frame>,
+pub(super) struct PlainStarter {
+    pub(super) name: &'static str,
+    pub(super) frames: Vec<Frame>,
 }
 
 fn plain_layout(slide: &Slide) -> Option<&'static str> {
@@ -376,7 +381,7 @@ fn plain_layout(slide: &Slide) -> Option<&'static str> {
     })
 }
 
-fn plain_frames(view: &SlidesView, slide: &Slide, at: usize, (sx, sy): (f64, f64)) -> Option<PlainStarter> {
+pub(super) fn plain_frames(view: &SlidesView, slide: &Slide, at: usize, (sx, sy): (f64, f64)) -> Option<PlainStarter> {
     let name = plain_layout(slide)?;
     let frames = match name {
         "Title Slide" => templates::plain_title(sx, sy),
@@ -416,7 +421,7 @@ fn inherit_legacy_ink(frame: &mut Frame, references: &[Frame]) {
     }
 }
 
-fn inherit_plain_frame(frame: &mut Frame, plain: &Frame) {
+pub(super) fn inherit_plain_frame(frame: &mut Frame, plain: &Frame) {
     fn clear_default<T: PartialEq>(value: &mut Option<T>, default: &Option<T>) {
         if *value == *default {
             *value = None;
