@@ -781,6 +781,16 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
 
   /** Puts copied slides (./slideClipboard) after the one at `after`, or says why it can't. Returns how many there are. */
   async pasteSlides(bytes: Uint8Array | 'gone', after: number): Promise<number> {
+    if (bytes !== 'gone' && !this.commandsHere) {
+      try {
+        await this.loadCommands()
+      } catch {
+        const { showError } = await import('../../lib/platform')
+        await showError('Check your connection and try once more.', 'Couldn’t paste the slides')
+        return 0
+      }
+      if (this.disposed) return 0
+    }
     const count = bytes === 'gone' ? undefined : this.doc.pasteSlides(bytes, after)
     this.refresh()
     if (count) return count
