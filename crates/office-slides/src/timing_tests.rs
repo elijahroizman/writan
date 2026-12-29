@@ -1,5 +1,6 @@
 use office_core::drawing::Xfrm;
 use office_core::model::{Body, Document, Kind, Paragraph};
+use office_core::opc::Package;
 use office_core::units::Emu;
 use office_core::Compiler;
 use office_engine::collab::{JournalTake, TestRoom};
@@ -676,4 +677,64 @@ fn what_follows_an_effect_stays_with_its_own_in_copies_and_merges() {
     assert_eq!(agree(&mut room).len(), 3);
     assert!(room.views.iter().all(|v| v.collab_lost() == serde_json::json!([])));
     room.views.iter().for_each(|v| assert_eq!(own(&timing(v), 3).iter().sum::<usize>(), 2));
+}
+
+/// What's in the last slide's part, in order.
+fn last_slide(bytes: &[u8]) -> Vec<String> {
+    let v = SlidesView::open(bytes).unwrap();
+    let part = v.slides().last().unwrap().part.clone().unwrap();
+    Package::read(bytes).unwrap().xml(&part).unwrap().root.elements().map(|e| e.local.to_string()).collect()
+}
+
+/// A deck with a slide made here that has a transition and an animation before it's ever saved.
+fn new_and_animated() -> SlidesView {
+    let mut v = SlidesView::blank();
+    v.add_slide(1, None);
+    let at = v.slides().len() - 1;
+    v.set_active(at);
+    let frame = v.insert_shape("rect", false, [false; 2]);
+    let fade = crate::Transition { kind: "fade".into(), direction: None, duration_ms: Some(700), on_click: true, after_ms: None };
+    v.set_transition(&[at], Some(fade));
+    v.animate(at, &Op::Add { frame, paragraphs: false, markup: self::fade("entr", 500), start: Start::Click, trigger: None, at: None })
+        .unwrap();
+    v
+}
+
+#[test]
+fn a_new_slides_content_comes_before_its_transition_and_animations() {
+    let bytes = new_and_animated().save().unwrap();
+    let order = ["cSld", "AlternateContent", "timing"];
+    assert_eq!(last_slide(&bytes), order);
+
+    // A file Writan saved the other way round is right again once it's saved.
+    let mut pkg = Package::read(&bytes).unwrap();
+    let part = SlidesView::open(&bytes).unwrap().slides().last().unwrap().part.clone().unwrap();
+    let mut slide = pkg.xml(&part).unwrap();
+    slide.root.children.rotate_left(1);
+    let kind = pkg.content_type(&part).unwrap().to_string();
+    pkg.put_xml(&part, &slide, &kind);
+    let old = pkg.to_bytes().unwrap();
+    assert_ne!(last_slide(&old), order);
+    let mut old = SlidesView::open(&old).unwrap();
+    assert_eq!(last_slide(&old.save().unwrap()), order);
+
+    // An edit to it after that comes back after a crash.
+    for mut v in [new_and_animated(), old] {
+        let saved = v.save().unwrap();
+        v.recovery_start();
+        let at = v.slides().len() - 1;
+        let push = crate::Transition { kind: "push".into(), direction: None, duration_ms: Some(900), on_click: true, after_ms: None };
+        v.set_transition(&[at], Some(push.clone()));
+        let JournalTake::Delta(op) = v.recovery_take() else { panic!("no edits kept") };
+        let mut back = SlidesView::open(&saved).unwrap();
+        assert!(back.recovery_apply(&op));
+        assert_eq!(crate::transition(&back.slides()[at]), Some(push));
+        assert_eq!(last_slide(&back.save().unwrap()), order);
+    }
+}
+
+#[test]
+#[ignore = "needs dotnet"]
+fn presentations_fit_offices_formats() {
+    office_engine::testing::fits_office("deck.pptx", &new_and_animated().save().unwrap());
 }
