@@ -5,6 +5,7 @@ import { usePlaces } from '../../collab/state'
 import { TextField } from '../../components/ui'
 import { panelWidth } from '../../components/Workbench'
 import { isMac } from '../../lib/platform'
+import { follow } from './follow'
 import { transitionLabel } from './transitions'
 import { webKit } from '../../engine/host'
 import type { SectionInfo, SlideInfo, SlidesEngine } from '../../engine/slides/engine'
@@ -45,6 +46,22 @@ function layOut(count: number, sections: readonly SectionInfo[], collapsed: Read
   })
   return { rows, tops }
 }
+
+/** A line's slide or section, by id. */
+const lineId = (row: Row | undefined, slides: readonly SlideInfo[]) => (!row ? null : 'slide' in row ? slides[row.slide].id : row.section.id)
+const lineOf = (rows: readonly Row[], slides: readonly SlideInfo[], id: string) => rows.findIndex((row) => lineId(row, slides) === id)
+
+/** Between two lines: `below` the one with the id `line`, or above it. Without one, it's the start or the end. */
+type Place = { line: string | null; below: boolean }
+/** The number of the line that's under a place now, or -1. */
+const under = (rows: readonly Row[], slides: readonly SlideInfo[], { line, below }: Place) => {
+  if (line === null) return below ? 0 : rows.length
+  const at = lineOf(rows, slides, line)
+  return at >= 0 && below ? at + 1 : at
+}
+
+/** The first slide of the section at `at`. */
+const startOf = (sections: readonly SectionInfo[], at: number) => sections.slice(0, at).reduce((n, s) => n + s.count, 0)
 
 /** The last line that starts at or above `y`. */
 function rowAt(tops: readonly number[], y: number) {
@@ -97,8 +114,8 @@ export const SlideStrip = memo(function SlideStrip({
 }) {
   const listRef = useRef<HTMLDivElement>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
-  /** What's dragged: the lines from `from` for `count`, to go before line `target`. */
-  const [drag, setDrag] = useState<{ from: number; count: number; target: number } | null>(null)
+  /** The id of the slide or section that's dragged, and where it goes. */
+  const [dragged, setDrag] = useState<{ id: string; to: Place } | null>(null)
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
   // Start at the saved panel width minus the pane (8px) and section (2 x 6px) padding.
   // Measuring below still accounts for scrollbars and later resizes.
@@ -167,8 +184,8 @@ export const SlideStrip = memo(function SlideStrip({
   }, [])
 
   const { rows, tops } = useMemo(() => layOut(slides.length, sections, collapsed, stride), [slides.length, sections, collapsed, stride])
-  const geomRef = useRef({ rows, tops, itemHeight })
-  geomRef.current = { rows, tops, itemHeight }
+  const geomRef = useRef({ rows, tops, itemHeight, slides, collapsed })
+  geomRef.current = { rows, tops, itemHeight, slides, collapsed }
   const rowOf = (index: number) => geomRef.current.rows.findIndex((row) => 'slide' in row && row.slide === index)
 
   // A slide gone to in a folded section unfolds it, unless its heading was what picked it.
@@ -248,29 +265,32 @@ export const SlideStrip = memo(function SlideStrip({
   const paddingBottom = LIST_PAD_BOTTOM + tops[count] - tops[end + 1]
 
   /**
-   * Follows a press on `count` lines from `from`: `onClick` if it lets go where it was, or `onDrop` with
-   * the line they go before, out of those `gap` gives for how far down the strip the pointer is.
+   * Follows a press on the slide or section `id`: `onClick` if it lets go where it was, or `onDrop` with the strip's lines and
+   * the one it goes before, out of those `gap` gives for how far down the strip the pointer is. Someone else can change the
+   * slides meanwhile, so the place is kept by the id of the line above it (`below`), or else under it.
    */
-  const startDrag = (e: React.PointerEvent, from: number, count: number, gap: (y: number) => number, onClick: () => void, onDrop: (target: number) => void) => {
+  const startDrag = (e: React.PointerEvent, id: string, below: boolean, gap: (y: number) => number, onClick: () => void, onDrop: (rows: Row[], target: number) => void) => {
     const host = listRef.current!
     dragCleanupRef.current?.()
     const pointerId = e.pointerId
     const startY = e.clientY
     let dragging = false
     let finished = false
-    let target = from
+    let to: Place = { line: null, below }
     const scroller = host.closest<HTMLElement>('.sidebar-scroll')
     try {
       host.setPointerCapture(pointerId)
     } catch {
       // Synthetic pointer events in tests may not have an active pointer to capture.
     }
+    const line = (y: number) => gap(y - host.getBoundingClientRect().top - LIST_PAD_TOP)
     const move = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return
       if (!dragging && Math.abs(ev.clientY - startY) < 6) return
       dragging = true
-      target = gap(ev.clientY - host.getBoundingClientRect().top - LIST_PAD_TOP)
-      setDrag({ from, count, target })
+      const { rows, slides } = geomRef.current
+      to = { line: lineId(rows[line(ev.clientY) - (below ? 1 : 0)], slides), below }
+      setDrag({ id, to })
       if (scroller) {
         const r = scroller.getBoundingClientRect()
         if (ev.clientY < r.top + 30) scroller.scrollTop -= 12
@@ -298,8 +318,10 @@ export const SlideStrip = memo(function SlideStrip({
       if (ev.pointerId !== pointerId) return
       const wasDragging = dragging
       cleanup()
-      if (wasDragging) onDrop(target)
-      else onClick()
+      if (!wasDragging) return onClick()
+      const now = layOut(engine.slides.length, engine.sections, geomRef.current.collapsed, stride).rows
+      const target = under(now, engine.slides, to)
+      onDrop(now, target < 0 ? Math.min(line(ev.clientY), now.length) : target)
     }
     dragCleanupRef.current = cleanup
     host.addEventListener('pointermove', move)
@@ -308,54 +330,66 @@ export const SlideStrip = memo(function SlideStrip({
     host.addEventListener('lostpointercapture', cancel)
   }
 
-  const pressSlide = (e: React.PointerEvent, row: number, index: number) => {
+  const pressSlide = (e: React.PointerEvent, index: number) => {
     if (e.button !== 0) return
     listRef.current!.focus({ preventScroll: true })
     const mode: PickMode = e.shiftKey ? 'range' : (isMac ? e.metaKey : e.ctrlKey) ? 'toggle' : 'only'
     if (mode !== 'only') return onSelect(index, mode)
     // The slide shows on release, with its photos ready by then.
     engine.preparePhotos(index)
+    const now = follow(engine, slides, [index])
     // Below each line whose middle is above the pointer, but never above the first section's heading.
     const gap = (y: number) => {
       const { rows, tops, itemHeight } = geomRef.current
       const row = rowAt(tops, y)
       const height = 'slide' in rows[row] ? itemHeight : SECTION_HEIGHT
-      return Math.max(sections.length ? 1 : 0, y > tops[row] + height / 2 ? row + 1 : row)
+      return Math.max(rows[0].section ? 1 : 0, y > tops[row] + height / 2 ? row + 1 : row)
     }
-    startDrag(e, row, 1, gap, () => onSelect(index, 'only'), (target) => {
-      const above = geomRef.current.rows[target - 1]
+    const pick = () => now().forEach((index) => onSelect(index, 'only'))
+    // It goes in the section of the line above it.
+    // Saving what was typed can have given it another id.
+    const { id } = engine.slides[now()[0]] ?? slides[index]
+    startDrag(e, id, true, gap, pick, (rows, target) => {
+      const [index] = now()
+      if (index === undefined) return
+      const above = rows[Math.max(target, rows[0].section ? 1 : 0) - 1]
       const section = above?.section
-      const at = !above ? 0 : 'slide' in above ? above.slide + 1 : above.start + (collapsed.has(above.section.id) ? above.section.count : 0)
+      const at = !above ? 0 : 'slide' in above ? above.slide + 1 : above.start + (geomRef.current.collapsed.has(above.section.id) ? above.section.count : 0)
       const to = at > index ? at - 1 : at
-      const own = rows[row].section
+      const own = engine.sections.find((_, i) => index < startOf(engine.sections, i + 1))
       if (to !== index || section?.id !== own?.id) onMove(index, to, section?.id)
     })
   }
 
-  const pressSection = (e: React.PointerEvent, row: number, at: number, start: number) => {
+  const pressSection = (e: React.PointerEvent, id: string) => {
     if (e.button !== 0) return
     listRef.current!.focus({ preventScroll: true })
-    const { id, count: slidesIn } = sections[at]
+    const now = () => engine.sections.findIndex((s) => s.id === id)
     // Where each section starts, and the end.
-    const starts = [...rows.flatMap((r, i) => ('slide' in r ? [] : [i])), rows.length]
+    const starts = (rows: readonly Row[]) => [...rows.flatMap((r, i) => ('slide' in r ? [] : [i])), rows.length]
     const gap = (y: number) => {
-      const { tops } = geomRef.current
-      return starts[starts.slice(1).filter((next, i) => y > (tops[starts[i]] + tops[next]) / 2).length]
+      const { rows, tops } = geomRef.current
+      const all = starts(rows)
+      return all[all.slice(1).filter((next, i) => y > (tops[all[i]] + tops[next]) / 2).length]
     }
     const pick = () => {
-      if (!slidesIn) return
-      headingPicked.current = activeIndex !== start
-      onSelectSection(start, slidesIn)
+      const at = now()
+      if (!engine.sections[at]?.count) return
+      const start = startOf(engine.sections, at)
+      headingPicked.current = engine.state.active !== start
+      onSelectSection(start, engine.sections[at].count)
     }
-    startDrag(e, row, starts[at + 1] - row, gap, pick, (target) => {
-      const place = starts.indexOf(target)
+    startDrag(e, id, false, gap, pick, (rows, target) => {
+      const [at, place] = [now(), starts(rows).indexOf(target)]
       const to = place > at ? place - 1 : place
-      if (to !== at) onMoveSection(id, to)
+      if (at >= 0 && place >= 0 && to !== at) onMoveSection(id, to)
     })
   }
 
+  const target = dragged ? under(rows, slides, dragged.to) : -1
+  // A section is dragged with its slides.
   const dropClass = (row: number) =>
-    `${drag?.target === row ? 'drop-before' : ''} ${drag && drag.target === count && row === count - 1 ? 'drop-after' : ''} ${drag && row >= drag.from && row < drag.from + drag.count ? 'dragging' : ''}`
+    `${target === row ? 'drop-before' : ''} ${target === count && row === count - 1 ? 'drop-after' : ''} ${dragged && [lineId(rows[row], slides), rows[row].section?.id].includes(dragged.id) ? 'dragging' : ''}`
 
   const visibleItems: React.ReactNode[] = []
   for (let n = start; n <= end; n++) {
@@ -369,7 +403,7 @@ export const SlideStrip = memo(function SlideStrip({
           role="presentation"
           style={{ height: SECTION_HEIGHT }}
           className={`slide-section ${folded ? 'folded' : ''} ${dropClass(n)}`}
-          onPointerDown={renaming === id ? undefined : (e) => pressSection(e, n, row.at, row.start)}
+          onPointerDown={renaming === id ? undefined : (e) => pressSection(e, id)}
           onContextMenu={(e) => {
             if (renaming === id) return
             e.preventDefault()
@@ -413,7 +447,7 @@ export const SlideStrip = memo(function SlideStrip({
         aria-selected={isSelected}
         style={{ height: itemHeight }}
         className={`slide-item ${i === activeIndex ? 'active' : ''} ${selected.length > 1 && isSelected ? 'picked' : ''} ${slide.hidden ? 'hidden-slide' : ''} ${dropClass(n)}`}
-        onPointerDown={(e) => pressSlide(e, n, i)}
+        onPointerDown={(e) => pressSlide(e, i)}
         onContextMenu={(e) => {
           e.preventDefault()
           // Right-clicking one of several picked slides acts on all of them.
