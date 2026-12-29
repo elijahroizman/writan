@@ -3140,3 +3140,46 @@ fn a_theme_two_masters_share_stays_when_one_goes() {
     assert_eq!(v.design_infos().iter().filter(|d| d.master).count(), 2);
     assert_eq!(lists(&v.save().unwrap()).1, Vec::<String>::new());
 }
+
+#[test]
+fn an_edited_picture_loses_its_drawing_in_svg() {
+    let mut v = SlidesView::open(&deck(&[&[]])).unwrap();
+    v.insert_image(CLIPBOARD_PNG.to_vec(), "image/png", 100.0, 50.0, "Photo");
+    let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    let slide = pkg.part_names().find(|p| p.starts_with("ppt/slides/slide")).unwrap().to_string();
+    let xml = String::from_utf8(pkg.part(&slide).unwrap().to_vec()).unwrap();
+    let blip = xml.split("<a:blip ").nth(1).unwrap().split("/>").next().unwrap().to_string();
+    let twin = r#"<a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rIdSvg"/></a:ext></a:extLst>"#;
+    pkg.replace(&slide, xml.replace(&format!("<a:blip {blip}/>"), &format!("<a:blip {blip}>{twin}</a:blip>")).into_bytes()).unwrap();
+    pkg.put("ppt/media/twin.svg", b"<svg/>".to_vec(), "image/svg+xml");
+    // Another relationship to the picture comes first, as in some files.
+    let mut rels = pkg.rels(&slide).unwrap();
+    let own = rels.0.iter().find(|r| r.target.ends_with(".png")).unwrap().clone();
+    let named = |id: &str, target: &str| office_core::opc::rels::Relationship { id: id.into(), target: target.into(), ..own.clone() };
+    rels.0.insert(0, named("rIdFirst", &own.target));
+    rels.0.push(named("rIdSvg", "../media/twin.svg"));
+    pkg.put_rels(&slide, &rels);
+
+    let mut v = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
+    let svgs = |v: &mut SlidesView| {
+        let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        String::from_utf8(pkg.part(&slide).unwrap().to_vec()).unwrap().matches("svgBlip").count()
+    };
+    let media = |v: &SlidesView| match &v.slides()[0].frames[0].content {
+        FrameContent::Picture { image } => image.media.clone(),
+        _ => panic!("a picture"),
+    };
+    // Untouched it keeps it, and so does a copy, which names its media itself until it's saved.
+    let id = v.slides()[0].frames[0].id;
+    v.set_box(&mut FixedMeasurer::default(), id, Boxed { x: 20.0, y: 20.0, w: 100.0, h: 50.0, ..Default::default() });
+    assert_eq!(svgs(&mut v), 1);
+    v.select_frames(vec![id]);
+    v.duplicate_frames();
+    assert_eq!(svgs(&mut v), 2);
+    // The edited one is what PowerPoint shows, in both.
+    let was = media(&v);
+    v.replace_media(&was, [CLIPBOARD_PNG, &[0]].concat(), "image/png", None).unwrap();
+    assert_eq!(svgs(&mut v), 0);
+    v.undo();
+    assert_eq!(svgs(&mut v), 2, "undo brings them back");
+}
