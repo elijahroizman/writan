@@ -14,7 +14,7 @@ import { useFieldSpelling } from '../../../lib/fieldSpelling'
 import { isWebLink } from '../../../lib/platform'
 import { canRemove, isHidden, isLoose, markRemoval, noteText, rootOf, threadOf, type Removal } from '../notes'
 import { resizeScale } from './layout'
-import { NotePopup } from './NotePopup'
+import { NewNote, NotePopup } from './NotePopup'
 
 export const pos = (b: Box): CSSProperties => ({
   left: `calc(var(--u) * ${b.x}px)`,
@@ -285,6 +285,27 @@ export const AnnotationLayer = memo(function AnnotationLayer({
   )
 })
 
+/** A comment that's being started: what it goes on, each a mark on a page, and who signs it. It's written beside the first. */
+export interface CommentDraft {
+  author: string
+  marks: { key: number; box: Box; annot: PdfAnnotationObject }[]
+}
+
+/** What a comment being started goes on, on this page, and the card it's written in. */
+export function DraftLayer({ draft, page, unit, actions, onSubmit, onDone }: { draft: CommentDraft; page: PageInfo; unit: number; actions: AnnotationActions; onSubmit(draft: CommentDraft, text: string, stay: boolean): void; onDone(draft: CommentDraft): void }) {
+  const first = draft.marks[0]
+  return (
+    <>
+      {draft.marks.map(({ key, box, annot }) => key === page.key && rectsOf(annot, box).map((b, i) => <div key={i} className="text-selected" style={pos(b)} />))}
+      {first.key === page.key && (
+        <div className="annot-layer">
+          <NewNote box={first.box} page={page} unit={unit} actions={actions} onSubmit={(text, stay) => onSubmit(draft, text, stay)} onDone={() => onDone(draft)} />
+        </div>
+      )}
+    </>
+  )
+}
+
 const MARK_NAMES: Partial<Record<number, string>> = {
   [PdfAnnotationSubtype.TEXT]: 'Note',
   [PdfAnnotationSubtype.HIGHLIGHT]: 'Highlight',
@@ -312,9 +333,12 @@ function covers(a: Box, b: Box) {
   return w > 0 && h > 0 && w * h > 0.5 * a.w * a.h && a.w * a.h > 0.2 * b.w * b.h
 }
 
-function markupBoxes(a: Annot): Box[] {
-  const rects = (a.raw as { segmentRects?: { origin: { x: number; y: number }; size: { width: number; height: number } }[] }).segmentRects
-  return rects?.length ? rects.map((r) => ({ x: r.origin.x, y: r.origin.y, w: r.size.width, h: r.size.height })) : [a.box]
+const markupBoxes = (a: Annot) => rectsOf(a.raw, a.box)
+
+/** The boxes of the text a mark is on, or the mark's own. */
+function rectsOf(annot: PdfAnnotationObject, box: Box): Box[] {
+  const rects = (annot as { segmentRects?: { origin: { x: number; y: number }; size: { width: number; height: number } }[] }).segmentRects
+  return rects?.length ? rects.map((r) => ({ x: r.origin.x, y: r.origin.y, w: r.size.width, h: r.size.height })) : [box]
 }
 
 /** Outline with a resize handle; drag to move, Delete to remove. */
