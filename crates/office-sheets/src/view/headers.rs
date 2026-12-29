@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use office_core::formats::xlsx::{escape, unescape};
 use office_core::model::{CellRef, Range, Sheet, SheetCell, Value};
-use office_core::xml::{ns, Element, Node};
+use office_core::xml::{ns, Element, Node, XmlDoc};
 
-use super::commands::{cell_changes_values, is_table_formula, new_cell, rewrite_formula_nodes, rewrite_sheet_formulas};
+use super::commands::{cell_changes_values, is_table_formula, new_cell, rewrite_formula_nodes, rewrite_sheet_formulas, set_formula_markup};
 use super::rules::{put_part, same_name, TABLE_TYPE};
 use super::{CStep, SheetsView};
 use crate::formula::rename_columns;
@@ -24,20 +24,25 @@ pub(super) struct Renamed {
     table: Vec<String>,
     range: Range,
     /// From what to what.
-    columns: Vec<(String, String)>,
+    pub columns: Vec<(String, String)>,
 }
 
 impl Renamed {
     /// What the change from `before` to `after`, a table's part each, renames.
     pub fn of(before: &[u8], after: &[u8]) -> Option<Renamed> {
-        if before.is_empty() || after.is_empty() {
+        // Other parts, such as what a PivotTable has of its data, can be big.
+        let has = |part: &[u8]| std::str::from_utf8(part).is_ok_and(|text| text.contains("tableColumns"));
+        if !has(before) || !has(after) {
             return None;
         }
-        let (before, after) = (table(before)?, table(after)?);
-        let was: HashMap<String, String> = columns(&before).filter_map(|c| Some((c.attr("id")?.to_string(), named(c)))).collect();
+        Renamed::between(&table(before)?, &table(after)?)
+    }
+
+    fn between(before: &Element, after: &Element) -> Option<Renamed> {
+        let was: HashMap<String, String> = columns(before).filter_map(|c| Some((c.attr("id")?.to_string(), named(c)))).collect();
         let columns =
-            columns(&after).filter_map(|c| Some((was.get(c.attr("id")?)?.clone(), named(c)))).filter(|(old, new)| old != new).collect();
-        let out = Renamed { table: called(&before), range: tables::range(&after)?, columns };
+            columns(after).filter_map(|c| Some((was.get(c.attr("id")?)?.clone(), named(c)))).filter(|(old, new)| old != new).collect();
+        let out = Renamed { table: called(before), range: tables::range(after)?, columns };
         (!out.columns.is_empty()).then_some(out)
     }
 
@@ -49,6 +54,15 @@ impl Renamed {
         }
     }
 
+    /// [`Self::by`], with the table's part.
+    pub fn in_part(step: &CStep) -> Option<(String, Renamed)> {
+        if let CStep::Part { name, .. } = step {
+            Some((name.clone(), Renamed::by(step)?))
+        } else {
+            None
+        }
+    }
+
     pub fn back(self) -> Renamed {
         Renamed { columns: self.columns.into_iter().map(|(old, new)| (new, old)).collect(), ..self }
     }
@@ -57,6 +71,24 @@ impl Renamed {
     pub fn formula(&self, f: &str, inside: bool) -> Option<String> {
         let is = |name: Option<&str>| name.map_or(inside, |name| self.table.iter().any(|t| same_name(t, name)));
         rename_columns(f, is, |column| self.columns.iter().find(|(old, _)| same_name(old, column)).map(|(_, new)| new.as_str()))
+    }
+
+    /// Whether a change to a cell is only that its formula says the new names.
+    pub fn is_all(&self, old: Option<&SheetCell>, new: Option<&SheetCell>) -> bool {
+        let text = |c: Option<&SheetCell>| c.and_then(|c| c.formula.as_deref().cloned());
+        text(old).and_then(|f| self.formula(&f, true)).is_some_and(|f| Some(f) == text(new))
+    }
+
+    /// Has a cell's formula say the new names.
+    pub fn cell(&self, cell: &mut SheetCell, inside: bool) {
+        if let Some(f) = cell.formula.as_deref().and_then(|f| self.formula(f, inside)) {
+            set_formula_markup(&mut cell.origin, &f);
+            cell.formula = Some(Box::new(f));
+        }
+    }
+
+    pub fn covers(&self, at: CellRef) -> bool {
+        self.range.contains(at)
     }
 
     /// Has the formulas of the sheet at `i` say the new names, for a table on the sheet at `on`. The steps for that.
@@ -72,13 +104,13 @@ impl Renamed {
         !gone.is_empty() && Renamed { columns: gone, ..self.clone() }.formula(f, inside).is_some()
     }
 
-    /// Whether a step writes a formula that says a name no column has any more.
+    /// Whether a step writes a formula that says a name no column has any more, where the one before it didn't.
     pub fn missed_by(&self, step: &CStep, on: Option<usize>) -> bool {
         match step {
             CStep::Cells { sheet, cells } => cells.iter().any(|(at, old, new)| {
-                let text = |c: &Option<SheetCell>| c.as_ref().and_then(|c| c.formula.as_deref().cloned());
-                let new = text(new);
-                new.is_some() && new != text(old) && self.misses(&new.unwrap_or_default(), Some(*sheet) == on && self.range.contains(*at))
+                let inside = Some(*sheet) == on && self.range.contains(*at);
+                let misses = |c: &Option<SheetCell>| c.as_ref().and_then(|c| c.formula.as_deref()).is_some_and(|f| self.misses(f, inside));
+                misses(new) && !misses(old)
             }),
             CStep::Names { before, after } => {
                 after.0.iter().any(|n| !before.0.iter().any(|b| b.formula == n.formula) && self.misses(&n.formula, false))
@@ -138,11 +170,17 @@ pub(super) fn beside(was: &[u8], live: &[u8], made: &[u8], over: bool) -> Option
     } else {
         return None;
     };
-    let by_id =
-        |table: &Element| -> HashMap<String, Said> { columns(table).filter_map(|c| Some((c.attr("id")?.to_string(), said(c)))).collect() };
-    let (was, other) = (by_id(&was), by_id(&other));
-    for c in columns_mut(&mut out) {
-        let Some((was, new)) = c.attr("id").and_then(|id| was.get(id).zip(other.get(id))) else { continue };
+    // Two people's new columns can have the same id, so theirs are told by place. An agent's can be there on one side only.
+    let id = |i: usize, c: &Element| if over { c.attr("id").unwrap_or("").to_string() } else { i.to_string() };
+    let each = |table: &Element| -> HashMap<String, Said> { columns(table).enumerate().map(|(i, c)| (id(i, c), said(c))).collect() };
+    if !over && columns(&was).count() != columns(&out).count() {
+        return None;
+    }
+    let renamed = Renamed::between(&was, &other);
+    let (was, other) = (each(&was), each(&other));
+    for (i, c) in columns_mut(&mut out).enumerate() {
+        let id = id(i, c);
+        let Some((was, new)) = was.get(&id).zip(other.get(&id)) else { continue };
         let now = said(c);
         if was == new || now == *new {
             continue;
@@ -154,17 +192,23 @@ pub(super) fn beside(was: &[u8], live: &[u8], made: &[u8], over: bool) -> Option
             c.set_attr("", "name", &new.0);
         }
         if new.1 != was.1 {
-            if now.1 != was.1 && !over {
+            // One can say both what this one and what the other calls something else.
+            let follow = |f: &String| renamed.as_ref().and_then(|r| r.formula(f, true)).unwrap_or_else(|| f.clone());
+            let text: Vec<String> = if now.1 == was.1 || over {
+                new.1.clone()
+            } else if was.1.iter().map(follow).eq(new.1.iter().cloned()) {
+                now.1.iter().map(follow).collect()
+            } else {
                 return None;
-            }
-            for (e, text) in c.elements_mut().filter(|e| is_table_formula(e)).zip(&new.1) {
-                e.children = vec![Node::Text(text.clone())];
+            };
+            for (e, text) in c.elements_mut().filter(|e| is_table_formula(e)).zip(text) {
+                e.children = vec![Node::Text(text)];
             }
         }
     }
     let names: Vec<String> = columns(&out).map(named).collect();
     let unique = names.iter().enumerate().all(|(i, n)| !names[..i].iter().any(|b| same_name(b, n)));
-    unique.then(|| office_core::xml::XmlDoc::new(out).to_bytes())
+    unique.then(|| XmlDoc::new(out).to_bytes())
 }
 
 impl SheetsView {
@@ -265,58 +309,79 @@ impl SheetsView {
     }
 
     /// Puts a table's new markup in, and its columns' new names wherever the workbook says them.
-    fn rename_columns(&mut self, on: usize, part: &str, table: office_core::xml::XmlDoc, renamed: &Renamed, steps: &mut Vec<CStep>) {
-        for (i, s) in self.sheets_mut().iter_mut().enumerate() {
-            steps.extend(renamed.follow(i, Some(on), s));
-        }
-        steps.extend(self.rewrite_names(|_, f| renamed.formula(f, false).unwrap_or_else(|| f.to_string())));
-        let id = table.root.attr("id").map(str::to_string);
-        let new_name: HashMap<String, String> =
-            columns(&table.root).filter_map(|c| Some((c.attr("id")?.to_string(), c.attr("name")?.to_string()))).collect();
+    fn rename_columns(&mut self, on: usize, part: &str, mut table: XmlDoc, renamed: &Renamed, steps: &mut Vec<CStep>) {
+        rewrite_formula_nodes(&mut table.root, &|f| renamed.formula(f, true), is_table_formula);
         let Some(pkg) = self.doc.package.as_mut() else { return };
-        let mut parts = vec![(part.to_string(), table)];
-        for name in pkg.part_names().filter(|name| *name != part) {
-            let (is_table, slicer) = (pkg.content_type(name) == Some(TABLE_TYPE), name.starts_with("xl/slicerCaches/"));
-            if is_table || slicer {
-                parts.extend(pkg.xml(name).ok().map(|xml| (name.to_string(), xml)));
-            }
-        }
-        // The table's own last.
-        for (name, mut xml) in parts.into_iter().rev() {
-            let own = name == part;
-            let mut changed = rewrite_formula_nodes(&mut xml.root, &|f| renamed.formula(f, own), is_table_formula) || own;
-            // A slicer says what the column it picks from is called.
-            let of = super::slicers::within(&xml.root, "tableSlicerCache").filter(|of| of.attr("tableId") == id.as_deref());
-            if let Some(new) = of.and_then(|of| new_name.get(of.attr("column")?)) {
-                if xml.root.attr("sourceName") != Some(new) {
-                    xml.root.set_attr("", "sourceName", new);
-                    changed = true;
-                }
-            }
-            let Some(before) = pkg.part(&name).ok().map(<[u8]>::to_vec).filter(|_| changed) else { continue };
-            let after = xml.to_bytes();
-            put_part(pkg, &name, &after);
-            steps.push(CStep::Part { name, before, after });
-        }
+        let (before, after) = (pkg.part(part).map(<[u8]>::to_vec).unwrap_or_default(), table.to_bytes());
+        put_part(pkg, part, &after);
+        steps.push(CStep::Part { name: part.to_string(), before, after });
+        steps.extend(self.follow_columns(Some(on), part, renamed));
         self.calc = None;
         self.changed(None);
     }
 
-    /// Whether a formula or name says what a column was called before one of `steps`, which renamed it.
-    pub(super) fn misses_columns(&self, steps: &[CStep]) -> bool {
-        steps.iter().any(|step| {
-            let (Some(renamed), CStep::Part { name, .. }) = (Renamed::by(step), step) else { return false };
-            let on = self.table_sheet(name);
-            let cells = |(i, s): (usize, &Sheet)| {
-                s.rows.iter().any(|r| {
-                    r.cells.iter().any(|c| {
-                        let inside = on == Some(i) && renamed.range.contains(CellRef::new(r.index, c.col));
-                        c.formula.as_deref().is_some_and(|f| renamed.misses(f, inside))
-                    })
-                })
-            };
-            self.sheets().iter().enumerate().any(cells) || crate::names(&self.doc).iter().any(|n| renamed.misses(&n.formula, false))
-        })
+    /// Has everything outside the table's own part say its columns' new names. The steps for that.
+    pub(super) fn follow_columns(&mut self, on: Option<usize>, part: &str, renamed: &Renamed) -> Vec<CStep> {
+        let mut steps = Vec::new();
+        for (i, s) in self.sheets_mut().iter_mut().enumerate() {
+            steps.extend(renamed.follow(i, on, s));
+        }
+        steps.extend(self.rewrite_names(|_, f| renamed.formula(f, false).unwrap_or_else(|| f.to_string())));
+        let Some(pkg) = self.doc.package.as_mut() else { return steps };
+        let tables = pkg.part_names().filter(|name| *name != part && pkg.content_type(name) == Some(TABLE_TYPE));
+        for name in tables.map(str::to_string).collect::<Vec<_>>() {
+            let Ok(mut xml) = pkg.xml(&name) else { continue };
+            if rewrite_formula_nodes(&mut xml.root, &|f| renamed.formula(f, false), is_table_formula) {
+                let (before, after) = (pkg.part(&name).map(<[u8]>::to_vec).unwrap_or_default(), xml.to_bytes());
+                put_part(pkg, &name, &after);
+                steps.push(CStep::Part { name, before, after });
+            }
+        }
+        steps.extend(self.name_slicers(part));
+        steps
+    }
+
+    /// Takes what only follows columns' new names out of `steps`, which undo or redo those: it's done anew from the
+    /// workbook as it is by then ([`Self::follow_columns`]).
+    pub(super) fn without_following(steps: &mut Vec<CStep>) {
+        let renames: Vec<Renamed> = steps.iter().filter_map(Renamed::by).collect();
+        if renames.is_empty() {
+            return;
+        }
+        let follows = |f: &str| renames.iter().fold(f.to_string(), |f, r| r.formula(&f, true).unwrap_or(f));
+        steps.retain_mut(|step| match step {
+            CStep::Cells { cells, .. } => {
+                cells.retain(|(_, old, new)| !renames.iter().any(|r| r.is_all(old.as_ref(), new.as_ref())));
+                !cells.is_empty()
+            }
+            CStep::Names { before, after } => {
+                let same = |(a, b): (&crate::DefinedName, &crate::DefinedName)| {
+                    (&a.name, a.sheet, a.hidden) == (&b.name, b.sheet, b.hidden) && follows(&a.formula) == b.formula
+                };
+                !(before.0.len() == after.0.len() && before.0.iter().zip(&after.0).all(same))
+            }
+            CStep::Part { name, .. } => !name.starts_with("xl/slicerCaches/"),
+            _ => true,
+        });
+    }
+
+    /// Has the slicers of the table in `part` say what the columns they pick from are called.
+    fn name_slicers(&mut self, part: &str) -> Vec<CStep> {
+        let Some(pkg) = self.doc.package.as_mut() else { return Vec::new() };
+        let Ok(table) = pkg.xml(part) else { return Vec::new() };
+        let mut steps = Vec::new();
+        let caches: Vec<String> = pkg.part_names().filter(|name| name.starts_with("xl/slicerCaches/")).map(str::to_string).collect();
+        for name in caches {
+            let Ok(mut xml) = pkg.xml(&name) else { continue };
+            let of = super::slicers::within(&xml.root, "tableSlicerCache").filter(|of| of.attr("tableId") == table.root.attr("id"));
+            let column = of.and_then(|of| columns(&table.root).find(|c| c.attr("id") == of.attr("column")));
+            let Some(called) = column.and_then(|c| c.attr("name")).filter(|n| xml.root.attr("sourceName") != Some(*n)) else { continue };
+            xml.root.set_attr("", "sourceName", called);
+            let (before, after) = (pkg.part(&name).map(<[u8]>::to_vec).unwrap_or_default(), xml.to_bytes());
+            put_part(pkg, &name, &after);
+            steps.push(CStep::Part { name, before, after });
+        }
+        steps
     }
 
     /// The sheet with the table in the part `name`.

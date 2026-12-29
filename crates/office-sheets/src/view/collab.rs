@@ -629,8 +629,13 @@ impl SheetsView {
         }
         // What each cell had here last, by sheet: a later step on a cell is the later word.
         let mut mine: Vec<(usize, CellValues)> = Vec::new();
-        // A header cell put back renames its column again.
-        let goes = |s: &&CStep| matches!(s, CStep::ChartRefs { .. } | CStep::Follow { .. }) || Renamed::by(s).is_some();
+        // A header cell put back renames its column again, with all that says its name now.
+        let renames: Vec<Renamed> = lost.steps.iter().filter_map(Renamed::by).collect();
+        let goes = |s: &&CStep| match s {
+            CStep::ChartRefs { .. } | CStep::Follow { .. } => true,
+            CStep::Names { .. } | CStep::Part { .. } => !renames.is_empty(),
+            _ => false,
+        };
         for step in lost.steps.iter().filter(|s| !goes(s)) {
             let CStep::Cells { sheet, cells } = step else { return None };
             let written = *sheet;
@@ -642,7 +647,7 @@ impl SheetsView {
                     mine.len() - 1
                 }
             };
-            for (cell, _, value) in cells {
+            for (cell, _, value) in cells.iter().filter(|(_, old, new)| !renames.iter().any(|r| r.is_all(old.as_ref(), new.as_ref()))) {
                 let (cell, _, value) = self.cells_now(written, vec![(*cell, None, value.clone())], &others)?.1.remove(0);
                 let list = &mut mine[at].1;
                 list.retain(|(c, _)| *c != cell);
@@ -772,6 +777,7 @@ impl SheetsView {
     pub(crate) fn shared_replay(&mut self, mut steps: Vec<CStep>, made: &[CStep], whole: bool, mixed: bool) -> Vec<CStep> {
         // It holds the sheets as they were, and nothing it did is left to take back.
         steps.retain(|s| !moves_none(s));
+        Self::without_following(&mut steps);
         main_first(&mut steps);
         let (mut done, mut stays) = (Vec::new(), true);
         if !mixed || self.refit(&mut steps, made, whole) {
@@ -782,12 +788,16 @@ impl SheetsView {
         }
         // Reject undoing or redoing a sheet rename if another peer introduced a reference to the
         // sheet's old name that this history entry did not rewrite.
-        // The same goes for a table's column.
-        let left = done.iter().flat_map(step_renames).any(|(old, _)| super::commands::workbook_references_sheet(&self.doc, old));
-        if left || self.misses_columns(&done) {
+        if done.iter().flat_map(step_renames).any(|(old, _)| super::commands::workbook_references_sheet(&self.doc, old)) {
             done.iter().rev().for_each(|s| self.revert_step(s));
             done.clear();
             stays = true;
+        }
+        // What says a column's name follows it, whoever wrote that since.
+        let renames: Vec<(String, Renamed)> = done.iter().filter_map(Renamed::in_part).collect();
+        for (part, renamed) in renames {
+            let on = self.table_sheet(&part);
+            done.extend(self.follow_columns(on, &part, &renamed));
         }
         if stays {
             self.undo_stays = self.undo_stays.max(if done.is_empty() { Stays::All } else { Stays::Some });
@@ -1468,6 +1478,12 @@ impl SheetsView {
         })
     }
 
+    /// The columns others call something else since, each with the sheet its table is on.
+    fn renames(&self, since: &[(bool, &CStep)]) -> Vec<(Option<usize>, Renamed)> {
+        let theirs = since.iter().filter(|(own, _)| !own).filter_map(|(_, s)| Renamed::in_part(s));
+        theirs.map(|(part, renamed)| (self.table_sheet(&part), renamed)).collect()
+    }
+
     fn take_cells(&mut self, step: &Value, since: &[(bool, &CStep)], after: Option<&[Moved]>) -> Option<CStep> {
         let mut sent: Vec<&Value> = step["cells"].as_array()?.iter().collect();
         let from = step["sheet"].as_u64()? as usize;
@@ -1498,8 +1514,26 @@ impl SheetsView {
         let checks: Vec<&str> = sent.iter().map(|e| e[1].as_str()).collect::<Option<_>>()?;
         let is = |i: usize, c: Option<&SheetCell>| self.is_as(checks[i], || fingerprint(&self.checked(c)));
         let live = self.sheets().get(sheet)?;
-        let mut was: Vec<Option<Option<SheetCell>>> =
-            now.iter().enumerate().map(|(i, c)| Some(live.cell(c.0)).filter(|l| is(i, *l)).map(crate::spill::own)).collect();
+        // What others call a table's columns since: a formula from before that says the old names.
+        let renames = self.renames(since);
+        let called = |cell: &mut Option<SheetCell>, at: CellRef, back: bool| {
+            let Some(cell) = cell.as_mut().filter(|c| c.formula.is_some()) else { return };
+            let inside = |(on, r): &(Option<usize>, Renamed)| *on == Some(sheet) && r.covers(at);
+            if back {
+                renames.iter().rev().for_each(|r| r.1.clone().back().cell(cell, inside(r)));
+            } else {
+                renames.iter().for_each(|r| r.1.cell(cell, inside(r)));
+            }
+        };
+        let from_live = |(i, c): (usize, &CellChange)| {
+            let own = Some(live.cell(c.0)).filter(|l| is(i, *l)).map(crate::spill::own);
+            own.or_else(|| {
+                let mut cell = live.cell(c.0).filter(|_| !renames.is_empty()).cloned();
+                called(&mut cell, c.0, true);
+                (cell.is_some() && is(i, cell.as_ref())).then_some(cell)
+            })
+        };
+        let mut was: Vec<Option<Option<SheetCell>>> = now.iter().enumerate().map(from_live).collect();
         let missing: Vec<usize> = (0..was.len()).filter(|&i| was[i].is_none()).collect();
         if !missing.is_empty() {
             if moves.is_empty() {
@@ -1517,10 +1551,10 @@ impl SheetsView {
             }
         }
         let mut cells: Vec<CellChange> = Vec::with_capacity(sent.len());
-        for ((e, at), was) in sent.iter().zip(&made).zip(was.into_iter().flatten()) {
+        for (((e, at), mut was), now) in sent.iter().zip(&made).zip(was.into_iter().flatten()).zip(&now) {
             let old = was.as_ref().map(|c| self.sent_cell(c));
             let new: Option<SentCell> = take_content(&old, &e[2])?;
-            let after = new.map(|mut c| {
+            let mut after = new.map(|mut c| {
                 // If an older peer omitted `inline_str` while leaving the text unchanged, keep the
                 // local inline-string flag instead of downgrading the cell to a shared string.
                 if c.inline_str.is_none() && c.formula.is_none() {
@@ -1529,6 +1563,8 @@ impl SheetsView {
                 c.col = at.col;
                 self.real_cell(c)
             });
+            called(&mut was, now.0, false);
+            called(&mut after, now.0, false);
             cells.push((*at, was, after));
         }
         let mine = if moves.is_empty() { Vec::new() } else { cells.clone() };
@@ -2317,11 +2353,12 @@ impl SheetsView {
             CStep::Part { name: n, before, after } if n == name => Some(if *own { after } else { before }),
             _ => None,
         });
-        let was = match std::iter::once(live).chain(seen.map(Vec::as_slice)).find(|part| is(part)) {
-            Some(part) => now(part)?,
+        let (base, was) = match std::iter::once(live).chain(seen.map(Vec::as_slice)).find(|part| is(part)) {
+            Some(part) => (part.to_vec(), now(part)?),
             None => {
                 let back = moves.iter().rev().try_fold(table(live)?, |xml, (by, on)| moved(xml, &by.back(), *on))?.to_bytes();
-                now(&back).filter(|_| is(&back))?
+                let was = now(&back).filter(|_| is(&back))?;
+                (back, was)
             }
         };
         let (live, after) = (table(live)?.to_bytes(), past(made, &then)?);
@@ -2332,6 +2369,11 @@ impl SheetsView {
         };
         let fits = filtered(&after) == filtered(&table(made)?);
         let (was, after) = (was.to_bytes(), after.to_bytes());
+        // Others' new columns get names there that depend on the ones it gives. It's lost rather than rename those too.
+        let renames = |a: &[u8], b: &[u8]| Renamed::of(a, b).map(|r| r.columns);
+        if renames(&base, made).is_some_and(|made| Some(made) != renames(&was, &after)) {
+            return None;
+        }
         let after = if was == live { after } else { headers::beside(&was, &live, &after, false)? };
         Some(after).filter(|after| fits && *after != live)
     }
@@ -3745,6 +3787,7 @@ impl Shared for SheetsView {
         self.made.left = self.made.left.saturating_sub(1);
         let then = Arc::clone(&self.made.moves);
         let after = goes.then_some(then.as_slice());
+        let renames = if matches!(step["k"].as_str(), Some("cells" | "names")) { self.renames(all) } else { Vec::new() };
         let s = match step["k"].as_str()? {
             _ if companions.is_some() => companions.and_then(|c| self.take_companion(step, c)),
             "cells" => self.take_cells(step, all, after),
@@ -3778,8 +3821,7 @@ impl Shared for SheetsView {
                 return None;
             }
             // Or what a table's column was called.
-            let theirs = since.iter().filter_map(|s| if let CStep::Part { name, .. } = s { Some((name, Renamed::by(s)?)) } else { None });
-            if theirs.into_iter().any(|(name, renamed)| renamed.missed_by(step, self.table_sheet(name))) {
+            if renames.iter().any(|(on, renamed)| renamed.missed_by(step, *on)) {
                 self.apply(step, true);
                 return None;
             }
@@ -7447,12 +7489,15 @@ mod tests {
         let mut room = with_table(2);
         room.views[0].set_input(1, at("A1"), "=COUNTA(Table1[head0])");
         room.views[0].set_input(1, at("A2"), "=COUNTA(Table1[head2])");
+        // One that says both.
+        room.views[0].set_input(0, at("G4"), "=Table1[[#This Row],[head0]]&Table1[[#This Row],[head2]]");
         room.sync();
         room.views[0].set_input(0, at("C3"), "mine");
         room.views[1].set_input(0, at("E3"), "theirs");
         room.sync();
         room.agree();
         assert_eq!(headers(&room), ["mine", "head1", "theirs"]);
+        assert_eq!(room.views[1].cell_info(0, at("G4")).input, "=Table1[[#This Row],[mine]]&Table1[[#This Row],[theirs]]");
         assert_eq!(inputs(&room.views[0], 1), "A1==COUNTA(Table1[mine]) A2==COUNTA(Table1[theirs])");
         // Each takes back their own.
         assert!(room.views[0].undo());
@@ -7472,13 +7517,16 @@ mod tests {
         room.sync();
         room.agree();
         assert_eq!(headers(&room), ["first", "head1", "theirs"]);
+        // A formula changed since stays as it is.
+        room.views[0].set_input(1, at("A1"), "=ROWS(Table1[first])");
+        room.sync();
         let lost = room.views[1].collab_lost();
         assert_eq!((lost[0]["at"].as_str(), lost[0]["restore"].as_bool()), (Some("D3"), Some(true)), "{lost}");
         assert!(room.views[1].collab_restore(lost[0]["id"].as_u64().unwrap()));
         room.sync();
         room.agree();
         assert_eq!(headers(&room), ["second", "head1", "theirs"]);
-        assert_eq!(inputs(&room.views[0], 1), "A1==COUNTA(Table1[second]) A2==COUNTA(Table1[theirs])");
+        assert_eq!(inputs(&room.views[0], 1), "A1==ROWS(Table1[second]) A2==COUNTA(Table1[theirs])");
         // Two that come to the same name can't both have it.
         room.views[0].set_input(0, at("D3"), "same");
         room.views[1].set_input(0, at("E3"), "Same");
@@ -7497,9 +7545,9 @@ mod tests {
             room.send(first);
             room.sync();
             room.agree();
-            // Whoever was second hears of it.
-            assert_eq!(room.views[1 - first].collab_lost().as_array().unwrap().len(), 1, "{first}");
-            let (name, said) = if first == 0 { ("new", "") } else { ("head0", "A1==COUNTA(Table1[head0])") };
+            // One that comes second says the new name. A new name that does is lost, and its author hears of it.
+            assert_eq!(room.views[0].collab_lost().as_array().unwrap().len(), first, "{first}");
+            let (name, said) = if first == 0 { ("new", "A1==COUNTA(Table1[new])") } else { ("head0", "A1==COUNTA(Table1[head0])") };
             assert_eq!((headers(&room)[0].as_str(), inputs(&room.views[0], 1).as_str()), (name, said), "{first}");
         }
         // Nor does one written since, once the new name is undone.
@@ -7507,10 +7555,12 @@ mod tests {
         room.views[0].set_input(0, at("C3"), "new");
         room.sync();
         set_on(&mut room, 1, 1, "A1", "=COUNTA(Table1[new])");
-        room.views[0].undo();
-        room.sync();
-        room.agree();
-        assert_eq!((headers(&room)[0].as_str(), inputs(&room.views[0], 1).as_str()), ("new", "A1==COUNTA(Table1[new])"));
+        for (undo, name) in [(true, "head0"), (false, "new")] {
+            assert!(if undo { room.views[0].undo() } else { room.views[0].redo() });
+            room.sync();
+            room.agree();
+            assert_eq!((headers(&room)[0].as_str(), inputs(&room.views[1], 1)), (name, format!("A1==COUNTA(Table1[{name}])")));
+        }
     }
 
     #[test]
@@ -7524,7 +7574,15 @@ mod tests {
         agent(&mut room);
         set_on(&mut room, 0, 0, "D3", "mine");
         set_on(&mut room, 0, 1, "B1", "=COUNTA(Table1[agent])+COUNTA(Table1[mine])");
+        set_on(&mut room, 0, 0, "E4", "=[@agent]");
+        let name = crate::view::names::Name { name: "All".into(), sheet: None, refers: "Table1[agent]".into() };
+        room.views[0].set_name(None, Some(name), 0).unwrap();
+        room.sync();
         assert_eq!(undo_agent(&mut room), (true, 0));
+        assert_eq!(
+            (room.views[1].cell_info(0, at("E4")).input, room.views[1].names_shown().remove(0).refers),
+            ("=[@head0]".into(), "Table1[head0]".into())
+        );
         assert_eq!(headers(&room), ["head0", "mine", "head2"]);
         assert_eq!(inputs(&room.views[1], 1), "B1==COUNTA(Table1[head0])+COUNTA(Table1[mine])");
         // One the person typed over is theirs.
