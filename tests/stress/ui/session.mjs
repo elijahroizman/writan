@@ -1,6 +1,7 @@
 // Crash recovery (UI-001): unsaved edits and untitled tabs survive a renderer reload, which skips
 // the quit handler the way a crash does. localStorage and IndexedDB persist across the reload;
-// writes stay in the fake native bridge's memory, which the reload clears.
+// writes stay in the fake native bridge's memory, which the reload clears. Quitting is different: it
+// closes the tabs and the folder, so the launch after it opens on Home.
 // ENGINE=webkit node tests/stress/ui/session.mjs
 import { join, resolve } from 'node:path'
 import { launch, start, open, tabs, check, done, TMP } from './harness.mjs'
@@ -123,15 +124,29 @@ try {
   check('a discarded tab stays discarded', restored.length === 1 && restored[0].path === path, JSON.stringify(restored))
 
   // Quitting, with every unsaved tab discarded, leaves nothing for the next launch.
+  const folder = resolve(path, '..')
+  await page.evaluate((root) => localStorage.setItem('workspace.folder', JSON.stringify({ root, expanded: [], visible: true, showAll: false, recent: [{ path: root, openedAt: Date.now() }] })), folder)
+  restored = await reload(1)
+  check('a reload keeps the folder open', await page.locator('.explorer-block').isVisible())
   await show(restored[0].id)
   await editor.click()
   await page.keyboard.insertText('QUIT MARKER')
   await waitStored((d) => d.length === 1, 'an edit after reload is kept again')
+  const remembered = () => page.evaluate(() => ['session', 'folder'].map((k) => [`workspace.${k}`, localStorage.getItem(`workspace.${k}`)]))
+  const before = await remembered()
   await page.evaluate(() => window.__fake.emit('tauri://close-requested', null))
   await dialog.waitFor({ state: 'visible' })
   await answer('Don’t Save')
   await page.waitForFunction(() => window.__fake.destroyed)
   await waitStored((d) => d.length === 0, 'quitting after Don’t Save drops the kept copy')
+  restored = await reload(0)
+  check('the launch after quitting has no tabs', restored.length === 0, JSON.stringify(restored))
+  const kept = await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.folder')))
+  check('and no folder, which Recent still lists', kept.root === null && kept.recent[0]?.path === folder && !(await page.locator('.explorer-block').count()), JSON.stringify(kept))
+  // A busy Mac can be too late to write localStorage, which then still has them both.
+  await page.evaluate((entries) => entries.forEach(([k, v]) => localStorage.setItem(k, v)), before)
+  restored = await reload(0)
+  check('nor when what quitting wrote there was lost', restored.length === 0 && JSON.parse((await remembered())[1][1]).root === null, JSON.stringify(await remembered()))
   await page.screenshot({ path: join(TMP, `session-${process.env.ENGINE ?? 'chromium'}.png`) })
 } finally {
   await done(browser, logs)

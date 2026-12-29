@@ -114,7 +114,7 @@ export function closeUpdatePanel(): void {
 /**
  * Installs a downloaded update, or the Linux package that's ready. Nothing to install resolves at
  * once without loading the updater. With `restart`, the new version opens right away, and `keep`
- * runs just before this copy exits, to save the session for the new one.
+ * runs just before this copy exits, to save the session for the new one or, on quitting, forget it.
  */
 export function installUpdateIfReady({ restart, keep }: { restart: boolean; keep?: () => Promise<boolean> } = { restart: false }): Promise<void> {
   if (useUpdate.getState().phase !== 'ready') return Promise.resolve()
