@@ -157,6 +157,7 @@ const COMMAND_ICONS: Record<string, LucideIcon> = {
   'close-tab': X,
   'reopen-tab': RotateCcw,
   'version-history': History,
+  reveal: FolderOpen,
   password: Lock,
   'report-render': FileWarning,
   share: Users,
