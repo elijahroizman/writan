@@ -1,6 +1,7 @@
 //! Word documents in the app, as WebAssembly: `WordDoc` opens bytes, draws pages as display
 //! lists (JSON), takes editing commands and saves. Only Word's reader and writer are linked.
 
+#[cfg(test)]
 mod command;
 
 use office_engine::pos::{Path, Pos, Selection};
@@ -182,6 +183,9 @@ commands! {
         text: String,
         json: Option<String>,
     },
+    PasteRich {
+        rich: Vec<office_engine::rich::RichPara>,
+    },
     Cut,
     Copy,
     SetLink {
@@ -225,6 +229,9 @@ commands! {
         bottom: f64,
         width_emu: i64,
         height_emu: i64,
+        /// How far the corner of a picture beside the text moves.
+        dx: Option<i64>,
+        dy: Option<i64>,
     },
     ResetImageSize,
     /// The selected picture's or drawing's alt text.
@@ -444,6 +451,12 @@ impl WordDoc {
         let mut m = JsMeasurer(&self.host);
         self.view.layout(&mut m);
         self.view.pagination_version() as f64
+    }
+
+    /// The selected text with how it looks, for other documents and apps (src/lib/richText.ts), or `[]`.
+    #[wasm_bindgen(js_name = copyRich)]
+    pub fn copy_rich(&self) -> String {
+        json(&self.view.copy_rich())
     }
 
     /// Every page's size as `[[w, h], …]` without re-running layout.
@@ -1099,7 +1112,7 @@ impl WordDoc {
 
     /// Runs an editing command (JSON); returns its result as JSON (`null` for most).
     pub fn command(&mut self, cmd: &str) -> Result<String, JsError> {
-        let cmd: Cmd = command::read(cmd).map_err(err)?;
+        let cmd: Cmd = office_wasm::command::read(cmd).map_err(err)?;
         // Overlay-only marks do not move text and must not force a progressively opened
         // document through a complete layout just to underline spelling or comments.
         if !matches!(cmd, Cmd::SetMarks { .. } | Cmd::PatchMarks { .. }) {
@@ -1165,6 +1178,7 @@ impl WordDoc {
             Cmd::BeginGroup => v.begin_group(),
             Cmd::EndGroup => v.end_group(),
             Cmd::Paste { text, json: j } => v.paste(&text, j.as_deref()),
+            Cmd::PasteRich { rich } => v.paste_rich(&rich),
             Cmd::Cut => {
                 let (text, j) = v.cut();
                 out = serde_json::json!({ "text": text, "json": j });
@@ -1232,8 +1246,8 @@ impl WordDoc {
                 v.table_op(op);
             }
             Cmd::ImageSize { width_emu, height_emu } => v.set_image_size(width_emu, height_emu),
-            Cmd::CropImage { left, top, right, bottom, width_emu, height_emu } => {
-                v.crop_image([left, top, right, bottom], width_emu, height_emu)
+            Cmd::CropImage { left, top, right, bottom, width_emu, height_emu, dx, dy } => {
+                v.crop_picture(&mut m, [left, top, right, bottom], (width_emu, height_emu), (dx.unwrap_or(0), dy.unwrap_or(0)))
             }
             Cmd::AltText { alt } => v.set_alt_text(&alt),
             Cmd::ResetImageSize => v.reset_image_size(),

@@ -165,12 +165,6 @@ panic = "abort"
 lto = "off"
 codegen-units = 16
 
-[profile.release.package.office-core]
-opt-level = 3
-
-[profile.release.package.office-engine]
-opt-level = 3
-
 [profile.release.package.flate2]
 opt-level = 3
 
@@ -181,6 +175,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.fast-float2]
+opt-level = 3
+
+[profile.release.package.office-core]
 opt-level = 3
 
 # The PDF exporter's hot paths: shaping text, parsing and subsetting fonts, and PNG decoding.

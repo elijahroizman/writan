@@ -757,18 +757,22 @@ impl SlidesView {
     }
 
     pub fn set_notes(&mut self, index: usize, text_: &str) {
-        let before = crate::notes(&self.doc, index);
+        let before = crate::notes_of(&self.doc, index);
         let after: Vec<Paragraph> = text_.split('\n').map(Paragraph::text).collect();
-        if before.iter().map(|p| p.plain_text()).collect::<Vec<_>>() == after.iter().map(|p| p.plain_text()).collect::<Vec<_>>() {
-            return;
+        if !before.iter().map(|p| p.plain_text()).eq(after.iter().map(|p| p.plain_text())) {
+            self.put_notes(index, after, Some("notes"));
         }
+    }
+
+    fn put_notes(&mut self, index: usize, after: Vec<Paragraph>, kind: Option<&'static str>) {
+        let before = crate::notes(&self.doc, index);
         let sel = self.sel.clone();
         let seed = self.notes_part_seed(index);
         let named = self.slides().get(index).is_some_and(|s| s.part.is_none());
         crate::set_notes_in(&mut self.doc, index, after.clone(), seed.as_deref());
         let part = self.slides().get(index).and_then(|s| s.part.clone());
         self.slides_meta_ver += 1;
-        self.record(vec![SStep::Notes { index, before, after, part, named }], sel, Some("notes"));
+        self.record(vec![SStep::Notes { index, before, after, part, named }], sel, kind);
     }
 
     pub fn set_transition(&mut self, indexes: &[usize], t: Option<crate::Transition>) {
@@ -2389,7 +2393,7 @@ impl SlidesView {
                 return false;
             }
             // Native OMML equation frames are edited through the LaTeX modal, never raw text editing.
-            if f.description.as_deref().is_some_and(|d| d.starts_with(LATEX_MATH_PREFIX)) {
+            if frame_math_tag(f).is_some() {
                 return false;
             }
             (frame_blocks(f), matches!(f.content, FrameContent::Table { .. }))
@@ -2513,13 +2517,13 @@ impl SlidesView {
     }
 
     /// The editing frame's text as blocks (a copy).
-    fn editing_blocks(&self) -> Vec<Block> {
+    pub(super) fn editing_blocks(&self) -> Vec<Block> {
         let Some(e) = &self.sel.editing else { return Vec::new() };
         self.shown().and_then(|s| s.frames.iter().find(|f| f.id == e.frame)).map(frame_blocks).unwrap_or_default()
     }
 
     /// Runs a text edit on the editing frame's blocks, as an undo step (joining a run of typing).
-    fn edit_text(&mut self, kind: Option<&'static str>, f: impl FnOnce(&mut Vec<Block>, &Selection) -> Edit) {
+    pub(super) fn edit_text(&mut self, kind: Option<&'static str>, f: impl FnOnce(&mut Vec<Block>, &Selection) -> Edit) {
         let Some(e) = self.sel.editing.clone() else { return };
         let active = self.sel.active;
         let mut new_sel = None;
@@ -2551,8 +2555,13 @@ impl SlidesView {
     /// Pastes text where the caret is. With no text being edited it goes at the end of the one shape that's selected,
     /// as in PowerPoint, or else in a new text box in the middle of the slide, as tall as the text.
     pub fn paste_text(&mut self, host: &mut dyn Measurer, s: &str) {
+        self.paste_with(host, &mut |v, _| v.insert_text(s));
+    }
+
+    /// [`Self::paste_text`] with `put`, which puts it at the caret and hears whether the text box is a new one.
+    pub(super) fn paste_with(&mut self, host: &mut dyn Measurer, put: &mut dyn FnMut(&mut Self, bool)) {
         if self.sel.editing.is_some() {
-            return self.insert_text(s);
+            return put(self, false);
         }
         // Not in an equation's box, which `begin_edit` doesn't open either.
         let is_math = |f: &Frame| f.description.as_deref().is_some_and(|d| d.starts_with(LATEX_MATH_PREFIX));
@@ -2566,7 +2575,7 @@ impl SlidesView {
         let end = self.frame(id).and_then(|f| pos::story_end(&frame_blocks(f))).unwrap_or(Pos::start());
         self.pending = None;
         self.sel.editing = Some(Editing { frame: id, cell: None, sel: Selection::caret(end) });
-        self.insert_text(s);
+        put(self, into.is_none());
         if into.is_none() {
             self.fit_text(host);
             let height = px_emu(self.size().1).0;
@@ -2659,7 +2668,7 @@ impl SlidesView {
         });
     }
 
-    /// Tab: the next table cell, or a tab character.
+    /// Tab: the next table cell, a list's next level, or a tab character.
     pub fn tab(&mut self, shift: bool) {
         let Some(e) = self.sel.editing.clone() else { return };
         if let Some((_, r, c)) = e.sel.focus.path.cell() {
@@ -2684,7 +2693,7 @@ impl SlidesView {
             }
             return;
         }
-        if !shift {
+        if !self.tab_level(shift) && !shift {
             self.insert_text("\t");
         }
     }
@@ -3033,51 +3042,48 @@ impl SlidesView {
 
     // ---- find and replace ----
 
-    /// Frames whose text holds `query` (any case): (slide, frame id).
-    pub fn find(&self, query: &str) -> Vec<(usize, u32)> {
-        let q = query.trim();
+    /// What holds `query` (any case), slide by slide: each frame, then the speaker notes, which have no frame.
+    pub fn find(&self, query: &str) -> Vec<(usize, Option<u32>)> {
+        let q = text::Needle::new(query.trim());
+        let holds = |p: &Paragraph| q.is_in(&text::flat(p).text);
         let mut out = Vec::new();
-        if q.is_empty() {
-            return out;
-        }
         for (i, s) in self.slides().iter().enumerate() {
-            for f in &s.frames {
-                let t: String = f.paragraphs().iter().map(|p| p.plain_text()).collect::<Vec<_>>().join("\n");
-                if office_engine::text::contains_ci(&t, q) {
-                    out.push((i, f.id));
-                }
+            out.extend(s.frames.iter().filter(|f| f.paragraphs().into_iter().any(holds)).map(|f| (i, Some(f.id))));
+            if crate::notes_of(&self.doc, i).iter().any(holds) {
+                out.push((i, None));
             }
         }
         out
     }
 
-    /// Replaces `query` (any case) with `by` in the frames given, one undo step.
-    /// Returns how many of the frames it changed: a match whose formatting changes partway
-    /// through it isn't replaced, since each run is replaced on its own.
-    pub fn replace(&mut self, matches: &[(usize, u32)], query: &str, by: &str) -> usize {
+    /// Replaces `query` (any case) with `by` in the frames and notes given, one undo step.
+    /// Returns how many of them it changed.
+    pub fn replace(&mut self, matches: &[(usize, Option<u32>)], query: &str, by: &str) -> usize {
         let q = query.trim();
         if q.is_empty() {
             return 0;
         }
         // Keep repeated ids in order. A replacement can itself contain the query.
-        let mut by_slide = BTreeMap::<usize, Vec<u32>>::new();
+        let mut by_slide = BTreeMap::<usize, Vec<Option<u32>>>::new();
         for &(slide, id) in matches {
             by_slide.entry(slide).or_default().push(id);
         }
         let mut changed = 0;
         self.begin_group();
-        for (slide, ids) in by_slide {
+        for (slide, found) in by_slide {
+            if found.contains(&None) {
+                let mut notes = crate::notes_of(&self.doc, slide).to_vec();
+                let did = notes.iter_mut().fold(false, |did, p| replace_in(p, q, by) | did);
+                if did && notes != crate::notes_of(&self.doc, slide) {
+                    self.put_notes(slide, notes, None);
+                }
+                changed += usize::from(did);
+            }
             self.change_slide(slide, None, |s| {
-                for id in ids {
+                for id in found.into_iter().flatten() {
                     let Some(f) = find_frame_mut(&mut s.frames, id) else { continue };
                     let mut did = false;
-                    for_each_paragraph(f, &mut |p| {
-                        for r in p.runs_mut() {
-                            let (new, any) = replace_ci_counted(&r.text, q, by);
-                            did |= any;
-                            r.text = new;
-                        }
-                    });
+                    for_each_paragraph(f, &mut |p| did |= replace_in(p, q, by));
                     changed += usize::from(did);
                 }
             });
@@ -3160,31 +3166,36 @@ fn strip_rel_attrs(el: &mut Element) {
 /// Removes `r:*` relationship attributes from raw XML inside a copied frame (except chart parts
 /// already validated by `visit_clipboard_charts`).
 pub(super) fn strip_raw_rel_attrs(f: &mut Frame) {
-    fn para(p: &mut Paragraph) {
+    for_each_raw(f, &mut strip_rel_attrs);
+}
+
+/// Everything in a frame that's kept as markup, besides the origins ([`for_each_origin`]).
+pub(super) fn for_each_raw(f: &mut Frame, cb: &mut dyn FnMut(&mut Element)) {
+    fn para(p: &mut Paragraph, cb: &mut dyn FnMut(&mut Element)) {
         for i in &mut p.content {
             if let Inline::Raw { xml } = i {
-                strip_rel_attrs(xml);
+                cb(xml);
             }
         }
     }
-    fn table(t: &mut Table) {
+    fn table(t: &mut Table, cb: &mut dyn FnMut(&mut Element)) {
         for row in &mut t.rows {
             for cell in &mut row.cells {
                 for b in &mut cell.blocks {
                     match b {
-                        Block::Paragraph(p) => para(p),
-                        Block::Table(t) => table(t),
-                        Block::Raw { xml, .. } => strip_rel_attrs(xml),
+                        Block::Paragraph(p) => para(p, cb),
+                        Block::Table(t) => table(t, cb),
+                        Block::Raw { xml, .. } => cb(xml),
                     }
                 }
             }
         }
     }
     match &mut f.content {
-        FrameContent::Shape { text: Some(body), .. } => body.paragraphs.iter_mut().for_each(para),
-        FrameContent::Table { table: t } => table(t),
-        FrameContent::Group { frames } => frames.iter_mut().for_each(strip_raw_rel_attrs),
-        FrameContent::Raw { xml, .. } => strip_rel_attrs(xml),
+        FrameContent::Shape { text: Some(body), .. } => body.paragraphs.iter_mut().for_each(|p| para(p, cb)),
+        FrameContent::Table { table: t } => table(t, cb),
+        FrameContent::Group { frames } => frames.iter_mut().for_each(|f| for_each_raw(f, cb)),
+        FrameContent::Raw { xml, .. } => cb(xml),
         FrameContent::Shape { text: None, .. } | FrameContent::Picture { .. } => {}
     }
 }
@@ -3209,7 +3220,7 @@ fn visit_clipboard_charts(frames: &mut [Frame], visit: &mut impl FnMut(&mut Elem
 
 /// Keeps the typing style on the paragraph mark when a deletion leaves no text runs. Between cells of a table, it empties
 /// each of them.
-fn delete_text(blocks: &mut Vec<Block>, sel: &Selection) -> Edit {
+pub(super) fn delete_text(blocks: &mut Vec<Block>, sel: &Selection) -> Edit {
     if let Some([a, _]) = pos::cells_between(blocks, &sel.anchor.path, &sel.focus.path) {
         let mut paths = pos::paras_between(blocks, &sel.start().path, &sel.ordered().1.path);
         // From the last one, so that those before it stay where they are.
@@ -3426,7 +3437,7 @@ pub(super) fn for_each_picture(f: &mut Frame, cb: &mut dyn FnMut(&mut Image)) {
 }
 
 /// Every paragraph in a frame: a shape's text, a table's cells, a group's frames.
-fn for_each_paragraph(f: &mut Frame, cb: &mut dyn FnMut(&mut Paragraph)) {
+pub(super) fn for_each_paragraph(f: &mut Frame, cb: &mut dyn FnMut(&mut Paragraph)) {
     match &mut f.content {
         FrameContent::Shape { text: Some(body), .. } => body.paragraphs.iter_mut().for_each(cb),
         FrameContent::Table { table } => {
@@ -3641,6 +3652,9 @@ fn typed_bullets(blocks: &mut [Block], sel: &Selection) -> Selection {
     sel
 }
 
+/// How far text is from its bullet.
+pub(super) const HANGING: i64 = 342_900;
+
 /// Sets a paragraph's bullet: a character, a number, or none.
 pub(super) fn set_bullet(p: &mut Paragraph, numbered: Option<bool>) {
     let mut origin = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::A, "p"));
@@ -3654,8 +3668,8 @@ pub(super) fn set_bullet(p: &mut Paragraph, numbered: Option<bool>) {
     }
     match numbered {
         Some(n) => {
-            ppr.set_attr("", "marL", "342900");
-            ppr.set_attr("", "indent", "-342900");
+            ppr.set_attr("", "marL", HANGING.to_string());
+            ppr.set_attr("", "indent", (-HANGING).to_string());
             if n {
                 ppr.place(Element::new(ns::A, "buFont").with_attr("", "typeface", "+mj-lt"), PPR);
                 ppr.place(Element::new(ns::A, "buAutoNum").with_attr("", "type", "arabicPeriod"), PPR);
@@ -3663,8 +3677,8 @@ pub(super) fn set_bullet(p: &mut Paragraph, numbered: Option<bool>) {
                 ppr.place(Element::new(ns::A, "buFont").with_attr("", "typeface", "Arial"), PPR);
                 ppr.place(Element::new(ns::A, "buChar").with_attr("", "char", "•"), PPR);
             }
-            p.props.indent_start = Some(Emu(342_900));
-            p.props.indent_first_line = Some(Emu(-342_900));
+            p.props.indent_start = Some(Emu(HANGING));
+            p.props.indent_first_line = Some(Emu(-HANGING));
         }
         None => {
             ppr.place(Element::new(ns::A, "buNone"), PPR);
@@ -3675,7 +3689,36 @@ pub(super) fn set_bullet(p: &mut Paragraph, numbered: Option<bool>) {
     p.origin = Origin::new(origin);
 }
 
-use office_engine::text::replace_ci as replace_ci_counted;
+/// Replaces `query` (any case) with `by` in a paragraph. A match that goes over several runs takes the look of its
+/// first letter, as in PowerPoint.
+fn replace_in(p: &mut Paragraph, query: &str, by: &str) -> bool {
+    let mut found = text::find_ci(&text::flat(p).text, query);
+    let mut end = 0;
+    found.retain(|m| {
+        let apart = m.0 >= end;
+        if apart {
+            end = m.1;
+        }
+        apart
+    });
+    // From the last one, so that those before it stay where they are.
+    for &(from, to) in found.iter().rev() {
+        let mut new = Some(by);
+        let mut at = 0;
+        p.content.retain_mut(|inline| {
+            let start = at;
+            at += text::inline_len(inline) as usize;
+            let Inline::Text(r) = inline else { return true };
+            if to <= start || at <= from {
+                return true;
+            }
+            let first = new.take();
+            r.text.replace_range(from.max(start) - start..to.min(at) - start, first.unwrap_or_default());
+            first.is_some() || !r.text.is_empty()
+        });
+    }
+    !found.is_empty()
+}
 
 /// Text in an editing table's cells, as it's drawn (see `draw::CellText`).
 struct TableText<'a> {
@@ -3992,27 +4035,22 @@ pub(crate) fn alt_text(f: &Frame) -> Option<office_core::drawing::AltText> {
     (!f.description.as_deref().is_some_and(own)).then(|| office_core::drawing::AltText::new(f.description.as_deref(), f.decorative))
 }
 
-/// Returns the `writan:latex:...` tag on `f` only when its OMML text fingerprint (if recorded)
-/// still matches the live `<m:t>` text inside the frame's native PowerPoint equation.
+/// The `writan:latex:...` tag on `f`, unless its equation was changed in PowerPoint since: then its LaTeX says something
+/// else than the Office Math, or there's other text beside it.
 pub(crate) fn frame_math_tag(f: &Frame) -> Option<&str> {
     let tag = f.description.as_deref().filter(|t| t.starts_with(LATEX_MATH_PREFIX))?;
-    if let Some(raw) = tag.strip_prefix(LATEX_MATH_PREFIX) {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
-            if let Some(expected_fp) = val.get("f").and_then(|v| v.as_str()) {
-                if let FrameContent::Shape { text: Some(body), .. } = &f.content {
-                    let mut live_fp = String::new();
-                    for p in &body.paragraphs {
-                        for inline in &p.content {
-                            if let Inline::Raw { xml } = inline {
-                                live_fp.push_str(&office_core::xml::omml_text_fingerprint(xml));
-                            }
-                        }
-                    }
-                    if live_fp != expected_fp {
-                        return None;
-                    }
-                }
+    let spec: Option<Value> = serde_json::from_str(tag[LATEX_MATH_PREFIX.len()..].trim()).ok();
+    if let (Some(spec), FrameContent::Shape { text: Some(body), .. }) = (spec, &f.content) {
+        let inlines = || body.paragraphs.iter().flat_map(|p| &p.content);
+        let live = || inlines().filter_map(|i| if let Inline::Raw { xml } = i { Some(xml) } else { None });
+        if let Some(text) = spec["f"].as_str() {
+            if live().map(office_core::xml::omml_text_fingerprint).collect::<String>() != text {
+                return None;
             }
+        }
+        let typed = inlines().any(|i| matches!(i, Inline::Text(r) if !r.text.trim().is_empty()));
+        if typed || live().any(|xml| super::equations::changed_since(xml, &spec)) {
+            return None;
         }
     }
     Some(tag)

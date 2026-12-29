@@ -1,5 +1,6 @@
 // How text goes around pictures and shapes in a Word document, their fill, line and effects, new shapes and text boxes,
-// and picking one shape in a group, from the inspector and by mouse, and in the saved file. SHOTS=dir saves screenshots.
+// cropping and editing a picture it goes around, and picking one shape in a group, from the inspector and by mouse, and in
+// the saved file. SHOTS=dir saves screenshots.
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
@@ -68,10 +69,56 @@ try {
   const xml1 = await xml()
   check('the file has Word’s wrapping and shadow', xml1.includes('<wp:wrapSquare wrapText="left"/>') && xml1.includes('<a:outerShdw '), xml1.slice(0, 2500))
   await select_('Text wrapping').selectOption({ label: 'In line with text' })
-  await page.waitForFunction(() => !!window.__docxEditor.state.image)
+  await page.waitForFunction(() => window.__docxEditor.state.image && !window.__docxEditor.state.drawing)
   check('and it goes back in the text', !(await xml()).includes('wrapSquare'), '')
   await page.keyboard.press('ControlOrMeta+z')
   await infoIs('wrap', 'square')
+
+  // Crop it on the page, from the left: what's left of it stays where it is.
+  const image = () => page.evaluate(() => window.__docxEditor.state.image)
+  const crop = async (by) => {
+    const was = await drawn()
+    const button = page.getByRole('button', { name: 'Crop', exact: true })
+    // Scrolling ends a crop, so the inspector does that first.
+    await button.scrollIntoViewIfNeeded()
+    await page.waitForTimeout(100)
+    await button.click()
+    const handle = await page.locator('.crop-handle.w').boundingBox()
+    const [x, y] = [handle.x + handle.width / 2, handle.y + handle.height / 2]
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + by, y, { steps: 4 })
+    await page.mouse.up()
+    await shot('cropping')
+    await page.locator('.crop-bar').getByRole('button', { name: 'Done', exact: true }).click()
+    await page.waitForFunction((w) => window.__docxEditor.overlay.drawing?.[3] < w - 1, was[3])
+    const now = await drawn()
+    const right = (b) => b[1] + b[3]
+    check('cropping it moves only that side', Math.abs(right(now) - right(was)) < 1 && Math.abs(now[2] - was[2]) < 1 && Math.abs(now[4] - was[4]) < 1, [was, now])
+    return (await image()).crop.left
+  }
+  await shot('floating')
+  const cut = await crop(40)
+  check('a picture beside the text can be cropped', cut > 10 && (await xml()).includes('<a:srcRect l="'), cut)
+  // Edit it, which gives it another shape, and put it back.
+  const edit = async () => {
+    const [before, doc] = [await image(), await page.evaluate(() => window.__workspace.useWorkspace.getState().activeId)]
+    await page.getByRole('button', { name: 'Edit', exact: true }).click()
+    await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.some((t) => t.embeddedIn))
+    await page.locator('.view[data-active="true"] button[title^="Turn right"]').click()
+    await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.find((t) => t.embeddedIn)?.dirty)
+    await page.keyboard.press('ControlOrMeta+s')
+    await page.waitForFunction((media) => window.__docxEditor.state.image?.media !== media, before.media)
+    await page.evaluate((doc) => {
+      const s = window.__workspace.useWorkspace.getState()
+      s.closeTab(s.activeId)
+      s.activate(doc)
+    }, doc)
+    return [before, await image()]
+  }
+  const [old, edited] = await edit()
+  check('…and edited: it keeps its width and takes its new shape, whole', edited.widthEmu === old.widthEmu && Math.abs(edited.heightEmu / edited.widthEmu - 1.6) < 0.01 && edited.crop.left === 0, [old, edited])
+  await shot('edited')
 
   // A text box, typed in right away.
   await run({ cmd: 'select', anchor: [[1], 0], focus: [[1], 0] })
@@ -111,6 +158,49 @@ try {
   await page.waitForFunction(() => window.__docxEditor?.sizes.length && JSON.parse(window.__docxEditor.doc.paragraphs()).length > 1)
   const again = await xml()
   check('it’s all there once it’s opened again', ['prst="diamond"', 'High tide is at noon', '<wp:wrapTight', '<a:outerShdw '].every((p) => again.includes(p)), again.slice(0, 2000))
+  // The picture's anchor is where its paragraph said it was.
+  await run({ cmd: 'select', anchor: [[0], 40], focus: [[0], 41] })
+  await page.evaluate(() => {
+    window.__docxEditor.doc.pickDrawing(0)
+    window.__docxEditor.refresh()
+  })
+  const reopened = await crop(20)
+  const [, twice] = await edit()
+  check('…and the picture can be cropped and edited again', reopened > 5 && Math.abs(twice.heightEmu / twice.widthEmu - 0.625) < 0.01, [reopened, twice])
+
+  // A picture in the text of a footer is picked with a click and cropped, as in the body.
+  await run({ cmd: 'editHeaderFooter', page: 0, which: 'footer' })
+  await page.evaluate(async () => {
+    const c = Object.assign(document.createElement('canvas'), { width: 160, height: 120 })
+    c.getContext('2d').fillRect(0, 0, 160, 120)
+    const blob = await new Promise((r) => c.toBlob(r))
+    window.__docxEditor.doc.insertImage(new Uint8Array(await blob.arrayBuffer()), 'image/png', 160, 120)
+    window.__docxEditor.refresh()
+  })
+  // Where it shows, and then the caret beside it.
+  const [, fromLeft, fromTop, across] = await page.evaluate(() => {
+    window.__docxEditor.runAndReveal({ cmd: 'select', anchor: [[0], 0], focus: [[0], 1] })
+    return window.__docxEditor.overlay.image ?? []
+  })
+  await page.waitForTimeout(200)
+  await run({ cmd: 'select', anchor: [[0], 1], focus: [[0], 1] })
+  await clickAt(0, fromLeft + across / 2, fromTop + 6)
+  const footed = await page.evaluate(() => [window.__docxEditor.state.headerFooter, !!window.__docxEditor.state.image, window.__docxEditor.overlay.image?.[3]])
+  check('a click on a picture in a footer picks it', footed[0] === 'footer' && footed[1] && footed[2] === 160, footed)
+  const cropIt = page.getByRole('button', { name: 'Crop', exact: true })
+  await cropIt.scrollIntoViewIfNeeded()
+  await page.waitForTimeout(100)
+  await cropIt.click()
+  const grip = await page.locator('.crop-handle.w').boundingBox()
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(grip.x + grip.width / 2 + 40, grip.y + grip.height / 2, { steps: 4 })
+  await page.mouse.up()
+  await shot('footer-crop')
+  await page.locator('.crop-bar').getByRole('button', { name: 'Done', exact: true }).click()
+  const cropped = await page.evaluate(() => window.__docxEditor.state.image?.crop.left)
+  check('…and can be cropped there', cropped > 10, cropped)
+  await run({ cmd: 'exitHeaderFooter' })
 
   // A group from Word: a click picks it, and another the shape in it.
   const one = (x, color) =>

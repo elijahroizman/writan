@@ -1,7 +1,16 @@
 // Turning slides with the keyboard in the editor, and the keys for objects, slides and the show.
-import { launch, start, check, done } from './harness.mjs'
+import { launch, settled, start, check, done } from './harness.mjs'
 
 const { browser, page, logs } = await launch({ tauri: false })
+// How many times the page has asked for full screen without an answer yet.
+await page.addInitScript(() => {
+  window.__asking = 0
+  const ask = Element.prototype.requestFullscreen
+  Element.prototype.requestFullscreen = function (...args) {
+    window.__asking++
+    return ask.apply(this, args).finally(() => window.__asking--)
+  }
+})
 try {
   await start(page)
   await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('pptx'))
@@ -33,6 +42,29 @@ try {
   await page.keyboard.press('Escape')
   await page.keyboard.press('Escape')
   check('after leaving the text, Right arrow turns the slide again', (await press('ArrowRight')) === 1)
+
+  // Tab in a list: its level at the start of an item, and a tab in it.
+  await page.evaluate(() => window.__slides.applyTheme('Harbor'))
+  await run({ cmd: 'setActive', index: 1 })
+  const list = await page.evaluate(() => window.__slides.elements.find((x) => x.text.includes('Second point')).id)
+  await run({ cmd: 'selectText', id: Number(list), anchor: [[1], 0], focus: [[1], 0] })
+  await canvas.focus()
+  const level = () => page.evaluate(() => JSON.parse(window.__slides.doc.selectedText()).level)
+  const bullets = () => page.evaluate(() => [...document.querySelectorAll('.sc-slide .slide-surface span')].map((s) => s.textContent).filter((t) => t.length === 1).join(''))
+  await page.keyboard.press('Tab')
+  const drawn = await settled(bullets, (b) => b === '•–•')
+  check('Tab at the start of an item moves it a level in, with that level’s bullet', (await level()) === 1 && drawn === '•–•', `${await level()} ${drawn}`)
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/levels.png` })
+  await page.keyboard.press('Shift+Tab')
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Tab')
+  const tabbed = await page.evaluate((id) => window.__slides.elements.find((x) => x.id === id).text, list)
+  check('Shift+Tab moves it back, and Tab after a letter types a tab', (await level()) === 0 && tabbed.includes('S\tecond'), tabbed)
+  await page.getByRole('button', { name: 'Increase indent' }).click()
+  await page.keyboard.type('!')
+  check('the inspector moves it from anywhere in it, and typing goes on', (await level()) === 1 && (await page.evaluate((id) => window.__slides.elements.find((x) => x.id === id).text, list)).includes('S\t!econd'))
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
 
   // Keys for objects.
   const count = () => page.evaluate(() => ({ slides: window.__slides.slides.length, objects: window.__slides.elements.length, types: window.__slides.elements.map((x) => x.type) }))
@@ -89,7 +121,8 @@ try {
 
   // In a browser, Escape in full screen can reach the show only as full screen ending.
   const full = () => page.evaluate(() => !!document.fullscreenElement)
-  await page.waitForFunction(() => !document.fullscreenElement)
+  // The shows before can still be on their way in or out, and would be taken for this one.
+  await page.waitForFunction(() => !window.__asking && !document.fullscreenElement)
   await page.keyboard.press('F5')
   await show.waitFor()
   await page.waitForFunction(() => document.fullscreenElement)

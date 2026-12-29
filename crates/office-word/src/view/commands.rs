@@ -15,8 +15,10 @@ use office_engine::pos::{self, Path, Pos, Press, Selection};
 use office_engine::text;
 use serde::{Deserialize, Serialize};
 
+use super::drawing_edit::Change;
 use super::resolve::emu_px;
 use super::section_edit::{ends_section, set_section_end};
+use super::state::ImageState;
 use super::{StoryId, WStep, WordView};
 use crate::{word, word_mut, ListKind, StoryKind};
 
@@ -189,6 +191,11 @@ impl WordView {
     /// A click on a page: places the caret (or extends the selection with shift), selects a word
     /// on a double click and a paragraph on a triple click. A click on a picture selects it.
     pub fn click(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64, extend: bool, count: u32) -> bool {
+        // The same header or footer on another page is edited there from now on.
+        let shows = |p: &super::Page| [p.header, p.footer].into_iter().flatten().any(|i| self.story == StoryId::Story(i));
+        if self.pages.get(page).is_some_and(shows) {
+            self.story_page = page;
+        }
         if !extend && self.click_drawing(host, page, x, y) {
             return true;
         }
@@ -245,14 +252,19 @@ impl WordView {
         let p = pos::para(self.blocks(self.story), &at.path)?.clone();
         let p = &p;
         let (pb, dx, dy) = self.find_box(host, &at.path)?;
+        // (All of a header or footer is in one place, which can take laying it out to know.)
+        let story = matches!(self.story, StoryId::Story(_)).then(|| self.box_page_origin(host, &at.path, 0.0));
         for line in &pb.layout.lines {
             // The paragraph can go on in another column or on another page.
-            let (at_page, px0, py0) = self.box_page_origin(&at.path, dy + pb.y + line.top + line.height / 2.0);
+            let (at_page, px0, py0) = match story {
+                Some(at) => at,
+                None => self.box_page_origin(host, &at.path, dy + pb.y + line.top + line.height / 2.0),
+            };
             if at_page != page {
                 continue;
             }
             let fx = x - px0 - dx;
-            let fy = y - py0 - pb.y;
+            let fy = y - py0 - dy - pb.y;
             for f in &line.frags {
                 if let para::FragKind::Object { inline, height, depth } = f.kind {
                     let top = line.top + line.baseline - height;
@@ -269,14 +281,19 @@ impl WordView {
 
     /// The top left of the flow containing `path` on the page showing flow y `y`: (page, page x
     /// and y of the flow's x and y 0).
-    pub(super) fn box_page_origin(&self, path: &Path, y: f64) -> (usize, f64, f64) {
+    pub(super) fn box_page_origin(&mut self, host: &mut dyn Measurer, path: &Path, y: f64) -> (usize, f64, f64) {
         match self.story {
             StoryId::Body => {
                 let si = self.sections.iter().position(|s| path.0[0] >= s.first && path.0[0] <= s.last).unwrap_or(0);
                 let (page, p) = self.part_at(si, self.sections[si].flow.page_y(path, y));
                 (page, p.body_x, p.body_y - p.top)
             }
-            StoryId::Story(_) => (self.story_page, self.pages.get(self.story_page).map_or(0.0, |p| p.body_x), 0.0),
+            StoryId::Story(i) => {
+                let page = self.story_page;
+                let height = self.story_flow(host, i, page).map(|f| f.height);
+                let (x, y) = height.map_or((0.0, 0.0), |height| self.story_origin(page, i, height));
+                (page, x, y)
+            }
             StoryId::Note(note) => {
                 let places = self
                     .pages
@@ -336,7 +353,7 @@ impl WordView {
     }
 
     /// Which way the text at `path` in the current story is turned (see `FlowLayout::turn_of`).
-    fn turn_of(&mut self, host: &mut dyn Measurer, path: &Path) -> i8 {
+    pub(super) fn turn_of(&mut self, host: &mut dyn Measurer, path: &Path) -> i8 {
         if path.cell().is_none() {
             return 0;
         }
@@ -344,7 +361,8 @@ impl WordView {
         match self.story {
             StoryId::Body => self.sections.iter().find(|s| path.0[0] >= s.first && path.0[0] <= s.last).map_or(0, |s| s.flow.turn_of(path)),
             StoryId::Story(i) => self.story_flow(host, i, self.story_page).map_or(0, |f| f.turn_of(path)),
-            StoryId::Note(_) | StoryId::Box(_) => 0,
+            StoryId::Note(i) => self.note_shown(host, i, None).map_or(0, |n| n.flow.turn_of(path)),
+            StoryId::Box(_) => 0,
         }
     }
 
@@ -683,7 +701,7 @@ impl WordView {
         Ok(())
     }
 
-    fn apply_edit(&mut self, e: Edit, kind: Option<&'static str>) {
+    pub(super) fn apply_edit(&mut self, e: Edit, kind: Option<&'static str>) {
         self.record(e.splices, e.selection, kind);
     }
 
@@ -1915,7 +1933,7 @@ impl WordView {
         self.record(vec![s], None, None);
     }
 
-    fn list_kind(&self, num: &str) -> Option<ListKind> {
+    pub(super) fn list_kind(&self, num: &str) -> Option<ListKind> {
         let levels = word(&self.doc)?.numbering.levels(num)?;
         Some(if levels.first()?.format == "bullet" { ListKind::Bullets } else { ListKind::Numbers })
     }
@@ -2028,7 +2046,7 @@ impl WordView {
         out
     }
 
-    fn insert_blocks(&mut self, mut blocks: Vec<Block>) -> Edit {
+    pub(super) fn insert_blocks(&mut self, mut blocks: Vec<Block>) -> Edit {
         if self.tracking() {
             for block in &mut blocks {
                 if let Block::Table(table) = block {
@@ -2121,12 +2139,8 @@ impl WordView {
         let root = self.blocks_mut(self.story);
         let s = edit::set_link(root, &sel, Some(Link { url: Some(url), ..Default::default() }));
         self.record(s, None, None);
-        // Word's Hyperlink style: blue and underlined.
         let root = self.blocks_mut(self.story);
-        let s = edit::format_runs(root, &sel, &|r| {
-            r.color = Rgb::parse("0563C1").map(Color::rgb);
-            r.underline = Some("single".into());
-        });
+        let s = edit::format_runs(root, &sel, &as_link);
         self.record(s, None, None);
         self.end_group();
         let end = self.sel.end().clone();
@@ -2963,6 +2977,9 @@ impl WordView {
 
     pub fn set_image_size(&mut self, width_emu: i64, height_emu: i64) {
         let (w, h) = (Emu(width_emu.max(9525)), Emu(height_emu.max(9525)));
+        if let Some(id) = self.selected_picture().and_then(|_| self.selected_drawing()) {
+            return self.change_selected(&id, Change { size: Some((emu_px(w), emu_px(h))), ..Change::default() }, None);
+        }
         self.change_image(&move |img| {
             img.width = w;
             img.height = h;
@@ -2991,8 +3008,10 @@ impl WordView {
 
     /// Back to the picture's own size in pixels (at 96 per inch), shrunk to fit the text width.
     pub fn reset_image_size(&mut self) {
-        let Some((_, _, img)) = self.selected_image() else { return };
-        let Ok(bytes) = self.doc.media_bytes(&img.media) else { return };
+        let Some(ImageState { media, .. }) = self.state().image else { return };
+        // (One beside the text can be a part the model hasn't read.)
+        let part = || self.doc.package.as_ref()?.part_arc(&media).ok();
+        let Some(bytes) = self.doc.media_bytes(&media).ok().or_else(part) else { return };
         let Some((w, h)) = image_size(&bytes) else { return };
         let max_w = self.sections.first().map(|s| emu_px(s.section.text_width())).unwrap_or(600.0);
         let k = if w as f64 > max_w { max_w / w as f64 } else { 1.0 };
@@ -3016,17 +3035,20 @@ impl WordView {
             stories.extend((0..w.headers.len()).map(StoryId::Story));
             stories.extend((0..w.notes.len()).map(StoryId::Note));
         }
+        let copies = super::on_demand::copies_in_text(self, media);
         let found: Vec<(StoryId, Vec<(Path, usize)>)> = stories
             .into_iter()
-            .map(|story| (story, find_all_images(self.blocks(story), &|img| img.media == media)))
+            .map(|story| (story, find_all_images(self.blocks(story), &|img| img.media == media || copies.contains(&img.media))))
             .filter(|(_, found)| !found.is_empty())
             .collect();
-        if found.is_empty() {
+        let beside = super::on_demand::pictures_beside(self, media);
+        if found.is_empty() && beside.is_empty() {
             return None;
         }
         let reshaped = reshape.filter(|r| r.is_finite() && *r > 0.0);
-        let id = self.add_media(content_type, bytes);
-        let grouped = found.len() > 1;
+        let mut id = self.add_media(content_type, bytes);
+        let grouped = found.len() + beside.len() > 1;
+        let in_text = !found.is_empty();
         if grouped {
             self.begin_group();
         }
@@ -3055,6 +3077,9 @@ impl WordView {
             self.record(splices, None, None);
         }
         self.story = prev_story;
+        if let Some(part) = super::on_demand::swap_beside(self, &beside, &id, reshaped).filter(|_| !in_text) {
+            id = part;
+        }
         if grouped {
             self.end_group();
         }
@@ -3512,6 +3537,12 @@ pub(super) fn align_from(name: &str, rtl: bool) -> office_core::model::Align {
     }
 }
 
+/// Word's Hyperlink style: blue and underlined.
+pub(super) fn as_link(r: &mut RunProps) {
+    r.color = Rgb::parse("0563C1").map(Color::rgb);
+    r.underline = Some("single".into());
+}
+
 /// The font and size of `r`, and nothing else.
 pub(super) fn only_look(r: &RunProps) -> RunProps {
     RunProps {
@@ -3775,17 +3806,19 @@ fn find_all_linked_images(blocks: &[Block], tag: &str) -> Vec<(Path, usize)> {
 
 /// Every picture in the text, its paragraph's path and place in it, that `matches` picks.
 fn find_all_images(blocks: &[Block], matches: &dyn Fn(&Image) -> bool) -> Vec<(Path, usize)> {
-    fn walk(blocks: &[Block], prefix: &mut Vec<u32>, matches: &dyn Fn(&Image) -> bool, out: &mut Vec<(Path, usize)>) {
+    find_inlines(blocks, &|inline| matches!(inline, Inline::Image(img) if matches(img)))
+}
+
+pub(super) fn find_inlines(blocks: &[Block], matches: &dyn Fn(&Inline) -> bool) -> Vec<(Path, usize)> {
+    fn walk(blocks: &[Block], prefix: &mut Vec<u32>, matches: &dyn Fn(&Inline) -> bool, out: &mut Vec<(Path, usize)>) {
         for (i, b) in blocks.iter().enumerate() {
             match b {
                 Block::Paragraph(p) => {
                     for (ii, inline) in p.content.iter().enumerate() {
-                        if let Inline::Image(img) = inline {
-                            if matches(img) {
-                                let mut path = prefix.clone();
-                                path.push(i as u32);
-                                out.push((Path(path), ii));
-                            }
+                        if matches(inline) {
+                            let mut path = prefix.clone();
+                            path.push(i as u32);
+                            out.push((Path(path), ii));
                         }
                     }
                 }

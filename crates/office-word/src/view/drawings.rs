@@ -273,7 +273,7 @@ pub(super) fn past_anchors(p: &Paragraph, offset: u32, forward: bool) -> u32 {
     at
 }
 
-fn extent(drawing: &Element) -> (Emu, Emu) {
+pub(super) fn extent(drawing: &Element) -> (Emu, Emu) {
     let size = |k: &str| Emu(drawing.child(ns::WP, "extent").and_then(|e| e.attr(k)).and_then(|v| v.parse().ok()).unwrap_or(0));
     (size("cx"), size("cy"))
 }
@@ -1031,7 +1031,7 @@ fn word_art(ctx: &mut Ctx, mut lines: Vec<String>, look: &TextStyle, (x, y, w, h
 }
 
 /// A shape's rotation in degrees and its flips.
-fn turned(props: Option<&Element>) -> (f64, (bool, bool)) {
+pub(super) fn turned(props: Option<&Element>) -> (f64, (bool, bool)) {
     let xfrm = props.and_then(|p| p.child(ns::A, "xfrm")).map(Xfrm::parse).unwrap_or_default();
     (xfrm.rotation.degrees(), (xfrm.flip_h, xfrm.flip_v))
 }
@@ -1174,7 +1174,7 @@ impl Drawn {
 }
 
 /// A drawing's shape or picture, or what it has instead of one.
-fn content(drawing: &Element) -> Option<&Element> {
+pub(super) fn content(drawing: &Element) -> Option<&Element> {
     drawing.path(ns::A, &["graphic", "graphicData"])?.elements().next()
 }
 

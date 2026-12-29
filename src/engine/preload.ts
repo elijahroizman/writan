@@ -3,7 +3,7 @@
 // the first one doesn't wait for them.
 
 import { isLinux } from '../lib/platform'
-import { host, preloadFonts } from './host'
+import { host, preloadFonts, wordHost } from './host'
 import { holdEngine, loadEngine, type EngineKind } from './load'
 
 // Carlito and Caladea stand in for Calibri and Cambria everywhere. The Liberation fonts only
@@ -33,7 +33,7 @@ const WARM_UPS: Record<EngineKind, () => Promise<void>> = {
     await yieldStep()
     await preloadFonts(BASE_FONTS)
     await yieldStep()
-    const doc = new engine.WordDoc(new Uint8Array(), host)
+    const doc = new engine.WordDoc(new Uint8Array(), wordHost)
     try {
       doc.layout()
       await yieldStep()

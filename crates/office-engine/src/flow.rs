@@ -785,6 +785,42 @@ pub fn placed_above(blocks: &[BlockBox], i: usize) -> (f64, f64, Option<usize>) 
     (y, after, cap)
 }
 
+/// The space a block has above its first line: for a content control, that of what's in it.
+pub(crate) fn space_before(b: &BlockBox) -> f64 {
+    match b {
+        BlockBox::Para(p) => p.spec.space_before,
+        BlockBox::Preview { flow, .. } => {
+            // (A drop cap has none: it's at the top of the paragraph it's beside.)
+            let first = (0..flow.blocks.len()).find(|&i| in_text(&flow.blocks[i]) && !cap_beside(&flow.blocks, i));
+            first.map_or(0.0, |i| space_before(&flow.blocks[i]))
+        }
+        _ => 0.0,
+    }
+}
+
+/// How far below what's above it a block's top goes, with `after` for the space that has under it. A content
+/// control's own top is above the space before its first paragraph, which counts as that paragraph's would without it.
+pub(crate) fn space_above(b: &BlockBox, after: f64, larger_spacing: bool) -> f64 {
+    let before = space_before(b);
+    let space = if larger_spacing { after.max(before) } else { after + before };
+    if matches!(b, BlockBox::Preview { .. }) {
+        space - before
+    } else {
+        space
+    }
+}
+
+/// Where a content control's text ends in its flow, and the space after that.
+fn end_in(flow: &FlowLayout) -> (f64, f64) {
+    let Stack { y, after, .. } = Stack::under(&flow.blocks, flow.blocks.len());
+    // (What floats in it can go down further than its text.)
+    if (y + after - flow.height).abs() < 0.01 {
+        (y, after)
+    } else {
+        (flow.height, 0.0)
+    }
+}
+
 /// Whether a block takes room in the text.
 fn in_text(b: &BlockBox) -> bool {
     !matches!(b, BlockBox::Empty { .. }) && !matches!(b, BlockBox::Table(t) if t.anchor.is_some())
@@ -806,16 +842,22 @@ impl Stack {
         let cap = i.checked_sub(1).filter(|&k| cap_beside(blocks, k));
         let last = blocks[..cap.unwrap_or(i)].iter().rposition(in_text);
         let Some(last) = last else { return Stack { cap, ..Stack::default() } };
-        let mut y = blocks[last].bottom_y();
+        let (mut y, after) = match &blocks[last] {
+            BlockBox::Preview { y, flow, .. } => {
+                let (end, after) = end_in(flow);
+                (y + end, after)
+            }
+            b => (b.bottom_y(), if let BlockBox::Para(p) = b { p.spec.space_after } else { 0.0 }),
+        };
         if let Some(BlockBox::Para(f)) = last.checked_sub(1).filter(|&k| cap_beside(blocks, k)).map(|k| &blocks[k]) {
             y = y.max(f.y + f.layout.height);
         }
-        let after = if let BlockBox::Para(p) = &blocks[last] { p.spec.space_after } else { 0.0 };
         Stack { y, after, cap }
     }
 
     fn place(&mut self, blocks: &mut [BlockBox], i: usize, larger_spacing: bool) {
         let beside = cap_beside(blocks, i);
+        let space = space_above(&blocks[i], self.after, larger_spacing);
         let top = match &mut blocks[i] {
             BlockBox::Para(p) if beside => {
                 p.y = self.y + self.after;
@@ -823,8 +865,7 @@ impl Stack {
                 return;
             }
             BlockBox::Para(p) => {
-                let before = p.spec.space_before;
-                self.y += if larger_spacing { self.after.max(before) } else { self.after + before };
+                self.y += space;
                 self.after = p.spec.space_after;
                 p.y = self.y;
                 self.y += p.layout.height;
@@ -837,9 +878,11 @@ impl Stack {
                 t.y
             }
             BlockBox::Preview { y: top, flow, .. } => {
-                self.y += std::mem::take(&mut self.after);
+                self.y += space;
                 *top = self.y;
-                self.y += flow.height;
+                let (end, after) = end_in(flow);
+                self.y += end;
+                self.after = after;
                 *top
             }
             BlockBox::Empty { y: top, .. } => {

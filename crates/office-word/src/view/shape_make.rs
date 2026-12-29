@@ -887,16 +887,12 @@ impl WordView {
     /// The relationship from a story's part to a picture, made when there's none. A picture put in since the file was
     /// opened has no part there yet: it gets one that every copy names alike.
     fn relate_picture(&mut self, part: &str, media: &str) -> Option<String> {
+        let name = self.picture_part(media)?;
         let new = self.doc.media(media).filter(|m| !matches!(m.data, MediaData::InPackage)).map(|m| m.content_type.clone());
-        let name = match new {
-            Some(kind) => {
-                let bytes = self.doc.media_bytes(media).ok()?.to_vec();
-                let name = format!("word/media/picture{:x}.{}", sum(&bytes), types::extension_for(&kind)?);
-                self.put_part(&name, &bytes, &kind);
-                name
-            }
-            None => media.to_string(),
-        };
+        if let Some(kind) = new {
+            let bytes = self.doc.media_bytes(media).ok()?;
+            self.put_part(&name, &bytes, &kind);
+        }
         let pkg = self.doc.package.as_ref().filter(|p| p.has(&name))?;
         let rels = pkg.rels_shared(part).ok()?;
         if let Some(r) = rels.of_kind(kind::IMAGE).find(|r| pkg.target(part, r).as_deref() == Some(name.as_str())) {
@@ -909,6 +905,69 @@ impl WordView {
         self.share_relation(part, &r);
         self.relate(part, r);
         Some(id)
+    }
+
+    /// The part a picture beside the text is in, whether that's been made yet or not.
+    fn picture_part(&self, media: &str) -> Option<String> {
+        match self.doc.media(media).filter(|m| !matches!(m.data, MediaData::InPackage)) {
+            Some(new) => {
+                let bytes = self.doc.media_bytes(media).ok()?;
+                Some(format!("word/media/picture{:x}.{}", sum(&bytes), types::extension_for(&new.content_type)?))
+            }
+            None => Some(media.to_string()),
+        }
+    }
+
+    /// The pictures put in since the file was opened that a copy beside the text has in the part `name`.
+    pub(super) fn copies_in_text(&self, name: &str) -> Vec<String> {
+        let new = self.doc.media.iter().filter(|m| !matches!(m.data, MediaData::InPackage));
+        new.filter(|m| self.picture_part(&m.id).as_deref() == Some(name)).map(|m| m.id.clone()).collect()
+    }
+
+    /// Where the pictures are that show `media` beside the text.
+    pub(super) fn pictures_beside(&self, media: &str) -> Vec<(StoryId, DrawingId)> {
+        let Some(name) = self.picture_part(media) else { return Vec::new() };
+        let mut out = Vec::new();
+        for story in self.stories() {
+            let Some(part) = drawings::story_part(&self.doc, story) else { continue };
+            for (path, inline) in super::commands::find_inlines(self.blocks(story), &|i| matches!(i, Inline::Raw { .. })) {
+                let id = DrawingId { path, inline, nth: 0 };
+                let Some(xml) = self.drawing_xml(story, &id) else { continue };
+                for (nth, place) in places_in(xml).into_iter().enumerate() {
+                    let drawing = at(xml, &place.at).filter(|d| d.in_ns(ns::WP));
+                    let pic = drawing.and_then(drawings::content).filter(|c| c.is(ns::PIC, "pic"));
+                    if pic.and_then(|pic| self.picture_media(&part, pic)).as_ref() == Some(&name) {
+                        out.push((story, DrawingId { nth, ..id.clone() }));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Puts the picture `media` in place of those, and says which part it's in. With `reshape`, each keeps its width,
+    /// takes that height over width and loses its crop.
+    pub(super) fn swap_beside(&mut self, found: &[(StoryId, DrawingId)], media: &str, reshape: Option<f64>) -> Option<String> {
+        let was = self.story;
+        for (story, id) in found {
+            let part = drawings::story_part(&self.doc, *story)?;
+            let relation = self.relate_picture(&part, media)?;
+            self.story = *story;
+            self.edit_drawing(id, |drawing| {
+                if let Some(blip) = super::commands::find_mut(drawing, ns::A, "blip") {
+                    office_core::formats::dml::show_picture(blip, &relation);
+                }
+                let Some(ratio) = reshape else { return };
+                let (w, _) = size_of(drawing);
+                change_drawing(drawing, Change { size: Some((w, (w * ratio).max(1.0))), ..Change::default() });
+                if let Some(fill) = super::commands::find_mut(drawing, ns::PIC, "blipFill").filter(|f| f.child(ns::A, "srcRect").is_some())
+                {
+                    office_core::formats::dml::write_src_rect(fill, [0.0; 4]);
+                }
+            });
+            self.story = was;
+        }
+        self.picture_part(media)
     }
 
     // ---- wrapping ----

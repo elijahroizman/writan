@@ -198,7 +198,7 @@ fn write_drawing(doc: &Document, live: &Element, part: &str, id: &str, pkg: &mut
             MediaData::InPackage => continue,
         };
         // The same picture can be in several places, and in the file already.
-        let there = pkg.part_names().find(|p| p.starts_with("xl/media/") && pkg.part(p).is_ok_and(|b| b == &*bytes));
+        let there = pkg.part_names().find(|p| p.starts_with("xl/media/") && pkg.part_arc(p).is_ok_and(|b| *b == *bytes));
         let image = there.map(str::to_string).unwrap_or_else(|| {
             let name = pkg.unused_name(&format!("xl/media/image{{}}.{}", extension(&media.content_type)));
             pkg.put(&name, bytes.to_vec(), &media.content_type);

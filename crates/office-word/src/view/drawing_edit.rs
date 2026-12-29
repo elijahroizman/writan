@@ -577,8 +577,9 @@ impl WordView {
     fn on_text(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> bool {
         let Some(at) = self.hit(host, page, x, y) else { return false };
         let Some((pb, _, _)) = self.find_box(host, &at.path) else { return false };
+        let story = matches!(self.story, StoryId::Story(_)).then(|| self.box_page_origin(host, &at.path, 0.0));
         pb.layout.lines.iter().any(|l| {
-            let (on, _, top) = self.box_page_origin(&at.path, pb.y + l.top + l.height / 2.0);
+            let (on, _, top) = story.unwrap_or_else(|| self.box_page_origin(host, &at.path, pb.y + l.top + l.height / 2.0));
             let y = y - top - pb.y - l.top;
             on == page && !l.frags.is_empty() && (0.0..l.height).contains(&y)
         })
@@ -635,8 +636,8 @@ impl WordView {
                 let (pb, _, dy) = self.find_box(host, &id.path)?;
                 let p = pos::para(self.blocks(self.story), &id.path)?;
                 let line = pb.layout.line_of(text::flat(p).spans.get(id.inline)?.0, false);
-                let page = |v: &Self, line: usize| v.box_page_origin(&id.path, dy + pb.y + pb.layout.lines[line].top).0;
-                (page(self, 0), page(self, line))
+                let mut page = |line: usize| self.box_page_origin(host, &id.path, dy + pb.y + pb.layout.lines[line].top).0;
+                (page(0), page(line))
             }
         };
         // Text that went around it can have gone on to a later page, as far as from where its paragraph starts.
@@ -662,7 +663,7 @@ impl WordView {
         Some(self.box_inside_of(&id, DrawingBox(page, x, y, w, h, rot, kind)))
     }
 
-    fn change_selected(&mut self, id: &DrawingId, change: Change, kind: Option<&'static str>) {
+    pub(super) fn change_selected(&mut self, id: &DrawingId, change: Change, kind: Option<&'static str>) {
         let root = self.blocks_mut(self.story);
         if let Some(s) = edit::change_para(root, &id.path, |p| {
             if let Some(Inline::Raw { xml }) = p.content.get_mut(id.inline) {
@@ -682,6 +683,55 @@ impl WordView {
         let id = self.selected_drawing()?;
         let Inline::Raw { xml } = &pos::para(self.blocks(self.story), &id.path)?.content[id.inline] else { return None };
         at(xml, &places_in(xml).into_iter().nth(id.nth)?.at)
+    }
+
+    /// The selected drawing when it's a picture on its own, not one in a group: the drawing, and its `pic:pic`.
+    pub(super) fn selected_picture(&self) -> Option<(&Element, &Element)> {
+        let drawing = self.picked_element().filter(|el| el.in_ns(ns::WP) && self.picked_in.is_empty())?;
+        Some((drawing, drawings::content(drawing).filter(|c| c.is(ns::PIC, "pic"))?))
+    }
+
+    /// The part a `pic:pic` in the part `part` shows.
+    pub(super) fn picture_media(&self, part: &str, pic: &Element) -> Option<String> {
+        let pkg = self.doc.package.as_ref()?;
+        let id = pic.descendant(ns::A, "blip")?.attr_ns(ns::R, "embed")?;
+        pkg.target(part, pkg.rels_shared(part).ok()?.get(id)?)
+    }
+
+    /// Changes a drawing's markup in the story being edited, in the version for newer Words. (Not with a `dyn Fn`: what
+    /// one from code that loads on demand calls would be downloaded at every start.)
+    pub(super) fn edit_drawing(&mut self, id: &DrawingId, f: impl Fn(&mut Element)) {
+        let root = self.blocks_mut(self.story);
+        let splice = edit::change_para(root, &id.path, |p| {
+            let Some(Inline::Raw { xml }) = p.content.get_mut(id.inline) else { return };
+            let Some(place) = places_in(xml).into_iter().nth(id.nth) else { return };
+            if let Some(drawing) = at_mut(xml, &place.at) {
+                f(drawing);
+                drop_older(xml, &place.at);
+            }
+        });
+        self.record(splice.into_iter().collect(), None, None);
+    }
+
+    /// Crops the selected picture, in the text or beside it: shares of its full size cut from each side, in percent, its
+    /// new size, and for one beside the text, how far its corner moves, all in EMUs.
+    pub fn crop_picture(&mut self, host: &mut dyn Measurer, crop: [f64; 4], (w, h): (i64, i64), (dx, dy): (i64, i64)) {
+        let Some(id) = self.selected_picture().and_then(|_| self.selected_drawing()) else { return self.crop_image(crop, w, h) };
+        let [w, h, dx, dy] = [w.max(9525), h.max(9525), dx, dy].map(|v| v as f64 / 9525.0);
+        let was = self.selected_drawing_box(host);
+        self.history.seal();
+        self.begin_group();
+        self.edit_drawing(&id, |drawing| {
+            if let Some(fill) = super::commands::find_mut(drawing, ns::PIC, "blipFill") {
+                office_core::formats::dml::write_src_rect(fill, crop.map(|v| v / 100.0));
+            }
+        });
+        match was.filter(|b| b.6.floating) {
+            Some(DrawingBox(page, x, y, ..)) => self.move_drawing(host, &id, (page, x + dx, y + dy), (true, true), Some((w, h))),
+            None => self.change_selected(&id, Change { size: Some((w, h)), ..Change::default() }, None),
+        }
+        self.end_group();
+        self.history.seal();
     }
 
     /// The selected picture's or drawing's alt text, or else that of the table the caret is in. `None`
@@ -836,10 +886,24 @@ impl WordView {
                 id = self.anchor_at(id, &to);
             }
         }
-        // Where it's placed from can move along with the text that goes around it: look again.
-        let mut size = sized;
+        self.move_drawing(host, &id, (page, x, y), (across, down), sized);
+        self.end_group();
+        self.history.seal();
+    }
+
+    /// Moves a drawing to a place on a page, `across` or `down` or both, and gives it a size.
+    fn move_drawing(
+        &mut self,
+        host: &mut dyn Measurer,
+        id: &DrawingId,
+        (page, x, y): (usize, f64, f64),
+        (across, down): (bool, bool),
+        mut size: Option<(f64, f64)>,
+    ) {
+        // Where it's placed from can move along with the text that goes around it, and so can one that's aligned with
+        // something when its size changes: look again.
         for _ in 0..3 {
-            let Some((on, d)) = self.drawn(host, &id) else { break };
+            let Some((on, d)) = self.drawn(host, id) else { break };
             let (dx, dy) = (x - d.x, y - d.y);
             let change = Change {
                 x: (across && dx.abs() > 0.5).then_some(x - d.from.0),
@@ -850,10 +914,8 @@ impl WordView {
             if change.x.is_none() && change.y.is_none() && change.size.is_none() {
                 break;
             }
-            self.change_selected(&id, change, None);
+            self.change_selected(id, change, None);
         }
-        self.end_group();
-        self.history.seal();
     }
 
     /// Turns the selected drawing to this many degrees.

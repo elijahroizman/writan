@@ -24,8 +24,13 @@ const median = (xs) => {
 export function compare(r) {
   return r.metrics.map((m) => {
     const floorKey = m.floorKey ?? m.key
+    // When `mainCannot(b)` holds, main skipped the feature being measured, so even metrics the
+    // harness still records on both sides (memory, main-thread totals) reflect an unlike workload
+    // on main and must be reported as new rather than compared against main.
+    const unsupported = (b) => Boolean(m.mainCannot?.(b))
     // Main's value and this build's, then the same two for the floors.
     const pairs = r.pairs
+      .filter(([b]) => !unsupported(b))
       .map(([b, h]) => [value(b, m.key), value(h, m.key), value(b, floorKey), value(h, floorKey)])
       .filter((values) => !values.includes(null))
     const worsePairs = pairs.filter(([b, h, bf, hf]) => h > b * m.ratio && hf - bf > m.floor).length
@@ -38,7 +43,7 @@ export function compare(r) {
     // A WebKit run of this build that failed once was replaced, so it isn't an attempt.
     const attempts = r.runs - r.replaced
     const enough = pairs.length > 0 && pairs.length * 3 >= attempts * 2
-    const alone = r.pairs.filter(([b, h]) => m.mainCannot?.(b) && value(b, m.key) === null && value(h, m.key) !== null)
+    const alone = r.pairs.filter(([b, h]) => unsupported(b) && value(h, m.key) !== null)
     const isNew = !pairs.length && alone.length > 0 && alone.length * 3 >= attempts * 2
     const vote = (n) => enough && n * 3 >= attempts * 2
     const primaryWorse = vote(worsePairs)

@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::flow::{cap_beside, placed_above, BlockBox, Cache, FlowLayout, ParaBox, TableBox};
+use crate::flow::{cap_beside, placed_above, space_above, space_before, BlockBox, Cache, FlowLayout, ParaBox, TableBox};
 use crate::para::{Ctx, Float, FragKind, Gap, Line, LineEnd, ParaSpec};
 use crate::text::{COLUMN_BREAK, PAGE_BREAK};
 
@@ -112,11 +112,8 @@ pub fn letters(p: &ParaBox) -> (f64, f64) {
 /// for it, if one is.
 pub fn start_of(blocks: &[BlockBox], i: usize, larger_spacing: bool) -> (f64, Option<usize>) {
     let (y, after, cap) = placed_above(blocks, i);
-    let before = match &blocks[i] {
-        BlockBox::Para(p) if !cap_beside(blocks, i) => p.spec.space_before,
-        _ => 0.0,
-    };
-    (y + if larger_spacing { after.max(before) } else { after + before }, cap)
+    let space = if cap_beside(blocks, i) { after } else { space_above(&blocks[i], after, larger_spacing) };
+    (y + space, cap)
 }
 
 /// Places block `i` under the ones before it, clear of `gaps`; `start` says where it would go without
@@ -148,6 +145,7 @@ pub fn place(
             (top, cap_gaps) = (clear, &[]);
         }
     }
+    let lead = space_before(&blocks[i]);
     match &mut blocks[i] {
         // (It goes around things once its paragraph has its place.)
         BlockBox::Para(p) if beside => {
@@ -169,7 +167,8 @@ pub fn place(
         }
         BlockBox::Preview { y, flow, from, .. } => {
             *from = at;
-            *y = below(gaps, (0.0, width), at, flow.height);
+            // (What only reaches the space above its text isn't in its way.)
+            *y = below(gaps, (0.0, width), at + lead, flow.height - lead) - lead;
         }
         BlockBox::Empty { y, .. } => *y = at,
     }

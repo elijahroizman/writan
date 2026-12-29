@@ -40,11 +40,13 @@ import type { Element, SlideInfo } from '../../engine/slides/engine'
 import { DESIGNS, SlidesEngine } from '../../engine/slides/engine'
 import { slidesPdfSnapshot } from '../../engine/slides/pdf'
 import { SlideCanvas, SLIDES_CLIPBOARD, toggleText } from '../../engine/slides/SlideCanvas'
+import { copySlidesFromMenu, keepCut, keptSlides, slidesIn } from '../../engine/slides/slideClipboard'
 import { editPicture } from '../../lib/editPicture'
 import { usePinchZoom } from '../../lib/pinch'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
 import { showDialog } from '../../lib/dialogs'
 import * as platform from '../../lib/platform'
+import { pastesPlain } from '../../lib/richText'
 import { keysFor, withKeys } from '../../state/shortcuts'
 import { SHORT_WINDOW, useTileFit } from '../../state/tileFit'
 import { registerEditor, useWorkspace } from '../../state/workspace'
@@ -123,6 +125,14 @@ export default function PptxEditor({ tab, active }: EditorProps) {
   return <DeckEditor tab={tab} active={active} engine={engine} />
 }
 
+/** Something Find found: an object on a slide, or without an id its speaker notes. */
+interface Match {
+  slide: number
+  /** That slide's id, as it can move meanwhile. */
+  on?: string
+  id: string | null
+}
+
 function endTextEditing(engine: SlidesEngine) {
   if (engine.state.editing) engine.run({ cmd: 'endEdit' })
 }
@@ -141,10 +151,10 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const hasSlides = useEngineSelector(engine, (e) => e.slides.length > 0, false)
   const markDirty = useWorkspace((s) => s.markDirty)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
-  const [mathModal, setMathModal] = useState<{ mode: 'insert' | 'edit'; frameId?: number; initialSpec: LatexMathSpec } | null>(null)
+  const [mathModal, setMathModal] = useState<{ mode: 'insert' | 'edit'; frameId?: number; inText?: string; initialSpec: LatexMathSpec } | null>(null)
   const [presenting, setPresenting] = useState<{ from: number; presenter: boolean; audience: Audience | null } | null>(null)
   const [findOpen, setFindOpen] = useState<false | 'find' | 'replace'>(false)
-  const [matches, setMatches] = useState<{ slide: number; id: string }[]>([])
+  const [matches, setMatches] = useState<Match[]>([])
   const [matchIndex, setMatchIndex] = useState(0)
   const [scale, setScale] = useState(1)
   const scaleRef = useRef(scale)
@@ -401,13 +411,31 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   }
   const insertImage = async () => addImages(await platform.pickImages({ multiple: true }))
 
-  // Pasting an image anywhere in the deck (not in a text field) puts it on the slide.
+  /** Puts copied slides after the one at `after`, and picks them. */
+  const pasteSlides = async (slides: Uint8Array | 'gone', after: number) => {
+    const count = await engine.pasteSlides(slides, after)
+    if (!count) return
+    pickAnchor.current = after + 1
+    setPicked(engine.slides.slice(after + 1, after + 1 + count).map((s) => s.id))
+  }
+  const pasteSlidesRef = useRef(pasteSlides)
+  pasteSlidesRef.current = pasteSlides
+
+  // Pasting an image anywhere in the deck (not in a text field) puts it on the slide, and slides go after the ones picked.
   const addImagesRef = useRef(addImages)
   addImagesRef.current = addImages
   useEffect(() => {
     if (!active) return
     const onPaste = (e: ClipboardEvent) => {
       if (isTextTarget(e.target) || document.querySelector('.present, .presenter')) return
+      const slides = engine.state.editing ? null : slidesIn(e.clipboardData)
+      if (slides) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        if (!engine.onDesigns) void pasteSlidesRef.current(slides, Math.max(...currentSelectedSlides()))
+        return
+      }
+      if (pastesPlain() && e.clipboardData?.getData('text/plain')) return
       const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'))
       const missing = missingPicture(e.clipboardData, SLIDES_CLIPBOARD)
       if (!files.length && !missing) return
@@ -481,6 +509,15 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const slideMenu = (index: number, x: number, y: number) => {
     const slides = engine.slides
     const selectedSlides = currentSelectedSlides()
+    const kept = keptSlides()
+    // Someone else can move them while the menu is open.
+    const ids = selectedSlides.map((i) => slides[i].id)
+    const chosen = () => engine.slides.flatMap((s, i) => (ids.includes(s.id) ? [i] : []))
+    const clipboard: MenuEntry[] = [
+      { label: 'Cut', icon: <Scissors size={14} />, shortcut: 'Mod+X', onSelect: () => copySlidesFromMenu(engine, chosen()) && (keepCut(), deleteSlides(chosen())) },
+      { label: 'Copy', icon: <Copy size={14} />, shortcut: 'Mod+C', onSelect: () => copySlidesFromMenu(engine, chosen()) },
+      ...(kept ? [{ label: 'Paste', icon: <ClipboardPaste size={14} />, shortcut: 'Mod+V', onSelect: () => void pasteSlides(kept, Math.max(...chosen(), 0)) }] : []),
+    ]
     const group = selectedSlides.includes(index) && selectedSlides.length > 1 ? selectedSlides : null
     if (group) {
       const allHidden = group.every((i) => slides[i]?.hidden)
@@ -488,7 +525,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         x,
         y,
         items: [
-          { label: `Duplicate ${group.length} slides`, icon: <Copy size={14} />, onSelect: () => engine.run({ cmd: 'duplicateSlides', indexes: group }) },
+          ...clipboard,
+          { label: `Duplicate ${group.length} slides`, separatorBefore: true, icon: <Copy size={14} />, onSelect: () => engine.run({ cmd: 'duplicateSlides', indexes: group }) },
           { label: allHidden ? 'Show in slideshow' : 'Hide in slideshow', icon: <EyeOff size={14} />, onSelect: () => engine.run({ cmd: 'toggleHidden', indexes: group }) },
           { label: `Delete ${group.length} slides`, icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => deleteSlides(group) },
         ],
@@ -499,8 +537,10 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       x,
       y,
       items: [
+        ...clipboard,
         {
           label: 'New slide after',
+          separatorBefore: true,
           icon: <Plus size={14} />,
           onSelect: () => {
             // New slides go after the current one.
@@ -590,8 +630,15 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         setMathModal({ mode: 'edit', frameId, initialSpec: parsed })
         return true
       }
-      return false
     }
+    // One in text, as PowerPoint makes them.
+    const inText = engine.doc.selectedEquation()
+    const parsed = parseLatexTag(inText)
+    if (parsed) {
+      setMathModal({ mode: 'edit', inText, initialSpec: parsed })
+      return true
+    }
+    if (frameId != null) return false
     const sel = engine.state.frames.length === 1 ? engine.elements.find((e) => e.id === engine.state.frames[0]) : null
     const existing = parseLatexTag(sel?.mathTag)
     if (sel && existing) {
@@ -726,8 +773,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       return
     }
     const el = ids.length === 1 ? engine.elements.find((e) => e.id === ids[0]) ?? null : null
-    if (el?.mathTag) {
-      items.push({ label: 'Edit equation', icon: <Sigma size={14} />, onSelect: () => openMathModal(Number(el.id)) })
+    if (el?.mathTag || engine.doc.selectedEquation()) {
+      items.push({ label: 'Edit equation', icon: <Sigma size={14} />, onSelect: () => openMathModal() })
     }
     items.push({ label: 'Duplicate', icon: <Copy size={14} />, shortcut: keysFor('pptx.duplicate'), onSelect: () => engine.run({ cmd: 'duplicate' }) })
     if (croppable(el, ids.length)) items.push({ label: 'Crop', icon: <Crop size={14} />, onSelect: startCrop })
@@ -777,16 +824,16 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const toggleNotesRef = useRef(toggleNotes)
   toggleNotesRef.current = toggleNotes
 
-  // ── Find across every slide's text.
+  // ── Find across every slide's text and notes.
   const findQuery = useRef('')
-  const runFind = (query: string, from?: { index: number; skip: string }) => {
+  const runFind = (query: string, from?: { index: number; skip?: Match }) => {
     findQuery.current = query.trim()
-    const found = findQuery.current ? engine.run<{ slide: number; id: string }[]>({ cmd: 'find', query: findQuery.current }) : []
-    // After a replace, carry on from the same place, past the object just changed.
+    const found = findQuery.current ? engine.run<Match[]>({ cmd: 'find', query: findQuery.current }).map((m) => ({ ...m, on: engine.slides[m.slide]?.id })) : []
+    // After a replace, carry on from the same place, past what was just changed.
     let index = 0
     if (from) {
       index = Math.min(from.index, found.length)
-      if (found[index]?.id === from.skip) index++
+      if (from.skip && found[index]?.slide === from.skip.slide && found[index].id === from.skip.id) index++
       if (index >= found.length) index = 0
     }
     setMatches(found)
@@ -796,18 +843,30 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const replaceCurrent = (by: string) => {
     const m = matches[matchIndex]
     if (!m || !findQuery.current) return
-    engine.run({ cmd: 'replaceMatch', index: matchIndex, text: by })
-    runFind(findQuery.current, { index: matchIndex, skip: m.id })
+    // Before it changes: a new slide's id does too.
+    const skip = { slide: slideOf(m), id: m.id }
+    const changed = engine.run<number>({ cmd: 'replaceMatch', index: matchIndex, text: by })
+    runFind(findQuery.current, { index: matchIndex, skip: changed ? skip : undefined })
   }
   const replaceAll = (by: string) => {
     if (!matches.length || !findQuery.current) return
     engine.run({ cmd: 'replaceAll', text: by })
-    runFind(findQuery.current, { index: 0, skip: '' })
+    runFind(findQuery.current, { index: 0 })
   }
-  const goToMatch = (m: { slide: number; id: string }) => {
-    go(m.slide)
-    engine.run({ cmd: 'selectFrames', ids: [Number(m.id)] })
+  /** Where a match's slide is now. */
+  const slideOf = (m: Match) => {
+    const at = engine.slides.findIndex((s) => s.id === m.on)
+    return at < 0 ? m.slide : at
   }
+  const goToMatch = (m: Match) => {
+    go(slideOf(m))
+    engine.run({ cmd: 'selectFrames', ids: m.id ? [Number(m.id)] : [] })
+    if (!m.id && !notesOpen) toggleNotes()
+  }
+  const foundInNotes = useMemo(() => {
+    const m = findOpen ? matches[matchIndex] : undefined
+    return m && !m.id ? { slide: m.on, query: findQuery.current } : null
+  }, [findOpen, matches, matchIndex])
   const stepFind = (delta: number) => {
     if (!matches.length) return
     const next = (matchIndex + delta + matches.length) % matches.length
@@ -1039,7 +1098,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           over={!onDesigns && (animated || animatingNow.drawing) ? overSlide : undefined}
         />
       </div>
-      {notesOpen && !onDesigns && <DeckNotesPane engine={engine} finish={finishNotes} />}
+      {notesOpen && !onDesigns && <DeckNotesPane engine={engine} finish={finishNotes} found={foundInNotes} />}
       <FindBar
         open={!!findOpen}
         replacing={findOpen === 'replace'}
@@ -1069,7 +1128,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
               const tag = encodeLatexTag(spec, { width, height, fingerprint })
               if (mathModal.mode === 'edit' && mathModal.frameId != null) {
                 engine.updateMath(mathModal.frameId, tag, omml, linear, width, height)
-              } else {
+              } else if (mathModal.mode === 'insert' || !engine.run<boolean>({ cmd: 'updateEquation', was: mathModal.inText, omml, display: spec.display })) {
+                // Also what was typed for one that someone changed or deleted meanwhile.
                 engine.insertMath(tag, omml, linear, width, height)
               }
             }}
@@ -1118,7 +1178,7 @@ const DeckFooterCount = memo(function DeckFooterCount({ engine }: { engine: Slid
   return <span>{count === 1 ? '1 slide' : `${count} slides`}</span>
 })
 
-const DeckNotesPane = memo(function DeckNotesPane({ engine, finish }: { engine: SlidesEngine; finish: MutableRefObject<() => void> }) {
+const DeckNotesPane = memo(function DeckNotesPane({ engine, finish, found }: { engine: SlidesEngine; finish: MutableRefObject<() => void>; found: { slide?: string; query: string } | null }) {
   const snap = useEngineSelector(
     engine,
     (e) => {
@@ -1128,7 +1188,7 @@ const DeckNotesPane = memo(function DeckNotesPane({ engine, finish }: { engine: 
     null,
   )
   if (!snap) return null
-  return <NotesPane key={snap.id} slide={snap} onChange={(text) => engine.run({ cmd: 'notes', index: snap.activeIndex, text })} finish={finish} />
+  return <NotesPane key={snap.id} slide={snap} onChange={(text) => engine.run({ cmd: 'notes', index: snap.activeIndex, text })} finish={finish} found={found?.slide === snap.id ? found : null} />
 })
 
 interface DeckCanvasBarCallbacks {

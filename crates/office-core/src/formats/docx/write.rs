@@ -4,6 +4,7 @@ use super::read::run_matches_origin;
 use super::slots;
 use crate::drawing::{alt, AltText, Theme};
 use crate::formats::common::{main_type, names_parts, origin_as, put_if_changed, Out, PartCtx};
+use crate::formats::dml::show_picture;
 use crate::model::{Block, Body, BreakKind, Change, Document, Image, Inline, Kind, Link, Paragraph, Run, Table, Tracked};
 use crate::opc::content_types::types;
 use crate::opc::{rels::kind, Package};
@@ -498,7 +499,12 @@ fn write_image(image: &Image, origin: Option<&Element>, ctx: &mut Ctx) -> Result
             if let Some(blip) =
                 descend(inline, &[(ns::A, "graphic"), (ns::A, "graphicData"), (ns::PIC, "pic"), (ns::PIC, "blipFill"), (ns::A, "blip")])
             {
-                blip.set_attr(ns::R, "embed", rid);
+                // A file can have two relationships to the same picture.
+                if blip.attr_ns(ns::R, "embed").is_some_and(|was| ctx.rels.same_part(was, &rid)) {
+                    blip.set_attr(ns::R, "embed", rid);
+                } else {
+                    show_picture(blip, &rid);
+                }
             }
             return Ok(r);
         }
