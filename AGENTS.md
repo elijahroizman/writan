@@ -47,7 +47,7 @@ Read the page for the area. They hold what the code can't show, and most were wr
 ## Performance
 
 - Measure in the app, before and after, on a normal-sized file, and include peak memory. A win on a huge file doesn't count if a normal file gets slower or heavier.
-- If no scenario in `tests/stress/perf/bench.mjs` measures what you changed, add one and list it in `scripts/perf-compare.mjs`. CI compares every ready pull request with main, and only the maintainer merges past a failure.
+- If no scenario in `tests/stress/perf/bench.mjs` measures what you changed, add one and list it in `scripts/perf-compare.mjs`. CI compares every ready pull request that changes the app with main, and only the maintainer merges past a failure.
 - Give every cache a size limit, and free a document's entries when it closes.
 - Ask before dropping support for an OS or browser version.
 
@@ -63,6 +63,7 @@ Read the page for the area. They hold what the code can't show, and most were wr
 
 - **Never let your testing reach PostHog: it counts as real users.** Builds you make yourself send nothing, but released and nightly builds do.
   - On a VM or other throwaway machine, point `us.i.posthog.com` at `0.0.0.0` and at `::` in its hosts file before the first launch, one line each: with only the first, it's still reached over IPv6. The welcome screen's switch saves too late.
+  - Do the same before the first launch of a released or nightly build that has never run on the computer: outside Europe it sends from the start.
   - Anywhere else, check that **Settings › General › Help make Writan better** is off before you test, and leave it off. Turning it back on makes a new ID, which counts as another user.
   - In the web build, turn the same switch off on the page that asks for your name, before you continue.
 - Don't guess how long a job on another computer or in a VM takes with a long `sleep`. `node scripts/wait.mjs -- '<command that succeeds once it's done>'` returns within about a second of it finishing. Give `--while '<command that succeeds while it runs>'` too, so a job that crashed doesn't use up the whole wait.

@@ -10,7 +10,7 @@ Get the newest version from [Releases](https://github.com/elijahroizman/writan/r
 | --- | --- | --- |
 | Mac with Apple silicon | `Writan_…_aarch64.dmg` | Open it and drag Writan to Applications |
 | Mac with Intel | `Writan_…_x64.dmg` | Open it and drag Writan to Applications |
-| Windows | `Writan_…_x64-setup.exe` | Run it. It works on ARM too, and [nightly builds](updating.md) also have a faster `arm64-setup.exe` |
+| Windows | `Writan_…_x64-setup.exe` | Run it. It works on ARM too, and there's a faster `arm64-setup.exe` in [nightly builds](updating.md), and in stable from 1.2 |
 | Debian, Ubuntu | `Writan_…_amd64.deb`, or `arm64` on ARM | `sudo apt install ./Writan_…_amd64.deb` |
 | Fedora | `Writan-…x86_64.rpm`, or `aarch64` on ARM | `sudo dnf install ./Writan-…x86_64.rpm` |
 | Arch Linux, Omarchy | `writan-…-x86_64.pkg.tar.zst`, or `aarch64` on ARM | `sudo pacman -U ./writan-…-x86_64.pkg.tar.zst` |

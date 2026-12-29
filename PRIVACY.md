@@ -12,7 +12,7 @@ If a document looks wrong, you can send Writan's developer a copy of it and a sc
 
 A report has:
 
-- the document as it is in Writan, with changes you haven't saved. If it has a password, the copy goes without it, and the dialog says so
+- the document as it is in Writan, with changes you haven't saved. If a Word, PowerPoint or Excel file has a password, the copy goes without it, and the dialog says so. A PDF you haven't changed goes with its password still on, so the developer can't open it
 - the screenshot, without other people's cursors, selections, location dots and name tags
 - the document's file name, type and size
 - your note
@@ -77,7 +77,7 @@ Like every server you connect to, PostHog receives your IP address. Writan asks 
 
 Writan works out which applies on your computer from its time zone, without looking anything up. If the time zone is set to UTC and so names no place, it goes by your language settings instead.
 
-**Turning it off** stops sending at once, drops anything not yet sent and deletes the install ID from your computer. Events sent before can't be linked to you after that. If you turn it on again, Writan makes a new ID.
+**Turning it off** deletes the install ID from your computer, drops what's waiting and sends nothing more. Only a request that's already on its way can still arrive. Events sent before can't be linked to you after that. If you turn it on again, Writan makes a new ID.
 
 Copies built without Writan's analytics key, such as ones you build yourself, never send usage data. Neither does the browser version developers run with `npm run dev`.
 

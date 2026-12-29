@@ -28,7 +28,7 @@ Both use `.github/workflows/build.yml`, the same app ID and the same signing key
 
 **Tag and publish**
 
-8. Tag the merge commit and push the tag:
+8. Check that `ci` is green on the merge commit itself. The workflow doesn't check. Then tag that commit and push the tag:
 
    ```sh
    git fetch origin
@@ -48,7 +48,7 @@ Both use `.github/workflows/build.yml`, the same app ID and the same signing key
 
 - **Rerun the failed jobs**, within 7 days. After that, the Linux packages and shared files they need are gone.
 - **Never publish the draft by hand.** Installed Mac and Windows copies read `latest.json` from the latest release. A release without that file stops updates for all of them, and the workflow refuses to touch a release that's already public.
-- **If the code has to change**, check whether the **Linux repositories** job ran. It publishes even when a Mac or Windows build failed. If it did, people already have that version, so release the fix as the next patch version. If it didn't, delete the draft and the tag, and tag the fixed commit.
+- **If the code has to change**, find out whether anyone can already have this version. The desktop release and the Linux repositories publish separately, and the **Linux repositories** job can fail after APT is out but before dnf and pacman. Look at the release itself, and at the packages on the `apt`, `rpm/packages` and `arch/…` pre-releases. If any of them has this version, release the fix as the next patch version. Only if none does, delete the draft and the tag, and tag the fixed commit.
 - **The web build** publishes to `writan.pages.dev` before the desktop builds are done. The release waits for it, because links to shared documents open there.
 
 ## Cut a nightly

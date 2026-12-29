@@ -106,6 +106,7 @@ Whoever builds resuming has to know:
 
 - **A saved file can't stand in for the changes.** In a test, a document saved and opened again had the same text every time but the same fingerprints in only 5 of 60 runs. Copies opened from it would reject the others' edits.
 - **Raise `VERSION` in `store.rs` with it.** Today's Writan deletes every session of its own version at launch, and leaves a later one's alone. A new kind of record needs a new version too.
+- **Once a session can resume, launch may delete its file only when everything in it is in the saved document or in crash recovery.** Until then nothing can use the files, so today's `clear_left` deletes them all.
 - **The host's endpoint needs a key that lasts**, or a returning guest has nobody to dial.
 - **Syncs haven't been measured on a real Mac's drive.** In a virtual machine, 95 of 100 took under 13 ms.
 

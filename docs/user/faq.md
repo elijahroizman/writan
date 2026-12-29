@@ -38,7 +38,7 @@ Claude Code, Codex, Antigravity, Grok Build, Hermes Agent and Pi connect with on
 
 ## Can an agent wreck my document?
 
-It can change anything in the documents you have open. An undo button in the title bar takes back only the agent's edits, and [version history](saving.md) has the file as it was before.
+It can change anything in the Office documents you have open. An undo button in the title bar takes back the agent's edits and leaves yours, and [version history](saving.md) has the file as it was before.
 
 ## Why does Windows warn me about the installer?
 

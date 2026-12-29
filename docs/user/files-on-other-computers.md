@@ -2,7 +2,7 @@
 
 Open and edit files that are on another computer of yours, such as a Mac at home or a Windows PC at work. Both need Writan and an internet connection. For a Linux computer you reach with `ssh`, [add it as a server](files-on-servers.md) instead.
 
-It goes one way: the computer that enters the code can open the other one's files, not the other way round.
+It goes one way: the computer that enters the code can open the other one's files, not the other way round. Computers connected with an early 1.2 nightly may go both ways, and **Settings › Other computers** says so.
 
 ## Connect two computers
 
@@ -34,7 +34,9 @@ An [AI agent](ai-agents.md) on the computer with the files can work in the docum
 
 ## Stop access
 
-Click **Remove** in **Settings › Other computers**, on either computer. To stop sharing one folder, click the **×** beside it. Both take effect at once.
+**On the computer with the files,** open **Settings › Other computers** and click **Remove** beside the other computer. It takes effect at once. To stop sharing one folder, click the **×** beside it.
+
+Clicking **Remove** on the other computer only takes the connection off its list. If that computer is lost, sold or not yours any more, remove it on the one with the files. If the two could open each other's files, remove it on both.
 
 ## Limits
 

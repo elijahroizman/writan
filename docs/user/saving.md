@@ -34,7 +34,7 @@ To drop your edits and take the file as it is on the disk, use **Reload from dis
 ## What opens when Writan starts
 
 - **After you quit**, Writan opens on Home. Your tabs and folder are closed, and **Recent** lists them. Before quitting, Writan saves what autosave covers and asks about the rest.
-- **After a crash, a forced shutdown or an update's restart**, your tabs, folder and split view come back, with your unsaved edits. That includes files you never saved.
+- **After a crash, a forced shutdown or an update's restart**, your tabs, folder and split view come back, with your unsaved edits. That includes files you never saved. Two things don't come back: a picture you were editing out of a document with a password, and a document made from a file on a server but not saved yet. See also [files on a server](files-on-servers.md#limits).
 
 Writan copies unsaved edits about a second after you stop typing, and at least every 10 seconds while you type. The last moments before a crash can be missing.
 
@@ -60,10 +60,12 @@ In Word, rest the pointer on a paragraph to see who last changed it and when.
 
 | Age | What's kept |
 | --- | --- |
-| Last hour | Every save. For big files, fewer once they come to 100 MB |
+| Last hour | Every save. For big files, fewer once they come to 100 MB, but at least five |
 | Last day | One every 10 minutes |
 | Last month | One a day |
 | Older | One a week |
+
+At most 300 versions of a file are kept, and the oldest unnamed ones go first. **Name a version you can't afford to lose.**
 
 Versions are on the computer the file is on, in Writan's own folder and not beside your files. **Settings › Version history** shows how much space they take, deletes them all, or turns version history off.
 
