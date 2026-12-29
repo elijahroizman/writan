@@ -256,11 +256,11 @@ impl SlidesView {
         f(&mut after);
         if super::comments::has_any(&before) {
             follow_text(&before, &mut after);
-            super::on_demand::run_follow_cells(&before, &mut after);
+            super::comments::follow_cells(&before, &mut after);
         }
         self.follow_lines(&before, &mut after);
         if crate::timing::has(&before) {
-            super::on_demand::run_timing_follow(&before, &mut after);
+            crate::timing::follow(&before, &mut after);
         }
         // Origins never make two slides unequal, so a change only to a frame's XML (a crop that
         // keeps the picture's box) shows as a new origin.
@@ -489,6 +489,7 @@ impl SlidesView {
                 if undo && *named {
                     crate::unname_notes(&mut self.doc, *index);
                 }
+                self.last_slide_arc = None;
                 self.touch(*index);
                 self.slides_meta_ver += 1;
             }
@@ -792,6 +793,7 @@ impl SlidesView {
         let seed = self.notes_part_seed(index);
         let named = self.slides().get(index).is_some_and(|s| s.part.is_none());
         crate::set_notes_in(&mut self.doc, index, after.clone(), seed.as_deref());
+        self.last_slide_arc = None;
         let part = self.slides().get(index).and_then(|s| s.part.clone());
         self.slides_meta_ver += 1;
         self.record(vec![SStep::Notes { index, before, after, part, named }], sel, kind);
@@ -1137,7 +1139,7 @@ impl SlidesView {
         let seed = self.frame_seed();
         self.change_slide(active, None, |s| {
             let from: Vec<u32> = copies.iter().map(|f| f.id).collect();
-            let animated = if crate::timing::has(s) { super::on_demand::copy_timing_same(s, &from) } else { Vec::new() };
+            let animated = if crate::timing::has(s) { crate::timing::copied(s, &from, &mut |id| Some(id.to_string())) } else { Vec::new() };
             let mut ids_alloc = IdAlloc::from_frames(&s.frames, seed);
             let mut copies: Vec<Frame> = copies
                 .into_iter()
@@ -1156,7 +1158,7 @@ impl SlidesView {
             s.frames.extend(copies);
             super::clips::add_to(s, &clips);
             if !animated.is_empty() {
-                super::on_demand::paste_timing_same(s, &animated, &new_ids);
+                crate::timing::paste(s, &animated, &new_ids, &mut |id| Some(id.to_string()));
             }
         });
         if !new_ids.is_empty() {
@@ -1270,7 +1272,13 @@ impl SlidesView {
         let animations = if DECK && crate::timing::has(s) {
             // Sounds too.
             let own: Vec<u32> = frames.iter().map(|f| f.id).collect();
-            super::on_demand::copy_timing_media(self, s, &own, &mut ids)
+            crate::timing::copied(s, &own, &mut |id| {
+                let media = super::draw::related(self.doc.package.as_ref()?, s.relationship_part().unwrap_or_default(), id)?;
+                self.media(&media)?;
+                self.media_type(&media)?;
+                ids.insert(media.clone());
+                Some(media_ref(&media))
+            })
         } else {
             Vec::new()
         };
@@ -1390,7 +1398,11 @@ impl SlidesView {
             });
         }
         if DECK && !animations.is_empty() {
-            super::on_demand::collect_timing_sounds(&animations, &mut ids);
+            let mut heard = |id: &str| {
+                ids.extend(from_media_ref(id).map(str::to_string));
+                Some(id.to_string())
+            };
+            animations.iter().for_each(|(.., markup)| crate::timing::sounds_in(markup, &mut heard));
         }
         // Validate the whole payload before adding media or changing the slide.
         if ids.iter().any(|id| !media.contains_key(id)) {
@@ -1437,7 +1449,7 @@ impl SlidesView {
             pasted.for_each(|f| super::connect::renamed(f, &ids_alloc.given));
             if DECK {
                 if !animations.is_empty() {
-                    super::on_demand::paste_timing_remap(s, &animations, &new_ids, &remap);
+                    crate::timing::paste(s, &animations, &new_ids, &mut |id| Some(media_ref(remap.get(from_media_ref(id)?)?)));
                 }
                 let given = |old: u32| ids_alloc.given.iter().find(|g| g.0 == old).map(|g| g.1);
                 super::clips::add_to(s, &clips.iter().filter_map(|(old, how)| Some((given(*old)?, *how))).collect::<Vec<_>>());
@@ -2578,10 +2590,10 @@ impl SlidesView {
                 let slide = &mut self.slides_mut_keeping_cache()[active];
                 if has_comments {
                     follow_text(&before, slide);
-                    super::on_demand::run_follow_cells(&before, slide);
+                    super::comments::follow_cells(&before, slide);
                 }
                 if has_timing {
-                    super::on_demand::run_timing_follow(&before, slide);
+                    crate::timing::follow(&before, slide);
                 }
             }
             let cur = &self.slides()[active];
@@ -2589,7 +2601,10 @@ impl SlidesView {
                 && same_origins(std::slice::from_ref(&cur.frames[fi]), std::slice::from_ref(&before.frames[fi]))
                 && cur.origin.id() == before.origin.id();
             if !unchanged {
-                let meta_changed = has_comments || cur.origin.id() != before.origin.id();
+                let is_footer = super::footers::kind_of(&cur.frames[fi]).is_some();
+                let meta_changed = has_comments
+                    || cur.origin.id() != before.origin.id()
+                    || (is_footer && super::footers::shown(&before) != super::footers::shown(cur));
                 let should_fit = super::autofit::can_fit(&cur.frames[fi]);
                 let after = Arc::new(cur.clone());
                 self.touch_frame(active, e.frame);

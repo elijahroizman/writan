@@ -542,6 +542,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   mediaVersion = 0
   /** Goes up when drawn slide HTML is invalidated without changing slide revisions (late media or font load). */
   paintVersion = 0
+  private sawOnDemand: boolean
 
   protected get drawRevision() {
     return this.slidesVersion
@@ -582,6 +583,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     this.themeJson = meta.themeJson
     this.theme = meta.theme
     this.themes = meta.themes
+    this.sawOnDemand = !!module.hasOnDemand()
   }
 
   /** Subscribes only to late-media / equation arrivals (avoids re-running SlideImage on every edit). */
@@ -665,8 +667,9 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   }
 
   /** Loads `office_slides_on_demand.wasm` for split drawing and editing commands. */
-  loadCommands(): Promise<void> {
-    return loadOnDemand('slides', this.module)
+  async loadCommands(): Promise<void> {
+    await loadOnDemand('slides', this.module)
+    if (!this.disposed) this.onDemandArrived()
   }
 
   /** Whether something was drawn as a placeholder, its on-demand code not being here yet. */
@@ -676,10 +679,16 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
 
   /**
    * Whether everything drawn so far was drawn whole. If not, loads the on-demand module (and the
-   * math font if needed), clears caches, and returns false so the caller redraws (for PDF export / print).
+   * math font if needed), clears caches, and returns false so the caller redraws (for previews).
    */
   async drewWhole(): Promise<boolean> {
-    if (!this.waitsForCode) return true
+    if (!this.waitsForCode) {
+      if (this.commandsHere && !this.sawOnDemand) {
+        this.onDemandArrived()
+        return false
+      }
+      return true
+    }
     try {
       await loadOnDemand('slides', this.module)
       if (!this.disposed && this.doc.hasMath()) await giveMathFont(this.module)
@@ -690,9 +699,50 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     return false
   }
 
+  /**
+   * Runs `draw` inside `withFonts` and guarantees the captured output contains no on-demand
+   * placeholders, even if `office_slides_on_demand.wasm` arrives mid-flight during font loading.
+   */
+  async drawWhole<T>(draw: () => T, { outlines = false } = {}): Promise<T> {
+    let incomplete = false
+    const capture = () => {
+      const hadCode = this.commandsHere && this.sawOnDemand
+      const out = draw()
+      incomplete = !hadCode && (this.waitsForCode || this.commandsHere)
+      return out
+    }
+    let result = await this.withFonts(capture)
+    if (incomplete) {
+      if (!this.commandsHere) {
+        try {
+          await loadOnDemand('slides', this.module)
+          if (!this.disposed && this.doc.hasMath()) await giveMathFont(this.module)
+        } catch (err) {
+          throw new Error('Something in this presentation couldn’t be drawn. Check your connection and try again.', { cause: err })
+        }
+      } else if (!this.disposed && this.doc.hasMath() && !this.module.hasMathFont()) {
+        await giveMathFont(this.module).catch(() => {})
+      }
+      if (this.disposed) throw new Error('The document closed.')
+      this.onDemandArrived()
+      if (outlines) await this.outlined()
+      if (this.disposed) throw new Error('The document closed.')
+      result = await this.withFonts(capture)
+      if (incomplete) {
+        throw new Error('Something in this presentation couldn’t be drawn. Check your connection and try again.')
+      }
+    }
+    return result
+  }
+
   private readonly onDemandArrived = () => {
-    if (this.disposed) return
+    if (this.disposed || this.sawOnDemand) return
+    this.sawOnDemand = true
     this.relay(() => {
+      this.doc.onDemandReady()
+      this.inspectedChart = undefined
+      this.animated.clear()
+      this.slidesJson = ''
       this.elementsJson = ''
       this.elementsActive = -1
       this.clearQueryCaches()
@@ -1029,6 +1079,8 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     const hit = this.animated.get(slide.id)
     if (hit?.revision === slide.revision) return hit.list
     const list = JSON.parse(this.doc.animations(index)) as AnimationSequence[]
+    sendOnDemandIfWanted('slides', this.module, this.onDemandArrived)
+    if (!this.commandsHere) return list
     // The same ones stay the same objects, so what's playing isn't started again.
     const same = hit && JSON.stringify(hit.list) === JSON.stringify(list) ? hit.list : list
     if (this.animated.size >= 32) this.animated.delete(this.animated.keys().next().value!)
@@ -1070,13 +1122,17 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
 
   /** What a line would be with its start (0) or end (1) at a point on the slide, or attached to one of a shape's sites. */
   lineDragged(id: string, side: 0 | 1, x: number, y: number, to: [shape: string, site: number] | null): LinePreview | null {
-    return JSON.parse(this.doc.lineDragged(Number(id), side, x, y, to ? Number(to[0]) : undefined, to?.[1]))
+    const out = JSON.parse(this.doc.lineDragged(Number(id), side, x, y, to ? Number(to[0]) : undefined, to?.[1]))
+    sendOnDemandIfWanted('slides', this.module, this.onDemandArrived)
+    return out
   }
 
   /** The attached lines that go along when objects are moved, as they'd be. */
   linesFollowing(ids: string[], dx: number, dy: number): LinePreview[] {
     if (!this.elements.some((el) => el.attached)) return []
-    return JSON.parse(this.doc.linesFollowing(JSON.stringify(ids.map(Number)), dx, dy))
+    const out = JSON.parse(this.doc.linesFollowing(JSON.stringify(ids.map(Number)), dx, dy))
+    sendOnDemandIfWanted('slides', this.module, this.onDemandArrived)
+    return out
   }
 
   /** Keep only the last chart the inspector requested. */
@@ -1087,7 +1143,8 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     const hit = this.inspectedChart
     if (hit && hit.slide === slide && hit.id === id && hit.revision === revision && hit.theme === theme) return hit.info
     const info = JSON.parse(this.doc.chartInfo(slide, id)) as ChartInfo | null
-    this.inspectedChart = { slide, id, revision, theme, info }
+    sendOnDemandIfWanted('slides', this.module, this.onDemandArrived)
+    if (this.commandsHere) this.inspectedChart = { slide, id, revision, theme, info }
     return info
   }
 

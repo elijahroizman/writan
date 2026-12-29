@@ -302,7 +302,7 @@ impl SlidesView {
         slide.frames.iter().for_each(|f| super::commands::named_media(f, &mut named));
         named.extend(super::background::picture(slide));
         if crate::timing::has(slide) {
-            named.extend(super::on_demand::read_timing_sounds_named(slide));
+            named.extend(crate::timing::sounds_named(slide));
         }
         named.iter().any(|id| self.snapshot_media.contains(id))
     }
@@ -321,7 +321,7 @@ impl SlidesView {
             after.frames.iter().for_each(|f| super::commands::named_media(f, &mut named));
             named.extend(super::background::picture(after));
             if crate::timing::has(after) {
-                named.extend(super::on_demand::read_timing_sounds_named(after));
+                named.extend(crate::timing::sounds_named(after));
             }
         }
         lacks |= named.iter().any(|id| self.snapshot_lacks.contains(id));
@@ -612,6 +612,7 @@ impl SlidesView {
                     Some(merged) if merge::same(&merged, &live) => Back::Gone,
                     Some(merged) => {
                         crate::set_notes_in(&mut self.doc, at, merged.clone(), None);
+                        self.last_slide_arc = None;
                         self.touch(at);
                         self.slides_meta_ver += 1;
                         Back::Done(SStep::Notes { index: at, before: live, after: merged, part: Some(part.clone()), named: false })
@@ -733,6 +734,7 @@ impl SlidesView {
         // partless slides agree on every copy, so every copy names the part the same.
         let seed = self.slides().get(at).map(fingerprint);
         crate::set_notes_in(&mut self.doc, at, after.clone(), seed.as_deref());
+        self.last_slide_arc = None;
         let part = self.slides().get(at).and_then(|s| s.part.clone());
         self.touch(at);
         self.slides_meta_ver += 1;
@@ -1078,13 +1080,13 @@ pub(crate) fn merge_slide(base: &Slide, ours: &Slide, theirs: &Slide, prefer: bo
     let [ours_frames, theirs_frames] = [ours_frames, theirs_frames].map(|side| super::connect::before_following(&base.frames, side));
     let mut frames = merge::keyed(&base.frames, &ours_frames, &theirs_frames, |f| f.id, |b, o, t| merge_frame(b, o, t, prefer), prefer)?;
     if super::connect::any_attached(&frames) {
-        super::on_demand::run_connect_follow(&base.frames, &mut frames);
+        super::connect::follow(&base.frames, &mut frames, [&|f| f.shape.xfrm.clone(), &|f| f.shape.xfrm.clone()]);
     }
     let has_timing = crate::timing::has(base) || crate::timing::has(ours) || crate::timing::has(theirs);
-    let timing = if has_timing { super::on_demand::run_timing_merge(base, ours, theirs, &frames, prefer)? } else { None };
+    let timing = if has_timing { crate::timing::merged(base, ours, theirs, &frames, prefer)? } else { None };
     let mut slide = Slide { frames, ..meta };
     if timing.is_some() {
-        super::on_demand::run_timing_put(&mut slide, timing);
+        crate::timing::put(&mut slide, timing);
     }
     comments::merged(base, ours, theirs, &mut slide);
     Some(slide)

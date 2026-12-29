@@ -122,10 +122,6 @@ pub(super) fn playing_in(slide: &Slide, copies: &[Frame], given: &[(u32, u32)]) 
     if !copies.iter().any(has_clip) {
         return Vec::new();
     }
-    super::on_demand::read_clips_playing(slide, copies, given)
-}
-
-pub(super) fn playing_in_inner(slide: &Slide, copies: &[Frame], given: &[(u32, u32)]) -> Vec<(u32, Playing)> {
     let mut out = Vec::new();
     each(copies, &mut |f| {
         if is_video(f).is_some() {
@@ -138,13 +134,6 @@ pub(super) fn playing_in_inner(slide: &Slide, copies: &[Frame], given: &[(u32, u
 
 /// Has new videos and sounds on a slide play so.
 pub(super) fn add_to(slide: &mut Slide, clips: &[(u32, Playing)]) {
-    if clips.is_empty() {
-        return;
-    }
-    super::on_demand::edit_clips_add(slide, clips);
-}
-
-pub(super) fn add_to_inner(slide: &mut Slide, clips: &[(u32, Playing)]) {
     for (id, how) in clips {
         if let Some(video) = super::find_frame(&slide.frames, *id).and_then(is_video) {
             timing::add_clip(slide, *id, video, *how);

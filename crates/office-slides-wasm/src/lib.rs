@@ -457,19 +457,19 @@ impl SlidesDoc {
     /// What lines can be attached to on the slide shown: `[id, box, [[x, y], …]]` for each shape.
     #[wasm_bindgen(js_name = lineSites)]
     pub fn line_sites(&self) -> String {
-        json(&on_demand::line_sites(&self.view))
+        json(&self.view.sites())
     }
 
     /// A line with an end (0 or 1) dragged to a point, or attached to a shape's site: its box, and its outline there.
     #[wasm_bindgen(js_name = lineDragged)]
     pub fn line_dragged(&self, id: u32, side: usize, x: f64, y: f64, shape: Option<u32>, site: Option<usize>) -> String {
-        json(&on_demand::line_dragged(&self.view, id, side, [x, y], shape.zip(site)))
+        json(&self.view.end_dragged(id, side, [x, y], shape.zip(site)))
     }
 
     /// The lines that go along when frames (a JSON list of ids) move by (`dx`, `dy`) pixels, as `lineDragged` has one.
     #[wasm_bindgen(js_name = linesFollowing)]
     pub fn lines_following(&self, ids: &str, dx: f64, dy: f64) -> String {
-        json(&on_demand::lines_following(&self.view, &serde_json::from_str::<Vec<u32>>(ids).unwrap_or_default(), dx, dy))
+        json(&self.view.following(&serde_json::from_str::<Vec<u32>>(ids).unwrap_or_default(), dx, dy))
     }
 
     /// The selected table's cells, or the ones selected in it: `{ canMerge, one, borders, fill }`, or `null`.
@@ -611,6 +611,13 @@ impl SlidesDoc {
         self.view.fonts_changed();
     }
 
+    /// Invalidates cached drawings and metadata that may hold fallbacks from before
+    /// `office_slides_on_demand.wasm` arrived.
+    #[wasm_bindgen(js_name = onDemandReady)]
+    pub fn on_demand_ready(&mut self) {
+        self.view.on_demand_arrived();
+    }
+
     /// Direct fast paths for hot typing and caret movement, bypassing JSON command serialization.
     #[wasm_bindgen(js_name = insertText)]
     pub fn insert_text(&mut self, text: &str) {
@@ -736,7 +743,7 @@ impl SlidesDoc {
             Cmd::InsertShape { preset, square, ends } => {
                 out = serde_json::json!(v.insert_shape(&preset, square.unwrap_or(false), ends.unwrap_or_default()).to_string());
             }
-            Cmd::LineEnd { id, side, x, y, to } => out = serde_json::json!(on_demand::set_end(v, id, side, [x, y], to)),
+            Cmd::LineEnd { id, side, x, y, to } => out = serde_json::json!(v.set_end(id, side, [x, y], to)),
             Cmd::ChangeShape { preset } => on_demand::change_shape(v, &preset),
             Cmd::Adjust { id, values } => out = serde_json::json!(on_demand::adjust(v, id, &values)),
             Cmd::InsertTable { rows, cols } => out = serde_json::json!(v.insert_table(rows, cols).to_string()),
