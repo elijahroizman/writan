@@ -168,6 +168,40 @@ try {
   const [, twice] = await edit()
   check('…and the picture can be cropped and edited again', reopened > 5 && Math.abs(twice.heightEmu / twice.widthEmu - 0.625) < 0.01, [reopened, twice])
 
+  // A picture in the text of a footer is picked with a click and cropped, as in the body.
+  await run({ cmd: 'editHeaderFooter', page: 0, which: 'footer' })
+  await page.evaluate(async () => {
+    const c = Object.assign(document.createElement('canvas'), { width: 160, height: 120 })
+    c.getContext('2d').fillRect(0, 0, 160, 120)
+    const blob = await new Promise((r) => c.toBlob(r))
+    window.__docxEditor.doc.insertImage(new Uint8Array(await blob.arrayBuffer()), 'image/png', 160, 120)
+    window.__docxEditor.refresh()
+  })
+  // Where it shows, and then the caret beside it.
+  const [, fromLeft, fromTop, across] = await page.evaluate(() => {
+    window.__docxEditor.runAndReveal({ cmd: 'select', anchor: [[0], 0], focus: [[0], 1] })
+    return window.__docxEditor.overlay.image ?? []
+  })
+  await page.waitForTimeout(200)
+  await run({ cmd: 'select', anchor: [[0], 1], focus: [[0], 1] })
+  await clickAt(0, fromLeft + across / 2, fromTop + 6)
+  const footed = await page.evaluate(() => [window.__docxEditor.state.headerFooter, !!window.__docxEditor.state.image, window.__docxEditor.overlay.image?.[3]])
+  check('a click on a picture in a footer picks it', footed[0] === 'footer' && footed[1] && footed[2] === 160, footed)
+  const cropIt = page.getByRole('button', { name: 'Crop', exact: true })
+  await cropIt.scrollIntoViewIfNeeded()
+  await page.waitForTimeout(100)
+  await cropIt.click()
+  const grip = await page.locator('.crop-handle.w').boundingBox()
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(grip.x + grip.width / 2 + 40, grip.y + grip.height / 2, { steps: 4 })
+  await page.mouse.up()
+  await shot('footer-crop')
+  await page.locator('.crop-bar').getByRole('button', { name: 'Done', exact: true }).click()
+  const cropped = await page.evaluate(() => window.__docxEditor.state.image?.crop.left)
+  check('…and can be cropped there', cropped > 10, cropped)
+  await run({ cmd: 'exitHeaderFooter' })
+
   // A group from Word: a click picks it, and another the shape in it.
   const one = (x, color) =>
     `<wps:wsp><wps:cNvPr id="${x}" name="One"/><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="${x}" y="0"/><a:ext cx="900000" cy="900000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="${color}"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp>`
