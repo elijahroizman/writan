@@ -1,10 +1,10 @@
 //! A paragraph's level in its list: Tab at the start of one, and the inspector's buttons.
 
 use office_core::formats::dml::read_para_props;
-use office_core::model::{Frame, FrameContent, Origin, ParaProps, Paragraph, Slide};
+use office_core::model::{Block, Frame, FrameContent, Origin, ParaProps, Paragraph, Slide};
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
-use office_engine::pos::{self, Path};
+use office_engine::pos::{self, Path, Pos};
 use office_engine::text;
 
 use super::commands::{for_each_paragraph, frame_blocks, with_frame_blocks, HANGING};
@@ -22,6 +22,11 @@ fn mark(ppr: &Element) -> Option<&Element> {
     ppr.elements().find(|e| MARKS.contains(&e.local.as_str()))
 }
 
+/// The font of a bullet, by name: masters say more about it.
+fn font(ppr: &Element) -> Option<String> {
+    ppr.child(ns::A, "buFont")?.attr("typeface").map(str::to_string)
+}
+
 fn shows(mark: Option<&Element>) -> bool {
     mark.is_some_and(|m| m.local != "buNone")
 }
@@ -29,20 +34,19 @@ fn shows(mark: Option<&Element>) -> bool {
 /// What a level gives its paragraphs: its bullet or number and that one's font, and where they start.
 struct Level {
     mark: Option<Element>,
-    font: Option<Element>,
+    font: Option<String>,
     start: Option<i64>,
     first: Option<i64>,
 }
 
 impl Level {
     fn of(lists: &[&Element], name: &str) -> Level {
-        let find = |what: &dyn Fn(&Element) -> Option<Element>| lists.iter().rev().find_map(|l| what(l.child(ns::A, name)?));
         let at = |what: &dyn Fn(ParaProps) -> Option<Emu>| {
             lists.iter().rev().find_map(|l| what(read_para_props(l.child(ns::A, name)?))).map(|e| e.0)
         };
         Level {
-            mark: find(&|l| mark(l).cloned()),
-            font: find(&|l| l.child(ns::A, "buFont").cloned()),
+            mark: lists.iter().rev().find_map(|l| mark(l.child(ns::A, name)?)).cloned(),
+            font: lists.iter().rev().find_map(|l| font(l.child(ns::A, name)?)),
             start: at(&|p| p.indent_start),
             first: at(&|p| p.indent_first_line),
         }
@@ -53,8 +57,8 @@ impl Level {
     fn take_off(&self, p: &mut Paragraph) {
         let Some(mut el) = p.origin.get().cloned() else { return };
         let Some(ppr) = el.child_mut(ns::A, "pPr") else { return };
-        let font = ppr.child(ns::A, "buFont");
-        if !shows(mark(ppr)) || mark(ppr) != self.mark.as_ref() || (font.is_some() && font != self.font.as_ref()) {
+        let font = font(ppr);
+        if !shows(mark(ppr)) || mark(ppr) != self.mark.as_ref() || (font.is_some() && font != self.font) {
             return;
         }
         ppr.clear(ns::A, &MARKS);
@@ -78,13 +82,22 @@ impl SlidesView {
         }
     }
 
+    /// [`Self::text_reach`], with all of a selection of cells, whose last one can be empty.
+    fn level_reach(&self, blocks: &[Block]) -> Option<(Pos, Pos)> {
+        let (from, to) = self.sel.editing.as_ref()?.sel.ordered();
+        if from.path.cell() != to.path.cell() {
+            return Some((from, to));
+        }
+        self.text_reach(blocks)
+    }
+
     /// Tab at the start of a list's paragraph, or with whole ones selected: moves them a level in, or out with `shift`.
     /// False when that isn't where the caret is.
     pub(super) fn tab_level(&mut self, shift: bool) -> bool {
         let Some((slide, e)) = self.shown().zip(self.sel.editing.as_ref()) else { return false };
         let Some(f) = slide.frames.iter().find(|f| f.id == e.frame) else { return false };
         let blocks = frame_blocks(f);
-        let Some((from, to)) = self.text_reach(&blocks) else { return false };
+        let Some((from, to)) = self.level_reach(&blocks) else { return false };
         let paths = pos::paras_between(&blocks, &from.path, &to.path);
         let len = pos::para(&blocks, &to.path).map_or(0, text::len);
         if paths.len() < 2 && (from.offset > 0 || !(e.sel.is_collapsed() || to.offset == len)) {
@@ -109,7 +122,7 @@ impl SlidesView {
             Some(e) => {
                 let Some(f) = after.frames.iter_mut().find(|f| f.id == e.frame) else { return };
                 let blocks = frame_blocks(f);
-                let Some((from, to)) = self.text_reach(&blocks) else { return };
+                let Some((from, to)) = self.level_reach(&blocks) else { return };
                 let paths = pos::paras_between(&blocks, &from.path, &to.path);
                 self.level_in(slide, f, by, Some(&paths));
             }
@@ -167,7 +180,7 @@ impl SlidesView {
 #[cfg(test)]
 mod tests {
     use office_engine::measure::FixedMeasurer;
-    use office_engine::pos::{Pos, Selection};
+    use office_engine::pos::Selection;
 
     use super::super::tests::{deck, slide_xml, themed};
     use super::*;
