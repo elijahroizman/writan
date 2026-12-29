@@ -423,7 +423,7 @@ test("events left waiting for the rooms' alarm by the version before go soon aft
   shard.setAlarmDirect(Date.now() + 20 * HOUR);
   shard.evict();
   await shard.live();
-  assert.ok(shard.alarmAt <= Date.now() + 2 * MINUTE);
+  assert.ok(shard.alarmAt <= Date.now());
   await shard.fireAlarm();
   assert.equal(shard.db.prepare("SELECT COUNT(*) AS c FROM rate_limits").get().c, 0);
   assert.equal(shard.db.prepare("SELECT COUNT(*) AS c FROM rooms").get().c, 1);
@@ -558,5 +558,6 @@ test("a failed alarm write is tried again by the next request", async () => {
   await worker.fetch(req(`/rooms/${created.code}`), shard.env);
   await new Promise((r) => setImmediate(r));
   assert.equal(shard.alarmAt, eventAlarmFor(ts));
+  assert.equal(dir.alarmFailed, false);
 });
 
