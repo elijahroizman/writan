@@ -866,7 +866,7 @@ impl SStep {
     /// Resizes what a step was before and after, past someone else's change of size, so that undo finds
     /// its slides as they are.
     pub(super) fn resize(&mut self, change: Change, exact: Option<(&Deck, &Deck)>) {
-        let one = |s: &mut Box<Slide>| **s = change.older(s, exact);
+        let one = |s: &mut Arc<Slide>| *s = Arc::new(change.older(s, exact));
         let all = |list: &mut Vec<Slide>| list.iter_mut().for_each(|s| *s = change.older(s, exact));
         match self {
             SStep::Slide { before, after, .. } => [before, after].into_iter().for_each(one),

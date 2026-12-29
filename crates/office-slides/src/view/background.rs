@@ -1,7 +1,8 @@
 //! What's behind everything on a slide, a layout or a master: a color, a gradient, a pattern or a picture
 //! of its own (`p:bg`), or what it inherits. And whether the master's shapes show on it.
 
-use office_core::drawing::look::{fill_in, say, FillLook};
+use office_core::drawing::color::say;
+use office_core::drawing::look::{fill_in, FillLook};
 use office_core::formats::common::{from_media_ref, media_ref, name_pictures};
 use office_core::model::Slide;
 use office_core::units::parse_bool;
@@ -89,6 +90,40 @@ impl SlidesView {
             });
         }
         self.end_group();
+    }
+
+    /// What the slide, layout or master at `index` shows behind everything, as JSON. Plain solid or
+    /// theme backgrounds avoid loading `office_core::drawing::look` on demand.
+    pub fn background_json(&self, index: usize) -> String {
+        let Some(slide) = self.slide(index) else { return "null".into() };
+        let (layout, master) = self.art.chain(slide.layout.as_deref());
+        let (bg, _) = super::draw::background_of(slide, layout, master);
+        let bg_pr = bg.and_then(|b| b.child(ns::P, "bgPr"));
+        let is_rich = bg_pr.is_some_and(|pr| {
+            pr.child(ns::A, "gradFill").is_some() || pr.child(ns::A, "pattFill").is_some() || pr.child(ns::A, "blipFill").is_some()
+        });
+        if is_rich {
+            if let Some(json) = super::on_demand::read_rich_background(self, index) {
+                return json;
+            }
+        }
+        let root = slide.origin.get();
+        let own = root.and_then(|o| o.path(ns::P, &["cSld", "bg"])).is_some();
+        let paint = super::text::Paint::new(&self.doc, slide);
+        let themes = bg.and_then(|b| super::draw::theme_background(&paint, b));
+        let color = themes.map(|c| say(&c, paint.color(&c))).or_else(|| super::draw::background(&paint, bg));
+        let fill = bg_pr.and_then(|pr| {
+            if pr.child(ns::A, "noFill").is_some() {
+                Some(serde_json::json!({ "kind": "none" }))
+            } else {
+                pr.child(ns::A, "solidFill")
+                    .and_then(office_core::drawing::Color::in_drawingml)
+                    .map(|c| serde_json::json!({ "kind": "color", "hex": say(&c, paint.color(&c)) }))
+            }
+        });
+        let shows = root.and_then(|o| o.attr("showMasterSp")).and_then(parse_bool).unwrap_or(true);
+        serde_json::to_string(&serde_json::json!({ "own": own, "color": color, "fill": fill, "master": shows }))
+            .unwrap_or_else(|_| "null".into())
     }
 
     /// What the slide, layout or master at `index` shows behind everything.

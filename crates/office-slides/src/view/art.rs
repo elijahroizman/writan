@@ -37,6 +37,10 @@ pub struct Art {
     /// The master's part, for a layout.
     pub master: Option<String>,
     pub is_layout: bool,
+    /// Whether any placeholder or shape on this layout/master carries a WordArt text warp (`a:prstTxWarp`).
+    pub has_wordart: bool,
+    /// Whether any placeholder or shape on this layout/master carries 3-D scene/shape properties (`a:scene3d`/`a:sp3d`).
+    pub has_solid: bool,
 }
 
 /// Every layout's and master's art, by part name. Their pictures' media are part names, read
@@ -123,7 +127,9 @@ fn read_art(pkg: &Package, part: &str, media: &mut Document) -> Option<Art> {
         });
     }
     // Placeholders are drawn by the slides that fill them, not by the layout.
-    let frames = frames.into_iter().filter(|f| f.placeholder.is_none()).collect();
+    let frames: Vec<Frame> = frames.into_iter().filter(|f| f.placeholder.is_none()).collect();
+    let has_wordart = placeholders.iter().any(|p| p.body_pr.as_ref().is_some_and(body_has_warp)) || frames_have_warp(&frames);
+    let has_solid = placeholders.iter().any(|p| p.sp_pr.as_ref().is_some_and(sp_pr_has_solid)) || frames_have_solid(&frames);
     Some(Art {
         frames,
         background: c_sld.and_then(|c| c.child(ns::P, "bg")).cloned(),
@@ -133,6 +139,39 @@ fn read_art(pkg: &Package, part: &str, media: &mut Document) -> Option<Art> {
         part: part.to_string(),
         master: None,
         is_layout: false,
+        has_wordart,
+        has_solid,
+    })
+}
+
+pub(crate) fn body_has_warp(body_pr: &Element) -> bool {
+    body_pr.child(ns::A, "prstTxWarp").and_then(|w| w.attr("prst")).is_some_and(|n| n != "textNoShape")
+}
+
+pub(crate) fn frame_has_warp(f: &Frame) -> bool {
+    match &f.content {
+        office_core::model::FrameContent::Shape { text: Some(body), .. } => {
+            body.origin.get().and_then(|o| o.child(ns::A, "bodyPr")).is_some_and(body_has_warp)
+        }
+        office_core::model::FrameContent::Group { frames } => frames_have_warp(frames),
+        _ => false,
+    }
+}
+
+pub(crate) fn frames_have_warp(frames: &[Frame]) -> bool {
+    frames.iter().any(frame_has_warp)
+}
+
+pub(crate) fn sp_pr_has_solid(sp_pr: &Element) -> bool {
+    sp_pr.child(ns::A, "scene3d").is_some() || sp_pr.child(ns::A, "sp3d").is_some()
+}
+
+pub(crate) fn frames_have_solid(frames: &[Frame]) -> bool {
+    frames.iter().any(|f| {
+        if f.origin.get().and_then(|o| o.child(ns::P, "spPr")).is_some_and(sp_pr_has_solid) {
+            return true;
+        }
+        matches!(&f.content, office_core::model::FrameContent::Group { frames } if frames_have_solid(frames))
     })
 }
 

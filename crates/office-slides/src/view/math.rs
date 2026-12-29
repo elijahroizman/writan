@@ -40,7 +40,7 @@ pub(super) fn display_align(equation: &Element) -> Option<Align> {
     })
 }
 
-struct Placed {
+pub(super) struct Placed {
     para: Path,
     inline: u32,
     key: u64,
@@ -51,6 +51,26 @@ struct Placed {
 /// The equations in a text body, laid out with it, for drawing them.
 #[derive(Default)]
 pub struct Equations(Vec<Placed>);
+
+pub(super) fn place_inner(
+    paint: &Paint,
+    (para, inline): (&Path, u32),
+    equation: &Element,
+    px: f64,
+    room: f64,
+    color: Rgba,
+) -> Option<(Placed, (f64, f64, f64))> {
+    let mut equation = std::borrow::Cow::Borrowed(equation);
+    if equation.descendant(ns::A, "solidFill").is_some() {
+        plain_colors(equation.to_mut(), paint);
+    }
+    let key = office_math::hash_element(&equation, 0x6131_346d);
+    let layout = office_math::cached(key, || office_math::layout(&office_math::omml::read(&equation)?, LAYOUT_PX))?;
+    let color = whole_color(&equation).unwrap_or_else(|| color.css());
+    let k = (px / LAYOUT_PX).min(room / layout.width.max(1.0));
+    let size = (layout.width * k, layout.ascent * k, layout.descent * k);
+    Some((Placed { para: para.clone(), inline, key, layout, color }, size))
+}
 
 impl Equations {
     /// Lays out the equation at inline `inline` of the paragraph at `para`, in text `px` big and of
@@ -65,16 +85,8 @@ impl Equations {
         room: f64,
         color: Rgba,
     ) -> Option<(f64, f64, f64)> {
-        let mut equation = std::borrow::Cow::Borrowed(equation);
-        if equation.descendant(ns::A, "solidFill").is_some() {
-            plain_colors(equation.to_mut(), paint);
-        }
-        let key = office_math::hash_element(&equation, 0x6131_346d);
-        let layout = office_math::cached(key, || office_math::layout(&office_math::omml::read(&equation)?, LAYOUT_PX))?;
-        let color = whole_color(&equation).unwrap_or_else(|| color.css());
-        let k = (px / LAYOUT_PX).min(room / layout.width.max(1.0));
-        let size = (layout.width * k, layout.ascent * k, layout.descent * k);
-        self.0.push(Placed { para: para.clone(), inline, key, layout, color });
+        let (placed, size) = super::on_demand::math_place(paint, para, inline, equation, px, room, color)?;
+        self.0.push(placed);
         Some(size)
     }
 }
@@ -82,7 +94,7 @@ impl Equations {
 impl display::Objects for &Equations {
     fn object(&mut self, ctx: &mut Ctx, para: &Path, inline: u32, rect: display::Rect, out: &mut Vec<Item>) {
         let Some(e) = self.0.iter().find(|e| e.inline == inline && e.para == *para) else { return };
-        let paths = |k| office_math::cached_paths(e.key, k, &e.layout);
+        let paths = |k| super::on_demand::math_paths(e.key, k, &e.layout);
         out.push(paint_equation(ctx, &e.layout, &paths, &e.color, rect, None));
     }
 }

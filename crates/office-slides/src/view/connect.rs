@@ -159,7 +159,7 @@ fn far(a: [f64; 2], b: [f64; 2]) -> bool {
 }
 
 /// Whether there are attached lines, in groups too.
-fn any_attached(frames: &[Frame]) -> bool {
+pub(super) fn any_attached(frames: &[Frame]) -> bool {
     frames.iter().any(|f| attached(f) != [None; 2] || matches!(&f.content, FrameContent::Group { frames } if any_attached(frames)))
 }
 
@@ -169,6 +169,10 @@ pub(super) fn before_following(base: &[Frame], side: Vec<Frame>) -> Vec<Frame> {
     if !any_attached(base) {
         return side;
     }
+    super::on_demand::run_before_following(base, side)
+}
+
+pub(super) fn before_following_inner(base: &[Frame], side: Vec<Frame>) -> Vec<Frame> {
     let places: [Place; 2] = [&|f| f.shape.xfrm.clone(), &|f| f.shape.xfrm.clone()];
     // Has the lines that come out the same again from `was` be that.
     let undone = |side: Vec<Frame>, was: &dyn Fn(&Frame, &Frame) -> Frame| {
@@ -303,6 +307,10 @@ impl SlidesView {
         if !any_attached(&after.frames) {
             return;
         }
+        super::on_demand::run_follow_lines(self, before, after);
+    }
+
+    pub(super) fn follow_lines_inner(&self, before: &Slide, after: &mut Slide) {
         // The rest of the slide says which layout it's on.
         let mut frames = std::mem::take(&mut after.frames);
         follow(
@@ -323,6 +331,13 @@ impl SlidesView {
     /// Moves lines with what a changed layout or master has moved, which was where [`Self::given_places`] had it. Gives the
     /// steps it took.
     pub(super) fn follow_given(&mut self, given: Vec<GivenPlaces>) -> Vec<SStep> {
+        if given.is_empty() {
+            return Vec::new();
+        }
+        super::on_demand::run_follow_given(self, given)
+    }
+
+    pub(super) fn follow_given_inner(&mut self, given: Vec<GivenPlaces>) -> Vec<SStep> {
         let mut steps = Vec::new();
         for (index, places) in given {
             let Some(before) = self.slide(index).cloned() else { continue };
@@ -332,7 +347,7 @@ impl SlidesView {
             if merge::same(&before, &after) {
                 continue;
             }
-            let (before, after) = (Box::new(before), Box::new(after));
+            let (before, after) = (std::sync::Arc::new(before), std::sync::Arc::new(after));
             let step = match index < super::DESIGNS {
                 true => SStep::Slide { index, before, after },
                 false => SStep::Template { before, after },

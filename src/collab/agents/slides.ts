@@ -1274,6 +1274,7 @@ function editTheme(e: SlidesEngine, args: Args): Answer {
 /** Runs a PowerPoint tool; `local` says whether the agent is on this computer. */
 /** `other` gives this agent's copy of another open presentation. */
 export async function slidesTool(e: SlidesEngine, name: string, args: Args, local: boolean, author: string, other: (document: string) => Promise<SlidesEngine>): Promise<Answer> {
+  if (!e.commandsHere && e.loadCommands) await whileOpen(e, e.loadCommands())
   switch (name) {
     case 'set_shape_text': {
       const i = placeIndex(e, args.slide)

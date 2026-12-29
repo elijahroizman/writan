@@ -223,7 +223,8 @@ impl Solid {
 
     /// Whether what's on it isn't where it would be on a flat shape.
     pub fn moves_text(&self) -> bool {
-        self.turned != turning([0.0; 3]) || self.slant != [0.0; 2]
+        const IDENTITY: [V3; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        self.turned != IDENTITY || self.slant != [0.0; 2]
     }
 
     /// How light a surface of the shape is that faces this way, beside a flat one seen from straight ahead.

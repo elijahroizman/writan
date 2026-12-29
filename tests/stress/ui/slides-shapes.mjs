@@ -20,6 +20,7 @@ try {
 
   await page.getByRole('button', { name: 'Shape', exact: true }).click()
   const menu = page.getByRole('menu')
+  await menu.waitFor()
   check('the gallery has all of Office’s shapes', (await menu.getByRole('menuitem').count()) === 168, `${await menu.getByRole('menuitem').count()}`)
   check('each has a picture', (await menu.locator('.menu-item').evaluateAll((items) => items.filter((i) => !i.querySelector('path')?.getAttribute('d')).length)) === 0)
   if (shots) await shot(page, `${shots}/gallery.png`)

@@ -54,6 +54,10 @@ export function AnimationsSection({ engine, state, onState }: AnimatingProps & {
 
   /** Makes changes as one step, each to what the one before left, and picks what they were about. */
   const change = (on: EffectPlace[], ops: ((on: EffectPlace[]) => AnimationOp)[], play = false) => {
+    if (!engine.commandsHere) {
+      void engine.loadCommands().then(() => !engine.disposed && change(on, ops, play))
+      return
+    }
     let places = on
     let failed: string | undefined
     engine.run({ cmd: 'beginGroup' })

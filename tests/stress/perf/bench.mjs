@@ -2437,6 +2437,7 @@ try {
     await page.waitForFunction(() => window.__slides, null, { timeout: 60000 })
     const stats = await page.evaluate(async () => {
       const e = window.__slides
+      await e.loadCommands?.()
       const probe = window.__perfProbe
       const middle = (runs) => runs.map((r) => r.ms).sort((a, b) => a - b)[Math.floor(runs.length / 2)]
       // Builds from before slides had comments type without them.
@@ -2501,6 +2502,7 @@ try {
     await page.waitForFunction(() => window.__slides, null, { timeout: 60000 })
     const stats = await page.evaluate(async () => {
       const e = window.__slides
+      await e.loadCommands?.()
       const probe = window.__perfProbe
       const middle = (runs) => runs.map((r) => r.ms).sort((a, b) => a - b)[Math.floor(runs.length / 2)]
       // Builds from before animations could be changed have no command for it.
