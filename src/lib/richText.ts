@@ -140,8 +140,11 @@ interface Around {
 /** What HTML says, as paragraphs, or null when there's no text in it. */
 export function htmlToRich(html: string): RichPara[] | null {
   if (html.length > MOST) return null
-  const doc = new DOMParser().parseFromString(html, 'text/html')
-  const rules = classRules(doc)
+  // Its style sheets are read here and kept from the browser, which can crash on one that's nested deep.
+  const [first, ...rest] = html.split(/<style\b/i)
+  const parts = rest.map((part) => part.split(/<\/style\s*>/i))
+  const doc = new DOMParser().parseFromString(first + parts.map((part) => part.slice(1).join('')).join(''), 'text/html')
+  const rules = classRules(parts.map((part) => part[0].slice(part[0].indexOf('>') + 1)))
   const color = colors()
   const paras: RichPara[] = []
   let now: RichPara | null = null
@@ -350,11 +353,11 @@ function declarations(css: string): Record<string, string> {
 }
 
 /** What the style sheets in the HTML say of an element, by its tag and classes: Word and Excel put their formatting there. */
-function classRules(doc: Document): (el: Element) => Record<string, string> {
+function classRules(sheets: string[]): (el: Element) => Record<string, string> {
   const said = new Map<string, Record<string, string>>()
-  for (const style of doc.querySelectorAll('style')) {
+  for (const sheet of sheets) {
     // Without comments. Word puts all of it in one of HTML's.
-    const css = (style.textContent ?? '').replaceAll('<!--', '').replaceAll('-->', '').split('/*').map((part, i) => (i ? part.split('*/').slice(1).join('*/') : part)).join('')
+    const css = sheet.replaceAll('<!--', '').replaceAll('-->', '').split('/*').map((part, i) => (i ? part.split('*/').slice(1).join('*/') : part)).join('')
     for (const rule of css.split('}')) {
       const open = rule.indexOf('{')
       // Not a rule in another, such as one for print.
