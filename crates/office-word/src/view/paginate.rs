@@ -892,15 +892,16 @@ impl Cutter<'_> {
             for &n in new_notes.iter().filter(|_| !defer) {
                 add += view.note_cached(host, n, note_w).map_or(0.0, |c| c.flow.height);
             }
-            let used = u_bottom - top;
+            let used = (u.bottom - u.spare).max(above) - top;
             let over = used + notes_h + add > below + 0.01;
             // (Level columns end sooner. What starts one that's too tall stays: they can't be this short.)
-            if over || used > most + 0.01 {
+            let too_tall = u_bottom - top > most + 0.01;
+            if over || too_tall {
                 // Word keeps a reference on the page with at least its note's first line, and
                 // continues the rest of the note on the next page.
                 let left = below - used - notes_h;
                 let room = left - sep;
-                let first_fits = used <= most + 0.01
+                let first_fits = !too_tall
                     && new_notes
                         .first()
                         .is_some_and(|&n| view.note_cached(host, n, note_w).and_then(|c| c.cut(0.0, room)).is_some_and(|c| c > 0.0));
@@ -1021,6 +1022,10 @@ impl Cutter<'_> {
             slices.retain(|s| stays(s.note));
             carry.retain(|c| stays(c.0));
         }
+        // Only the spacing under a line can go past the room there is, where it shows nothing.
+        let notes_h = if slices.is_empty() { 0.0 } else { NOTE_SEPARATOR + slices_height(&slices) };
+        let shown = |u: &Unit| u.bottom.min((top + below - notes_h).max(u.bottom - u.spare));
+        let lowest = on_page.iter().map(shown).fold(f64::MIN, f64::max);
         if across {
             // Kept with the column until the page is full.
             let floating = self.stream.sheet.as_ref().map_or(&[][..], |s| &s.float_notes);
@@ -1029,7 +1034,7 @@ impl Cutter<'_> {
             carry = start.carry.clone();
         }
         let last = on_page.last();
-        let content = last.map_or(top, |_| lowest(on_page)).max(floor);
+        let content = last.map_or(top, |_| lowest).max(floor);
         let broke = last.is_some_and(|u| u.break_after || u.col_break);
         let next = self.stream.units.get(cut).filter(|_| has_next);
         let read = self.stream.units.get(cut.max(i)).map_or(self.total.saturating_sub(1), |u| u.block);

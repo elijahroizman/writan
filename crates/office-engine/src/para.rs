@@ -669,12 +669,12 @@ impl Ctx<'_> {
         if s.baseline.is_some() {
             // Raised or lowered text sits inside the line its full size would make.
             let scale = 1.0 / crate::style::SCRIPT_SCALE;
-            let full = Metrics { ascent: m.ascent * scale, descent: m.descent * scale, gap: m.gap * scale };
-            let lifted = Metrics { ascent: m.ascent + shift, descent: m.descent - shift, gap: m.gap };
-            (Metrics { ascent: full.ascent.max(lifted.ascent), descent: full.descent.max(lifted.descent), gap: m.gap * scale }, shift)
+            let full = Metrics { ascent: m.ascent * scale, descent: m.descent * scale, gap: m.gap * scale, ..m };
+            let lifted = Metrics { ascent: m.ascent + shift, descent: m.descent - shift, ..m };
+            (Metrics { ascent: full.ascent.max(lifted.ascent), descent: full.descent.max(lifted.descent), ..full }, shift)
         } else if shift != 0.0 {
             // Raised or lowered text makes room for itself, as in Word.
-            (Metrics { ascent: m.ascent.max(m.ascent + shift), descent: m.descent.max(m.descent - shift), gap: m.gap }, shift)
+            (Metrics { ascent: m.ascent.max(m.ascent + shift), descent: m.descent.max(m.descent - shift), ..m }, shift)
         } else {
             (m, 0.0)
         }
@@ -2094,7 +2094,8 @@ impl Builder<'_, '_, '_> {
             Spacing::Multiple(m) => {
                 // PowerPoint tightens a line with an equation by as much as one of text alone.
                 let h = text_line.map_or(single * m, |text| single - text * (1.0 - m));
-                (h, h - under)
+                // Word puts what's more than a single line below the text.
+                (h, if self.spec.line_gap { h.min(single) } else { h } - under)
             }
             Spacing::Exactly(h) => (h, if natural > 0.0 { h * ascent / natural } else { h * 0.8 }),
             Spacing::AtLeast(h) => {
@@ -2658,7 +2659,7 @@ mod tests {
         let mut spec = ParaSpec::plain("x", s);
         spec.spacing = Spacing::Multiple(2.0);
         let l = layout(&mut ctx, &spec, 100.0);
-        assert_eq!((l.lines[0].height, l.lines[0].baseline), (20.0, 18.0));
+        assert_eq!((l.lines[0].height, l.lines[0].baseline), (20.0, 8.0), "the text is at the top of its line, as in Word");
         spec.spacing = Spacing::Exactly(30.0);
         assert_eq!(layout(&mut ctx, &spec, 100.0).lines[0].height, 30.0);
         spec.spacing = Spacing::AtLeast(4.0);
@@ -2895,7 +2896,7 @@ mod tests {
                 }
             }
             fn metrics(&mut self, _font: &Font) -> Metrics {
-                Metrics { ascent: 8.0, descent: 2.0, gap: 0.0 }
+                Metrics { ascent: 8.0, descent: 2.0, gap: 0.0, drawn: 8.0 }
             }
         }
         let (_, mut nm_measure, mut nm_styles, ns) = setup();
@@ -2921,7 +2922,7 @@ mod tests {
                 }
             }
             fn metrics(&mut self, _font: &Font) -> Metrics {
-                Metrics { ascent: 8.0, descent: 2.0, gap: 0.0 }
+                Metrics { ascent: 8.0, descent: 2.0, gap: 0.0, drawn: 8.0 }
             }
         }
         let (_, mut am_measure, mut am_styles, ans) = setup();

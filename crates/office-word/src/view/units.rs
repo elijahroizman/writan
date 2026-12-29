@@ -12,7 +12,7 @@ use office_engine::cuts::Stop;
 use office_engine::floats::{self, below, Across, Column};
 use office_engine::flow::{cap_beside, BlockBox, Cache, CellBox, FlowLayout, Keep, ParaBox, TableBox};
 use office_engine::measure::Measurer;
-use office_engine::para::{Ctx, Gap, LineEnd};
+use office_engine::para::{Ctx, Gap, LineEnd, Spacing};
 use office_engine::pos::Path;
 
 use super::drawings::{self, Paper};
@@ -29,6 +29,8 @@ pub(super) struct Unit {
     pub(super) sub: usize,
     pub(super) top: f64,
     pub(super) bottom: f64,
+    /// How much of that is only line spacing below its text, which can go past the end of the page, as in Word.
+    pub(super) spare: f64,
     /// Which of its paragraph's units it is (0 for a row). The floats a line moved down past are a
     /// unit of their own before it.
     pub(super) line: usize,
@@ -133,6 +135,13 @@ pub(super) fn push_block_units(
                     notes,
                     top: y + p.y + from,
                     bottom: y + p.y + to,
+                    spare: match p.spec.spacing {
+                        // (Not that inside a paragraph's borders, or beside a drawing that goes further down.)
+                        Spacing::Multiple(m) if m > 1.0 && p.spec.frame.is_none() && to <= l.top + l.height + 0.01 => {
+                            l.height * (1.0 - 1.0 / m)
+                        }
+                        _ => 0.0,
+                    },
                     line: 0,
                     text: (i, n),
                     keep: p.keep,
@@ -145,6 +154,7 @@ pub(super) fn push_block_units(
                 if text_top > unit.top + 0.01 && !l.frags.is_empty() && !p.spec.floats {
                     out.push(Unit {
                         bottom: y + p.y + p.line_reach(i),
+                        spare: 0.0,
                         notes: Vec::new(),
                         break_after: false,
                         col_break: false,
@@ -173,6 +183,7 @@ pub(super) fn push_block_units(
                 notes,
                 top: y + at,
                 bottom: y + bottom,
+                spare: 0.0,
                 line: 0,
                 text: (0, 1),
                 keep,
@@ -201,6 +212,7 @@ pub(super) fn push_block_units(
                         notes,
                         top: y + t.y + top,
                         bottom: y + t.y + bottom,
+                        spare: 0.0,
                         line: 0,
                         text: (0, 1),
                         keep: Keep::default(),
