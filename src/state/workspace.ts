@@ -1761,7 +1761,7 @@ export function pruneRecents() {
 let lastPersistedSession: string | null = null
 /** Remember which files are open, for the launch after a crash, a reload or an update's restart. */
 export function persistSession() {
-  if (!sessionRestored) return
+  if (!sessionRestored || quitting) return
   const { tabs, activeId, split, splitRatio } = useWorkspace.getState()
   const saved = (path: string | null | undefined) => (path && !path.startsWith('browser:') ? path : null)
   // One still waiting to be made from its template would reopen as the template itself.
@@ -1785,12 +1785,14 @@ export function persistSession() {
   localStorage.setItem(STORAGE.session, serialized)
 }
 
-/** Quitting closes everything, so the next launch opens on Home. The tabs are still here when quitting
- * fails: `persistSession` then remembers them again. */
-export function forgetSession() {
-  if (!sessionRestored) return
+let quitting = false
+/** Quitting closes every tab for the next launch, also while the last ones are still being restored.
+ * When quitting fails (`false`) they're remembered again. */
+export function closeTabsOnQuit(on: boolean) {
+  quitting = on
   lastPersistedSession = null
-  localStorage.setItem(STORAGE.session, JSON.stringify({ paths: [], active: null } satisfies Session))
+  if (!on && sessionRestored) return persistSession()
+  localStorage.setItem(STORAGE.session, JSON.stringify(on ? { paths: [], active: null } : initialSession))
 }
 
 export async function restoreSession() {

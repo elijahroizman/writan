@@ -52,7 +52,7 @@ import { useTex } from './state/tex'
 import { syncMenu } from './state/shortcuts'
 import { listenForShortcuts } from './state/keyboard'
 import type { DocTab } from './state/workspace'
-import { collabHooks, forgetSession, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, savedOrDiscarded, SPLIT_KINDS, stripEntries, tabOpenedFrom, useWorkspace } from './state/workspace'
+import { closeTabsOnQuit, collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, savedOrDiscarded, SPLIT_KINDS, stripEntries, tabOpenedFrom, useWorkspace } from './state/workspace'
 import { preloadable } from './lib/preloadable'
 
 const CommandPalette = preloadable(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })))
@@ -765,7 +765,7 @@ let restarting = false
 async function leave(go: () => Promise<void>): Promise<void> {
   try {
     // Before the update: its installer on Windows ends Writan.
-    forgetSession()
+    closeTabsOnQuit(true)
     closeFolderOnQuit(true)
     await installUpdate({ restart: false })
     await flushAnalytics({ final: true })
@@ -833,7 +833,7 @@ async function confirmDiscardAll(): Promise<boolean> {
     quitCalledOff = goOnSharing
     stayed = () => {
       sessionFrozen = false
-      persistSession()
+      closeTabsOnQuit(false)
       closeFolderOnQuit(false)
       for (const go of resume) go()
       void import('./lib/recoveryQuit').then((m) => m.resumeRecovery())

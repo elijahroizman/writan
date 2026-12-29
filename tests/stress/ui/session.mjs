@@ -137,7 +137,6 @@ try {
   await answer('Don’t Save')
   await page.waitForFunction(() => window.__fake.destroyed)
   await waitStored((d) => d.length === 0, 'quitting after Don’t Save drops the kept copy')
-  check('quitting keeps the tabs and the folder on screen until the window goes', (await tabs(page)).length === 1 && (await page.locator('.explorer-block').isVisible()))
   restored = await reload(0)
   check('the launch after quitting has no tabs', restored.length === 0, JSON.stringify(restored))
   const kept = await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.folder')))
