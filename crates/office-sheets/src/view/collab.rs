@@ -2079,9 +2079,9 @@ impl SheetsView {
             if more {
                 return None;
             }
-            // Crash logs up to Writan 1.1 have none for new columns' header cells.
-            if companions.len() == with + 1 && matches!(companions.last(), Some(CStep::Cells { sheet, .. }) if *sheet == first.sheet) {
-                companions.pop();
+            // Crash logs up to Writan 1.1 have none for new columns' header cells, and no one else's changes.
+            if companions.len() == with + 1 && since.iter().all(|(own, _)| *own) {
+                companions.pop_if(|s| matches!(s, CStep::Cells { sheet, .. } if *sheet == first.sheet));
             }
             if companions.len() <= with {
                 anew = Some((main, companions));
@@ -7701,6 +7701,17 @@ mod tests {
             assert_eq!(names.len(), 6);
             names.sort();
             assert_eq!(names[..3], ["Column1", "Column2", "Column3"]);
+        }
+        // Someone's formula elsewhere about what moves goes along as well.
+        for first in [0, 1] {
+            let mut room = with_table(2);
+            room.views[0].shift_cols(0, 3, 1);
+            room.views[1].set_input(1, at("A1"), "=Sheet1!D4");
+            room.send(first);
+            room.sync();
+            room.agree();
+            assert_eq!(headers(&room), ["head0", "Column1", "head1", "head2"]);
+            assert_eq!(inputs(&room.views[0], 1), "A1==Sheet1!E4");
         }
     }
 
