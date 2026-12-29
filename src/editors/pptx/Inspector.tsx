@@ -46,7 +46,7 @@ import { useEngineSelector } from '../../engine/selector'
 import { LayerButtons } from '../shapes/LayerButtons'
 import { TextFields } from '../shapes/TextFields'
 import { loadImage } from './loadImage'
-import { pickImages, showError } from '../../lib/platform'
+import { confirmDialog, pickImages, showError } from '../../lib/platform'
 import { Act, ActGrid, BlockRow, ColorDots, Count, FormatPainter, InspectorBlocks, LookGrid, NamedColors, PickDot, Tools } from '../blocks'
 import { UrlField } from '../UrlField'
 import { AltTextSection } from '../AltText'
@@ -680,6 +680,16 @@ function TableSection({ deck, el, cells }: { deck: Deck; el: Element; cells: Cel
   const header = data.header
   const banded = data.banded
   const op = (op: string, value?: string | number) => engine.run({ cmd: 'table', op, value: value == null ? null : String(value) })
+  const resize = async (what: 'rows' | 'columns', count: number) => {
+    const [line, holdsText] = what === 'rows' ? ['row', data.lastRowText] : ['column', data.lastColumnText]
+    if (count < data[what] && holdsText) {
+      if (!(await confirmDialog('The text in it is deleted too.', { title: `Delete the last ${line}?`, okLabel: 'Delete', danger: true }))) return
+      // Someone sharing the presentation may have changed the table in the meantime.
+      const now = engine.elements.find((x) => x.id === el.id)?.table
+      if (engine.state.frames[0] !== el.id || now?.[what] !== data[what]) return
+    }
+    op(what === 'rows' ? 'rows' : 'cols', count)
+  }
 
   return (
     <Section title="Table" actions={<span className="block-count">{`${data.rows} × ${data.columns}`}</span>}>
@@ -710,8 +720,8 @@ function TableSection({ deck, el, cells }: { deck: Deck; el: Element; cells: Cel
         </Button>
       </div>
       <div className="grid-2">
-        <Stepper label="Rows" value={data.rows} min={1} max={50} onChange={(n) => op('rows', n)} />
-        <Stepper label="Columns" value={data.columns} min={1} max={20} onChange={(n) => op('cols', n)} />
+        <Stepper label="Rows" value={data.rows} min={1} max={50} onChange={(n) => void resize('rows', n)} />
+        <Stepper label="Columns" value={data.columns} min={1} max={20} onChange={(n) => void resize('columns', n)} />
       </div>
       <TableCells engine={engine} look={cells} />
     </Section>
