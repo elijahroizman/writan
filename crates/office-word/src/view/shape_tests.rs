@@ -924,6 +924,7 @@ fn a_linked_range_keeps_the_place_word_gave_it() {
     let xml = body(&mut v);
     assert!(xml.contains(place) && xml.contains("250") && !xml.contains(">100<"), "{xml}");
     assert_eq!(v.linked_tags(), vec![tag]);
+}
 
 #[test]
 fn an_edited_picture_loses_its_drawing_in_svg() {
