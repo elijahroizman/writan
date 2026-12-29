@@ -10,16 +10,12 @@ use office_engine::pos::{Path, Pos, Selection};
 
 use office_wasm::{byte_array, byte_offset, err, json, resolve_media, shared_bytes, Host, JsMeasurer};
 
-/// A match of Find's, and the part of its slide if it has one.
-type Match = ((usize, Option<u32>), Option<String>);
-
 #[wasm_bindgen]
 pub struct SlidesDoc {
     view: SlidesView,
     host: Host,
-    /// The last find's matches: (slide, frame id), without one for speaker notes. And the slide's part, as the slide
-    /// can move meanwhile.
-    matches: Vec<Match>,
+    /// The last find's matches: the slide's id, as it can move meanwhile, and the frame's, or none for speaker notes.
+    matches: Vec<(Option<String>, Option<u32>)>,
     query: String,
 }
 
@@ -128,12 +124,6 @@ enum Cmd {
     Find { query: String },
     ReplaceMatch { index: usize, text: String },
     ReplaceAll { text: String },
-}
-
-/// A match where its slide is now.
-fn found_now(v: &SlidesView, ((slide, frame), part): &Match) -> Option<(usize, Option<u32>)> {
-    let slide = if part.is_some() { v.slides().iter().position(|s| s.part == *part)? } else { *slide };
-    Some((slide, *frame))
 }
 
 fn open_view(bytes: std::sync::Arc<[u8]>) -> office_core::Result<SlidesView> {
@@ -689,22 +679,19 @@ impl SlidesDoc {
                 out = serde_json::json!(v.replace_text(id, conv(anchor), conv(focus), &text));
             }
             Cmd::Find { query } => {
-                let part = |slide: usize| v.slides()[slide].part.clone();
-                self.matches = v.find(&query).into_iter().map(|m| (m, part(m.0))).collect();
+                let found = v.find(&query);
+                self.matches = found.iter().map(|&(slide, frame)| (v.slide_id(slide), frame)).collect();
                 self.query = query;
-                out = serde_json::json!(self
-                    .matches
-                    .iter()
-                    .map(|((s, f), _)| serde_json::json!({ "slide": s, "id": f.map(|id| id.to_string()) }))
-                    .collect::<Vec<_>>());
+                out = found.iter().map(|(s, f)| serde_json::json!({ "slide": s, "id": f.map(|id| id.to_string()) })).collect();
             }
             Cmd::ReplaceMatch { index, text } => {
-                if let Some(mt) = self.matches.get(index).and_then(|m| found_now(v, m)) {
-                    v.replace(&[mt], &self.query, &text);
-                }
+                // Nothing when the slide is gone, or is a new one that changed: then only another Find can tell which it is.
+                let slide = |id: &Option<String>| (0..v.slides().len()).find(|&i| v.slide_id(i) == *id);
+                let now = self.matches.get(index).and_then(|(id, frame)| Some((slide(id)?, *frame)));
+                out = serde_json::json!(now.map_or(0, |m| v.replace(&[m], &self.query, &text)));
             }
             Cmd::ReplaceAll { text } => {
-                let all: Vec<_> = self.matches.iter().filter_map(|m| found_now(v, m)).collect();
+                let all = v.find(&self.query);
                 out = serde_json::json!({ "matched": all.len(), "changed": v.replace(&all, &self.query, &text) });
             }
         }
