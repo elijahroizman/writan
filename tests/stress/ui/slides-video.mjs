@@ -16,7 +16,17 @@ try {
   const elements = () => page.evaluate(() => window.__slides.elements)
 
   await page.getByRole('button', { name: 'Media', exact: true }).click()
-  await page.getByPlaceholder('Paste a YouTube or Vimeo link').fill('https://youtu.be/dQw4w9WgXcQ')
+  // Only addresses that can play on the slide are taken.
+  const before = (await elements()).length
+  const field = page.getByPlaceholder('Paste a YouTube or Vimeo link')
+  for (const address of ['https://example.com/video.mp4', 'https://www.youtube.com/@writan', 'not a link']) {
+    await field.fill(address)
+    await page.getByRole('button', { name: 'Add', exact: true }).click()
+    const said = await page.getByRole('alertdialog').textContent({ timeout: 5000 }).catch(() => '')
+    check(`${address} isn't added, and says what is`, /YouTube or Vimeo/.test(said) && (await elements()).length === before, said)
+    if (said) await page.getByRole('button', { name: 'OK', exact: true }).click()
+  }
+  await field.fill('https://youtu.be/dQw4w9WgXcQ')
   await page.getByRole('button', { name: 'Add', exact: true }).click()
   await page.waitForFunction(() => window.__slides.elements.some((e) => e.link?.url?.includes('youtube')))
   const video = (await elements()).find((e) => e.link?.url?.includes('youtube'))

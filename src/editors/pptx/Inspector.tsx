@@ -997,7 +997,7 @@ const LinkSection = memo(function LinkSection({ engine, el, onPlayVideo }: { eng
   }
   return (
     <Section title="Link" collapsible defaultOpen={!!url || !!el.jump}>
-      {video && video.provider !== 'other' && (
+      {video && (
         <Button onClick={() => onPlayVideo(el.id)}>
           <Play size={14} /> Play video
         </Button>

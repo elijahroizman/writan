@@ -52,6 +52,8 @@ Select it to choose whether it **Starts** on a click or by itself, and to turn o
 
 Click **Insert › Media**, paste a YouTube or Vimeo link and click **Add**. The slide gets the video's picture with a link, and the video itself stays online. In Writan's slideshow it plays on the slide, and needs the internet. In PowerPoint, a click opens it in the browser.
 
+Links from other sites can't be added this way. Download the video and add it as a file.
+
 ## Limits
 
 - Which videos and sounds play depends on the computer. If one can't be played, Writan says so. On Linux, you may need to install GStreamer's codecs.
