@@ -28,6 +28,7 @@ mod graphics;
 mod heads;
 pub mod history;
 mod letters;
+mod levels;
 mod looks;
 mod masters;
 pub(crate) mod math;
