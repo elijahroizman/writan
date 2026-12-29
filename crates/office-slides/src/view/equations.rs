@@ -2,7 +2,7 @@
 //! made for one equation has its LaTeX in its description instead (`update_math`).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use office_core::formats::dml::read_run_props;
 use office_core::model::{Block, Inline, RunProps, Slide};
@@ -13,7 +13,7 @@ use office_engine::measure::Measurer;
 use office_engine::para::Ctx;
 use office_engine::pos::{self, Path, Pos, Selection};
 use office_engine::text;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::commands::{frame_blocks, frame_math_tag, with_frame_blocks, LATEX_MATH_PREFIX};
 use super::math::{equation, plain_colors};
@@ -50,15 +50,26 @@ fn each_run(el: &mut Element, f: &mut dyn FnMut(&mut Element)) {
     el.elements_mut().for_each(|e| each_run(e, f));
 }
 
-/// Whether an equation that Writan made from `tex` was changed in PowerPoint, in a way its text alone doesn't tell:
-/// `x^2` and `x_2` have the same.
-pub(super) fn changed_since(live: &Element, tex: &str) -> bool {
-    /// What an equation says as LaTeX, whatever its colors.
-    fn said(el: &Element) -> Option<String> {
+/// Whether an equation that Writan made as `spec` says was changed in PowerPoint, in a way its text alone doesn't tell:
+/// `x^2` and `x_2` have the same, and so has one in another color or size.
+pub(super) fn changed_since(live: &Element, spec: &Value) -> bool {
+    /// What an equation says as LaTeX, and the sizes and colors its text is in.
+    fn said(el: &Element) -> Option<(String, BTreeSet<[Option<String>; 2]>)> {
+        fn looks(el: &Element, out: &mut BTreeSet<[Option<String>; 2]>) {
+            if el.is(ns::M, "r") {
+                let run = el.child(ns::A, "rPr");
+                let color = run.and_then(|r| r.child(ns::A, "solidFill")?.elements().next()?.attr("val")).map(str::to_ascii_uppercase);
+                out.insert([run.and_then(|r| r.attr("sz")).map(str::to_string), color]);
+            }
+            el.elements().for_each(|e| looks(e, out));
+        }
+        let mut all = BTreeSet::new();
+        looks(el, &mut all);
         let mut el = el.clone();
         each_run(&mut el, &mut |r| r.clear(ns::A, &["solidFill"]));
-        Some(office_math::omml::to_tex(&office_math::omml::read(&el)?))
+        Some((office_math::omml::to_tex(&office_math::omml::read(&el)?), all))
     }
+    let Some(tex) = spec["latex"].as_str() else { return false };
     thread_local!(static KNOWN: RefCell<HashMap<u64, bool>> = RefCell::default());
     // PowerPoint always writes one of these, and Writan never does.
     let by_powerpoint =
@@ -66,11 +77,13 @@ pub(super) fn changed_since(live: &Element, tex: &str) -> bool {
     if !by_powerpoint {
         return false;
     }
-    let key = office_math::hash_element(live, office_math::hash_str(tex, 0));
+    let key = office_math::hash_element(live, office_math::hash_str(&spec.to_string(), 0));
     if let Some(known) = KNOWN.with_borrow(|k| k.get(&key).copied()) {
         return known;
     }
-    let made = office_math::tex_to_omml(tex, true, 18.0, 0, office_math::OmmlTarget::Slides).ok();
+    let color = spec["color"].as_str().and_then(|c| u32::from_str_radix(c.trim_start_matches('#'), 16).ok()).unwrap_or(0);
+    let size = spec["fontSizePt"].as_f64().unwrap_or(12.0);
+    let made = office_math::tex_to_omml(tex, true, size, color, office_math::OmmlTarget::Slides).ok();
     let made = made.and_then(|m| said(&office_core::xml::parse_element(&m.xml).ok()?));
     let changed = made != said(live);
     KNOWN.with_borrow_mut(|k| {
@@ -331,13 +344,17 @@ mod tests {
     }
 
     #[test]
-    fn a_script_moved_in_powerpoint_counts_though_the_text_is_the_same() {
+    fn a_script_or_look_changed_in_powerpoint_counts_though_the_text_is_the_same() {
         let made = office_math::tex_to_omml("x^2", true, 28.0, 0, office_math::OmmlTarget::Slides).unwrap();
         let live = |xml: &str| office_core::xml::parse_element(xml).unwrap();
-        assert!(!changed_since(&live(&made.xml), "x^2"));
+        let spec = json!({ "latex": "x^2", "display": true, "fontSizePt": 28, "color": "#000000" });
+        let changed = |xml: &str| changed_since(&live(xml), &spec);
+        assert!(!changed(&made.xml));
         let saved = made.xml.replace("<m:sSup>", "<m:sSup><m:sSupPr><m:ctrlPr/></m:sSupPr>");
-        assert!(!changed_since(&live(&saved), "x^2"), "only saved by PowerPoint: {saved}");
-        assert!(changed_since(&live(&saved.replace("sSup", "sSub").replace("m:sup>", "m:sub>")), "x^2"));
+        assert!(!changed(&saved), "only saved by PowerPoint: {saved}");
+        assert!(changed(&saved.replace("sSup", "sSub").replace("m:sup>", "m:sub>")));
+        assert!(changed(&saved.replace("2800", "4000")) && changed(&saved.replace("000000", "FF0000")));
+        assert!(changed(&saved.replace(r#"<a:srgbClr val="000000"/>"#, r#"<a:schemeClr val="accent1"/>"#)));
     }
 
     #[test]

@@ -4039,7 +4039,7 @@ pub(crate) fn frame_math_tag(f: &Frame) -> Option<&str> {
             }
         }
         let typed = inlines().any(|i| matches!(i, Inline::Text(r) if !r.text.trim().is_empty()));
-        if typed || spec["latex"].as_str().is_some_and(|tex| live().any(|xml| super::equations::changed_since(xml, tex))) {
+        if typed || live().any(|xml| super::equations::changed_since(xml, &spec)) {
             return None;
         }
     }
