@@ -8,7 +8,7 @@ Put your signature on a PDF, fill in its form, and make a copy that others can't
 2. Choose **Draw**, **Type** or **Picture**. With a picture, **Remove the paper** makes the white background see-through.
 3. Click **Save signature**.
 
-**Add initials** works the same way. Writan keeps up to six signatures and six sets of initials, on this computer only. A new one after that replaces the oldest. To remove one, click the × on it.
+**Add initials** works the same way. Writan keeps them on this computer only, until you click the × on one.
 
 ## Sign a page
 
