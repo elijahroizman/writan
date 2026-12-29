@@ -1528,7 +1528,9 @@ impl SheetsView {
         let mut sent: Vec<&Value> = step["cells"].as_array()?.iter().collect();
         let from = step["sheet"].as_u64()? as usize;
         let mut made: Vec<CellRef> = sent.iter().map(|e| serde_json::from_value(e[0].clone()).ok()).collect::<Option<_>>()?;
-        let moves = self.moves(since);
+        // (Rules and names that follow cells move none.)
+        let mut moves = self.moves(since);
+        moves.retain(|by| !matches!(by, Moved::Followed(_)));
         let places = |cells: &[CellRef]| CStep::Cells { sheet: from, cells: cells.iter().map(|c| (*c, None, None)).collect() };
         let CStep::Cells { sheet, cells: now } = past_all(&moves, places(&made)) else { return None };
         if now.len() != made.len() {
@@ -1574,15 +1576,22 @@ impl SheetsView {
             })
         };
         let mut was: Vec<Option<Option<SheetCell>>> = now.iter().enumerate().map(from_live).collect();
-        // One that someone else changed meanwhile may still take this as well, if only one of the two is more than its format.
-        let mut beside = std::collections::HashSet::new();
+        // One that someone else changed meanwhile may still take this as well: if only one of the two is more than its format,
+        // or theirs is a formula that came with a table's new row.
+        let mut beside: HashMap<CellRef, bool> = HashMap::new();
         for (i, was) in was.iter_mut().enumerate().filter(|(_, was)| was.is_none() && moves.is_empty()) {
-            let theirs = since.iter().filter(|(own, _)| !own).filter_map(|(_, s)| match s {
-                CStep::Cells { sheet: on, cells } if *on == sheet => cells.iter().find(|c| c.0 == now[i].0),
+            let at = now[i].0;
+            let theirs = since.iter().enumerate().filter(|(_, (own, _))| !own).filter_map(|(k, (_, s))| match s {
+                CStep::Cells { sheet: on, cells } if *on == sheet => cells.iter().find(|c| c.0 == at).map(|c| (k, c)),
                 _ => None,
             });
-            *was = theirs.map(|c| &c.1).find(|old| is(i, old.as_ref())).cloned();
-            beside.insert(now[i].0);
+            let Some((k, (_, old, put))) = theirs.into_iter().find(|(_, c)| is(i, c.1.as_ref())) else { continue };
+            let grew = |s: &CStep| matches!(s, CStep::Part { before, after, .. } if super::grow::growth(before, after).is_some());
+            let filled = put.as_ref().is_some_and(crate::cell_has_formula)
+                && super::agents::same_content(put.as_ref(), live.cell(at))
+                && k.checked_sub(1).is_some_and(|k| grew(since[k].1));
+            *was = Some(old.clone());
+            beside.insert(at, filled);
         }
         let missing: Vec<usize> = (0..was.len()).filter(|&i| was[i].is_none()).collect();
         if !missing.is_empty() {
@@ -1636,8 +1645,8 @@ impl SheetsView {
         }
         for (k, (at, old, new)) in cells.iter_mut().enumerate() {
             let live = crate::spill::own(self.sheets()[sheet].cell(*at));
-            if beside.contains(at) {
-                *new = super::agents::cell_beside(old.as_ref(), live.as_ref(), new.as_ref())?;
+            if let Some(filled) = beside.get(at) {
+                *new = super::agents::cell_beside(old.as_ref(), live.as_ref(), new.as_ref(), *filled)?;
             }
             if let Some((from, _, made)) = mine.get(k) {
                 if !super::agents::same_cell(old.as_ref(), live.as_ref()) {
@@ -8050,6 +8059,8 @@ mod tests {
         let mut room = with_table(copies);
         room.views[0].clear(0, Range::parse("E4:E8").unwrap());
         room.views[0].set_input(0, at("E4"), "=ROWS(Table1[head0])&[@head1]");
+        let rule = crate::rules::RuleSpec { range: "D4:D8".into(), kind: "duplicateValues".into(), bold: true, ..Default::default() };
+        room.views[0].set_conditional(0, None, &rule).unwrap();
         room.views[0].format(
             0,
             Range::parse("D4:D8").unwrap(),
@@ -8086,6 +8097,22 @@ mod tests {
                 assert_eq!(v.collab_lost(), json!([]));
             }
             assert_eq!(room.views[0].sheets()[0].value(at("D9")), &Value::Number(46085.0));
+        }
+    }
+
+    #[test]
+    fn what_someone_types_counts_for_more_than_a_formula_that_came_with_the_row() {
+        for first in [0, 1] {
+            let mut room = growing(2);
+            room.views[0].set_input(0, at("C9"), "Ann");
+            room.views[1].set_input(0, at("E9"), "mine");
+            room.views[1].collab_stage();
+            room.views[1].set_input(0, at("G1"), "next");
+            room.send(first);
+            room.sync();
+            assert_eq!(range_of(&room), "C3:E9");
+            assert_eq!(["C9", "E9", "G1"].map(|c| shows(&room.views[0], c)), ["Ann", "mine", "next"], "{first}");
+            assert!(room.views.iter().all(|v| v.collab_lost() == json!([])));
         }
     }
 
@@ -8161,7 +8188,7 @@ mod tests {
                 let mut put = |v: &mut SheetsView, at: CellRef, text: String| {
                     if v.sheets()[0].value(at).is_empty() {
                         v.set_input(0, at, &text);
-                        typed.push((who, text));
+                        typed.push((who, text, at));
                     }
                 };
                 match next(8) {
@@ -8172,13 +8199,15 @@ mod tests {
                         let at = CellRef::new(end.row + 1, range.start.col);
                         if v.sheets()[0].value(at).is_empty() && v.sheets()[0].value(CellRef::new(at.row + 1, at.col)).is_empty() {
                             v.paste(0, Range { start: at, end: at }, &format!("p{step}\nq{step}"), None);
-                            typed.extend([(who, format!("p{step}")), (who, format!("q{step}"))]);
+                            typed.extend([(who, format!("p{step}"), at), (who, format!("q{step}"), CellRef::new(at.row + 1, at.col))]);
                         }
                     }
                     6 if undoes => _ = if next(3) == 0 { v.redo() } else { v.undo() },
-                    6 => v.shift_rows(0, range.start.row + next(4), 1),
+                    6 if round % 4 == 0 => v.shift_rows(0, range.start.row + next(4), 1),
                     _ => v.set_input(0, CellRef::new(range.start.row, range.start.col + at % range.cols()), &format!("h{step}")),
                 }
+                // As the page does after each edit.
+                room.views[who].collab_stage();
                 match next(4) {
                     0 | 1 => {}
                     2 => room.send(who),
@@ -8193,12 +8222,16 @@ mod tests {
                 return;
             }
             let all: Vec<String> = room.views[0].sheets()[0].rows.iter().flat_map(|r| &r.cells).map(|c| c.value.display()).collect();
-            for (who, text) in typed {
-                let told = !room.views[who].collab_lost().as_array().unwrap().is_empty();
-                assert!(
-                    all.contains(&text) || told || text.starts_with('t') && names.iter().any(|n| n.starts_with('h')),
-                    "round {round}: {text} is gone"
-                );
+            // What's gone was typed over later, as a header, or its author is told. That's for something else in the first of
+            // its cells, and what they typed after that goes too.
+            let lost: Vec<Vec<&Lost<CStep>>> = room.views.iter().map(|v| v.replica.as_ref().unwrap().lost().collect()).collect();
+            for (who, text, at) in typed.iter().filter(|(_, text, at)| at.row != 2 && !all.contains(text)) {
+                let told = lost[*who].iter().any(|l| room.views[*who].typed_text(l).split(['\t', '\n']).any(|t| t == text));
+                assert!(told, "round {round}: {text} is gone from {at}");
+            }
+            for l in lost.iter().flatten().filter(|_| round % 4 != 0) {
+                let CStep::Cells { cells, .. } = &l.steps[0] else { panic!("round {round}: {:?} was lost", l.steps[0]) };
+                assert!(cells.iter().any(|c| !room.views[0].sheets()[0].value(c.0).is_empty()), "round {round}: {cells:?} was lost");
             }
         });
     }

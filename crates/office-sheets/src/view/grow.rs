@@ -11,6 +11,7 @@ use office_core::xml::{ns, Element, XmlDoc};
 use office_engine::collab;
 
 use super::commands::{rewrite_formula, CellChange};
+use super::follow::Place;
 use super::headers::{columns, columns_mut, free, header_row, named};
 use super::rules::put_part;
 use super::table_edit::{count, TABLE_COLUMN};
@@ -58,6 +59,7 @@ impl SheetsView {
         for (_, part) in tables::parts(pkg, s) {
             let Ok(xml) = pkg.xml_shared(&part) else { continue };
             let Some(range) = tables::range(&xml.root).filter(|_| xml.root.is(ns::X, "table")) else { continue };
+            let mut grown = None;
             let mut outside = new.iter().filter(|at| !range.contains(**at));
             let steps = match outside.next() {
                 None => match new {
@@ -73,6 +75,7 @@ impl SheetsView {
                         end: CellRef::new(r.end.row.max(at.row), r.end.col.max(at.col)),
                     });
                     let Some(to) = reach(range, all) else { continue };
+                    grown = Some((data_rows(&xml.root, range), to));
                     self.table_grown(sheet, &part, (*xml).clone(), (range, to), new, typed)
                 }
             };
@@ -80,7 +83,12 @@ impl SheetsView {
                 self.changed(None);
                 // Apart from what was typed, and from what's typed next.
                 collab::stage(self);
+                self.begin_group();
                 self.record(steps, self.sel);
+                if let Some((rows, to)) = grown.filter(|(rows, to)| !rows.is_empty() && *rows.end() < to.end.row) {
+                    self.lengthen_rules(sheet, rows, to);
+                }
+                self.end_group();
                 collab::stage(self);
             }
             return;
@@ -138,6 +146,33 @@ impl SheetsView {
         }
         put.called = called;
         self.put_table(sheet, part, xml, put)
+    }
+
+    /// Has the rules that are on the last of a table's `rows`, and on the one over it, go on to the end of `to`.
+    fn lengthen_rules(&mut self, sheet: usize, rows: std::ops::RangeInclusive<u32>, to: Range) {
+        const RULES: [Place; 4] = [Place::Format, Place::Validation, Place::ExtFormat, Place::ExtValidation];
+        let origin = self.sheets()[sheet].origin.clone();
+        let Some(root) = origin.get() else { return };
+        let last = *rows.end();
+        let over = last.saturating_sub(1).max(*rows.start());
+        let mut put = Vec::new();
+        for place in RULES {
+            for e in place.all(root) {
+                let area = place.area(e);
+                let on = area.iter().filter(|r| r.start.row <= over && r.end.row == last);
+                let on = on.filter(|r| r.start.col <= to.end.col && r.end.col >= to.start.col).map(|r| Range {
+                    start: CellRef::new(last + 1, r.start.col.max(to.start.col)),
+                    end: CellRef::new(to.end.row, r.end.col.min(to.end.col)),
+                });
+                let on: Vec<Range> = on.collect();
+                if !on.is_empty() {
+                    put.push((place, on, e));
+                }
+            }
+        }
+        if !put.is_empty() {
+            self.carry(sheet, &[], &RULES, &put);
+        }
     }
 
     /// The steps, just done, that fill the column of a table with the formula at `at`, if it has nothing else in it.
@@ -463,6 +498,34 @@ pub(super) mod tests {
         ] {
             assert!(xml.contains(has), "{has} in {xml}");
         }
+    }
+
+    #[test]
+    fn a_new_row_gets_the_rules_of_those_over_it() {
+        let mut v = sales();
+        let rule = |range: &str| crate::rules::RuleSpec {
+            range: range.into(),
+            kind: "cellIs".into(),
+            operator: "greaterThan".into(),
+            value1: "=$C3".into(),
+            fill: Some("FFC7CE".into()),
+            ..Default::default()
+        };
+        for range in ["B3:B4", "D4", "C1:C9"] {
+            v.set_conditional(0, None, &rule(range)).unwrap();
+        }
+        let list = r#"{ "kind": "list", "value1": "2,4,6" }"#;
+        v.set_validation(0, Range::parse("B3:B4").unwrap(), &serde_json::from_str(list).unwrap()).unwrap();
+        let ranges = |v: &SheetsView| v.conditional_rules(0).iter().map(|r| r.spec.range.clone()).collect::<Vec<_>>();
+        let was = ranges(&v);
+        v.paste(0, Range::parse("B5").unwrap(), "6\n8", None);
+        assert_eq!(
+            (was, ranges(&v)),
+            (["C1:C9", "D4", "B3:B4"].map(String::from).to_vec(), ["C1:C9", "D4", "B3:B6"].map(String::from).to_vec())
+        );
+        assert!(crate::validation::at(&v.doc, 0, at("B6")).is_some());
+        v.undo();
+        assert_eq!((table(&v).as_str(), ranges(&v)[2].as_str()), ("B2:D4", "B3:B4"));
     }
 
     #[test]
