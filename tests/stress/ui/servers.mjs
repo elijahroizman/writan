@@ -175,6 +175,28 @@ try {
   const refused = await agent('read_document', { document: localId })
   check('it can’t read this computer’s document by id', /No document/.test(refused), refused)
 
+  // Turning agents off keeps that one out too, at once, and turning them on lets it back in.
+  const letIn = async (on) => {
+    await page.keyboard.press('Control+Comma')
+    await page.getByRole('button', { name: /AI agents/ }).first().click()
+    const toggle = page.getByRole('switch', { name: 'Let agents into your documents' })
+    await toggle.click()
+    await page.waitForFunction((on) => JSON.parse(localStorage.getItem('workspace.ai')).agents === on, on)
+    await page.keyboard.press('Escape')
+    await toggle.waitFor({ state: 'detached' })
+  }
+  await letIn(false)
+  await page.waitForFunction(() => window.__ssh.told.at(-1)?.length === 0, null, { timeout: 5000 }).catch(() => {})
+  check('turning agents off closes the way in for agents on a server', (await page.evaluate(() => window.__ssh.told.at(-1).length)) === 0)
+  const late = await Promise.race([agent('list_documents').catch(() => 'nothing'), page.waitForTimeout(1500).then(() => 'nothing')])
+  check('and a call that still comes gets no answer', late === 'nothing', late)
+  const old = await page.evaluate(() => window.__ssh.bridge.id)
+  await letIn(true)
+  await page.waitForFunction(({ id, old }) => window.__ssh.bridge.id !== old && window.__ssh.told.at(-1)?.join() === id, { id: ID, old })
+  await page.evaluate(() => (window.__ssh.calls = 0))
+  const again = await agent('list_documents')
+  check('turning them on lets it back in', /plan/.test(again), again)
+
   // A folder that was empty isn't known to be, once the server's away.
   await page.evaluate(() => {
     window.__kept = [...window.__ssh.files]

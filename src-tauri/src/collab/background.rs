@@ -38,6 +38,7 @@ use tokio::net::{TcpListener as AsyncTcpListener, TcpStream as AsyncTcpStream};
 use super::mcp::{self, Mcp, Opener, SharedMcp};
 use super::server::{bridge, into_blocking_std, peek_path, read_head};
 use super::socket::runtime;
+use super::tailnet::{self, Tailnet};
 use crate::identity::{self, IDENTIFIER};
 
 /// The subcommand that runs Writan's executable as the server: `writan mcp`.
@@ -89,6 +90,11 @@ pub struct Config {
     pub background: bool,
     /// Agents are let in.
     pub enabled: bool,
+    /// The person shares the server on their tailnet (`tailnet.rs`). Turning agents off sets it to
+    /// false, so letting them in again doesn't share it without asking, even if Tailscale couldn't
+    /// be told to stop. `None` until then: what Tailscale does counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet: Option<bool>,
 }
 
 /// Writan's data folder, where Tauri keeps the app's own data too.
@@ -338,6 +344,7 @@ pub fn enable(background: bool) -> Result<Config, String> {
         key,
         background,
         enabled: true,
+        tailnet: old.as_ref().and_then(|c| c.tailnet),
     };
     config.save()?;
     run_current(config)
@@ -350,6 +357,7 @@ fn new_config() -> Result<Config, String> {
         key: super::random_text(24)?,
         background: false,
         enabled: false,
+        tailnet: None,
     })
 }
 
@@ -392,20 +400,64 @@ fn run_current(mut config: Config) -> Result<Config, String> {
 }
 
 /// Stops letting agents in: the server quits and no longer starts at login, unless it still
-/// shares folders, when it only stops serving MCP.
+/// shares folders, when it only stops serving MCP. It leaves the tailnet too.
 pub fn disable() {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut config) = Config::load() else {
         return;
     };
+    // The app calls this at each start with agents off, and Tailscale needs asking only once.
+    let shared = config.tailnet != Some(false);
+    let port = config.port;
     config.enabled = false;
+    config.tailnet = Some(false);
     let _ = config.save();
     if crate::remote::Config::load().sharing() {
         let _ = run_current(config);
-        return;
+    } else {
+        control(&config, "stop");
+        login_item(None);
     }
-    control(&config, "stop");
-    login_item(None);
+    drop(guard);
+    if shared && tailnet::status(port).on {
+        let _ = tailnet::set(port, false, |_| {});
+    }
+}
+
+/// Whether the server takes what Tailscale passes on.
+pub fn on_tailnet() -> bool {
+    Config::load().is_none_or(|c| c.tailnet != Some(false))
+}
+
+/// Whether agents on the person's other devices can reach the server through Tailscale.
+pub fn tailnet_status() -> Tailnet {
+    let status = tailnet::status(port());
+    if on_tailnet() {
+        return status;
+    }
+    Tailnet {
+        on: false,
+        url: None,
+        ..status
+    }
+}
+
+/// Shares the server on the person's tailnet, or stops. `open_link` opens a link they have to
+/// follow first.
+pub fn share_on_tailnet(on: bool, open_link: impl Fn(&str)) -> Result<Tailnet, String> {
+    let port = port();
+    let status = tailnet::set(port, on, open_link)?;
+    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut config = Config::load().ok_or("Agents aren't let in.")?;
+    if on && !config.enabled {
+        // Turned off while Tailscale waited for the person.
+        drop(guard);
+        let _ = tailnet::set(port, false, |_| {});
+        return Err("Agents aren't let in.".into());
+    }
+    config.tailnet = Some(on);
+    config.save()?;
+    Ok(status)
 }
 
 /// Stops the server and takes out its login item and its place on the tailnet, for removing Writan
@@ -416,7 +468,7 @@ pub fn remove() -> Option<String> {
     login_item(None);
     let config = Config::load()?;
     let port = config.port;
-    let left = super::tailnet::status(port).on && super::tailnet::set(port, false, |_| {}).is_err();
+    let left = tailnet::status(port).on && tailnet::set(port, false, |_| {}).is_err();
     if control(&config, "stop") {
         let by = Instant::now() + Duration::from_secs(3);
         while !port_free(port) && Instant::now() < by {
@@ -693,6 +745,7 @@ pub fn serve(start: Start, listening: impl FnOnce(&Config)) -> i32 {
 /// The MCP side, for agents on this computer.
 fn new_mcp(config: &Config) -> Mcp {
     let mut state = Mcp::new(None, &config.key);
+    state.set_on_tailnet(on_tailnet);
     if let Some(dir) = data_dir() {
         state.keep_tools_in(dir.join("mcp-tools.json"));
     }
