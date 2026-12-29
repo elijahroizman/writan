@@ -59,6 +59,8 @@ pub struct Word {
     track_revisions: bool,
     /// [`Word::track_revisions`] was changed, so the settings are written again.
     track_changed: bool,
+    /// Pictures nothing shows any more are saved too: the document is shared, and another copy's undo can need them.
+    pub(crate) keep_pictures: bool,
     /// What people may do with the document (`w:documentProtection`, see [`restriction`]).
     protection: Option<Element>,
     /// It was changed, so the settings are written again.
@@ -277,8 +279,20 @@ impl Layer for Words {
         stories::write_notes(doc, pkg, &word.notes, &word.read.1)?;
         stories::lower_note_ids(pkg)?;
         stories::write_comments(doc, pkg, &word.comments, &word.read.2)?;
+        if !word.keep_pictures {
+            let parts: Vec<String> =
+                pkg.part_names().filter(|p| p.starts_with("word/") && p.ends_with(".xml")).map(str::to_string).collect();
+            office_core::formats::pptx::drop_unused(pkg, &parts, added_picture)?;
+        }
         Ok(())
     }
+}
+
+/// Whether a part is a picture put in for markup to show, which the part's name says: `picture`, and what's in it as a
+/// number (`WordView::picture_part`).
+fn added_picture(part: &str) -> bool {
+    let hash = part.strip_prefix("word/media/picture").and_then(|f| f.split_once('.')).map(|(hash, _)| hash);
+    hash.is_some_and(|h| (9..=16).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Whether Writan made the document before it said which Word a new one is for, so that Word opens it in Compatibility

@@ -427,6 +427,7 @@ impl WordView {
                 media: img.media.clone(),
             });
         } else if let Some((drawing, pic)) = self.selected_picture() {
+            st.link_tag = super::drawing_edit::link_tag(drawing).map(str::to_string);
             let part = super::drawings::story_part(&self.doc, self.story);
             if let Some(media) = part.and_then(|part| self.picture_media(&part, pic)) {
                 let (width, height) = super::drawings::extent(drawing);
