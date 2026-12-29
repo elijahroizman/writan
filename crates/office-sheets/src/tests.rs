@@ -130,6 +130,32 @@ fn a_name_after_its_sheets_name() {
 }
 
 #[test]
+fn formulas_with_another_workbook_keep_excels_results() {
+    let formulas = [
+        "A1*[1]Rates!B2",
+        "IFERROR([1]Rates!B2,0)",
+        "[1]!Rate+1",
+        "SUM([1]Jan:Mar!A1)",
+        "SUM([1]!Items[Price])",
+        "[1]!Convert(A1)",
+        "B1+1",
+    ];
+    let cell = |(i, f): (usize, &&str)| format!(r#"<c r="{}1"><f>{f}</f><v>{}</v></c>"#, CellRef::column_name(i as u32 + 1), i + 40);
+    let cells: String = formulas.iter().enumerate().map(cell).collect();
+    let shared =
+        r#"<c r="I1"><f t="shared" ref="I1:J1" si="0">A1*[1]Rates!B2</f><v>50</v></c><c r="J1"><f t="shared" si="0"/><v>51</v></c>"#;
+    let mut doc = workbook_with(cell_xml(&format!(r#"<row r="1"><c r="A1"><v>1</v></c>{cells}{shared}</row>"#)));
+    let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
+    sheets[0].cell_mut(at("A1")).value = Value::Number(7.0);
+    recalculate(&mut doc, None);
+    for (i, f) in formulas.iter().enumerate() {
+        let cell = format!("{}1", CellRef::column_name(i as u32 + 1));
+        assert_eq!(value(&doc, 0, &cell), Value::Number(i as f64 + 40.0), "{f}");
+    }
+    assert_eq!([value(&doc, 0, "I1"), value(&doc, 0, "J1")], [Value::Number(50.0), Value::Number(51.0)]);
+}
+
+#[test]
 fn circular_references_are_reported_and_come_to_zero() {
     // A1 refers to itself; B1 and C1 refer to each other; D1 only reads the loop; E1 sums a
     // range that holds it.

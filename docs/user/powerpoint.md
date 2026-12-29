@@ -65,7 +65,7 @@ Tables, charts and groups can only open a web address. For ready-made buttons, u
 - Text copied from a slide or pasted into one loses its formatting.
 - Text in a group can't be edited until you ungroup it.
 - Tab types a tab in a text box. There's no control for the level of a bullet.
-- Only whole objects can be given a link. Links on words from PowerPoint are kept, but clicking them in the slideshow doesn't open them.
+- Only whole objects can be given a link. Links on words from PowerPoint are kept and work in the slideshow, but can't be added or changed.
 - Reactions and assigned tasks from PowerPoint show on comments, but can't be added or changed.
 - PowerPoint shows a comment on a table cell as one on the whole table.
 - A presentation with the older kind of comments keeps them until you resolve one, or put one on an object. All of them are then saved as the kind PowerPoint reads since 2021.
