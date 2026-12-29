@@ -872,15 +872,7 @@ impl Walk {
         self.names_changed = true;
         // As they'd be with the columns called what they were.
         let without = |names: &(Vec<crate::DefinedName>, Origin)| {
-            let mut doc = Document::new(office_core::model::Kind::Sheets);
-            doc.origin = names.1.clone();
-            crate::excel_mut(&mut doc).names = names.0.clone();
-            let mut v = SheetsView::scratch(doc, office_core::model::Kind::Sheets);
-            for (_, renamed) in self.columns.iter().rev() {
-                let back = renamed.clone().back();
-                v.rewrite_names(|_, f| back.formula(f, false).unwrap_or_else(|| f.to_string()));
-            }
-            Box::new((crate::names(&v.doc).to_vec(), v.doc.origin.clone()))
+            Box::new(self.columns.iter().rev().fold(names.clone(), |names, (_, renamed)| renamed.clone().back().names(&names)))
         };
         let (before, after) = (without(before), without(after));
         let doc = &self.without.doc;

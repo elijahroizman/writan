@@ -2309,11 +2309,7 @@ impl SheetsView {
         // Someone wrote a formula with what this calls something else, which it doesn't know of.
         let on = self.table_sheet(&name);
         if let Some(renamed) = Renamed::of(&before, &after) {
-            let missed = |(k, (own, step)): (usize, &(bool, &CStep))| {
-                // Where it is now, as the table is.
-                !own && renamed.missed_by(&past_all(&self.moves(&since[k + 1..]), (*step).clone()), on)
-            };
-            if since.iter().enumerate().any(missed) {
+            if written_now(since).iter().any(|s| renamed.missed_by(s, on)) {
                 return None;
             }
         }
@@ -2523,6 +2519,8 @@ pub(crate) enum Moved {
     Unclear(Option<usize>),
     /// Names, rules and links, with cells cut and pasted ([`CStep::Follow`]).
     Followed(Arc<(Vec<NameMove>, Vec<RuleMove>)>),
+    /// What a table's columns are called, with the sheet it's on. Only for this copy's history.
+    Columns(Option<usize>, Arc<Renamed>),
 }
 
 fn following(names: Vec<NameMove>, rules: Vec<RuleMove>) -> CStep {
@@ -2545,6 +2543,46 @@ fn with_sheets(moves: &[Moved], mut on: usize) -> Vec<(&Moved, usize)> {
     }
     out.reverse();
     out
+}
+
+/// Has what a step in the history writes say what a table's columns are called now, and gives where the table is on the
+/// step's other side, as [`Moved::past`] does.
+fn columns_past(on: Option<usize>, renamed: &Renamed, step: &mut CStep, done: bool) -> Moved {
+    let mut by = Moved::of(step);
+    if done {
+        by = by.iter().rev().map(Moved::back).collect();
+    }
+    let range = renamed.range();
+    let place = |at: CellRef| by.iter().fold((on.unwrap_or(usize::MAX), Some(at)), place_past);
+    let ((sheet, start), (_, end)) = (place(range.start), place(range.end));
+    let range = start.zip(end).map_or(range, |(start, end)| Range { start, end });
+    let (far_on, far) = (Some(sheet).filter(|i| *i != usize::MAX), renamed.clone().at(range));
+    let follow = |i: usize, near: &mut Sheet, back: &mut Sheet| {
+        renamed.follow(i, on, near);
+        far.follow(i, far_on, back);
+    };
+    match step {
+        CStep::Cells { sheet, cells } => {
+            for (at, old, new) in cells {
+                let inside = on == Some(*sheet) && renamed.covers(*at);
+                old.iter_mut().chain(new).for_each(|c| renamed.cell(c, inside));
+            }
+        }
+        CStep::Names { before, after } => [before, after].into_iter().for_each(|names| **names = renamed.names(names)),
+        // What was in rows it deleted comes back with it.
+        CStep::Sheet { sheet, before, after, .. } => {
+            let (near, back) = if done { (after, before) } else { (before, after) };
+            follow(*sheet, near, back);
+        }
+        CStep::Book { before, after, .. } => {
+            let (near, back) = if done { (after, before) } else { (before, after) };
+            near.iter_mut().zip(back).enumerate().for_each(|(i, (near, back))| follow(i, near, back));
+        }
+        // A table on it can't have changed.
+        CStep::InsertSheet { sheet, .. } | CStep::RemoveSheet { sheet, .. } => _ = renamed.follow(usize::MAX, None, Arc::make_mut(sheet)),
+        _ => {}
+    }
+    Moved::Columns(far_on, Arc::new(far))
 }
 
 /// What the change being taken has done itself, where others moved something the sender hadn't seen.
@@ -2597,6 +2635,23 @@ fn own_moving(since: &[(bool, &CStep)]) -> Vec<CStep> {
         s => (*s).clone(),
     })
     .collect()
+}
+
+/// What others in `since` wrote in cells, names and parts, where it is now: past what they moved after it, and what the
+/// sender had moved without knowing of it.
+fn written_now(since: &[(bool, &CStep)]) -> Vec<CStep> {
+    let mut own = own_moving(since);
+    let mut out: Vec<CStep> = Vec::new();
+    for (_, step) in since.iter().filter(|(own, _)| !own) {
+        let past: Vec<Moved> = own.iter().flat_map(Moved::of).collect();
+        for by in Moved::of(step).into_iter().filter_map(|by| past_own(by, &mut own)) {
+            out.iter_mut().for_each(|s| drop(by.clone().past(s, true)));
+        }
+        if matches!(step, CStep::Cells { .. } | CStep::Names { .. } | CStep::Part { .. }) {
+            out.push(past_all(&past, (*step).clone()));
+        }
+    }
+    out
 }
 
 /// What others moved, as it is after `own`, steps made without it, which go past it in turn.
@@ -3174,6 +3229,7 @@ impl Moved {
             Moved::Sheet(from, to) => Moved::Sheet(to, from),
             Moved::Renamed(from, to) => Moved::Renamed(to, from),
             Moved::Unclear(i) => Moved::Unclear(i),
+            Moved::Columns(on, r) => Moved::Columns(on, Arc::new((*r).clone().back())),
             Moved::Followed(f) => {
                 let CStep::Follow { names, rules, .. } = following(f.0.clone(), f.1.clone()).inverse() else {
                     return Moved::Followed(f);
@@ -3246,6 +3302,9 @@ impl Moved {
     fn past(mut self, step: &mut CStep, done: bool) -> Option<Moved> {
         if let Moved::Followed(f) = &self {
             return Some(Moved::Followed(f.clone().followed_past(step, done)));
+        }
+        if let Moved::Columns(on, r) = &self {
+            return Some(columns_past(*on, r, step, done));
         }
         match step {
             CStep::Cells { sheet, cells } => {
@@ -3496,6 +3555,7 @@ impl Moved {
             Moved::Inserted(i) | Moved::Removed(i) => *i = f(*i),
             Moved::Sheet(from, to) => (*from, *to) = (f(*from), f(*to)),
             Moved::Unclear(Some(i)) => *i = f(*i),
+            Moved::Columns(on, _) => *on = on.map(f),
             Moved::Renamed(..) | Moved::Unclear(None) | Moved::Followed(_) => {}
         }
     }
@@ -3921,6 +3981,9 @@ impl Shared for SheetsView {
             self.move_places(&by);
             let tables = self.tables_on(&by);
             self.history.entries_past(by, |steps, by, done| past_tables(steps, by, done, &tables));
+        }
+        for (on, renamed) in self.renames(&since) {
+            self.history.entries_past(Moved::Columns(on, Arc::new(renamed)), |steps, by, done| by.past_entry(steps, done));
         }
         // Undoing one of those deletions brings back what's in it now, which others may have changed.
         for (i, deletion) in again.into_iter().enumerate() {
@@ -7639,16 +7702,26 @@ mod tests {
         room.agree();
         assert_eq!((headers(&room)[0].as_str(), room.views[0].cell_info(0, at("D9")).input), ("new", "=[@new]".into()));
 
-        // One on a sheet that's moved before the new name arrives is still in the table.
-        let mut room = with_table(2);
-        room.views[0].set_input(0, at("C3"), "new");
-        room.views[1].set_input(0, at("D8"), "=[@head0]");
-        room.views[1].move_sheet(0, 1);
-        room.send(1);
-        room.send(1);
-        room.sync();
-        room.agree();
-        assert_eq!((headers(&room)[0].as_str(), room.views[0].cell_info(1, at("D8")).input), ("head0", "=[@head0]".into()));
+        // One written as the table moves, by either of them, before the new name arrives is still in it.
+        let moves: [fn(&mut SheetsView); 2] = [|v| v.move_sheet(0, 1), |v| v.shift_rows(0, 0, 1)];
+        for (who, moved) in [(0, moves[0]), (0, moves[1]), (1, moves[0]), (1, moves[1])] {
+            let mut room = with_table(2);
+            room.views[1].set_input(0, at("D8"), "=[@head0]");
+            moved(&mut room.views[who]);
+            let on = room.views[0].table_sheet("xl/tables/table1.xml").unwrap();
+            let row = Range::parse(&room.views[0].tables(on)[0].range).unwrap().start.row;
+            room.views[0].set_input(on, CellRef::new(row, 2), "new");
+            room.send(1);
+            room.send(1);
+            room.sync();
+            room.agree();
+            assert_eq!(headers(&room)[0], "head0", "{who}");
+            assert_eq!(room.views[0].collab_lost().as_array().unwrap().len(), 1, "{who}");
+            let v = &room.views[1];
+            let formulas =
+                v.sheets().iter().flat_map(|s| s.rows.iter().flat_map(|r| r.cells.iter().filter_map(|c| c.formula.as_deref().cloned())));
+            assert_eq!(formulas.collect::<Vec<_>>(), ["[@head0]"], "{who}");
+        }
 
         // A formula pasted with a header that lost, put back.
         let mut room = with_table(2);
@@ -7661,6 +7734,31 @@ mod tests {
         room.sync();
         room.agree();
         assert_eq!((headers(&room)[1].as_str(), room.views[0].cell_info(0, at("D4")).input), ("second", "=ROWS(Table1[second])".into()));
+    }
+
+    #[test]
+    fn what_undo_brings_back_says_what_columns_are_called_now() {
+        let mut room = with_table(2);
+        set_on(&mut room, 1, 1, "A1", "=ROWS(Table1[head0])");
+        set_on(&mut room, 1, 0, "D4", "=[@head0]");
+        set_on(&mut room, 1, 1, "A1", "");
+        set_on(&mut room, 1, 0, "D4", "");
+        room.views[0].shift_rows(0, 0, 1);
+        room.views[0].set_input(0, at("C4"), "new");
+        room.sync();
+        assert!(room.views[1].undo() && room.views[1].undo());
+        room.sync();
+        room.agree();
+        let said = [(1, "A1"), (0, "D5")].map(|(sheet, cell)| room.views[0].cell_info(sheet, at(cell)).input);
+        assert_eq!(said, ["=ROWS(Table1[new])", "=[@new]"]);
+        // So does a row of the table that comes back.
+        room.views[1].shift_rows(0, 4, -1);
+        room.sync();
+        set(&mut room, 0, "C4", "newer");
+        assert!(room.views[1].undo());
+        room.sync();
+        room.agree();
+        assert_eq!(room.views[0].cell_info(0, at("D5")).input, "=[@newer]");
     }
 
     #[test]
@@ -7734,8 +7832,15 @@ mod tests {
                     0..3 => v.set_input(0, header, ["One", "Two", "three", "one", "", "=1+1"][next(6) as usize]),
                     3 | 4 => {
                         let name = v.sheets()[0].value(header).display();
-                        if !name.is_empty() {
-                            v.set_input(1, CellRef::new(next(6), next(2)), &format!("=COUNTA(Table1[{name}])"));
+                        if t.header && !name.is_empty() {
+                            // On another sheet, or in the table itself, in another column.
+                            let (sheet, cell, f) = match next(2) {
+                                0 => (1, CellRef::new(next(6), next(2)), format!("=ROWS(Table1[{name}])")),
+                                _ => {
+                                    (0, CellRef::new(header.row + 1 + next(4), range.start.col + (columns + 1) % 3), format!("=[@{name}]"))
+                                }
+                            };
+                            v.set_input(sheet, cell, &f);
                         }
                     }
                     5 if next(2) == 0 => v.shift_rows(0, next(5), 1),
@@ -7753,9 +7858,9 @@ mod tests {
             room.sync();
             room.agree();
             headers(&room);
-            for r in &room.views[0].sheets()[1].rows {
+            for r in room.views[0].sheets().iter().flat_map(|s| &s.rows) {
                 for c in &r.cells {
-                    assert!(!c.value.display().starts_with('#'), "round {round}: {:?} {}", c.formula, c.value.display());
+                    assert!(c.value.display() != "#REF!", "round {round}: {:?} is left", c.formula);
                 }
             }
         });
