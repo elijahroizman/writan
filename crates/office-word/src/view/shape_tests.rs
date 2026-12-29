@@ -813,32 +813,6 @@ fn a_picture_beside_the_text_takes_an_edited_one() {
     assert_eq!((pictures(&v, &new), shown(&mut v)), (1, edited(6)));
 }
 
-#[test]
-fn a_picture_in_a_header_takes_an_edited_one_and_a_flipped_one_isnt_cropped() {
-    let pic = anchored(OVER, &at(("page", 20), ("page", 20)), (80, 40), super::drawing_tests::PICTURE);
-    let mut v =
-        WordView::open(&doc(&pic.replace("</pic:blipFill>", r#"</pic:blipFill><pic:spPr><a:xfrm flipH="1"/></pic:spPr>"#), &pic)).unwrap();
-    let mut host = FixedMeasurer::default();
-    v.layout(&mut host);
-    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
-    v.pick_anchored(0);
-    let img = v.state().image.unwrap();
-    assert_eq!((img.media.as_str(), img.can_crop), ("word/media/p.png", false));
-    let before = v.save().unwrap();
-    assert!(v.replace_media("word/media/p.png", PNG, "image/png", Some(1.0)).is_some());
-    let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
-    for part in ["word/document.xml", "word/header1.xml"] {
-        let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
-        let id = xml.split("r:embed=\"").nth(1).unwrap().split('"').next().unwrap();
-        let to = pkg.target(part, pkg.rels(part).unwrap().get(id).unwrap()).unwrap();
-        assert_eq!(pkg.part(&to).unwrap(), PNG, "{part}");
-        assert!(xml.contains(r#"cx="762000" cy="762000""#), "{xml}");
-    }
-    v.undo();
-    let was = |bytes: &[u8]| office_core::opc::Package::read(bytes).unwrap().part("word/header1.xml").unwrap().to_vec();
-    assert_eq!(was(&v.save().unwrap()), was(&before), "one undo takes back both");
-}
-
 /// The bytes of the picture a paragraph's first `a:blip` shows in the saved file, and all of the document's markup.
 fn saved_picture(v: &mut WordView) -> (Vec<u8>, String) {
     let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
@@ -924,6 +898,32 @@ fn a_linked_range_keeps_the_place_word_gave_it() {
     let xml = body(&mut v);
     assert!(xml.contains(place) && xml.contains("250") && !xml.contains(">100<"), "{xml}");
     assert_eq!(v.linked_tags(), vec![tag]);
+}
+
+#[test]
+fn a_picture_in_a_header_takes_an_edited_one_and_a_flipped_one_isnt_cropped() {
+    let pic = anchored(OVER, &at(("page", 20), ("page", 20)), (80, 40), super::drawing_tests::PICTURE);
+    let mut v =
+        WordView::open(&doc(&pic.replace("</pic:blipFill>", r#"</pic:blipFill><pic:spPr><a:xfrm flipH="1"/></pic:spPr>"#), &pic)).unwrap();
+    let mut host = FixedMeasurer::default();
+    v.layout(&mut host);
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+    v.pick_anchored(0);
+    let img = v.state().image.unwrap();
+    assert_eq!((img.media.as_str(), img.can_crop), ("word/media/p.png", false));
+    let before = v.save().unwrap();
+    assert!(v.replace_media("word/media/p.png", PNG, "image/png", Some(1.0)).is_some());
+    let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    for part in ["word/document.xml", "word/header1.xml"] {
+        let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+        let id = xml.split("r:embed=\"").nth(1).unwrap().split('"').next().unwrap();
+        let to = pkg.target(part, pkg.rels(part).unwrap().get(id).unwrap()).unwrap();
+        assert_eq!(pkg.part(&to).unwrap(), PNG, "{part}");
+        assert!(xml.contains(r#"cx="762000" cy="762000""#), "{xml}");
+    }
+    v.undo();
+    let was = |bytes: &[u8]| office_core::opc::Package::read(bytes).unwrap().part("word/header1.xml").unwrap().to_vec();
+    assert_eq!(was(&v.save().unwrap()), was(&before), "one undo takes back both");
 }
 
 #[test]
