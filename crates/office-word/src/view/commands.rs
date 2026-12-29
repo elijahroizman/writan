@@ -264,7 +264,7 @@ impl WordView {
                 continue;
             }
             let fx = x - px0 - dx;
-            let fy = y - py0 - pb.y;
+            let fy = y - py0 - dy - pb.y;
             for f in &line.frags {
                 if let para::FragKind::Object { inline, height, depth } = f.kind {
                     let top = line.top + line.baseline - height;
