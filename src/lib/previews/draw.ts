@@ -189,9 +189,7 @@ export function imagePreview(image: HTMLCanvasElement): HTMLCanvasElement {
     const canvas = document.createElement('canvas')
     canvas.width = width * by
     canvas.height = height * by
-    const ctx = canvas.getContext('2d')!
-    ctx.imageSmoothingQuality = 'high'
-    ctx.drawImage(from, 0, 0, canvas.width, canvas.height)
+    canvas.getContext('2d')!.drawImage(from, 0, 0, canvas.width, canvas.height)
     if (from !== image) from.width = from.height = 0
     if (by === 1) return canvas
     from = canvas
