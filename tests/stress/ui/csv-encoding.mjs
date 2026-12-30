@@ -31,7 +31,7 @@ try {
   check('the sidebar says its encoding', (await picker.inputValue()) === 'shift_jis')
   const inspector = page.locator('.view[data-active="true"] .pane.right')
   const titles = await inspector.locator('.section-title').allTextContents()
-  check('CSV keeps sorting and row edits', titles.includes('Data') && titles.includes('Rows and columns'), titles)
+  check('CSV keeps sorting and row edits', titles.includes('Sort') && titles.includes('Rows and columns'), titles)
   check('CSV skips workbook-only sections', !['Comments', 'Link', 'Insert', 'Table', 'Conditional formatting', 'Data validation', 'Page setup'].some((title) => titles.includes(title)), titles)
   check('CSV skips disabled workbook tools', !(await inspector.getByRole('button', { name: /^(Filter|Freeze panes|Group|Format painter)$/ }).count()))
   await input(1, 1, '6')

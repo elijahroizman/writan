@@ -1,6 +1,6 @@
 // The slide size, and slides' numbers, dates and footers: set in the inspector, undone, and there when
 // the saved file is opened again.
-import { check, done, inspectorTab, launch, start } from './harness.mjs'
+import { check, done, launch, start } from './harness.mjs'
 
 const { browser, page, logs } = await launch({ viewport: { width: 1400, height: 1000 }, locale: 'en-US' })
 try {
@@ -10,10 +10,11 @@ try {
   const run = (command) => page.evaluate((cmd) => window.__slides.run(cmd), command)
   const footers = () => page.evaluate(() => window.__slides.slides.map((s) => s.footers))
   const size = () => page.evaluate(() => [window.__slides.width, window.__slides.height])
-  const section = (title) => page.locator('.section').filter({ has: page.locator('.section-title', { hasText: new RegExp(`^${title}$`) }) })
+  const section = (title) => page.locator('.section').filter({ has: page.locator('.section-title', { hasText: title }) })
 
   await run({ cmd: 'setActive', index: 1 })
   const panel = section('Footers')
+  await panel.getByRole('button', { name: 'Footers' }).click()
   await panel.getByRole('switch', { name: 'Slide number' }).click()
   await panel.getByRole('switch', { name: 'Date' }).click()
   await panel.getByLabel('Footer text').fill('Draft')
@@ -24,13 +25,13 @@ try {
   check('the slide shows its number, today and the footer', ['2', today, 'Draft'].every((t) => shown.split('\n').includes(t)), shown)
   check('and only that slide', !(await footers())[0].number)
 
-  await section('Footer options').getByRole('switch', { name: 'On title slides' }).click()
+  await panel.getByRole('switch', { name: 'On title slides' }).click()
   await panel.getByRole('button', { name: 'Use on every slide' }).click()
   check('title slides can go without', !(await footers())[0].number)
-  await section('Footer options').getByRole('switch', { name: 'On title slides' }).click()
+  await panel.getByRole('switch', { name: 'On title slides' }).click()
   check('and have them again', (await footers())[0].footer === 'Draft')
 
-  await inspectorTab(page, 'Document')
+  await section('Slide size').getByRole('button', { name: 'Slide size' }).click()
   await section('Slide size').locator('select').selectOption('standard')
   await page.getByRole('button', { name: 'Cancel' }).click()
   check('cancelling leaves the size', (await size()).join() === '1280,720')
