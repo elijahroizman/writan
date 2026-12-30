@@ -840,7 +840,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
     engine.refresh()
     engine.focus()
   }
-  usePictureDrops(scroller, (...drop) => void onDropPictures(...drop))
+  usePictureDrops(scroller, (...drop) => void onDropPictures(...drop), true, '.docx-page')
 
   // ── Overlay: caret, selection, marks and the picture frame, in one layer over the pages.
   const overlay = engine.overlay

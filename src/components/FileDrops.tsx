@@ -1,3 +1,4 @@
+import { FolderOpen, ImagePlus } from 'lucide-react'
 import { useEffect } from 'react'
 import { takerAt } from '../lib/pictureDrops'
 import * as platform from '../lib/platform'
@@ -26,7 +27,7 @@ export function FileDrops({ open }: { open?: Opens }) {
           if (taker) taker.take(() => platform.readPictures(paths), x, y)
           else open?.paths(paths)
         },
-        (at) => setDropHover(!!at, at && takerAt(at.paths, at.x, at.y)?.el),
+        (at) => setDropHover(!!at, at && takerAt(at.paths, at.x, at.y)?.into),
       )
       return () => void stop.then((f) => f())
     }
@@ -34,10 +35,10 @@ export function FileDrops({ open }: { open?: Opens }) {
       if (!e.dataTransfer?.types.includes('Files')) return
       // Their names come only with the drop. Until then there are their types.
       const types = Array.from(e.dataTransfer.items, (i) => i.type)
-      const el = takerAt(types, e.clientX, e.clientY)?.el
-      if (!el && !open) return setDropHover(false)
+      const into = takerAt(types, e.clientX, e.clientY)?.into
+      if (!into && !open) return setDropHover(false)
       e.preventDefault()
-      setDropHover(true, el)
+      setDropHover(true, into)
     }
     const leave = (e: DragEvent) => {
       if (!e.relatedTarget) setDropHover(false)
@@ -62,11 +63,18 @@ export function FileDrops({ open }: { open?: Opens }) {
     }
   }, [open])
 
+  // The outline is the page's own, so it scrolls and zooms with it.
+  useEffect(() => {
+    into?.setAttribute('data-drop-into', '')
+    return () => into?.removeAttribute('data-drop-into')
+  }, [into])
+
   if (!hover) return null
-  const box = into?.getBoundingClientRect()
+  const Icon = into ? ImagePlus : FolderOpen
   return (
-    <div className="drop-overlay" style={box && { inset: 'auto', left: box.left, top: box.top, width: box.width, height: box.height }}>
-      <div className="pill">{into ? 'Drop to add here' : 'Drop to open'}</div>
+    <div className="drop-label">
+      <Icon size={16} strokeWidth={1.75} />
+      {into ? 'Drop to add here' : 'Drop to open'}
     </div>
   )
 }
