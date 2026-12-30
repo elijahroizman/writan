@@ -1222,10 +1222,9 @@ collabHooks.caughtUp = async (tabId) => {
 
 /**
  * Joins a document someone shared, from its six-digit code or its link: opens it in a new tab
- * once it arrives. With a code, `onWords` gets the two words to compare with the person sharing,
- * once they've been asked.
+ * once it arrives. With a code, `onWaiting` is called once the person sharing has been asked.
  */
-export async function join(codeOrLink: string, name: string, cancelled: () => boolean = () => false, onOpened?: () => void, onWords?: (words: string) => void): Promise<void> {
+export async function join(codeOrLink: string, name: string, cancelled: () => boolean = () => false, onOpened?: () => void, onWaiting?: () => void): Promise<void> {
   const code = parseCode(codeOrLink)
   const found = code ? await findInvite(code) : { invite: parseInvite(codeOrLink), link: codeOrLink.trim() }
   if (cancelled()) return
@@ -1239,7 +1238,7 @@ export async function join(codeOrLink: string, name: string, cancelled: () => bo
     useWorkspace.getState().activate(kept)
     return onOpened?.()
   }
-  const tabId = await follow(invite, link, inTab(cancelled, onOpened, (doc) => void keep(link, doc)), {}, onWords)
+  const tabId = await follow(invite, link, inTab(cancelled, onOpened, (doc) => void keep(link, doc)), {}, onWaiting)
   update(tabId, { invite: found.link })
 }
 
@@ -1521,7 +1520,7 @@ export interface Opened {
  * document, `open` makes a place for it (a tab, or an agent's copy) and returns its id. The
  * place's engine then calls `attach` with that id. Resolves once it's opened.
  */
-async function follow(invite: Invite, link: Link, open: (doc: Opened) => string, extra: Record<string, unknown> = {}, onWords?: (words: string) => void, back?: Back): Promise<string> {
+async function follow(invite: Invite, link: Link, open: (doc: Opened) => string, extra: Record<string, unknown> = {}, onWaiting?: () => void, back?: Back): Promise<string> {
   link.invite = invite
   let first = true
   return new Promise<string>((resolve, reject) => {
@@ -1536,10 +1535,9 @@ async function follow(invite: Invite, link: Link, open: (doc: Opened) => string,
         return null
       }
     }
-    // Whoever answers can say anything until the two words are compared, so nothing they write is
-    // shown: it could be "your words are …".
+    // Whoever answers can write anything, so none of it is shown until this copy is in.
     const events: TransportEvents = {
-      words: onWords,
+      waiting: onWaiting,
       message: (data: string) => {
         if (first) {
           // Until the welcome, an error means the link didn't work.

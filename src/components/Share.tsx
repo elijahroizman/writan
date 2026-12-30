@@ -19,7 +19,6 @@ import { askName, useName } from '../state/name'
 import { useSharePanel } from '../state/modals'
 import { openUpdatePanel } from '../state/update'
 import { useWorkspace } from '../state/workspace'
-import { JoinWords } from './JoinWords'
 import { Button, IconButton, Modal, Spinner, TextField } from './ui'
 
 /** What to say while macOS hasn't let Writan reach the network: waiting for an answer to its
@@ -274,7 +273,6 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
                   <span className="share-ask-name">
                     {r.name} <span className="faint">wants in</span>
                   </span>
-                  {r.words && <JoinWords words={r.words} note={`Check that ${r.name} sees the same words.`} />}
                   <Button variant="quiet" onClick={() => void letIn(tabId, r.request, false)}>
                     Deny
                   </Button>
@@ -338,8 +336,8 @@ export function JoinDialog() {
   /** Why the last try failed, when the person sharing has another version: what else to do. */
   const [other, setOther] = useState<OtherVersion | null>(null)
   const [network, setNetwork] = useState<Network>(null)
-  /** The two words to compare, while the person sharing decides. */
-  const [words, setWords] = useState<string | null>(null)
+  /** The person sharing has been asked. */
+  const [waiting, setWaiting] = useState(false)
   /** Goes up when the dialog closes, so an attempt from before doesn't open anything. */
   const attempts = useRef(0)
   if (!open) return null
@@ -352,7 +350,7 @@ export function JoinDialog() {
     setError(null)
     setOther(null)
     setNetwork(null)
-    setWords(null)
+    setWaiting(false)
     useSharePanel.setState({ joining: false })
   }
   const go = async () => {
@@ -378,7 +376,7 @@ export function JoinDialog() {
               opened = true
               useSharePanel.setState({ joining: false })
             },
-            (words) => !cancelled() && setWords(words),
+            () => !cancelled() && setWaiting(true),
           ).then(() => true),
         (on) => !cancelled() && setNetwork(on ? 'waiting' : null),
         cancelled,
@@ -396,22 +394,19 @@ export function JoinDialog() {
     } finally {
       if (attempts.current === attempt) {
         setBusy(false)
-        setWords(null)
+        setWaiting(false)
       }
     }
   }
-  if (words) {
+  if (waiting) {
     return (
       <Modal placement="top" dim="light" layer="picker" closeOnEscape onClose={close}>
-        <div className="dialog share-join" role="dialog" aria-modal="true" aria-labelledby="join-title" aria-describedby="join-words">
+        <div className="dialog share-join" role="dialog" aria-modal="true" aria-labelledby="join-title">
           <div className="dialog-text">
             <h2 id="join-title">Waiting to be let in…</h2>
           </div>
-          <div className="share-body">
-            <JoinWords id="join-words" words={words} note="Check that the person sharing sees the same words." />
-          </div>
           <div className="dialog-actions">
-            {/* The form this replaces had the focus. Moving it into the dialog also has a screen reader say the words. */}
+            {/* The form this replaces had the focus. */}
             <Button autoFocus onClick={close}>
               Cancel
             </Button>

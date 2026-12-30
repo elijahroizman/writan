@@ -6,7 +6,7 @@
 //! document's Join never takes it.
 //!
 //! The other computer looks the code up, dials, and sends the key, its name and its two ids
-//! (`Hello`). Both work out the same two words, as when joining a document (`words.rs`), and show
+//! (`Hello`). Both work out the same two words (`words.rs`), and show
 //! them: the directory could name another computer, which would get at the files if nobody could
 //! tell. Then a person at each computer says that the words match:
 //!
@@ -40,9 +40,9 @@ use tokio::sync::oneshot;
 
 use super::client::run;
 use super::proto::{read_json, write_json};
+use super::words::{GuestSide, HostSide, Value as Secret};
 use super::{Config, Machine, MachineInfo};
 use crate::collab::directory;
-use crate::collab::p2p::words::{GuestSide, HostSide, Value as Secret};
 
 /// Names pairing to iroh.
 const ALPN: &[u8] = b"writan/pair/2";

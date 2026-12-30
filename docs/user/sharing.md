@@ -7,16 +7,14 @@ Edit a Word document, presentation or workbook with other people at the same tim
 1. Click **Share** in the title bar, then **Share** in the panel. A document with unsaved changes says **Save and Share**, because everyone edits the saved file with you.
 2. The first time, type the name the others will see. On a Mac, choose **Allow** if macOS asks about your local network.
 3. Give people the six-digit code. For someone without Writan, use **Copy link** instead.
-4. When someone asks to join, a note shows two words, such as "lemon tornado". Ask them which words they see, then click **Let in**.
-
-If their words are different, or they see none, click **Deny**. Someone else may be trying to get in between you. The code alone lets nobody in.
+4. When someone asks to join, click **Let in**, or **Deny** if you don't know them. The code alone lets nobody in.
 
 The code works while you have the document open. **New code** replaces it, and people who are already in stay.
 
 ## Join a document
 
-- **In Writan:** on Home, click **Join a shared document…**, type the code and press **Join**. It's in the command palette (⌘K) too. Compare the two words with the person sharing while you wait. They have a minute to let you in.
-- **In a browser:** open the link, type your name and compare the words. You can edit without installing anything. **Download a copy** saves the document as it is on your screen.
+- **In Writan:** on Home, click **Join a shared document…**, type the code and press **Join**. It's in the command palette (⌘K) too. The person sharing has a minute to let you in.
+- **In a browser:** open the link, type your name and wait to be let in. You can edit without installing anything. **Download a copy** saves the document as it is on your screen.
 
 The file stays with the person sharing, and Writan saves everyone's changes there. To keep one of your own, use **Save As…**.
 
@@ -78,7 +76,7 @@ Your name shows to people you share with, and signs your comments and tracked ch
 - Documents with a password can't be shared.
 - One change can be at most 67 MB. A bigger one, such as a huge picture, is taken out again.
 - Carets don't show in a Word document's headers, footers and notes.
-- Writan can't check that you compared the two words. Without that, someone who breaks into Writan's code directory, or is on your local network, could get in between.
+- Someone who breaks into Writan's code directory, or is on your local network, could get in between you and a person who's joining. Neither of you would notice.
 - **Shared with me** keeps your copies, and what lets you back in, on your computer. Anyone who copies those files can read the documents, and open them as you while they're shared.
 - Without the internet, people find your computer again only while it has the same address on the network.
 

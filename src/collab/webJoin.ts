@@ -73,7 +73,7 @@ export async function connectWeb(url: string, name: string, events: TransportEve
     BUILD.engine,
     as?.seat ?? null,
     as?.resume ?? false,
-    (words: string) => events.words?.(words),
+    () => events.waiting?.(),
     (frame: string | Uint8Array) => {
       if (done) return
       if (typeof frame === 'string') events.message(frame)

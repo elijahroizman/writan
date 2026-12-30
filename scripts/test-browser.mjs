@@ -96,7 +96,7 @@ const all = [
   ['tests/stress/ui/sheets-freeze.mjs', 3],
   ['tests/stress/ui/pdf-notes-files-layers.mjs', 3],
   ['tests/stress/ui/join-version.mjs', 3],
-  ['tests/stress/ui/join-words.mjs', 3],
+  ['tests/stress/ui/join-waiting.mjs', 3],
   ['tests/stress/ui/frontend.mjs', 3],
   ['tests/stress/ui/office-paste-picture.mjs', 3],
   ['tests/stress/ui/sheets-comments.mjs', 3],
