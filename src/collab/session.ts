@@ -126,7 +126,6 @@ function newLink(name: string): Link {
     closed: false,
     presence: null,
     presenceTimer: null,
-    presenceMode: null,
     invite: null,
     sent: new Map(),
     media: new Set(),
@@ -163,10 +162,9 @@ interface Link {
   welcomed: boolean
   live: boolean
   closed: boolean
-  /** The last presence sent, a send waiting to go, and whether it was armed by a move or an edit. */
+  /** The last presence sent, and a send waiting to go. */
   presence: string | null
   presenceTimer: number | null
-  presenceMode: 'move' | 'edit' | null
   /** Where this copy connects, to let an agent join the same document. */
   invite: Invite | null
   /** Changes sent but not yet heard back from the relay, in the order they went. Replayed on reconnect. */
@@ -244,9 +242,6 @@ const KEEP_REST = 20
 /** Moving the caret sends where it is at most this often. */
 const PRESENCE_EVERY = 50
 
-/** Coalesce caret presence during rapid typing bursts so edits do not double frame traffic. */
-const PRESENCE_AFTER_EDIT = 120
-
 const links = new Map<string, Link>()
 
 function update(tabId: string, patch: Partial<Share>) {
@@ -322,24 +317,14 @@ function flush(link: Link) {
   // A change is lost when another copy's change to the same thing came first: when it comes
   // back from the relay, or when its turn to go comes.
   noteLost(link)
-  // After a change the others get the caret again even if it didn't move: what they had was
-  // in a document without that change, and may not have fit theirs. Coalesce presence across
-  // rapid typing bursts so edits do not schedule an immediate 0 ms presence frame per keystroke;
-  // replace any pending 50 ms move timer when an edit batch starts, and keep the 120 ms timer
-  // for subsequent edits in the same burst.
+  // Right behind the change, so that it moves with the text. Also when it didn't move: what the others had
+  // was in a document without that change, and may not have fit theirs.
   if (sent) {
+    if (link.presenceTimer !== null) window.clearTimeout(link.presenceTimer)
     link.presence = null
-    if (link.presenceMode === 'move' && link.presenceTimer !== null) {
-      window.clearTimeout(link.presenceTimer)
-      link.presenceTimer = null
-      link.presenceMode = null
-    }
-    if (link.presenceTimer === null) {
-      link.presenceMode = 'edit'
-      link.presenceTimer = window.setTimeout(() => sendPresence(link), PRESENCE_AFTER_EDIT)
-    }
-  } else if (link.presenceTimer === null) {
-    link.presenceMode = 'move'
+    sendPresence(link)
+  } else if (link.presenceTimer === null && !link.engine.doc.collabPending()) {
+    // While something typed is still on its way, or waits to go, the caret would be ahead of it.
     link.presenceTimer = window.setTimeout(() => sendPresence(link), PRESENCE_EVERY)
   }
 }
@@ -437,7 +422,6 @@ export function dismissLost(tabId: string, id: number) {
 
 function sendPresence(link: Link) {
   link.presenceTimer = null
-  link.presenceMode = null
   if (!link.live || !link.engine || link.closed) return
   const at = link.engine.presence()
   if (at === link.presence) return
@@ -542,7 +526,6 @@ function finish(link: Link, status: Share['status'], message: string | null, pau
   if (link.presenceTimer !== null) window.clearTimeout(link.presenceTimer)
   if (link.reconnectTimer !== null) window.clearTimeout(link.reconnectTimer)
   link.presenceTimer = null
-  link.presenceMode = null
   link.reconnectTimer = null
   link.connection += 1
   links.delete(link.tabId)
@@ -1384,7 +1367,6 @@ function lostTransport(link: Link, reason: string, hold = false) {
   link.reconnectTries = 0
   if (link.presenceTimer !== null) window.clearTimeout(link.presenceTimer)
   link.presenceTimer = null
-  link.presenceMode = null
   setPlaces(link.tabId, () => null)
   const host = useCollab.getState()[link.tabId]?.peers.find((p) => p.host)?.name || 'the person sharing'
   update(link.tabId, { status: 'connecting', message: `Lost the connection to ${host}. Reconnecting… Keep editing: your changes go once it’s back.`, waiting: [] })

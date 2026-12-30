@@ -137,7 +137,7 @@ An id or version in an invite is whatever its maker wrote. Both are checked agai
 
 ## Carets
 
-A copy sends its caret when it moves and again after each change, since the others' documents didn't have that change before. The receiving engine places it in its own document and hides one that isn't there yet. The relay hands out colors, from a list that has to be the same in `relay.rs` and `src/collab/state.ts`.
+A copy sends its caret when it moves, and again right behind each change, so that it moves with the text. While a change waits to go, the caret waits too: the others' documents don't have that text yet. The receiving engine places it in its own document and hides one that isn't there yet. The relay hands out colors, from a list that has to be the same in `relay.rs` and `src/collab/state.ts`.
 
 ## Known gaps
 
