@@ -121,6 +121,9 @@ fn main() {
             let command: Value = serde_json::from_str(&line).unwrap_or_default();
             let answered = match command["cmd"].as_str() {
                 Some(cmd) if cmd.starts_with("kept_") => answer_guest(&guests, cmd, &command),
+                Some(cmd) if cmd.starts_with("stand_") => {
+                    answer_standing(&server, &paused, &guests, cmd, &command)
+                }
                 _ => answer(&server, &paused, &command),
             };
             let said = match answered {
@@ -147,10 +150,14 @@ fn main() {
 /// `days` from now.
 fn answer(server: &Server, paused: &Arc<Paused>, command: &Value) -> Result<Value, String> {
     let text = |name: &str| command[name].as_str().unwrap_or_default();
+    let own = command["own"] == true;
     let go_on = |session: &str, file| {
-        let on = server
-            .resume(session, file)
-            .map_err(|e| format!("What Writan kept of it can't be read: {e:?}"))?;
+        let on = if own {
+            server.take_back(session, file)
+        } else {
+            server.resume(session, file)
+        };
+        let on = on.map_err(|e| format!("What Writan kept of it can't be read: {e:?}"))?;
         Ok(json!({
             "state": "shared", "session": session, "token": on.token, "hostKey": on.host_key,
             "localUrl": format!("ws://127.0.0.1:{}/v1/{session}", server.port()),
@@ -169,8 +176,32 @@ fn answer(server: &Server, paused: &Arc<Paused>, command: &Value) -> Result<Valu
             None => Ok(Value::Null),
             Some(Found::Changed(session)) => Ok(json!({ "state": "changed", "session": session })),
             Some(Found::Same(session)) => go_on(&session, Some((text("path"), text("sha")))),
+            Some(Found::Moved(session, _)) if own => {
+                go_on(&session, Some((text("path"), text("sha"))))
+            }
+            Some(Found::Moved(session, at)) => Ok(
+                json!({ "state": "moved", "session": session, "to": at.to, "name": at.name, "seat": at.seat }),
+            ),
         },
-        "resume_apart" => go_on(text("session"), None),
+        // What `p2p.rs` says to someone who comes with a seat.
+        "way" => {
+            let session = text("session");
+            let bridge = server.bridge();
+            if let Some((to, seat)) = bridge.moved_to(session, &collab::relay::hashed(text("seat")))
+            {
+                return Ok(json!({ "to": [to, seat] }));
+            }
+            match server.local(session) {
+                Some((token, _)) => Ok(json!({ "token": token })),
+                None => Ok(json!({ "code": bridge.why_not(session) })),
+            }
+        }
+        "resume_apart" => match paused.moved_to(text("session")).filter(|_| !own) {
+            Some(at) => Ok(
+                json!({ "state": "moved", "session": text("session"), "to": at.to, "name": at.name, "seat": at.seat }),
+            ),
+            None => go_on(text("session"), None),
+        },
         "check" => serde_json::to_value(paused.check(in_days(command))).map_err(|e| e.to_string()),
         "answer" => {
             paused.answer(text("session"), command["delete"] == true)?;
@@ -179,6 +210,70 @@ fn answer(server: &Server, paused: &Arc<Paused>, command: &Value) -> Result<Valu
         "remove" => {
             let seat = server.seat_of(text("session"), text("client"));
             server.remove(text("session"), &seat.ok_or("Nobody has that id.")?);
+            Ok(Value::Null)
+        }
+        other => Err(format!("unknown command {other}")),
+    }
+}
+
+/// The same for a session someone else shared, which this app has for them, or had. `to` is where it says
+/// the others find it.
+fn answer_standing(
+    server: &Server,
+    paused: &Arc<Paused>,
+    guests: &Guests,
+    cmd: &str,
+    command: &Value,
+) -> Result<Value, String> {
+    let text = |name: &str| command[name].as_str().unwrap_or_default();
+    let stand = |session: &str, file: Option<(&str, &str)>| {
+        let mut saved = None;
+        if !server.has_session(session) {
+            saved = server
+                .handed(session, file)
+                .map_err(|e| format!("{e:?}"))?
+                .saved;
+        }
+        let (token, key) = server.local(session).ok_or("It isn't here.")?;
+        Ok(json!({
+            "session": session, "token": token, "hostKey": key, "saved": saved,
+            "localUrl": format!("ws://127.0.0.1:{}/v1/{session}", server.port()),
+            "needed": server.has_company(session),
+        }))
+    };
+    match cmd {
+        "stand_in" => {
+            let given: collab::relay::HandOver =
+                serde_json::from_str(text("offer")).map_err(|e| e.to_string())?;
+            let session = given.session.clone();
+            let mut copy = guests.contents(text("doc"))?;
+            if !given
+                .notes
+                .iter()
+                .any(|n| matches!(n, collab::store::Note::Owner { .. }))
+            {
+                copy.head.guest = None;
+            }
+            paused
+                .take_over(given, copy)
+                .map_err(|e| format!("{e:?}"))?;
+            let file = &command["file"];
+            stand(&session, file[0].as_str().zip(file[1].as_str()))
+        }
+        "stand_here" => match paused.standing_in(text("doc")) {
+            Some(session) => stand(&session, None),
+            None => Ok(Value::Null),
+        },
+        "stand_sure" => Ok(json!(server.is_sure(text("session")))),
+        "stand_went" => Ok(json!(server.went_to(text("session")))),
+        "stand_down" => {
+            server.stand_down(text("session"));
+            Ok(Value::Null)
+        }
+        "stand_follow" => {
+            let who = serde_json::from_value(command["who"].clone()).map_err(|e| e.to_string())?;
+            let session = paused.read(text("session")).map_err(|e| format!("{e:?}"))?;
+            guests.follow(who, session)?;
             Ok(Value::Null)
         }
         other => Err(format!("unknown command {other}")),

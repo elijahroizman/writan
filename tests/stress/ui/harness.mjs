@@ -721,8 +721,8 @@ export async function checkPage(page) {
  * What `read` gives once `ok` accepts it, or after five seconds whatever it gives then, for
  * something that takes a moment to reach the other copy. Pass the answer to check().
  */
-export async function settled(read, ok) {
-  const until = Date.now() + 5000
+export async function settled(read, ok, within = 5000) {
+  const until = Date.now() + within
   for (;;) {
     const value = await read()
     if (ok(value) || Date.now() > until) return value
@@ -771,3 +771,209 @@ export function signedPdf(fits = true, marks = '') {
   const pad = (n) => String(n).padStart(4, '0')
   return out.replace('1000 2000 3000', `${pad(before)} ${pad(after)} ${pad(out.length - after)}`)
 }
+
+/**
+ * People who can each share, join, and have a session for someone else, as in the app: every page has a relay of
+ * its own (`--files`, `--commands`) that keeps its files and can be killed with it. Nobody is asked to let anyone
+ * in. `share(i)` gives the link the others join with. Build the relay first: cd src-tauri && cargo build -p collab-relay
+ */
+export async function appsTogether(name, count) {
+  const dir = mkdtempSync(join(tmpdir(), `writan-${name}-`))
+  process.once('exit', () => rmSync(dir, { recursive: true, force: true }))
+  const args = (i) => ['--files', join(dir, `app-${i}`), '--commands']
+  const relays = await Promise.all(Array.from({ length: count }, (_, i) => startRelay(args(i))))
+  const pages = await Promise.all(Array.from({ length: count }, () => launch()))
+  const engine = engineId(fileURLToPath(new URL('../../..', import.meta.url)))
+  const inviteTo = (i, session) => `writan-p2p://${Buffer.from(JSON.stringify({ addr: { id: `app-${i}`, addrs: [] }, session, key: '', engine, version: '1.0.0' })).toString('base64url')}`
+  const entryOf = (url) => JSON.parse(Buffer.from(url.replace('writan-p2p://', ''), 'base64url'))
+  /** Whose computer nobody can reach now. */
+  const away = new Set()
+  let shared = null
+  let seats = 0
+  await Promise.all(
+    pages.map(async ({ context, page }, i) => {
+      const list = []
+      await shareAsApp(context, page, () => relays[i])
+      await context.exposeBinding('__person', async (_, cmd, a) => {
+        const own = (command, rest) => relays[i].command(command, rest)
+        if (cmd === 'find') return { ok: inviteTo(shared.by, shared.session) }
+        if (cmd === 'way') {
+          const { addr, session } = entryOf(a.url)
+          const at = Number(addr.id.slice(4))
+          if (away.has(at)) return { error: { code: null, message: 'Couldn’t reach the person sharing.' } }
+          const { ok } = await relays[at].command('way', { session, seat: a.seat ?? '' })
+          if (ok.token) return { ok: { url: `ws://127.0.0.1:${relays[at].port}/v1/${session}`, token: ok.token, seat: a.seat || `seat-${++seats}` } }
+          return { error: ok.to ? { code: 'moved', message: 'moved', to: ok.to } : { code: ok.code, message: ok.code } }
+        }
+        if (cmd === 'is_here') return { ok: entryOf(a.invite).addr.id === `app-${i}` }
+        if (cmd.startsWith('stand_') || cmd.startsWith('kept_')) {
+          const answer = await own(cmd, a)
+          if (answer.ok?.session) answer.ok.to = inviteTo(i, answer.ok.session)
+          return answer
+        }
+        const at = list.findIndex((d) => d.id === a?.id)
+        if (cmd === 'keep') {
+          const { addr, session } = entryOf(a.invite)
+          const id = `${addr.id}/${session}`
+          const before = list.find((d) => d.id === id)
+          list.splice(0, list.length, { ...a, id, meanwhile: before?.meanwhile }, ...list.filter((d) => d.id !== id))
+        }
+        if (cmd === 'forget' && at >= 0) list.splice(at, 1)
+        if (cmd === 'moved' && at >= 0) list[at].meanwhile = a.to ?? undefined
+        if (cmd === 'open') return at < 0 ? { error: 'It isn’t in the list any more.' } : { ok: { invite: list[at].invite, seat: list[at].seat, meanwhile: list[at].meanwhile } }
+        return { ok: list.map(({ id, title, kind, name }) => ({ id, title, kind, name })) }
+      })
+      await page.addInitScript(() => {
+        const real = window.__TAURI_INTERNALS__.invoke
+        const conns = new Map()
+        let last = 1000
+        const ask = async (cmd, args) => {
+          const { ok, error } = await window.__person(cmd, args)
+          if (error) throw error
+          return ok
+        }
+        const base64 = (bytes) => {
+          let text = ''
+          for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768))
+          return btoa(text)
+        }
+        const open = async (url, seat, { keep, events }) => {
+          const ws = new WebSocket(url)
+          ws.binaryType = 'arraybuffer'
+          await new Promise((resolve, reject) => {
+            ws.onopen = resolve
+            ws.onerror = () => reject({ code: null, message: 'Couldn’t reach the person sharing.' })
+          })
+          const conn = ++last
+          conns.set(conn, { ws, seat })
+          ws.onmessage = ({ data }) => {
+            const text = typeof data === 'string'
+            if (keep) void window.__person('kept_hear', { who: keep, ...(text ? { text: data } : { binary: base64(new Uint8Array(data)) }) })
+            events.onmessage(text ? new TextEncoder().encode(data).buffer : data)
+          }
+          ws.onclose = () => events.onmessage({ closed: 'closed' })
+          return conn
+        }
+        window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+          const conn = conns.get(Number(opts?.headers?.['x-conn'] ?? args?.conn))
+          switch (cmd) {
+            case 'collab_find':
+              return ask('find')
+            case 'collab_connect_p2p': {
+              const { url, token, seat } = await ask('way', { url: args.url, seat: args.seat })
+              return { conn: await open(url, seat, args), token, seat }
+            }
+            case 'collab_connect':
+              if (args.keep) return open(args.url, null, args)
+              break
+            case 'collab_send': {
+              if (!conn) break
+              const bytes = new Uint8Array(args)
+              let text = bytes[0] === 1 ? null : new TextDecoder().decode(bytes)
+              // The relay hears from p2p.rs who someone was let in as.
+              if (conn.seat && text?.startsWith('{"t":"hello"')) text = JSON.stringify({ ...JSON.parse(text), seat: conn.seat })
+              conn.ws.send(text ?? bytes)
+              return null
+            }
+            case 'collab_close':
+              if (!conn) break
+              conn.ws.close()
+              return null
+            case 'collab_stand_in':
+              return ask('stand_in', { doc: args.id, offer: args.offer, file: args.file })
+            case 'collab_standing':
+              return ask('stand_here', { doc: args.id })
+            case 'collab_is_sure':
+              return ask('stand_sure', args)
+            case 'collab_is_here':
+              return ask('is_here', args)
+            case 'collab_went_to':
+              return ask('stand_went', args)
+            case 'collab_stand_down':
+              return ask('stand_down', args)
+            case 'collab_follow':
+              return ask('stand_follow', args)
+            case 'shared_with_me':
+              return ask('list')
+            case 'shared_with_me_open':
+            case 'shared_with_me_keep':
+            case 'shared_with_me_forget':
+            case 'shared_with_me_moved':
+              return ask(cmd.replace('shared_with_me_', ''), args)
+            case 'shared_kept_open': {
+              const kept = await ask('kept_open', { doc: args.id })
+              return kept ? Uint8Array.from(atob(kept), (c) => c.charCodeAt(0)).buffer : new ArrayBuffer(0)
+            }
+            case 'shared_kept_check':
+              return ask('kept_check', { days: 0 })
+            case 'shared_kept_unsent':
+            case 'shared_kept_has_unsent':
+            case 'shared_kept_close':
+            case 'shared_kept_longer':
+              return ask(cmd.replace('shared_', ''), { ...args, doc: args.id })
+          }
+          return real(cmd, args, opts)
+        }
+      })
+    }),
+  )
+  await Promise.all(pages.map(({ page }) => start(page)))
+  const people = pages.map(({ page, logs, browser }, i) => {
+    const share = () => page.evaluate(() => window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId] ?? null)
+    const isLive = (s) => s?.status === 'live' && !s.message
+    const text = () => page.evaluate(TYPING.docx.read)
+    return {
+      page,
+      logs,
+      browser,
+      share,
+      text,
+      live: async () => isLive(await settled(share, isLive)),
+      type: (words) => page.evaluate(TYPING.docx.type, words),
+      has: async (words) => (await settled(text, (t) => t.includes(words))).includes(words),
+      banner: () => page.locator('.collab-banner').innerText({ timeout: 500 }).catch(() => ''),
+      close: () => page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab()),
+      named: (who) => page.getByRole('dialog', { name: 'What’s your name?' }).waitFor({ timeout: 1000 }).then(() => giveName(page, who), () => {}),
+      ready: () => page.waitForFunction(TYPING.docx.ready),
+      command: (cmd, a) => relays[i].command(cmd, a),
+      /** Stops this person's Writan dead, and starts it again. Between `stop` and `start` nobody can reach it. */
+      restart: async () => {
+        await people[i].stop()
+        await people[i].start()
+      },
+      stop: async () => {
+        away.add(i)
+        await relays[i].kill()
+        // Something of the same origin that isn't Writan.
+        await page.goto(new URL('licenses.json', BASE).href)
+      },
+      start: async () => {
+        relays[i] = await startRelay(args(i), { port: relays[i].port })
+        await page.goto(BASE)
+        await page.waitForFunction(() => window.__workspace)
+        away.delete(i)
+      },
+      join: async (who) => {
+        await page.getByRole('button', { name: 'Join a shared document…' }).click()
+        const dialog = page.getByRole('dialog', { name: 'Join a shared document' })
+        await dialog.getByLabel('Code').fill('123456')
+        await dialog.getByRole('button', { name: 'Join' }).click()
+        await people[i].named(who)
+        await people[i].ready()
+        return people[i].live()
+      },
+      shareIt: async (who) => {
+        await page.getByRole('button', { name: 'Share', exact: true }).click()
+        await page.getByRole('dialog', { name: 'Share' }).getByRole('button', { name: 'Share', exact: true }).click()
+        await people[i].named(who)
+        const ok = await people[i].live()
+        await page.keyboard.press('Escape')
+        const { invite } = await share()
+        shared = { by: i, session: /\/v1\/([^?]+)/.exec(invite)[1] }
+        return ok
+      },
+    }
+  })
+  return { dir, people, away, session: () => shared.session }
+}
+

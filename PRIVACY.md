@@ -121,6 +121,8 @@ Sharing sends the document, its name, every change and everyone's cursor to the 
 
 **That key stays the same** from the first time you share, so people you let in can come back after you restart Writan. It's random and says nothing about you, but n0 could tell that two sessions came from the same computer. Opening a document whose sharing is paused connects to these services again, as sharing it did.
 
+**If the person sharing closes the document, someone else in it can carry it on.** The others' computers then connect to theirs in the same way, so they learn each other's IP addresses. Writan doesn't show these.
+
 **Documents others share with you stay on your computer too,** so you can open them while the other person is away. Writan deletes that copy when sharing ends, when you take the document off **Shared with me**, or 14 days after you last opened it, unless it has changes that never reached them. Then it asks you.
 
 **The code directory** is a small service on Cloudflare, run by Writan's developer, that keeps the codes people type to join. It never receives the document, its name or anyone's name. It stores:

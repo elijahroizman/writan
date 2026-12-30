@@ -57,12 +57,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
-use super::relay::{decode_binary_envelope, encode_binary_envelope, MAX_FRAME};
+use super::relay::{decode_binary_envelope, encode_binary_envelope, HandOver, Moved, MAX_FRAME};
 
 /// The format, in the head. A log from a later one is left alone, and so an older Writan leaves
 /// these alone. Those of version 1 were written before sessions could be resumed: the Writan that
 /// wrote one would have deleted it at its next launch ([`Left::Nothing`]).
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
+/// The first that this Writan can go on with. Version 3 only has more kinds of records.
+const OLDEST: u32 = 2;
 
 /// A record is at most the biggest frame the relay takes, and what the log adds to it.
 const MAX_RECORD: usize = MAX_FRAME + (64 << 10);
@@ -106,7 +108,8 @@ pub struct Head {
     /// unsaved until it's saved.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsaved: bool,
-    /// For a copy of a document someone else shares (`guests.rs`).
+    /// For a copy of a document someone else shares (`guests.rs`), and for a session of one that this person
+    /// has for them (`handover.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest: Option<AsGuest>,
 }
@@ -124,8 +127,8 @@ pub struct AsGuest {
 /// be written and read back.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Op {
-    seq: u64,
-    h: String,
+    pub(super) seq: u64,
+    pub(super) h: String,
     entry: String,
 }
 
@@ -255,6 +258,9 @@ pub enum Note {
         name: String,
         #[serde(default)]
         removed: bool,
+        /// The hash of the seat the document's owner gave them, where someone else has the session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first: Option<String>,
     },
     /// Who a client id in the changes belongs to: whoever has the seat, or without one someone on the
     /// host's computer.
@@ -292,6 +298,15 @@ pub enum Note {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
     },
+    /// Whose document it is, by their seat, when someone else has the session for them.
+    Owner { seat: String },
+    /// Someone else has the session now, and went on from the last change here.
+    Moved(Moved),
+    /// It was handed to this person, with everything before this. The last thing that's written of it, so that
+    /// after a crash it's either all here or still somewhere else.
+    Given(HandOver),
+    /// Someone came to it here since, so it is here.
+    Stands,
     /// Sharing ended. The folder goes.
     End,
 }
@@ -405,9 +420,50 @@ impl Outline {
         self.notes.contains(&Note::End)
     }
 
+    /// Where the session is, when someone else has it. One that was handed to this person only counts once someone
+    /// came to it here: until then, whoever handed it over may have gone on, or asked someone else.
+    pub fn moved(&self) -> Option<&Moved> {
+        let mut stands = false;
+        for note in self.notes.iter().rev() {
+            match note {
+                Note::Stands => stands = true,
+                Note::Given(_) if stands => return None,
+                Note::Moved(moved) => return Some(moved),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// What it was handed over with, when that's how it came here last.
+    pub fn given(&self) -> Option<&HandOver> {
+        self.notes.iter().rev().find_map(|n| match n {
+            Note::Given(given) => Some(given),
+            _ => None,
+        })
+    }
+
+    /// Whether anyone came to it since.
+    fn stands(&self) -> bool {
+        let last = self.notes.iter().rev();
+        let last = last.map_while(|n| (!matches!(n, Note::Given(_))).then_some(n));
+        last.into_iter().any(|n| *n == Note::Stands)
+    }
+
+    /// Whether it's another person's, and this one doesn't have it for them now, or never quite did.
+    pub fn stood_in(&self) -> bool {
+        self.head.guest.is_some()
+            && (self.given().is_none() || !self.stands() || self.moved().is_some())
+    }
+
     /// Whether people elsewhere were ever given a way in.
     pub fn is_private(&self) -> bool {
-        !self.notes.iter().any(|n| matches!(n, Note::Way { .. }))
+        let given = self.given().into_iter().flat_map(|g| &g.notes);
+        !self
+            .notes
+            .iter()
+            .chain(given)
+            .any(|n| matches!(n, Note::Way { .. }))
     }
 
     /// Where the document is saved, as far as the log knows. `None` when it never was.
@@ -445,7 +501,7 @@ impl Outline {
             OnDisk::Holds(seq) | OnDisk::Unnoted(seq, _) => seq,
             OnDisk::Before | OnDisk::Changed => return false,
         };
-        self.cut == 0 && seq >= self.last_seq
+        self.cut == 0 && seq >= self.last_seq && self.moved().is_none()
     }
 
     /// Compares the file `is` recognizes the path of, whose SHA-256 is `now` (`None`: there's
@@ -562,7 +618,7 @@ fn read_head(payload: &[u8]) -> Result<(Head, Vec<u8>), OpenError> {
     if version.v > VERSION {
         return Err(OpenError::Newer);
     }
-    if version.v < VERSION {
+    if version.v < OLDEST {
         return Err(OpenError::Older);
     }
     let head = serde_json::from_str(json).map_err(|_| OpenError::Unreadable)?;
@@ -1323,7 +1379,9 @@ pub fn outline(root: &Path, session: &str, used: &mut SystemTime) -> Result<Outl
 pub fn look(root: &Path, session: &str) -> Left {
     let mut used = SystemTime::now();
     match outline(root, session, &mut used) {
-        Ok(outline) if outline.ended() || outline.is_private() => Left::Nothing,
+        Ok(outline) if outline.ended() || outline.is_private() || outline.stood_in() => {
+            Left::Nothing
+        }
         Ok(outline) => Left::Session {
             outline: Box::new(outline),
             used,
@@ -1493,6 +1551,7 @@ pub(super) mod tests {
                 seat: "s".into(),
                 name: "Lee".into(),
                 removed: false,
+                first: None,
             }),
             Record::Note(Note::Claim {
                 client: "c".into(),
@@ -1644,6 +1703,7 @@ pub(super) mod tests {
                     seat: text.clone(),
                     name: text.clone(),
                     removed: false,
+                    first: None,
                 }));
             }
             let (log, ends) = log_of(&c);

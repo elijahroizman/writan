@@ -81,6 +81,28 @@ What must stay true:
 - **An update to Writan doesn't start another history.** The host and guests with the new engine all apply every change with it. Guests with the old one can't come back until they have it too. In the app their copy waits for that, and a browser's page is told to ask for a new link.
 - **Nothing goes online by itself at launch.** So guests can't reach a host whose Writan runs without the document open, unless something else is shared.
 
+### Handing over
+
+When the host closes the document with people in it, one of them has the session until the owner is back. The relay that has it decides all of it, under its one lock (`src-tauri/src/collab/handover.rs`):
+
+1. After [collecting](#when-sharing-stops), the page sends `hand-over` instead of `pause`. The relay asks whoever joined first with `stand-in`. Browsers and agents are never asked, since only the app keeps a copy.
+2. That app opens the session from its own copy, if that has the last change, and answers `standing-in` with its address, or `cannot`. Then the next one is asked, and when nobody is left the session pauses.
+3. The session's file notes where it went. Once that's on disk, everyone hears `moved` and dials there. Their engines go on as after a dropped connection, so undo stays.
+4. The owner's app finds the note when the file is opened, follows the session there like a guest, and asks for it with `hand-over`. The owner always goes first.
+
+What must stay true:
+
+- **Never two sessions.** Whoever handed one over can't resume it (`Server::resume` refuses). The new one only counts from its last record (`Note::Given`), so after a crash it's all there or not at all.
+- **Nothing changes while someone is asked.** The relay holds back everyone's changes, the host's too: a stand-in goes on typing while the owner takes it back. A change that's only on one side would keep everyone who has it from following. If the owner can't have it after all, the stand-in goes on with what was held.
+- **Whoever gets a session makes up its keys.** With the host key it would stay theirs. And whoever came in with a seat is a guest, whatever they say.
+- **The owner's app takes nobody in before it's certain.** It opens the session before the stand-in has let go, and a guest's old seat is good there. So guests say whether they were told to come (`told`), or only tried. Until someone was, or the owner's own page hears it, it still counts as elsewhere.
+- **A stand-in never learns anyone's seat.** With it they could come to the owner as that person. Everyone gets another one that's only good there, and the stand-in has the hashes.
+- **The owner's seats never change.** They're what people have in their list, and someone can be away while the session goes to others and back. So the owner's app keeps to its own list when it gets the session back, whatever the stand-in says: nobody was let in or removed meanwhile.
+- **Only the owner can end it.** Guests don't believe `end` or `removed` from a stand-in. `no-session` from a stand-in means that they don't have it any more, not that it's over: guests go on asking the owner, and the owner's app takes it back from its own file.
+- **A guest looks in two places,** first where the session was last and then at the owner's. Whoever handed it on answers `moved` for as long as they're there.
+
+Going to someone else takes about four seconds over the internet, most of it their endpoint finding its relay. When Writan quits, its window goes first and that happens out of sight (`leave` in `src/App.tsx`). Opening Writan again in that time starts it over.
+
 ### What the file can be by then
 
 | The file | What happens |
@@ -90,6 +112,7 @@ What must stay true:
 | Is what that save was to replace | It goes on. The save never happened. |
 | Is what it was when sharing started | It goes on, unsaved if there were unsaved edits then. |
 | Is anything else | It opens as it is, not shared, with an offer to open the shared version in its own tab. |
+| Is one of the first four, and someone else has the session | It opens as it was kept here, and follows the session there. |
 | Is gone | Writan says so at the next launch, once, with the same offer. |
 | Never was | Writan offers it at every launch until it's opened or deleted. There's no other way to it. |
 

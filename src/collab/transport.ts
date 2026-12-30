@@ -175,22 +175,81 @@ export type GoneOn =
     }
   /** Something else changed the file, so its session stays paused. */
   | { state: 'changed'; session: string }
+  /** Someone else has it for this person, `name`, at the invite `to`, where they come in with `seat`. */
+  | { state: 'moved'; session: string; to: string; name: string; seat: string }
 
 /** Goes on sharing the document at `path`, which now has the bytes `sha` is the digest of. Null when
- * its sharing isn't paused. */
-export async function resume(path: string, sha: string): Promise<GoneOn | null> {
+ * its sharing isn't paused. `own`: also when someone else was asked to have it, who doesn't. */
+export async function resume(path: string, sha: string, own = false): Promise<GoneOn | null> {
   await resetNative()
   await listenOnce()
   const { invoke } = await import('@tauri-apps/api/core')
-  return invoke<GoneOn | null>('collab_resume', { path, sha })
+  return invoke<GoneOn | null>('collab_resume', { path, sha, own })
+}
+
+/** A session that's on this computer because its host left (`StandIn` in src-tauri/src/collab/mod.rs). */
+export interface StandIn {
+  session: string
+  token: string
+  hostKey: string
+  localUrl: string
+  /** Where the others find it. */
+  to: string
+  saved: number | null
+  needed: boolean
+}
+
+/** Opens a session that's handed over (`offer`, as it came) from this computer's copy, `id`. */
+export async function standIn(id: string, offer: string, file: [string, string] | null): Promise<StandIn> {
+  await listenOnce()
+  const { invoke } = await import('@tauri-apps/api/core')
+  return invoke<StandIn>('collab_stand_in', { id, offer, file, build: BUILD })
+}
+
+/** The session of a document in Shared with me when it's on this computer, or null. */
+export async function standing(id: string): Promise<StandIn | null> {
+  await resetNative()
+  await listenOnce()
+  const { invoke } = await import('@tauri-apps/api/core')
+  return invoke<StandIn | null>('collab_standing', { id, build: BUILD })
+}
+
+/** Where a session went that was on this computer, and this person's seat there; null when that isn't known. */
+export async function wentTo(session: string): Promise<[string, string] | null> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  return invoke<[string, string] | null>('collab_went_to', { session })
+}
+
+/** Whether an invite is to this computer. */
+export async function isHere(invite: string): Promise<boolean> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  return invoke<boolean>('collab_is_here', { invite })
+}
+
+/** Whether someone came to a session here who was told that it's here now. */
+export async function isSure(session: string): Promise<boolean> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  return invoke<boolean>('collab_is_sure', { session })
+}
+
+/** Someone else has it after all. */
+export async function standDown(session: string): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  await invoke('collab_stand_down', { session })
+}
+
+/** Keeps a copy of this person's own session, which someone else has now, to follow it there with. */
+export async function followOwn(session: string, who: Record<string, string>): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  await invoke('collab_follow', { session, who })
 }
 
 /** Goes on sharing a paused session's document, whatever its file is now. */
-export async function resumeApart(session: string): Promise<GoneOn> {
+export async function resumeApart(session: string, own = false): Promise<GoneOn> {
   await resetNative()
   await listenOnce()
   const { invoke } = await import('@tauri-apps/api/core')
-  return invoke<GoneOn>('collab_resume_apart', { session })
+  return invoke<GoneOn>('collab_resume_apart', { session, own })
 }
 
 /** Gives an internet-shared session a new code; the old one stops working. */

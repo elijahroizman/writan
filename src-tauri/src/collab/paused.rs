@@ -19,7 +19,10 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::keep;
-use super::store::{self, Fate, Left, OnDisk, OpenError, Outline, Store};
+use super::relay::{HandOver, Moved};
+use super::store::{
+    self, Contents, Fate, Head, Left, Note, OnDisk, OpenError, Outline, Record, Store,
+};
 
 /// How long to wait for a session that was just paused to be on disk. The slowest disk a session
 /// is kept on takes less (`keep::LIMIT`).
@@ -48,6 +51,8 @@ pub enum Found {
     Same(String),
     /// Something else changed the file. The shared version is this session's.
     Changed(String),
+    /// Someone else has the session (`handover.rs`).
+    Moved(String, Moved),
 }
 
 /// What's to be said about a paused session at launch.
@@ -58,6 +63,8 @@ pub struct Trouble {
     /// The document's name and kind, unless that can't be read.
     pub name: Option<String>,
     pub kind: Option<String>,
+    /// Who has the session for this person now.
+    pub at: Option<String>,
     pub what: What,
 }
 
@@ -184,7 +191,13 @@ impl Paused {
             .collect();
         here.sort_by_key(|(_, s)| std::cmp::Reverse(s.used));
         let fits = |s: &Session| s.outline.on_disk(is, Some(sha)) != OnDisk::Changed;
-        if let Some((id, _)) = here.iter().find(|(_, s)| fits(s)) {
+        if let Some((id, s)) = here.first().filter(|(_, s)| fits(s)) {
+            if let Some(moved) = s.outline.moved() {
+                return Some(Found::Moved((*id).clone(), moved.clone()));
+            }
+        }
+        let paused = |s: &Session| fits(s) && s.outline.moved().is_none();
+        if let Some((id, _)) = here.iter().find(|(_, s)| paused(s)) {
             return Some(Found::Same((*id).clone()));
         }
         here.first().map(|(id, _)| Found::Changed((*id).clone()))
@@ -196,6 +209,76 @@ impl Paused {
         let sessions = self.sessions();
         let found = sessions.values().any(|s| s.outline.is_at(is));
         found
+    }
+
+    /// The sessions here that someone else has, and where.
+    pub fn moved(&self) -> Vec<(String, Moved)> {
+        let sessions = self.sessions();
+        let moved = sessions
+            .iter()
+            .filter_map(|(id, s)| Some((id.clone(), s.outline.moved()?.clone())));
+        moved.collect()
+    }
+
+    /// Where a session is that someone else has.
+    pub fn moved_to(&self, session: &str) -> Option<Moved> {
+        self.sessions().get(session)?.outline.moved().cloned()
+    }
+
+    pub fn is_moved(&self, session: &str) -> bool {
+        self.moved_to(session).is_some()
+    }
+
+    /// A paused session as its file has it, without going on with it.
+    pub fn read(&self, session: &str) -> Result<Contents, OpenError> {
+        let _sessions = self.sessions();
+        let (store, contents) = Store::open(&self.root, session)?;
+        let _ = store.close().wait();
+        Ok(contents)
+    }
+
+    /// The session this person has for someone else, whose document is `id` in Shared with me.
+    pub fn standing_in(&self, id: &str) -> Option<String> {
+        let sessions = self.sessions();
+        let theirs = |s: &Session| s.outline.head.guest.as_ref().is_some_and(|g| g.id == id);
+        let found = sessions.iter().find(|(_, s)| theirs(s));
+        found.map(|(session, _)| session.clone())
+    }
+
+    /// Makes a session that's handed over one of those here, from this person's own `copy` of it, to go on
+    /// with. For the document's owner that's the one from before.
+    pub fn take_over(&self, given: HandOver, copy: Contents) -> Result<(), OpenError> {
+        if !given.fits(&copy) {
+            return Err(OpenError::Unreadable);
+        }
+        let mut sessions = self.sessions();
+        let session = given.session.clone();
+        let (store, had) = if sessions.remove(&session).is_some() {
+            let (store, before) = Store::open(&self.root, &session)?;
+            if before.outline().moved().is_none() {
+                return Err(OpenError::Busy);
+            }
+            (store, before.outline().last_seq)
+        } else {
+            let head = Head {
+                session: session.clone(),
+                ..copy.head.clone()
+            };
+            (Store::create(&self.root, &head, &copy.opening)?, 0)
+        };
+        let later = copy
+            .records
+            .iter()
+            .filter(|r| matches!(r, Record::Op(op) if op.seq > had));
+        let given = Record::Note(Note::Given(given.at_home()));
+        let written = later.chain([&given]).try_for_each(|r| store.write(r));
+        let closed = written.and(store.close().wait());
+        closed.map_err(|e| OpenError::Io(std::io::Error::other(format!("{e:?}"))))?;
+        // Known here now, and only now: at the next launch it's nothing, unless someone came to it.
+        let mut used = SystemTime::now();
+        let outline = Box::new(store::outline(&self.root, &session, &mut used)?);
+        sessions.insert(session, Session { outline, used });
+        Ok(())
     }
 
     /// Opens a session to go on with it. It isn't paused any more then.
@@ -216,6 +299,7 @@ impl Paused {
                 session: id.clone(),
                 name: Some(s.outline.name()),
                 kind: Some(s.outline.head.kind.clone()),
+                at: s.outline.moved().map(|moved| moved.name.clone()),
                 what,
             };
             // A file on another computer can't be looked at from here. It's never said to have
@@ -225,7 +309,9 @@ impl Paused {
             let path = path.filter(|p| Path::new(p).is_absolute());
             let there = path.as_deref().map(|p| Path::new(p).try_exists());
             // There's no file to open it from, so it's offered each time until it's opened or deleted.
-            if nowhere {
+            // (One that's someone else's is in Shared with me.)
+            let theirs = s.outline.head.guest.is_some();
+            if nowhere && !theirs {
                 troubles.push(trouble(What::Unsaved));
                 return true;
             }
@@ -263,6 +349,7 @@ impl Paused {
                 session,
                 name: None,
                 kind: None,
+                at: None,
                 what,
             });
         }

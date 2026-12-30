@@ -659,6 +659,11 @@ export const collabHooks = {
   goOn: async (_tabId: string, _path: string, _bytes: Uint8Array): Promise<Uint8Array | null> => null,
   /** Pauses the sharing `goOn` just went on with, when the tab can't have its document after all. */
   pause: (_tabId: string) => {},
+  /** Before Writan quits: hands every document that's shared from here to someone in it, if they can
+   * have it. Resolves once they do; null when there's nothing to wait for. */
+  handOver: (): Promise<void> | null => null,
+  /** The document at `path` was just closed and is on its way to someone else: resolves once it's there. */
+  handedOver: (_path: string): Promise<void> | null => null,
   /** Goes on with a paused session in a tab of its own, without a file. The tab's id. */
   goOnApart: async (_session: string): Promise<string | null> => null,
   /** Opens the copy kept here of a document someone else shares, by its id in Shared with me, and

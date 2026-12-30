@@ -21,6 +21,12 @@ export function sharedId(url: string): string | undefined {
   }
 }
 
+/** An invite, and this person's seat with whoever it's to. */
+export interface Way {
+  invite: string
+  seat: string
+}
+
 /** Keeps a document this person is in now. False when it can't be kept, which doesn't stop the document. */
 export async function keepShared(document: { invite: string; seat: string; title: string; kind: string; name: string }): Promise<boolean> {
   if (!isTauri) return false
@@ -58,12 +64,23 @@ export async function forgetShared(id: string): Promise<void> {
 }
 
 /** What to come back to a document with. Fails with this computer's own reason, as an `Error`, before anyone is dialed. */
-export async function wayBack(id: string): Promise<{ invite: string; seat: string }> {
+export async function wayBack(id: string): Promise<Way & { meanwhile?: Way }> {
   try {
     return await call('shared_with_me_open', { id })
   } catch (err) {
     throw new Error(said(err))
   }
+}
+
+/** Someone else has a document for its host now, or (null) the host has it again. */
+export async function movedShared(id: string, to: Way | null): Promise<void> {
+  if (isTauri) await call('shared_with_me_moved', { id, to }).catch((err) => console.warn(said(err)))
+}
+
+/** Where a session's answer says it is now (`JoinFailed.to` in src-tauri/src/collab/mod.rs). */
+export function movedTo(err: unknown): Way | null {
+  const to = (err as { to?: [string, string] } | null)?.to
+  return to ? { invite: to[0], seat: to[1] } : null
 }
 
 /** The host's answers after which no try can work again: it stopped sharing, or removed this person. */

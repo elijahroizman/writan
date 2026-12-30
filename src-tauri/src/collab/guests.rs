@@ -198,6 +198,18 @@ impl Guests {
         self.wait(move |copies| copies.open(&id))
     }
 
+    /// A copy as it's kept, with everything it heard so far, to go on with as its host.
+    pub fn contents(&self, id: &str) -> Result<Contents, String> {
+        let id = id.to_owned();
+        self.wait(move |copies| copies.contents(&id))
+    }
+
+    /// Keeps a copy of a session that was this person's, and someone else has now, as `who`. One that's here
+    /// already stays: it has all that and more.
+    pub fn follow(&self, who: Who, session: Contents) -> Result<(), String> {
+        self.wait(move |copies| copies.follow(&who, session))
+    }
+
     /// Whether the person has changes to it that never arrived.
     pub fn has_unsent(&self, id: &str) -> bool {
         let id = id.to_owned();
@@ -341,6 +353,51 @@ impl Copies {
         let told = move |kept: Result<(), _>| done(kept.map_err(|e| format!("{e:?}")));
         let asked = copy.store.replace(UNSENT, json, told);
         asked.map_err(|e| format!("{e:?}"))
+    }
+
+    fn contents(&mut self, id: &str) -> Result<Contents, String> {
+        // What waits is written before the store lets go.
+        if let Some(copy) = self.open.remove(id) {
+            copy.store.close().wait().map_err(|e| format!("{e:?}"))?;
+        }
+        let (store, contents) = Store::open(&self.root, &key(id)).map_err(|e| format!("{e:?}"))?;
+        let mut history = History::new(contents.head.epoch.clone());
+        for op in contents.ops() {
+            history.push(&op.clone().into_entry());
+        }
+        self.open.insert(id.to_owned(), Copy { store, history });
+        Ok(contents)
+    }
+
+    fn follow(&mut self, who: &Who, session: Contents) -> Result<(), String> {
+        if self.open.contains_key(&who.id)
+            || store::list(&self.root).is_ok_and(|l| l.contains(&key(&who.id)))
+        {
+            return Ok(());
+        }
+        let head = Head {
+            session: key(&who.id),
+            token: String::new(),
+            host_key: String::new(),
+            path: None,
+            sha: None,
+            unsaved: false,
+            guest: Some(AsGuest {
+                id: who.id.clone(),
+                client: who.client.clone(),
+                client_key: who.client_key.clone(),
+            }),
+            ..session.head.clone()
+        };
+        let failed = |e: OpenError| format!("{e:?}");
+        let store = Store::create(&self.root, &head, &session.opening).map_err(failed)?;
+        let mut ops = session
+            .records
+            .iter()
+            .filter(|r| matches!(r, Record::Op(_)));
+        let written = ops.try_for_each(|r| store.append(r, Box::new(|_| {})));
+        let closed = written.and(store.close().wait());
+        closed.map_err(|e| format!("{e:?}"))
     }
 
     /// `InvalidData` when what's there can't be read, now or later.

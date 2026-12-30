@@ -13,6 +13,8 @@ interface Trouble {
   /** Null when the session can't be read. */
   name: string | null
   kind: string | null
+  /** Who has it for this person now. */
+  at: string | null
   what: 'moved' | 'unsaved' | 'unreadable' | 'old'
 }
 
@@ -48,7 +50,7 @@ async function sayUnsent({ id, name }: { id: string; name: string }) {
   await call(answer === 'delete' ? 'shared_kept_close' : 'shared_kept_longer', answer === 'delete' ? { id, forget: true } : { id }).catch((err) => showError(String(err)))
 }
 
-async function say({ session, name, what }: Trouble) {
+async function say({ session, name, at, what }: Trouble) {
   const title = name && `“${stripExtension(name)}”`
   if (what === 'unreadable') {
     await showDialog({
@@ -81,7 +83,7 @@ async function say({ session, name, what }: Trouble) {
       kind: 'info',
       unasked: true,
       title: `Go on sharing ${title}?`,
-      message: 'It was never saved. Writan still has it, with everyone’s changes. If you delete it, it’s gone.',
+      message: at ? `It was never saved. ${at} has it for you, with everyone’s changes. If you delete it, you don’t get it back.` : 'It was never saved. Writan still has it, with everyone’s changes. If you delete it, it’s gone.',
       buttons: [
         { label: 'Delete', value: 'delete', danger: true },
         { label: 'Not Now', value: 'no' },
@@ -98,7 +100,7 @@ async function say({ session, name, what }: Trouble) {
     unasked: true,
     title: title ? `Delete the shared version of ${title}?` : 'Delete what’s left of a document you shared?',
     message: title
-      ? 'You haven’t opened it for two weeks. It has changes the file may not have. If you delete it, sharing ends and those changes are gone.'
+      ? `You haven’t opened it for two weeks. ${at ? `${at} has it for you, with changes your file may not have. If you delete it, you don’t get them.` : 'It has changes the file may not have. If you delete it, sharing ends and those changes are gone.'}`
       : 'Writan can’t read it. It may have changes that are nowhere else.',
     buttons: [
       { label: 'Delete', value: 'delete', danger: true },

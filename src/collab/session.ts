@@ -39,8 +39,8 @@ import { MAX_CHANGE,
 } from './state'
 import { noteAgentEdit } from './agentEdits'
 import { BINARY_MAGIC } from './connect'
-import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, removeClient, resetNative, resume, resumeApart, rotateCode, unhost, type GoneOn, type Invite, type Back, type Published, type Transport, type TransportEvents } from './transport'
-import { forgetShared, keepShared, OVER, reasonFor, sharedId, wayBack } from './shared'
+import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, removeClient, resetNative, resume, resumeApart, rotateCode, unhost, type GoneOn, type Invite, type Back, type Published, type Transport, type TransportEvents, followOwn, standDown, standIn, standing, type StandIn, wentTo, isHere, isSure } from './transport'
+import { forgetShared, keepShared, movedShared, movedTo, OVER, reasonFor, sharedId, wayBack, type Way } from './shared'
 import { loadSharedWithMe, useSharedWithMe, type SharedDocument } from '../state/sharedWithMe'
 import { askForNetwork } from './network'
 import { rawItems } from './rawJson'
@@ -145,6 +145,9 @@ function newLink(name: string): Link {
   }
 }
 
+/** How to get into a session that's on this computer. */
+type Arrived = Pick<StandIn, 'session' | 'token' | 'hostKey' | 'localUrl' | 'saved'>
+
 /** One shared tab's connection. */
 interface Link {
   tabId: string
@@ -205,6 +208,28 @@ interface Link {
   unsent?: Unsent | null
   /** Its sharing ended for good, or this person was removed. */
   over?: boolean
+  /** For a guest: where to look for the document, first where it was last. That's its host, and whoever has it for
+   * them while they're away (`handover.rs`). How many tries there were since. */
+  ways?: Way[]
+  tried?: number
+  /** The way to its host. They know this person by the seat they gave out, wherever the session was meanwhile. */
+  home?: Way
+  /** Who was here when the session last went somewhere else, and until when they're only coming along. */
+  along?: { clients: Set<string>; until: number }
+  /** This computer has the session for its host: how to get into it here, and whether this copy does. Until then the
+   * others may have gone to someone else. */
+  standIn?: StandIn
+  standing?: boolean
+  /** The owner just got it back, and this copy isn't in it yet. */
+  arrived?: Arrived
+  /** The last time it was asked to have the session, until that's answered. */
+  offering?: Promise<void>
+  /** Where whoever had the session said it is now, which counts there (`told` in relay.rs). */
+  told?: string
+  /** For someone whose own document someone else has: its file, and what was in it. */
+  owns?: { session: string; file: [string, string] | null }
+  /** The host left, and waits for what became of the session. Nobody follows it here any more. */
+  handing?: () => void
   /** The relay's number of the last change applied here, and of the last one waiting to be. */
   seq: number
   queuedSeq: number
@@ -253,11 +278,14 @@ function update(tabId: string, patch: Partial<Share>) {
   useCollab.setState({ [tabId]: patch.peers || patch.away || patch.you ? { ...next, numbers: numbered(next) } : next })
 }
 
+/** Whether this copy's computer can have the session when its host leaves: the app keeps all of it. */
+const canHost = (link: Link) => isTauri && link.role === 'guest' && !link.agent && !!link.shared && !link.unkept
+
 function hello(link: Link, token: string, extra: Record<string, unknown> = {}) {
   // The color asked for, from the name so a person tends to keep theirs from one document to
   // the next; the relay gives another if someone has it. An agent asks for its own.
   const color = link.agent ? (extra.color as string) : colorFor(link.name || link.client)
-  link.transport?.send(JSON.stringify({ t: 'hello', v: 1, binary: true, token, client: link.client, clientKey: link.clientKey, name: link.name, ...extra, color, ...(link.agent ? { agent: link.agent, owner: link.owner } : {}) }))
+  link.transport?.send(JSON.stringify({ t: 'hello', v: 1, binary: true, token, client: link.client, clientKey: link.clientKey, name: link.name, ...extra, color, ...(link.told && link.told === link.invite?.url ? { told: true } : {}), ...(link.agent ? { agent: link.agent, owner: link.owner } : {}), ...(canHost(link) ? { canHost: true } : {}) }))
 }
 
 /** A string's units are at most three bytes each, so most changes needn't be measured. */
@@ -490,9 +518,12 @@ function start(link: Link) {
   if (link.recovering) for (const frame of outAgain(link)) link.transport?.send(frame)
   engine.refresh()
   link.recovering = false
+  link.told = link.arrived = undefined
   link.reconnectTries = 0
   flush(link)
   update(link.tabId, { status: 'live', message: null })
+  // It's this person's own document, and they're back.
+  if (link.owns) link.transport?.send(JSON.stringify({ t: 'hand-over' }))
   // Or a crash before the next edit would bring back both that copy and what's shared.
   if (link.role === 'host') recoveryHooks.shared(link.tabId)
   if (link.saved !== undefined) void tellSaved(link, link.saved)
@@ -520,7 +551,7 @@ async function tellSaved(link: Link, saved: number | null) {
 
 /** Stops sharing on this copy: it goes on as an ordinary unsaved document. With `pause`, a host's
  * sharing goes on once the document is opened again, and a guest's copy stays on this computer. */
-function finish(link: Link, status: Share['status'], message: string | null, pause = false) {
+function finish(link: Link, status: Share['status'], message: string | null, pause = false, after?: Promise<void>) {
   if (link.closed) return
   // What was typed or arrived since it was last written.
   if (pause && link.unsentTimer !== undefined) void keepUnsent(link)
@@ -534,7 +565,9 @@ function finish(link: Link, status: Share['status'], message: string | null, pau
   link.transport?.close()
   link.transport = null
   // However the host's sharing ends, its code goes: it no longer runs out by itself.
-  if (link.role === 'host' && !link.agent && link.session) void unhost(link.session, pause)
+  const hosted = link.role === 'host' && !link.agent ? link.session : link.standing ? link.standIn?.session : undefined
+  if (hosted) void (after ?? Promise.resolve()).then(() => unhost(hosted, pause))
+  else if (link.standIn && !link.standing) void letDown(link)
   window.clearTimeout(link.unsentTimer)
   if (link.role === 'guest' && !link.agent) letGoOfKept(link.shared, pause ? undefined : link.tabId, link.unsentWrite)
   if (link.presenceTimer !== null) window.clearTimeout(link.presenceTimer)
@@ -607,6 +640,10 @@ const ERRORS: Record<string, string> = {
 }
 
 function onMessage(link: Link, data: string, opened?: (snapshot: { bytes: Uint8Array; name: string; kind: string }) => string | null) {
+  if (link.handing) {
+    if (/^\{"(name|reason|missing|seat|t|to)":/.test(data) && ['moved', 'paused', 'end'].includes((JSON.parse(data) as { t: string }).t)) link.handing()
+    return
+  }
   let msg: Record<string, unknown>
   try {
     msg = JSON.parse(data)
@@ -699,10 +736,11 @@ function handleMessage(
       const peer = peerOf(msg)
       // Someone already here is renamed (the host who shared what only their agents were in).
       const known = peers.some((p) => p.client === peer.client)
+      const along = !!link.along && link.along.clients.delete(peer.client) && Date.now() < link.along.until
       update(link.tabId, { peers: known ? peers.map((p) => (p.client === peer.client ? peer : p)) : [...peers, peer] })
       if (known) setPlaces(link.tabId, (now) => (now[peer.client] ? { ...now, [peer.client]: { ...now[peer.client], peer } } : now))
       else {
-        arrive(link.tabId, peer, true)
+        if (!along) arrive(link.tabId, peer, true)
         link.gone.delete(peer.client)
         setAway(link, (away) => away.filter((p) => p.client !== peer.client))
         came(link, peer, true)
@@ -761,6 +799,14 @@ function handleMessage(
     case 'kept':
       update(link.tabId, { unkept: undefined })
       return
+    case 'stand-in':
+      link.offering = offered(link, rawData, link.offering)
+      return
+    case 'not-needed':
+      if (link.standIn && !link.standing) void letDown(link)
+      return
+    case 'moved':
+      return moved(link, { invite: msg.to as string, seat: msg.seat as string }, msg.name as string)
     case 'paused':
       // An agent's copy doesn't come back by itself.
       if (link.agent) return finish(link, 'ended', 'The person sharing closed the document.')
@@ -770,7 +816,7 @@ function handleMessage(
       return waitForHost(link)
     case 'end': {
       // An agent's copy that just left can still hear it, and its document is freed by then.
-      if (link.closed) return
+      if (link.closed || distrusts(link)) return
       // The tab stays, with a bar that says so and offers to save it (App.tsx, web/WebApp.tsx).
       if (msg.reason === 'removed') return removed(link)
       return stopped(link, !!msg.missing)
@@ -778,6 +824,7 @@ function handleMessage(
     case 'error': {
       const code = msg.code as string
       if (code === 'bad-message' && link.welcomed) return
+      if ((code === 'removed' || code === 'no-session') && distrusts(link)) return
       if (code === 'removed' && link.recovering) return removed(link)
       // It hangs up next, which has this copy try again.
       if (code === 'paused' && link.recovering) return waitForHost(link)
@@ -1125,6 +1172,7 @@ export async function goOn(tabId: string, path: string, bytes: Uint8Array): Prom
       usePausedOffers.setState({ [tabId]: on.session })
       return null
     }
+    if (on.state === 'moved') return await followOwnDocument(on, [path, await digest(bytes)], () => tabId)
     return (await hostAgain(on, path, () => tabId)).bytes
   } catch (err) {
     const { title = '' } = useWorkspace.getState().tabs.find((t) => t.id === tabId) ?? {}
@@ -1133,13 +1181,38 @@ export async function goOn(tabId: string, path: string, bytes: Uint8Array): Prom
   }
 }
 
+/** Opens this person's own document from what Writan kept, and follows it at whoever has it now, to get it back. */
+async function followOwnDocument(on: GoneOn & { state: 'moved' }, file: [string, string] | null, open: (doc: Opened) => string | null): Promise<Uint8Array | null> {
+  const id = `own/${on.session}`
+  const link: Link = { ...newLink(personName() || 'The person sharing'), shared: id, owns: { session: on.session, file }, seat: on.seat, ways: [{ invite: on.to, seat: on.seat }], invite: { url: on.to, token: '', p2p: true }, recovering: true }
+  await followOwn(on.session, { id, client: link.client, clientKey: link.clientKey, ...BUILD })
+  const { invoke } = await import('@tauri-apps/api/core')
+  const kept = decodeBinaryEnvelope(new Uint8Array(await invoke<ArrayBuffer>('shared_kept_open', { id })))
+  if (!kept) return null
+  const msg = kept.msg as { session: { name: string; kind: string }; seq: number; h: string; client: string; clientKey: string; unsent: Unsent | null }
+  const tabId = open({ bytes: kept.payload, ...msg.session })
+  if (!tabId) return null
+  Object.assign(link, { tabId, client: msg.client, clientKey: msg.clientKey, h: msg.h, queuedSeq: msg.seq, unsent: msg.unsent })
+  const ops = (kept.msg.ops as unknown[]).length ? rawItems(kept.text, 'ops') : []
+  link.queue = ops.map((data, i) => ({ data, client: null, seq: i + 1 }))
+  links.set(tabId, link)
+  const name = on.name || 'Someone'
+  const you: Peer = { client: link.client, name: link.name, color: colorFor(link.name || link.client) }
+  useCollab.setState({ [tabId]: { role: 'guest', status: 'connecting', you, invite: null, code: null, addresses: [], peers: [{ client: '', name, color: colorFor(name), host: true }], message: `Getting the latest changes from ${name}…` } })
+  return kept.payload
+}
+
 /** Goes on with a paused session in a tab of its own, which has no file until it's saved: its own has
  * something else in it now, or is gone. Returns the tab's id. */
 export async function goOnApart(session: string): Promise<string | null> {
   try {
     const on = await resumeApart(session)
-    if (on.state !== 'shared') return null
     let tabId: string | null = null
+    if (on.state === 'moved') await followOwnDocument(on, null, ({ bytes, name, kind }) => (tabId = useWorkspace.getState().openUnsaved(bytes, `${stripExtension(name)}.${kind}`)))
+    if (on.state !== 'shared') {
+      if (tabId) wakeTab(tabId)
+      return tabId
+    }
     // One that never had a file has nothing to be told apart from.
     const which = on.hasFile ? ' (shared version)' : ''
     await hostAgain(on, null, ({ bytes, name, kind }) => (tabId = useWorkspace.getState().openUnsaved(bytes, `${stripExtension(name)}${which}.${kind}`)))
@@ -1322,7 +1395,13 @@ async function openCopy(id: string, now?: string): Promise<string | null> {
     const msg = kept.msg as { session: { name: string; kind: string }; seq: number; h: string; client: string; clientKey: string; unsent: Unsent | null }
     const way = await wayBack(id)
     const { seat, invite } = { ...way, invite: now ?? way.invite }
-    const link: Link = { ...newLink(personName()), client: msg.client, clientKey: msg.clientKey, shared: id, seat, invite: { url: invite, token: '', p2p: true }, h: msg.h, queuedSeq: msg.seq, unsent: msg.unsent, recovering: true }
+    // Where it was last, unless its host was just looked up.
+    const home = { invite, seat }
+    const ways = [...(way.meanwhile && !now ? [way.meanwhile] : []), home]
+    const link: Link = { ...newLink(personName()), client: msg.client, clientKey: msg.clientKey, shared: id, seat, invite: { url: invite, token: '', p2p: true }, h: msg.h, queuedSeq: msg.seq, unsent: msg.unsent, recovering: true, ways, home }
+    // It's on this computer, from when its host left.
+    const here = await standing(id).catch(() => null)
+    if (here) comeHere(link, here)
     const ops = (kept.msg.ops as Record<string, unknown>[]).length ? rawItems(kept.text, 'ops') : []
     link.queue = ops.map((data, i) => ({ data, client: null, seq: i + 1 }))
     const entry = () => useSharedWithMe.getState().documents.find((d) => d.id === id)
@@ -1388,14 +1467,23 @@ function lostTransport(link: Link, reason: string, hold = false) {
   setPlaces(link.tabId, () => null)
   const host = useCollab.getState()[link.tabId]?.peers.find((p) => p.host)?.name || 'the person sharing'
   update(link.tabId, { status: 'connecting', message: `Lost the connection to ${host}. Reconnecting… Keep editing: your changes go once it’s back.`, waiting: [] })
+  if (link.owns) outOfReach(link)
   if (!hold) scheduleReconnect(link)
+}
+
+/** The person's own document is with someone who isn't here now. */
+function outOfReach(link: Link) {
+  const host = hostName(link)
+  update(link.tabId, { message: `${host} has newer changes, but can’t be reached. Keep editing: yours are added once ${host} is back.` })
 }
 
 /** The person sharing closed the document, or hasn't opened it again since their Writan stopped: this
  * copy goes on trying, and says what it waits for. */
 function waitForHost(link: Link) {
   if (!link.recovering || link.closed) return
+  if (link.standing) return void goneFromHere(link)
   const host = hostName(link)
+  if (link.owns) return outOfReach(link)
   // Everyone's changes go through the host, so until then the guests don't have each other's either.
   const others = useCollab.getState()[link.tabId]?.peers.some((p) => !p.host && !p.agent)
   const what = others ? 'you and the others get each other’s changes' : 'your changes go'
@@ -1454,14 +1542,27 @@ async function apart(link: Link) {
 /** One reconnect attempt. The same client id goes in the hello, so the relay takes the old connection's place and answers with the whole log; `start` applies only what this copy hasn't seen and replays what the relay never took. */
 async function reconnect(link: Link) {
   if (link.closed || !link.recovering || !link.invite) return
-  const invite = link.invite
   const connection = ++link.connection
+  if (link.standIn && !link.standing) {
+    // Whoever had the session went quiet before saying whether this computer has it now. Someone who's here was told so.
+    const now = link.owns ? await isSure(link.standIn.session).catch(() => false) : await standing(link.shared!).catch(() => null)
+    if (link.closed || link.connection !== connection) return
+    if (now === true) return void takeBack(link)
+    if (now && now.needed) comeHere(link, now)
+  }
+  const way = link.standing ? undefined : link.ways?.[(link.tried ?? 0) % link.ways.length]
+  if (way) {
+    link.invite = { url: way.invite, token: '', p2p: true }
+    link.seat = way.seat
+    link.tried = (link.tried ?? 0) + 1
+  }
+  const invite = link.invite
   // The attempt is current until another drop starts one after it. It stays current once it's
   // live (`recovering` is false then): its messages are the document's again.
   const current = () => !link.closed && link.connection === connection
   const events = {
     message: (data: string) => {
-      if (current()) onMessage(link, data)
+      if (current() || link.handing) onMessage(link, data)
     },
     binary: (frame: Uint8Array) => {
       if (current()) onBinary(link, frame)
@@ -1475,7 +1576,7 @@ async function reconnect(link: Link) {
   }
   try {
     const as = invite.p2p && link.seat ? { seat: link.seat, resume: true } : undefined
-    const opened = invite.p2p ? await connectP2p(invite.url, link.name, events, as, keeping(link)) : await connect(invite.url, events).then((transport) => ({ transport, token: invite.token, seat: '' }))
+    const opened = invite.p2p ? await connectP2p(invite.url, link.name, events, as, keeping(link)) : await connect(invite.url, events, link.standing ? keeping(link) : undefined).then((transport) => ({ transport, token: invite.token, seat: '' }))
     if (!current()) {
       opened.transport.close()
       return
@@ -1483,9 +1584,25 @@ async function reconnect(link: Link) {
     link.transport = opened.transport
     link.token = opened.token
     if (opened.seat) link.seat = opened.seat
-    hello(link, opened.token, { since: Math.max(link.seq, link.queuedSeq), h: link.h })
+    if (way) foundAt(link, way)
+    hello(link, opened.token, { since: Math.max(link.seq, link.queuedSeq), h: link.h, ...(link.standing ? { hostKey: link.standIn!.hostKey } : {}) })
   } catch (err) {
     if (!current()) return
+    const to = movedTo(err)
+    if (to) {
+      // Whoever had it gave it back just before Writan stopped here.
+      if (link.owns && (await isHere(to.invite).catch(() => false))) return void takeBack(link)
+      if (!current()) return
+      lookAt(link, to)
+      return void reconnect(link)
+    }
+    if (link.standing) return void goneFromHere(link)
+    if (way && elsewhere(link, way) && ['no-session', 'no-seat', 'removed'].includes(reasonFor(err) ?? '')) {
+      // Whoever had it for the host doesn't any more. Only the host can say that it's over.
+      if (link.owns) return void takeBack(link)
+      link.ways = link.ways!.filter((w) => w !== way)
+      return scheduleReconnect(link)
+    }
     const message = String((err as Error)?.message ?? err)
     const reason = reasonFor(err)
     if (reason === 'removed' || /removed you/.test(message)) return removed(link)
@@ -1500,12 +1617,185 @@ async function reconnect(link: Link) {
       update(link.tabId, { message: `${hostName(link)} has another version of Writan now. Keep editing: your changes go once you both have the same one.` })
       return scheduleReconnect(link)
     }
-    if (reconnectFatal(message)) {
+    if (link.owns) outOfReach(link)
+    else if (reconnectFatal(message)) {
       finish(link, 'disconnected', 'Couldn’t reconnect to the person sharing. Your copy is still here; save a copy to keep your changes.')
       return
     }
     scheduleReconnect(link)
   }
+}
+
+/** Whether a way leads to someone who has the document for its host. */
+const elsewhere = (link: Link, way: Way) => sharedId(way.invite) !== link.shared
+
+/** What's only the owner's to say, that it's over or someone is out, counts for nothing from whoever has the session
+ * for them. They don't have it any more then, and hang up next. */
+function distrusts(link: Link): boolean {
+  const [way] = link.ways ?? []
+  if (link.role === 'host' || !way || !elsewhere(link, way)) return false
+  // (The owner asks there once more, and hears that nobody has it.)
+  if (!link.owns) link.ways = link.ways!.filter((w) => w !== way)
+  return true
+}
+
+/** A document is somewhere else now: looks there first from now on, and then where its host was. */
+function lookAt(link: Link, to: Way) {
+  const back = link.home && !elsewhere(link, to)
+  // Nobody else gets to see that seat.
+  const way = back ? (link.home = { invite: to.invite, seat: link.home!.seat }) : to
+  if (!way.seat) return
+  link.ways = link.home && !back ? [way, link.home] : [way]
+  link.tried = 0
+  link.told = way.invite
+}
+
+/** This copy got through to a document there. */
+function foundAt(link: Link, way: Way) {
+  link.tried = 0
+  if (!link.ways || link.owns || !link.shared) return
+  link.ways = [way, ...link.ways.filter((w) => w !== way && !elsewhere(link, w))]
+  void movedShared(link.shared, elsewhere(link, way) ? way : null)
+}
+
+/** The host leaves and asks this computer to have the session, or its owner gets it back. */
+async function offered(link: Link, offer: string, before?: Promise<void>) {
+  const { transport, owns } = link
+  const say = (msg: Record<string, unknown>) => transport?.send(JSON.stringify(msg))
+  await before
+  try {
+    // What an earlier one opened here, whose answer never got there.
+    if (link.standIn) await letDown(link)
+    if (!canHost(link)) throw new Error('This copy isn’t kept.')
+    link.standIn = await standIn(link.shared!, offer, owns?.file ?? null)
+    if (link.closed || link.transport !== transport) throw new Error('It’s asked again if it’s still wanted.')
+    say({ t: 'standing-in', to: link.standIn.to })
+  } catch (err) {
+    console.warn(err)
+    say({ t: 'cannot' })
+    if (link.standIn) await letDown(link)
+    // It goes on there meanwhile.
+    if (owns) window.setTimeout(() => link.owns && link.live && say({ t: 'hand-over' }), ASK_AGAIN)
+  }
+}
+/** How long the owner waits after they couldn't have their session back. */
+const ASK_AGAIN = 20_000
+
+async function letDown(link: Link) {
+  const at = link.standIn
+  link.standIn = undefined
+  if (at) await standDown(at.session).catch((err) => console.warn(err))
+}
+
+/** How long the others have to come along before they've joined anew. */
+const ALONG = 30_000
+
+/** The session is somewhere else now, at `name`'s: here, when this copy was asked to have it. */
+function moved(link: Link, to: Way, name: string) {
+  const { standIn: here, owns, tabId } = link
+  const peers = useCollab.getState()[tabId]?.peers ?? []
+  // Whoever had it left, unless its owner is back.
+  const gone = owns || !elsewhere(link, to) ? undefined : peers.find((p) => p.host)
+  if (gone) arrive(tabId, gone, false)
+  link.along = { clients: new Set(peers.map((p) => p.client)), until: Date.now() + ALONG }
+  if (gone) link.along.clients.delete(gone.client)
+  if (!here || here.to !== to.invite) {
+    link.standing = false
+    update(tabId, { keeper: undefined, peers: hostedBy(peers, name) })
+    if (here) void letDown(link)
+    // An agent's copy doesn't come along, as after a dropped connection.
+    if (link.agent) return finish(link, 'ended', 'The person sharing closed the document.')
+    lookAt(link, to)
+  } else comeHere(link, here)
+  drop(link)
+  if (owns && link.standing) return void isBack(link, owns, here!)
+  void reconnect(link)
+  update(tabId, { waiting: [] })
+}
+
+/** `peers`, with the one called `name` as the host. */
+function hostedBy(peers: Peer[], name: string): Peer[] {
+  const at = peers.findIndex((p) => p.name === name && !p.agent)
+  const all = peers.map((p, i) => ({ ...p, host: i === at }))
+  return at < 0 ? [...all, { client: '', name, color: colorFor(name), host: true }] : all
+}
+
+/** The session was on this computer, and its owner or someone else got it before this copy was back in it. */
+async function goneFromHere(link: Link) {
+  const at = link.standIn!
+  link.standing = false
+  link.standIn = undefined
+  const { keeper, peers } = useCollab.getState()[link.tabId] ?? {}
+  update(link.tabId, { keeper: undefined, ...(keeper && peers ? { peers: hostedBy(peers, keeper) } : {}) })
+  drop(link)
+  const { connection } = link
+  const to = await wentTo(at.session).catch(() => null)
+  if (link.closed || link.connection !== connection) return
+  if (to) lookAt(link, { invite: to[0], seat: to[1] })
+  void reconnect(link)
+}
+
+/** This copy goes on with the session that's on its own computer. */
+function comeHere(link: Link, at: StandIn) {
+  if (!link.owns) update(link.tabId, { keeper: useSharedWithMe.getState().documents.find((d) => d.id === link.shared)?.name || hostName(link) })
+  link.standIn = at
+  link.standing = true
+  link.invite = { url: at.localUrl, token: at.token }
+  link.token = at.token
+}
+
+/** Lets go of a connection to go on with another, with nothing to say about it unless that takes long. */
+function drop(link: Link) {
+  link.connection += 1
+  link.transport?.close()
+  link.transport = null
+  link.live = false
+  link.welcomed = false
+  link.recovering = true
+  link.reconnectTries = 0
+  if (link.presenceTimer !== null) window.clearTimeout(link.presenceTimer)
+  link.presenceTimer = null
+  setPlaces(link.tabId, () => null)
+}
+
+/** The owner has their document again, and shares it as before. */
+async function isBack(link: Link, owns: NonNullable<Link['owns']>, at: Arrived) {
+  const kept = link.shared
+  link.standing = false
+  link.owns = link.ways = link.shared = undefined
+  Object.assign(link, { role: 'host', session: at.session, path: owns.file?.[0] ?? null, saved: at.saved, arrived: at, standIn: undefined, seat: undefined, invite: { url: at.localUrl, token: at.token }, token: at.token })
+  update(link.tabId, { role: 'host', status: 'connecting', message: null, code: null, addresses: [] })
+  const events: TransportEvents = {
+    message: (data) => onMessage(link, data),
+    binary: (frame) => onBinary(link, frame),
+    closed: (reason) => finish(link, 'disconnected', `Sharing stopped: ${reason}`, true),
+  }
+  try {
+    link.transport = await connect(at.localUrl, events)
+    if (link.closed) return link.transport.close()
+    hello(link, at.token, { hostKey: at.hostKey, since: Math.max(link.seq, link.queuedSeq), h: link.h })
+    // The copy that followed it is of no use any more.
+    if (kept) letGoOfKept(kept, link.tabId, link.unsentWrite)
+    void giveCode(link)
+  } catch (err) {
+    finish(link, 'disconnected', String((err as Error)?.message ?? err), true)
+  }
+}
+
+/** Whoever was asked to have the owner's document doesn't, so nobody changed it since: it's shared from here again. */
+async function takeBack(link: Link) {
+  const { owns, standIn: here } = link
+  if (!owns) return
+  // It was opened here already.
+  if (here) {
+    drop(link)
+    return isBack(link, owns, here)
+  }
+  const on = await (owns.file ? resume(...owns.file, true) : resumeApart(owns.session, true)).catch(() => null)
+  if (link.closed) return
+  if (on?.state !== 'shared') return scheduleReconnect(link)
+  drop(link)
+  await isBack(link, owns, on)
 }
 
 /** A shared document as the relay first sends it. */
@@ -1579,7 +1869,10 @@ async function follow(invite: Invite, link: Link, open: (doc: Opened) => string,
         if (link.closed) return transport.close()
         link.transport = transport
         link.token = token
-        if (!link.agent && seat) link.seat = seat
+        if (!link.agent && seat) {
+          link.seat = seat
+          link.home = { invite: invite.url, seat }
+        }
         hello(link, token, extra)
       })
       .catch(reject)
@@ -1672,17 +1965,79 @@ export function stop(tabId: string) {
 /** A shared tab closed. A guest leaves, and their copy stays for the next time. What's only shared with
  * this computer's agents ends. A document shared with people is only paused: it goes on when it's opened again. */
 function closed(tabId: string) {
-  const role = links.get(tabId)?.role
-  if (role === 'guest') return leave(tabId, () => ({ t: 'bye' }), true)
-  if (role !== 'host' || useCollab.getState()[tabId]?.private) return stop(tabId)
+  const link = links.get(tabId)
+  if (link?.role === 'guest' && !link.standing) return leave(tabId, () => ({ t: 'bye' }), true)
+  if (!link || useCollab.getState()[tabId]?.private) return stop(tabId)
+  // Someone else goes on with it, if anyone's here who can. The relay knows, and pauses it otherwise.
+  const arrived = link.standing ? link.standIn : link.arrived
+  if (link.live ? useCollab.getState()[tabId]?.peers.some((p) => !p.agent) : arrived) return leave(tabId, null, true, handingOver(link, arrived))
   leave(tabId, () => ({ t: 'pause' }), true)
 }
 
-function leave(tabId: string, goodbye: (link: Link) => Record<string, unknown>, pause = false) {
+/** How long whoever leaves waits for someone else to have the session. */
+const HAND_OVER = 12_000
+/** The documents on their way to someone else, and how to stop waiting for each. */
+const onTheWay = new Map<Promise<void>, () => void>()
+/** Those with a file, by its name, as a path can be written in more than one way. Opening it again waits until it's
+ * known where the session went. */
+const filesOnTheWay = new Map<string, Promise<void>>()
+const fileKey = (path: string) => (path.split(/[\\/]/).pop() ?? path).toLowerCase()
+collabHooks.handedOver = (path) => filesOnTheWay.get(fileKey(path)) ?? null
+
+/** Asks the relay for someone else to have the session its host leaves, and waits for that. The tab is gone by then. */
+function handingOver(link: Link, arrived?: Arrived): Promise<void> {
+  const file = link.path && fileKey(link.path)
+  let { transport } = link
+  // It's still needed once the copy here is finished.
+  link.transport = null
+  let giveUp = () => {}
+  const done = new Promise<void>((resolve) => {
+    link.handing = resolve
+    if (link.live) transport?.send(JSON.stringify({ t: 'hand-over' }))
+    else {
+      // This computer has just got it, and this copy isn't back in it yet.
+      transport?.close()
+      const { localUrl, token, hostKey } = arrived!
+      connect(localUrl, { message: (data) => onMessage(link, data), binary: () => {}, closed: () => resolve() }).then((opened) => {
+        link.transport = opened
+        hello(link, token, { since: Math.max(link.seq, link.queuedSeq), h: link.h, hostKey })
+        link.transport = null
+        transport = opened
+        opened.send(JSON.stringify({ t: 'hand-over' }))
+      }, () => resolve())
+    }
+    giveUp = () => {
+      transport?.send(JSON.stringify({ t: 'pause' }))
+      window.setTimeout(resolve, 200)
+    }
+    // They all took too long.
+    window.setTimeout(giveUp, HAND_OVER)
+  }).finally(() => {
+    transport?.close()
+    onTheWay.delete(done)
+    if (file && filesOnTheWay.get(file) === done) filesOnTheWay.delete(file)
+  })
+  onTheWay.set(done, giveUp)
+  if (file) filesOnTheWay.set(file, done)
+  return done
+}
+collabHooks.handOver = () => {
+  for (const [tabId, link] of [...links]) {
+    if (!(link.role === 'host' || link.standing) || useCollab.getState()[tabId]?.private) continue
+    const waits = onTheWay.size
+    closed(tabId)
+    const title = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.title
+    // Only seen when someone opens Writan again meanwhile.
+    if (onTheWay.size > waits && title) useCollecting.setState({ [tabId]: { title: stripExtension(title), names: [] } })
+  }
+  return onTheWay.size ? Promise.all(onTheWay.keys()).then(() => useCollecting.setState({}, true)) : null
+}
+
+function leave(tabId: string, goodbye: ((link: Link) => Record<string, unknown>) | null, pause = false, after?: Promise<void>) {
   const link = links.get(tabId)
   if (link) {
-    link.transport?.send(JSON.stringify(goodbye(link)))
-    finish(link, 'ended', null, pause)
+    if (goodbye) link.transport?.send(JSON.stringify(goodbye(link)))
+    finish(link, 'ended', null, pause, after)
   }
   useCollab.setState((s) => {
     const { [tabId]: _gone, ...rest } = s
@@ -1835,7 +2190,7 @@ const SHOW_AFTER = 400
  */
 export async function collect(tabId: string): Promise<() => void> {
   const link = links.get(tabId)
-  if (!link || link.role !== 'host' || (!link.live && !stopping.has(tabId))) return () => {}
+  if (!link || !(link.role === 'host' || link.standing) || (!link.live && !stopping.has(tabId))) return () => {}
   let c = stopping.get(tabId)
   if (!c) {
     const others = useCollab.getState()[tabId]?.peers ?? []
@@ -1856,7 +2211,10 @@ export async function collect(tabId: string): Promise<() => void> {
   }
 }
 collabHooks.collect = collect
-collabRuntime.skipCollecting = () => stopping.forEach((c) => (c.skip = true))
+collabRuntime.skipCollecting = () => {
+  stopping.forEach((c) => (c.skip = true))
+  onTheWay.forEach((giveUp) => giveUp())
+}
 
 async function collecting(link: Link, c: Stopping) {
   const { tabId } = link

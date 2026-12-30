@@ -328,6 +328,9 @@ struct Answer {
     error: String,
     #[serde(default)]
     message: String,
+    /// Someone else has the session now (`moved`): their invite. The seat is for there.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    to: String,
 }
 
 async fn answer(send: &mut SendStream, a: &Answer) -> Result<(), String> {
@@ -495,6 +498,16 @@ impl P2pHost {
         let there = inner.sessions.entry(session.to_owned()).or_insert(entry);
         there.key.clone_from(&key);
         Ok(key)
+    }
+
+    /// An invite to `session` for someone who has a seat there: its key lets nobody in.
+    pub fn invite(&self, session: &str) -> Result<String, String> {
+        encode_invite(&DirectoryEntry {
+            addr: self.endpoint.addr(),
+            session: session.to_owned(),
+            key: String::new(),
+            build: self.build(),
+        })
     }
 
     /// Lets those back into `session` who have a seat, before it has a code or without one. Nothing
@@ -898,6 +911,16 @@ async fn admit(
         let _ = answer(send, &refuse("bad-message")).await;
         return None;
     };
+    // Someone who wasn't here when it went to someone else (`handover.rs`).
+    if let Some((to, seat)) = bridge.moved_to(&join.session, &hashed(&join.seat)) {
+        let moved = Answer {
+            to,
+            seat,
+            ..refuse("moved")
+        };
+        let _ = answer(send, &moved).await;
+        return None;
+    }
     // Its host closed it a moment ago, so nobody's seat is known, though it still is.
     if bridge.is_paused(&join.session) {
         let _ = answer(send, &refuse("paused")).await;
@@ -1257,6 +1280,14 @@ async fn connect_with(
     Ok((P2pClient { tx }, token, seat))
 }
 
+/// How the error starts that says where a session is now, before that invite and the seat there.
+const MOVED: &str = "moved: ";
+
+/// Where a session is now and this person's seat there, when that's what an error of [`connect`] says.
+pub fn moved_to(error: &str) -> Option<(&str, &str)> {
+    error.strip_prefix(MOVED)?.split_once(' ')
+}
+
 /// The host's next answer, within `wait`. What the host wrote or closed the connection with isn't
 /// repeated, since that could say anything.
 async fn next_answer(recv: &mut RecvStream, wait: Duration) -> Result<Answer, String> {
@@ -1269,6 +1300,8 @@ async fn next_answer(recv: &mut RecvStream, wait: Duration) -> Result<Answer, St
     let a: Answer = serde_json::from_str(&text).map_err(|_| UNEXPECTED.to_owned())?;
     if a.error.is_empty() {
         Ok(a)
+    } else if a.error == "moved" && parse_invite(&a.to).is_ok() {
+        Err(format!("{MOVED}{} {}", a.to, a.seat))
     } else {
         Err(refusal(&a.error).to_owned())
     }
@@ -2188,6 +2221,55 @@ mod tests {
             resume: true,
             ..person(name)
         }
+    }
+
+    /// Kim is away while Lee gets the document from its owner, who's still there to say so. Lee's computer lets Kim
+    /// in with the seat that's for there, and with nothing else.
+    #[test]
+    fn someone_who_was_away_hears_where_it_went() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let (server, host) = sharing(Arc::new(Events::default())).await;
+            let bridge = server.bridge();
+            let (h, _hrx) = bridge.connect_async("doc");
+            bridge.handle(h, HOST_HELLO);
+            let lets_in = let_everyone_in(&host);
+            let to = || invite(&host, "doc", "key");
+            let (lee, _, lees, mut rx) = join_as(to(), person("Lee")).await.unwrap();
+            let (kim, _, kims, _) = join_as(to(), person("Kim")).await.unwrap();
+            lets_in.abort();
+            kim.close();
+            let hello = hello_from("lee", "Lee").replace("\"v\":1", "\"v\":1,\"canHost\":true");
+            assert!(lee.send(hello));
+            next(&mut rx).await;
+            server.keep_for_tests("doc");
+            bridge.handle(h, r#"{"t":"hand-over"}"#);
+            while !next(&mut rx).await.contains(r#""t":"stand-in""#) {}
+
+            // Lee's Writan, which lets those in who have a seat there.
+            let theirs = Server::start(Policy::Registered, &[0]).unwrap();
+            theirs.register("doc", "tok2", "hk2");
+            let lees_host = self::host(&theirs, Arc::new(Events::default())).await;
+            lees_host.let_back("doc", "tok2").unwrap();
+            let at_lees = lees_host.invite("doc").unwrap();
+            let said = serde_json::json!({ "t": "standing-in", "to": at_lees });
+            assert!(lee.send(said.to_string()));
+            while !next(&mut rx).await.contains(r#""t":"moved""#) {}
+
+            let went = join_as(to(), coming_back("Kim", &kims))
+                .await
+                .err()
+                .unwrap();
+            let (there, seat) = moved_to(&went).expect(&went);
+            assert_eq!(there, at_lees);
+            assert!(seat != kims && seat != lees && !seat.is_empty());
+            theirs.bridge().let_in("doc", &hashed(seat), "Kim");
+            let there = || parse_invite(there).unwrap();
+            let (_, token, ..) = join_as(there(), coming_back("Kim", seat)).await.unwrap();
+            assert_eq!(token, "tok2");
+            // The seat for the owner's is no good there, and that invite has no key to ask with.
+            assert!(join_as(there(), coming_back("Kim", &kims)).await.is_err());
+            assert!(join_as(there(), person("Kim")).await.is_err());
+        });
     }
 
     const REMOVED: &str = "The person sharing removed you from this document.";

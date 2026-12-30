@@ -630,6 +630,28 @@ export async function onCloseRequested(ask: (close: () => Promise<void>) => Prom
   })
 }
 
+/** Takes the window away while Writan finishes something before it quits, and returns whether it did.
+ * Not in full screen, where macOS would leave an empty space. */
+export async function hideWindow(): Promise<boolean> {
+  if (!isTauri) return false
+  const { getCurrentWindow } = await import('@tauri-apps/api/window')
+  const win = getCurrentWindow()
+  if (await win.isFullscreen()) return false
+  await win.hide()
+  return true
+}
+export async function showWindow(): Promise<void> {
+  if (!isTauri) return
+  const { getCurrentWindow } = await import('@tauri-apps/api/window')
+  await getCurrentWindow().show()
+}
+/** Whether the window is there. After `hideWindow`, opening Writan again or a file with it brings it back. */
+export async function windowShows(): Promise<boolean> {
+  if (!isTauri) return true
+  const { getCurrentWindow } = await import('@tauri-apps/api/window')
+  return getCurrentWindow().isVisible()
+}
+
 /** Asks about a guest's copy of a document `host` shares, whose last changes haven't reached them.
  * `refused`: among them what's typed in a cell that doesn't allow it, which no copy can have. */
 export async function askSaveCopy(name: string, host: string, refused: boolean): Promise<'save' | 'discard' | 'cancel'> {

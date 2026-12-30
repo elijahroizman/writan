@@ -39,6 +39,9 @@ struct Document {
     name: String,
     /// When it was last opened, in seconds since 1970.
     opened: u64,
+    /// Where it is while someone else has it for its host (`handover.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    meanwhile: Option<WayBack>,
 }
 
 /// The file.
@@ -58,10 +61,19 @@ pub struct Listed {
 }
 
 /// What the page dials with.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct WayBack {
     invite: String,
     seat: String,
+}
+
+/// The host, and first whoever has the document for them.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct WaysBack {
+    invite: String,
+    seat: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    meanwhile: Option<WayBack>,
 }
 
 impl Document {
@@ -165,6 +177,8 @@ impl SharedWithMe {
         let id = document.id().ok_or("That isn't a shared document.")?;
         let _file = self.file.lock().unwrap();
         let mut list = self.read()?;
+        let before = list.documents.iter().find(|d| d.id().as_ref() == Some(&id));
+        document.meanwhile = before.and_then(|d| d.meanwhile.clone());
         list.documents.retain(|d| d.id().as_ref() != Some(&id));
         list.documents.push(document);
         list.documents.sort_by_key(|d| std::cmp::Reverse(d.opened));
@@ -184,15 +198,34 @@ impl SharedWithMe {
         self.write(&list)
     }
 
-    fn way_back(&self, id: &str) -> Result<WayBack, String> {
+    /// Someone else has the document for its host now, or (`None`) the host has it again.
+    fn moved(&self, id: &str, to: Option<WayBack>) -> Result<(), String> {
+        if let Some(to) = &to {
+            parse_invite(&to.invite)?;
+            if to.invite.len() > MAX_INVITE || to.seat.len() > MAX_INVITE {
+                return Err("That invite is too long.".into());
+            }
+        }
+        let _file = self.file.lock().unwrap();
+        let mut list = self.read()?;
+        let is = |d: &&mut Document| d.id().as_deref() == Some(id);
+        match list.documents.iter_mut().find(is) {
+            Some(d) if d.meanwhile != to => d.meanwhile = to,
+            _ => return Ok(()),
+        }
+        self.write(&list)
+    }
+
+    fn way_back(&self, id: &str) -> Result<WaysBack, String> {
         let _file = self.file.lock().unwrap();
         let mut documents = self.read()?.documents.into_iter();
         let d = documents
             .find(|d| d.id().as_deref() == Some(id))
             .ok_or("That document isn't in the list any more.")?;
-        Ok(WayBack {
+        Ok(WaysBack {
             invite: d.invite,
             seat: d.seat,
+            meanwhile: d.meanwhile,
         })
     }
 }
@@ -239,6 +272,7 @@ pub async fn shared_with_me_keep(
         kind,
         name,
         opened,
+        meanwhile: None,
     };
     on_disk(move |s| s.keep(document)).await
 }
@@ -249,9 +283,15 @@ pub async fn shared_with_me_forget(id: String) -> Result<(), String> {
     on_disk(move |s| s.forget(&id)).await
 }
 
+/// See `SharedWithMe::moved`.
+#[tauri::command]
+pub async fn shared_with_me_moved(id: String, to: Option<WayBack>) -> Result<(), String> {
+    on_disk(move |s| s.moved(&id, to)).await
+}
+
 /// What to come back to a document with (`collab_connect_p2p` with `resume`).
 #[tauri::command]
-pub async fn shared_with_me_open(id: String) -> Result<WayBack, String> {
+pub async fn shared_with_me_open(id: String) -> Result<WaysBack, String> {
     on_disk(move |s| s.way_back(&id)).await
 }
 
@@ -281,6 +321,7 @@ mod tests {
             kind: "xlsx".into(),
             name: "Sam".into(),
             opened,
+            meanwhile: None,
         }
     }
 
