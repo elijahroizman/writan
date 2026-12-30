@@ -348,6 +348,7 @@ collabHooks.hosting = (tabId) => {
   const share = useCollab.getState()[tabId]
   return share?.role === 'host' && !share.private && (share.status === 'live' || share.status === 'connecting')
 }
+collabHooks.pauses = (tabId) => collabHooks.hosting(tabId) && !useCollab.getState()[tabId]?.unkept
 
 /** Tabs that show a file something else changed while its sharing was paused, with the session that
  * has the shared version (`SharedVersion` in App.tsx). */

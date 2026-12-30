@@ -34,7 +34,7 @@ Closing the tab or quitting Writan only pauses sharing. Open the same file again
 - Writan first waits a few seconds for the others' last changes.
 - If you choose **Don't Save**, the file stays as it is. The shared version keeps the changes, so they're back when you open it.
 - If something else changed the file meanwhile, it opens as it is now and isn't shared. **Open Shared Version** opens what the others have, in its own tab.
-- If you moved the file, or never saved the document, Writan offers the shared version the next time it starts.
+- If you moved the file, Writan offers the shared version the next time it starts. If you never saved the document, it does so each time, until you open or delete it.
 
 Writan keeps a paused document for 14 days after you last had it open. Then it deletes it if your file has everything in it, and asks you if not.
 
