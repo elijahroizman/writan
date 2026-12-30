@@ -30,7 +30,7 @@ No. **Copy link** in the Share panel gives them a link that opens the document i
 
 ## Can I edit with someone while my computer is off?
 
-No. The document stays on your computer, so sharing stops when you quit Writan. Everyone keeps a copy.
+They can keep editing their own copy, but not see each other's changes. The document stays on your computer, so sharing pauses when you quit Writan. When you open the document again, everyone's changes come together. See [closing a document you share](sharing.md#close-a-document-you-share).
 
 ## Which AI agents work with it?
 

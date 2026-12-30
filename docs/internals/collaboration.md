@@ -116,7 +116,8 @@ A picture's bytes go with the first change that uses it. A change can be at most
 JSON text frames at `/v1/<session>`, and binary envelopes for the opening bytes. The `*In` structs and `Relay::handle` in `relay.rs` list them. What isn't obvious:
 
 - The relay answers a message it doesn't know with `bad-message`, which a copy ignores. So a copy has to know beforehand what it can send: `features` in `welcome` says what a relay does beyond version 1.
-- Only the host's page can send `end`, `closing`, `hold`, `save` and `remove`.
+- Only the host's page can send `end`, `pause`, `closing`, `hold`, `save` and `remove`.
+- Every `op` and `welcome` has `h`, the name of the last change, which a copy [comes back with](collaboration-connections.md#when-the-connection-drops).
 - A client id belongs to whoever used it first, by a `clientKey`. The relay keeps that after they leave, so nobody can take over a guest's name on old changes.
 - A `join` for someone already here replaces what was known about them. That's how a rename travels.
 - Writan 1.1 and earlier send `say` and `listen`. The relay ignores both, and has to go on doing so.
