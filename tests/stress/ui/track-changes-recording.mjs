@@ -35,7 +35,9 @@ await page.waitForTimeout(500)
 
 // ── Recording
 check('tracking starts off for this file', !(await editor(() => window.__docxEditor.state.tracking)))
+await page.getByRole('tab', { name: 'Document', exact: true }).click()
 await page.getByRole('switch', { name: 'Track changes' }).click()
+await page.getByRole('tab', { name: 'Edit', exact: true }).click()
 check('the switch turns tracking on', await editor(() => window.__docxEditor.state.tracking))
 check('turning it on is an unsaved change', await editor(() => window.__docxEditor.state.dirty))
 

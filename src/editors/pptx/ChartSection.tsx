@@ -84,39 +84,33 @@ export function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: 
       <TextEntry label="Chart title" value={chart.title} commit={(value) => edit('title', value)} />
       {chart.axes && (
         <div className="grid-2">
-          <TextEntry label={chart.kind === 'scatter' ? 'X axis title' : 'Category axis title'} value={chart.axes[0]} commit={(value) => edit('categoryTitle', value)} />
-          <TextEntry label={chart.kind === 'scatter' ? 'Y axis title' : 'Value axis title'} value={chart.axes[1]} commit={(value) => edit('valueTitle', value)} />
+          <TextEntry label={'X axis title'} value={chart.axes[0]} commit={(value) => edit('categoryTitle', value)} />
+          <TextEntry label={'Y axis title'} value={chart.axes[1]} commit={(value) => edit('valueTitle', value)} />
         </div>
       )}
       {chart.kind && <SelectField label="Legend" value={chart.legend ?? 'none'} options={LEGENDS} onChange={(value) => edit('legend', value)} />}
       {chart.series.length > 1 && (
-        <SelectField
-          label="Series"
-          value={String(series)}
-          options={chart.series.map((s, i) => ({ value: String(i), label: s.name || `Series ${i + 1}` }))}
-          onChange={(value) => {
-            setSelected(Number(value))
-            setPage(0)
-          }}
-        />
+        <div className={chart.growsSeries ? 'ed-style-row' : undefined}>
+          <SelectField
+            label="Series"
+            value={String(series)}
+            options={chart.series.map((s, i) => ({ value: String(i), label: s.name || `Series ${i + 1}` }))}
+            onChange={(value) => {
+              setSelected(Number(value))
+              setPage(0)
+            }}
+          />
+          {chart.growsSeries && (
+            <IconButton label="Delete series" onClick={() => setTable((t) => ({ ...t, series: t.series.filter((_, i) => i !== series) }))}>
+              <Trash2 size={15} />
+            </IconButton>
+          )}
+        </div>
       )}
       <div className="grid-2" key={series}>
         <TextEntry label="Series name" value={current.name} commit={(value) => edit('name', value)} onPaste={paste(-1)} />
         <ColorField label="Series color" value={current.color} onChange={(hex) => edit('color', hex)} />
       </div>
-      {chart.growsSeries && (
-        <ActGrid>
-          <Act
-            icon={<Plus size={15} />}
-            label="Add series"
-            onClick={() => {
-              setTable(withSeries)
-              setSelected(chart.series.length)
-            }}
-          />
-          <Act icon={<Trash2 size={15} />} label="Delete series" disabled={chart.series.length < 2} onClick={() => setTable((t) => ({ ...t, series: t.series.filter((_, i) => i !== series) }))} />
-        </ActGrid>
-      )}
       {pages > 1 && (
         <SelectField
           label="Points"
@@ -174,8 +168,8 @@ export function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: 
           )
         })}
       </div>
-      {chart.grows && (
-        <ActGrid columns={1}>
+      <ActGrid>
+        {chart.grows && (
           <Act
             icon={<Plus size={15} />}
             label="Add row"
@@ -184,8 +178,18 @@ export function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: 
               setPage(Math.floor(current.values.length / size))
             }}
           />
-        </ActGrid>
-      )}
+        )}
+        {chart.growsSeries && (
+          <Act
+            icon={<Plus size={15} />}
+            label="Add series"
+            onClick={() => {
+              setTable(withSeries)
+              setSelected(chart.series.length)
+            }}
+          />
+        )}
+      </ActGrid>
     </Section>
   )
 }

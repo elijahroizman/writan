@@ -54,7 +54,7 @@ Read the page for the area. They hold what the code can't show, and most were wr
 ## Pull requests and review
 
 - Follow [CONTRIBUTING.md](CONTRIBUTING.md). Open pull requests as drafts, and mark one ready yourself when the work and review are finished, or earlier if you suspect a slowdown. That starts the performance check, and every push after it is measured again.
-- "Full send" here also means: have Sol review big changes and features with the `sol-loop` skill before merging, but not small fixes. Merge once `ci` is green, even if the branch is behind main. Rebase only for a conflict, or when main changed the same source code.
+- "Full send" here also means: have another model review big changes and features before merging, but not small fixes. Merge once `ci` is green, even if the branch is behind main. Rebase only for a conflict, or when main changed the same source code.
 - Judge each review finding yourself, and decline trivia with a reason. After three rounds, stop and say what's still open. If the reviewer you were told to use isn't available, say so once instead of waiting or swapping in another.
 - Don't start a nightly unasked. When it's your job, follow [Cut a nightly](docs/internals/releasing.md#cut-a-nightly).
 - Where these rules and a skill disagree, follow these rules.
