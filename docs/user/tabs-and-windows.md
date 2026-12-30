@@ -39,7 +39,7 @@ One folder is open at a time. For folders elsewhere, see [Files on servers](file
 
 Most documents have a sidebar on the left, with headings, slides, sheets or pages, and an inspector on the right, with formatting. ⌘\ and ⌥⌘\ hide and show them. Drag a sidebar's inner edge to resize it, or double-click the edge to undo that.
 
-The inspector is made of blocks, and starts with the ones people use most. **Right-click the inspector** to turn any block on or off. **Reorder…** in the same menu opens **Settings › Sidebars**. These start hidden:
+The inspector is made of blocks, and starts with the ones people use most. **Right-click the inspector** to turn any block on or off. Under **Show when it applies** are the ones that need something first, such as a selected table. **Reorder…** in the same menu opens **Settings › Sidebars**. These start hidden:
 
 | Document | Blocks to turn on |
 | --- | --- |

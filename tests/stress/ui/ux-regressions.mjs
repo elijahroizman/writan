@@ -253,6 +253,9 @@ import { launch, start, open, tabs, check, done } from './harness.mjs'
   const pane = page.locator('.view[data-active=true] .pane.right')
   const item = (name) => page.getByRole('menuitemcheckbox', { name, exact: true })
   await pane.getByText('References').click({ button: 'right' })
+  const menu = await page.getByRole('menu').innerText()
+  const [always, sometimes] = [menu.indexOf('Show always'), menu.indexOf('Show when it applies')]
+  check('its menu keeps blocks that are always there apart from the others', always >= 0 && ['References', 'Page', 'File'].every((b) => menu.indexOf(b) < sometimes) && ['Table', 'Header & footer'].every((b) => menu.indexOf(b) > sometimes), menu)
   await item('References').click()
   await item('Page').click()
   check('the inspector’s menu shows and hides blocks and stays open', (await item('Page').getAttribute('aria-checked')) === 'true' && (await item('References').getAttribute('aria-checked')) === 'false')

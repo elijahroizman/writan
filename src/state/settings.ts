@@ -287,15 +287,19 @@ function upgradeSidebars(sidebars: SidebarsSettings, raw: unknown, version: numb
   if (!isRecord(raw)) return out
   // Version 5 had the tabs without the switch for them.
   if (version === 5) return { ...validateSidebars(INSPECTOR_BLOCKS), pdf: out.pdf, md: out.md }
-  const { docx, xlsx } = out
+  const { xlsx } = out
   if (version < 4) {
     for (const kind of SIDEBAR_KINDS) {
+      const { order } = out[kind]
       const was = raw[kind]
-      const allShown = isRecord(was) && Array.isArray(was.hidden) && !was.hidden.length
-      if (allShown && INSPECTOR_BLOCKS[kind].every((b, i) => b.id === out[kind].order[i])) out[kind] = defaultSidebar(INSPECTOR_BLOCKS[kind])
+      if (!isRecord(was) || !Array.isArray(was.hidden)) continue
+      const chosen = [...was.hidden]
+      if (chosen.includes('paragraph')) chosen.push('spacing')
+      if (chosen.includes('sheet')) chosen.push('encoding')
+      if (!chosen.length && INSPECTOR_BLOCKS[kind].every((b, i) => b.id === order[i])) out[kind] = defaultSidebar(INSPECTOR_BLOCKS[kind])
+      // One that's new since shows, as what's in it did.
+      else out[kind] = { order, hidden: order.filter((id) => chosen.includes(id)) }
     }
-    if (docx.hidden.includes('paragraph')) out.docx = { ...docx, hidden: [...new Set([...docx.hidden, 'spacing'])] }
-    if (xlsx.hidden.includes('sheet')) out.xlsx = { ...xlsx, hidden: [...new Set([...xlsx.hidden, 'encoding'])] }
   } else {
     // 1.2.0 hid the encoding on a new install by mistake.
     const meant = { order: xlsx.order, hidden: xlsx.hidden.filter((id) => id !== 'encoding') }
