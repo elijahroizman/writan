@@ -158,7 +158,8 @@ function redraw(tabId: string, delay: number) {
 previewHooks.saved = previewHooks.redraw = (tabId) => redraw(tabId, SAVE_DELAY)
 subscribePdfPageColors(() => watched.forEach((_, tabId) => redraw(tabId, FIRST_DELAY)))
 
-previewHooks.due = (tabId) => watched.get(tabId)?.due ?? true
+// Nothing is while the editor has nothing to show (LaTeX that hasn't compiled).
+previewHooks.due = (tabId) => (watched.get(tabId)?.due ?? true) && getEditor(tabId)?.previewKey?.() !== null
 previewHooks.closing = async (tabId, disk) => {
   const w = watched.get(tabId)
   if (w?.due && useLeaving.getState().tabs.some((t) => t.id === tabId)) {
@@ -173,3 +174,8 @@ previewHooks.closing = async (tabId, disk) => {
   }
   stop(tabId)
 }
+
+// A file that opens comes first: the closed ones go now, drawn or not.
+useWorkspace.subscribe(({ tabs }, { tabs: before }) => {
+  if (tabs !== before && useLeaving.getState().tabs.length && tabs.some((t) => !before.some((b) => b.id === t.id))) useLeaving.setState({ tabs: [] })
+})
