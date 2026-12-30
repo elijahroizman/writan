@@ -233,6 +233,14 @@
   line-height: 16px;
 }
 
+/* A list with a button beside it. */
+.ed-style-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+}
+
 /* A small number field beside a font list: no unit, centred. */
 .ed-font-row {
   display: grid;

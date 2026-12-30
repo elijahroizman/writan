@@ -18,10 +18,10 @@ export interface InspectorBlockDef {
   label: string
   /** Plain-word condition for blocks that only appear when a matching selection or feature is active. */
   when?: string
-  /** Hidden until someone shows it: the rest of Main fits the app's window as it first opens, with room to turn on more. */
+  /** Hidden until someone shows it: the rest of a tab fits the app's window as it first opens, without scrolling. */
   extra?: true
-  /** The inspector's tab it's on, if not Main. */
-  tab?: 'insert' | 'page'
+  /** The inspector's tab it's on, if not Edit. */
+  tab?: 'document'
 }
 
 export interface SidebarConfig {
@@ -41,36 +41,37 @@ export type SidebarsSettings = Record<SidebarKind, SidebarConfig>
 
 export const SIDEBAR_KINDS: readonly SidebarKind[] = ['docx', 'pptx', 'xlsx', 'pdf', 'md']
 
-export type InspectorTabId = 'main' | 'insert' | 'page'
+export type InspectorTabId = 'edit' | 'document'
 
-/** The tabs of an inspector that has them. Main has what people use most, and what's selected. */
-export const INSPECTOR_TABS: Partial<Record<SidebarKind, readonly { value: InspectorTabId; label: string }[]>> = {
-  docx: [{ value: 'main', label: 'Main' }, { value: 'insert', label: 'Insert' }, { value: 'page', label: 'Page' }],
-  pptx: [{ value: 'main', label: 'Main' }, { value: 'insert', label: 'Insert' }, { value: 'page', label: 'Design' }],
-  xlsx: [{ value: 'main', label: 'Main' }, { value: 'insert', label: 'Insert' }, { value: 'page', label: 'Sheet' }],
-}
+/** The tabs of the Office inspectors. Edit is for what's in the document and what's selected, the other for the document itself. */
+export const INSPECTOR_TABS: readonly { value: InspectorTabId; label: string }[] = [
+  { value: 'edit', label: 'Edit' },
+  { value: 'document', label: 'Document' },
+]
 
 export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]> = {
   docx: [
     { id: 'text', label: 'Text' },
-    { id: 'text-more', label: 'Superscript and caps', extra: true },
+    { id: 'text-more', label: 'Caps and letter spacing', extra: true },
+    { id: 'image', label: 'Image and shape', when: 'With an image or shape selected' },
+    { id: 'effects', label: 'Effects', when: 'With an image or shape selected', extra: true },
+    { id: 'alt-text', label: 'Alt text', when: 'With a picture selected' },
+    { id: 'alt-shape', label: 'Alt text', when: 'With a shape selected', extra: true },
     { id: 'paragraph', label: 'Paragraph' },
     { id: 'spacing', label: 'Indents and spacing', extra: true },
     { id: 'header-footer', label: 'Header & footer', when: 'In a header or footer' },
     { id: 'equation', label: 'Equation', when: 'With an equation selected' },
-    { id: 'image', label: 'Image and shape', when: 'With an image or shape selected' },
-    { id: 'effects', label: 'Effects', when: 'With an image or shape selected', extra: true },
     { id: 'table', label: 'Table', when: 'In a table' },
     { id: 'table-more', label: 'Table options', when: 'In a table', extra: true },
+    { id: 'alt-table', label: 'Alt text', when: 'In a table', extra: true },
     { id: 'insert', label: 'Insert' },
-    { id: 'comments', label: 'Comments' },
+    { id: 'comments', label: 'Comments', when: 'With comments or tracked changes' },
     { id: 'linked-excel', label: 'Linked Excel', when: 'With a link to a workbook' },
-    { id: 'insert-all', label: 'Everything to insert', tab: 'insert' },
-    { id: 'references', label: 'References', tab: 'insert' },
-    { id: 'page', label: 'Page', tab: 'page' },
-    { id: 'restriction', label: 'Editing restrictions', tab: 'page' },
-    { id: 'check', label: 'Check', tab: 'page' },
-    { id: 'file', label: 'File', tab: 'page', extra: true },
+    { id: 'page', label: 'Page', tab: 'document' },
+    { id: 'restriction', label: 'Review', tab: 'document' },
+    { id: 'references', label: 'References', tab: 'document' },
+    { id: 'check', label: 'Check', tab: 'document' },
+    { id: 'file', label: 'File', tab: 'document', extra: true },
   ],
   pptx: [
     { id: 'insert', label: 'Insert' },
@@ -82,9 +83,10 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'text-more', label: 'Spacing and columns', when: 'With text selected', extra: true },
     { id: 'fill', label: 'Fill & line', when: 'With a shape or text box selected' },
     { id: 'effects', label: 'Effects', when: 'With a shape or text box selected', extra: true },
-    { id: 'object', label: 'Object', when: 'With an object selected' },
+    { id: 'object', label: 'Shape and position', when: 'With an object selected' },
     { id: 'link', label: 'Link', when: 'With one object selected', extra: true },
-    { id: 'alt-text', label: 'Alt text', when: 'With one object selected', extra: true },
+    { id: 'alt-text', label: 'Alt text', when: 'With a picture selected' },
+    { id: 'alt-shape', label: 'Alt text', when: 'With another object selected', extra: true },
     { id: 'slide', label: 'Slide' },
     { id: 'footers', label: 'Footers' },
     { id: 'footers-more', label: 'Footer options', extra: true },
@@ -92,17 +94,18 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'animations', label: 'Animations', when: 'With an object selected, or on an animated slide' },
     { id: 'comments', label: 'Comments', when: 'On a slide with comments' },
     { id: 'linked-excel', label: 'Linked Excel', when: 'With a link to a workbook' },
-    { id: 'insert-all', label: 'Everything to insert', tab: 'insert' },
-    { id: 'design', label: 'Theme', tab: 'page' },
-    { id: 'theme', label: 'Theme colors and layouts', tab: 'page' },
-    { id: 'size', label: 'Slide size', tab: 'page' },
-    { id: 'check', label: 'Check', tab: 'page' },
-    { id: 'present', label: 'Present', tab: 'page', extra: true },
+    { id: 'design', label: 'Theme', tab: 'document' },
+    { id: 'theme', label: 'Theme colors and layouts', tab: 'document' },
+    { id: 'size', label: 'Slide size', tab: 'document' },
+    { id: 'check', label: 'Check', tab: 'document' },
+    { id: 'present', label: 'Present', tab: 'document', extra: true },
   ],
   xlsx: [
     { id: 'pivot', label: 'PivotTable', when: 'With a PivotTable selected' },
     { id: 'sparklines', label: 'Sparklines', when: 'With a sparkline selected' },
     { id: 'shape', label: 'Shape and picture', when: 'With a shape or picture selected' },
+    { id: 'shape-text', label: 'Text', when: 'With a shape selected' },
+    { id: 'fill', label: 'Fill & line', when: 'With a shape or picture selected' },
     { id: 'effects', label: 'Effects', when: 'With a shape or picture selected', extra: true },
     { id: 'cells', label: 'Cells' },
     { id: 'link', label: 'Link', when: 'In a cell with a link' },
@@ -110,16 +113,20 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'rows-columns', label: 'Rows and columns' },
     { id: 'sort-filter', label: 'Data' },
     { id: 'table-more', label: 'Table options', when: 'In a table', extra: true },
-    { id: 'chart', label: 'Insert', tab: 'insert' },
+    { id: 'alt-table', label: 'Alt text', when: 'In a table', extra: true },
+    { id: 'chart', label: 'Insert' },
+    { id: 'chart-type', label: 'Chart', when: 'With a chart selected' },
     { id: 'chart-axes', label: 'Axis titles', when: 'With a chart selected' },
     { id: 'chart-series', label: 'Series', when: 'With a chart selected' },
+    { id: 'alt-text', label: 'Alt text', when: 'With a picture or chart selected' },
+    { id: 'alt-shape', label: 'Alt text', when: 'With a shape selected', extra: true },
     { id: 'encoding', label: 'Text encoding', when: 'In a CSV file' },
-    { id: 'conditional', label: 'Conditional formatting', tab: 'page' },
-    { id: 'validation', label: 'Data validation', tab: 'page' },
-    { id: 'sheet', label: 'Sheet', tab: 'page' },
-    { id: 'page-setup', label: 'Page setup', tab: 'page', extra: true },
-    { id: 'check', label: 'Check', tab: 'page' },
-    { id: 'file', label: 'File', tab: 'page', extra: true },
+    { id: 'conditional', label: 'Conditional formatting', tab: 'document' },
+    { id: 'validation', label: 'Data validation', tab: 'document' },
+    { id: 'sheet', label: 'Sheet', tab: 'document' },
+    { id: 'page-setup', label: 'Page setup', tab: 'document', extra: true },
+    { id: 'check', label: 'Check', tab: 'document' },
+    { id: 'file', label: 'File', tab: 'document', extra: true },
   ],
   pdf: [
     { id: 'annotate', label: 'Annotate' },
@@ -179,6 +186,9 @@ export function validateSidebar(kind: SidebarKind, raw: unknown): SidebarConfig 
   defaults.forEach((id, i) => {
     if (!seen.has(id)) order.splice(i ? order.indexOf(defaults[i - 1]) + 1 : 0, 0, id)
   })
+  // Each tab's blocks stay together, since they can't change places with the other's.
+  const late = (id: string) => INSPECTOR_BLOCKS[kind].some((b) => b.id === id && b.tab)
+  order.sort((a, b) => Number(late(a)) - Number(late(b)))
   const hiddenSeen = new Set<string>()
   const hidden: string[] = []
   if (Array.isArray(raw.hidden)) {

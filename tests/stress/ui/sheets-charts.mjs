@@ -22,13 +22,13 @@ try {
 
   // Made from the cells picked, and refused with what it takes.
   await run({ cmd: 'select', sheet: 0, anchor: [0, 0], focus: [4, 2] })
-  await inspectorTab(page, 'Insert')
+  await inspectorTab(page, 'Edit')
   await press('Insert chart')
   await page.getByRole('menuitem', { name: 'Stock chart' }).click()
   await view.getByText('A stock chart needs columns for high, low and close').waitFor()
   check('a stock chart of two columns isn’t made', !(await chart()))
   await run({ cmd: 'select', sheet: 0, anchor: [0, 0], focus: [4, 5] })
-  await inspectorTab(page, 'Insert')
+  await inspectorTab(page, 'Edit')
   await press('Insert chart')
   await page.getByRole('menuitem', { name: 'Stock chart' }).click()
   await becomes('five columns make one with volume and prices', chart, (c) => kinds(c) === 'column,stock 2,stock 2,stock 2,stock 2')

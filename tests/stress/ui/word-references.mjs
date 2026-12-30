@@ -27,7 +27,7 @@ const bytes = async () =>
   )
 const xml = async (name = 'word/document.xml') => (await JSZip.loadAsync(await bytes())).file(name).async('string')
 const act = async (name) => {
-  await inspectorTab(page, 'Insert')
+  await inspectorTab(page, 'Document')
   await page.locator('section.section:visible', { has: page.locator('.section-title', { hasText: /^References$/ }) }).getByRole('button', { name, exact: true }).click()
 }
 const dialog = page.locator('.style-dialog')

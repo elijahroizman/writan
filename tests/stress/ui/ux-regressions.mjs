@@ -144,12 +144,12 @@ import { inspectorTab, launch, start, open, tabs, check, done } from './harness.
   const initialTitles = await inspectorTitles()
   check(
     'Word inspector starts with its main blocks in the default order',
-    JSON.stringify(initialTitles) === JSON.stringify(['Text', 'Paragraph', 'Insert', 'Comments']),
+    JSON.stringify(initialTitles) === JSON.stringify(['Text', 'Paragraph', 'Insert']),
     JSON.stringify(initialTitles),
   )
 
   // The inspector's own menu opens Settings -> Sidebars.
-  await page.locator('.view[data-active=true] .pane.right').getByText('Comments').click({ button: 'right' })
+  await page.locator('.view[data-active=true] .pane.right').getByText('Paragraph').click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'Reorder…' }).click()
   await page.waitForSelector('.sidebar-blocks-list')
 
@@ -177,14 +177,14 @@ import { inspectorTab, launch, start, open, tabs, check, done } from './harness.
   await page.mouse.move(toBox.x + toBox.width / 2, toBox.y + 4, { steps: 10 })
   await page.mouse.up()
 
-  // Keyboard reorder: move Table to the end.
+  // Keyboard reorder: move Table to the end of its tab.
   await page.getByRole('button', { name: 'Reorder Table', exact: true }).focus()
   await page.keyboard.press('End')
 
   const livePreview = await shownIds()
   check(
     'Sidebars list reflects hidden and reordered blocks live',
-    JSON.stringify(livePreview) === JSON.stringify(['insert', 'text', 'header-footer', 'equation', 'image', 'comments', 'linked-excel', 'insert-all', 'references', 'page', 'restriction', 'check', 'table']),
+    JSON.stringify(livePreview) === JSON.stringify(['insert', 'text', 'image', 'alt-text', 'header-footer', 'equation', 'comments', 'linked-excel', 'table', 'page', 'restriction', 'references', 'check']),
     JSON.stringify(livePreview),
   )
   check('Reset to default is enabled after changing Word', !(await resetKindBtn.isDisabled()))
@@ -196,7 +196,7 @@ import { inspectorTab, launch, start, open, tabs, check, done } from './harness.
   const updatedTitles = await inspectorTitles()
   check(
     'Word inspector hides Paragraph and applies reordered blocks',
-    JSON.stringify(updatedTitles) === JSON.stringify(['Insert', 'Text', 'Comments']),
+    JSON.stringify(updatedTitles) === JSON.stringify(['Insert', 'Text']),
     JSON.stringify(updatedTitles),
   )
 
@@ -207,7 +207,7 @@ import { inspectorTab, launch, start, open, tabs, check, done } from './harness.
   const reloadedTitles = await inspectorTitles()
   check(
     'sidebar customisation survives reload',
-    JSON.stringify(reloadedTitles) === JSON.stringify(['Insert', 'Text', 'Comments']),
+    JSON.stringify(reloadedTitles) === JSON.stringify(['Insert', 'Text']),
     JSON.stringify(reloadedTitles),
   )
 
@@ -225,7 +225,7 @@ import { inspectorTab, launch, start, open, tabs, check, done } from './harness.
   const resetWordPreview = await shownIds()
   check(
     'Reset to default restores Word order and visibility',
-    JSON.stringify(resetWordPreview) === JSON.stringify(['text', 'paragraph', 'header-footer', 'equation', 'image', 'table', 'insert', 'comments', 'linked-excel', 'insert-all', 'references', 'page', 'restriction', 'check']),
+    JSON.stringify(resetWordPreview) === JSON.stringify(['text', 'image', 'alt-text', 'paragraph', 'header-footer', 'equation', 'table', 'insert', 'comments', 'linked-excel', 'page', 'restriction', 'references', 'check']),
     JSON.stringify(resetWordPreview),
   )
   check('Reset to default disables after resetting Word', await page.getByRole('button', { name: 'Reset to default' }).isDisabled())
@@ -245,67 +245,76 @@ import { inspectorTab, launch, start, open, tabs, check, done } from './harness.
   const restoredTitles = await inspectorTitles()
   check(
     'Restore defaults on Sidebars restores original order and visibility',
-    JSON.stringify(restoredTitles) === JSON.stringify(['Text', 'Paragraph', 'Insert', 'Comments']),
+    JSON.stringify(restoredTitles) === JSON.stringify(['Text', 'Paragraph', 'Insert']),
     JSON.stringify(restoredTitles),
   )
 
   // Right-clicking the inspector shows and hides blocks, one after another.
   const pane = page.locator('.view[data-active=true] .pane.right')
   const item = (name) => page.getByRole('menuitemcheckbox', { name, exact: true })
-  await pane.getByText('Comments').click({ button: 'right' })
+  await pane.getByText('Paragraph').click({ button: 'right' })
   await item('Insert').click()
   await item('Indents and spacing').click()
   check('the inspector’s menu shows and hides blocks and stays open', (await item('Indents and spacing').getAttribute('aria-checked')) === 'true' && (await item('Insert').getAttribute('aria-checked')) === 'false')
   const chosen = await inspectorTitles()
-  check('the inspector follows its menu', JSON.stringify(chosen) === JSON.stringify(['Text', 'Paragraph', 'Indents and spacing', 'Comments']), JSON.stringify(chosen))
+  check('the inspector follows its menu', JSON.stringify(chosen) === JSON.stringify(['Text', 'Paragraph', 'Indents and spacing']), JSON.stringify(chosen))
   await page.getByRole('menuitem', { name: 'Reset to default' }).click()
   const resetTitles = await inspectorTitles()
-  check('its Reset to default brings the main blocks back', JSON.stringify(resetTitles) === JSON.stringify(['Text', 'Paragraph', 'Insert', 'Comments']), JSON.stringify(resetTitles))
+  check('its Reset to default brings the main blocks back', JSON.stringify(resetTitles) === JSON.stringify(['Text', 'Paragraph', 'Insert']), JSON.stringify(resetTitles))
   await pane.getByRole('textbox', { name: 'Font size' }).click({ button: 'right' })
   check('a text field keeps its own menu', (await page.getByRole('menu').count()) === 0)
 
-  // Its tabs stay where they're put, but what's inserted is worked on in Main, and so is a header.
-  const onTab = () => pane.locator('[role=tab][aria-selected=true]').textContent()
-  await inspectorTab(page, 'Insert')
-  await pane.getByText('References').click({ button: 'right' })
-  check('the menu has the blocks of the tab it’s opened on', (await item('References').count()) === 1 && (await item('Paragraph').count()) === 0)
+  // Its menu has what there is now, the blocks that show above the hidden ones.
+  const listed = () => page.getByRole('menuitemcheckbox').evaluateAll((all) => all.map((el) => `${el.textContent}${el.getAttribute('aria-checked') === 'true' ? '' : ' (off)'}`).join())
+  await pane.getByText('Paragraph').click({ button: 'right' })
+  check('the menu lists what shows, then what’s hidden', (await listed()) === 'Text,Paragraph,Insert,Caps and letter spacing (off),Indents and spacing (off)', await listed())
   await page.keyboard.press('Escape')
   await pane.getByRole('button', { name: 'Table', exact: true }).click()
   await pane.getByRole('button', { name: /^2 ?(×|x|by) ?2/i }).first().click()
   await pane.locator('.section-title', { hasText: /^Table$/ }).waitFor()
-  check('putting in a table goes to Main', (await onTab()) === 'Main')
-  await inspectorTab(page, 'Page')
+  await pane.getByText('Paragraph').click({ button: 'right' })
+  check('and in a table, what’s for a table', (await listed()).includes('Table,') && (await listed()).includes('Table options (off)'), await listed())
+  await page.keyboard.press('Escape')
+
+  // The tabs open the menu too, and it has only what's selected.
+  await pane.getByRole('tab', { name: 'Edit' }).click({ button: 'right' })
+  check('right-clicking a tab opens the menu', (await page.getByRole('menuitemcheckbox').count()) > 0)
+  await page.keyboard.press('Escape')
+
+  // Its tabs stay where they're put, except for something that goes on in Edit, such as a header.
+  const onTab = () => pane.locator('[role=tab][aria-selected=true]').textContent()
+  await inspectorTab(page, 'Document')
   await page.evaluate(() => window.__docxEditor.run({ cmd: 'move', to: 'docEnd', extend: false }))
-  check('Page stays when the selection changes', (await onTab()) === 'Page')
+  check('Document stays when the selection changes', (await onTab()) === 'Document')
   await pane.getByRole('button', { name: 'Header', exact: true }).click()
   await pane.getByRole('button', { name: 'Done' }).waitFor()
   check('and the document keeps the keyboard', await page.evaluate(() => !document.activeElement?.closest('.pane')))
-  check('opening a header goes to its controls', (await onTab()) === 'Main')
+  check('opening a header goes to its controls', (await onTab()) === 'Edit')
 
-  // A block turned on in Main fits too.
+  // A block turned on in Edit fits too.
   await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('docx'))
-  await pane.getByText('Comments').click({ button: 'right' })
+  await pane.getByText('Paragraph').click({ button: 'right' })
   await item('Indents and spacing').click()
   await pane.getByText('Special', { exact: true }).waitFor()
   const over = await pane.locator('.sidebar-scroll').evaluate((el) => el.scrollHeight - el.clientHeight)
-  check('Main has room for Indents and spacing', over <= 0, String(over))
+  check('Edit has room for Indents and spacing', over <= 0, String(over))
   await page.getByRole('menuitem', { name: 'Reset to default' }).click()
   await page.keyboard.press('Escape')
 
-  // At first no tab scrolls, none has a collapsed block, and Main has room for one more.
+  // At first neither tab scrolls, and none has a collapsed block.
   for (const kind of ['docx', 'pptx', 'xlsx']) {
     await page.evaluate((kind) => window.__workspace.useWorkspace.getState().newDocument(kind), kind)
     await page.waitForSelector(`.view[data-active=true] .sidebar-scroll[data-editor=${kind}] .section`)
-    await pane.locator('.section-title', { hasText: { docx: /^Comments$/, pptx: /^Transition$/, xlsx: /^Data$/ }[kind] }).waitFor()
+    await pane.locator('.section-title', { hasText: { docx: /^Insert$/, pptx: /^Transition$/, xlsx: /^Insert$/ }[kind] }).waitFor()
     for (const name of await pane.getByRole('tab').allTextContents()) {
       await inspectorTab(page, name)
-      if (name === 'Main' && kind === 'pptx') await pane.getByText('Background').waitFor()
-      if (name === 'Page' || name === 'Design' || name === 'Sheet') await pane.locator('.section-title', { hasText: /^Check$/ }).waitFor()
+      if (name === 'Edit' && kind === 'pptx') await pane.getByText('Background').waitFor()
+      if (name === 'Document') await pane.locator('.section-title', { hasText: /^Check$/ }).waitFor()
       const { room, collapsed } = await pane.locator('.sidebar-scroll').evaluate((el) => {
         const blocks = [...el.querySelectorAll('.section')]
         return { room: Math.round(el.getBoundingClientRect().bottom - blocks.at(-1).getBoundingClientRect().bottom), collapsed: el.querySelectorAll('.section.collapsed').length }
       })
-      check(`${kind}: ${name} fits the window as it first opens`, room >= (name === 'Main' ? 100 : 0) && !collapsed, JSON.stringify({ room, collapsed }))
+      check(`${kind}: ${name} fits the window as it first opens`, room >= 0 && !collapsed, JSON.stringify({ room, collapsed }))
     }
   }
 

@@ -38,7 +38,7 @@ const PLACES = {
   footnote: ['footnotes', () => run({ cmd: 'insertNote', kind: 'footnote' })],
   endnote: ['endnotes', () => run({ cmd: 'insertNote', kind: 'endnote' })],
   'text box': ['document', async () => {
-    await inspectorTab(page, 'Insert')
+    await inspectorTab(page, 'Edit')
     await view.getByRole('button', { name: 'Text box', exact: true }).click()
     await page.waitForFunction(() => window.__docxEditor.state.textBox)
   }],

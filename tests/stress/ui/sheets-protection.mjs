@@ -20,7 +20,7 @@ try {
 
   // Which cells are locked, and the rest of the dialog.
   await select(0, 1)
-  await inspectorTab(page, 'Sheet')
+  await inspectorTab(page, 'Document')
   await view.getByText('Lock the selected cells').click()
   await select(1, 1)
   await view.getByText('Hide their formulas').click()
@@ -55,7 +55,7 @@ try {
   check('an unlocked one can, and formulas go on', (await cell(0, 1)).input === '9' && (await cell(1, 1)).display === '180')
   await select(1, 1)
   check('a hidden formula doesn’t show', (await view.getByLabel('Cell contents').inputValue()) === '')
-  await inspectorTab(page, 'Main')
+  await inspectorTab(page, 'Edit')
   await view.getByRole('button', { name: /^Bold/ }).click()
   await ok()
   check('formatting is refused', !(await cell(1, 1)).bold)
@@ -76,7 +76,7 @@ try {
   await page.waitForFunction(() => window.__sheets?.sheets.length)
   check('a crash leaves it on', !!(await page.evaluate(() => window.__sheets.protectionOf(0)))?.password)
   const off = page.getByRole('dialog', { name: 'Unprotect sheet' })
-  await inspectorTab(page, 'Sheet')
+  await inspectorTab(page, 'Document')
   await view.getByRole('button', { name: 'Unprotect sheet' }).click()
   await off.getByLabel('Password').fill('example')
   await off.getByRole('button', { name: 'Unprotect', exact: true }).click()

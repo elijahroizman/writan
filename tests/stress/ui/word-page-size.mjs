@@ -32,7 +32,7 @@ async function savedSize(page) {
 const { browser, page, logs } = await launch({ timezoneId: 'America/New_York', locale: 'en-US' })
 try {
   await newDocument(page)
-  await inspectorTab(page, 'Page')
+  await inspectorTab(page, 'Document')
   const section = page.locator('section.section', { has: page.locator('.section-title', { hasText: /^Page$/ }) })
   const paper = section.locator('select')
   check('the paper list is on', await paper.isEnabled())

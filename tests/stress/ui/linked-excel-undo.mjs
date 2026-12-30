@@ -35,7 +35,7 @@ try {
       )
     const run = (cmd) => page.evaluate(([engine, cmd]) => window[engine].run(cmd), [engine, cmd])
 
-    await inspectorTab(page, 'Insert')
+    await inspectorTab(page, 'Edit')
     await view.locator('button[title="Link a live range or chart from an open Excel workbook"]').click()
     await modal.locator('[data-testid="excel-link-range"]').fill('A1:B2')
     await modal.locator('[data-testid="excel-link-insert-btn"]').click()

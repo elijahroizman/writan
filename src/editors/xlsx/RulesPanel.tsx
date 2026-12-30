@@ -46,9 +46,11 @@ function rangesOf(text: string) {
 
 /* ───────────── Tables ───────────── */
 
-const TABLE_PARTS = [
+const TABLE_ROWS = [
   ['header', 'Header row'],
   ['total', 'Total row'],
+] as const
+const TABLE_PARTS = [
   ['rowBands', 'Row bands'],
   ['columnBands', 'Column bands'],
   ['firstColumn', 'First column'],
@@ -73,19 +75,24 @@ function useTable(engine: SheetsEngine) {
   return { table, note, setNote, change }
 }
 
-/** The style of the table the picked cell is in. */
+/** The style of the table the picked cell is in, and its first and last row. */
 export const TableStyle = memo(function TableStyle({ engine }: { engine: SheetsEngine }) {
   const { table, note, change } = useTable(engine)
   if (!table) return null
   return (
     <>
       <StylePicker key={`${table.name} style`} label="Table style" value={table.style ?? ''} read={() => engine.tableStyles()} onPick={(style) => change({ style })} />
+      <div className="grid-2">
+        {TABLE_ROWS.map(([part, label]) => (
+          <Checkbox key={part} label={label} checked={table[part]} onChange={(on) => change({ [part]: on })} />
+        ))}
+      </div>
       {note && <p className="ed-empty">{note}</p>}
     </>
   )
 })
 
-/** The rest of the table's settings: its name, which parts stand out, and its alt text. */
+/** The rest of the table's settings: its name, and which more of its parts stand out. */
 export const TableOptions = memo(function TableOptions({ engine, onRun }: { engine: SheetsEngine; onRun: Run }) {
   const { table, note, setNote, change } = useTable(engine)
   if (!table) return null
@@ -121,18 +128,26 @@ export const TableOptions = memo(function TableOptions({ engine, onRun }: { engi
         </div>
         {note && <p className="ed-empty">{note}</p>}
       </Section>
-      <AltTextSection
-        key={table.range}
-        alt={table.alt}
-        decorates={false}
-        onChange={(alt) => {
-          const editRevision = engine.editRevision
-          engine.afterCommands(() => {
-            if (engine.editRevision === editRevision) onRun({ cmd: 'tableAltText', name, alt })
-          })
-        }}
-      />
     </>
+  )
+})
+
+export const TableAltText = memo(function TableAltText({ engine, onRun }: { engine: SheetsEngine; onRun: Run }) {
+  const { table } = useTable(engine)
+  if (!table) return null
+  const { name } = table
+  return (
+    <AltTextSection
+      key={table.range}
+      alt={table.alt}
+      decorates={false}
+      onChange={(alt) => {
+        const editRevision = engine.editRevision
+        engine.afterCommands(() => {
+          if (engine.editRevision === editRevision) onRun({ cmd: 'tableAltText', name, alt })
+        })
+      }}
+    />
   )
 })
 
@@ -544,7 +559,7 @@ function ValidationForm({ engine, rule, onRun }: { engine: SheetsEngine; rule: V
       )}
       {spec.kind === 'custom' && field('Formula', 'value1', '=LEN(A1)<=10')}
       {spec.kind !== 'any' && <Checkbox checked={spec.allowBlank} onChange={(allowBlank) => set({ allowBlank })} label="Allow blank cells" />}
-      {field('Message', 'prompt', 'Shown when a cell is selected')}
+      {field('Message', 'prompt', 'Shown on selecting')}
       {spec.kind !== 'any' && (
         <>
           <Segmented

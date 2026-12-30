@@ -70,7 +70,7 @@ try {
   })
   for (const design of ['Graphite', 'Default', 'Copper']) {
     await page.evaluate(() => window.__slides.run({ cmd: 'selectFrames', ids: [] }))
-    await page.getByRole('tab', { name: 'Design', exact: true }).click()
+    await page.getByRole('tab', { name: 'Document', exact: true }).click()
     await pick('Change theme', design)
     await page.evaluate(async () => void (await window.__themeApplied))
     const snapshot = await page.evaluate(() => {

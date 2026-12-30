@@ -331,7 +331,7 @@ export async function shot(page, path, target) {
 export const tabs = (page) =>
   page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.map((t) => ({ id: t.id, kind: t.kind, title: t.title, path: t.path, dirty: t.dirty })))
 
-/** Goes to one of the inspector's tabs, such as Insert or Page. */
+/** Goes to one of the inspector's tabs, Edit or Document. */
 export const inspectorTab = (page, name) => page.locator('.view[data-active=true] .pane.right').getByRole('tab', { name, exact: true }).click()
 
 export const active = (page) => page.evaluate(() => window.__workspace.useWorkspace.getState().activeId)

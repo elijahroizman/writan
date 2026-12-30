@@ -30,7 +30,7 @@ try {
   await section('Footer options').getByRole('switch', { name: 'On title slides' }).click()
   check('and have them again', (await footers())[0].footer === 'Draft')
 
-  await inspectorTab(page, 'Design')
+  await inspectorTab(page, 'Document')
   await section('Slide size').locator('select').selectOption('standard')
   await page.getByRole('button', { name: 'Cancel' }).click()
   check('cancelling leaves the size', (await size()).join() === '1280,720')

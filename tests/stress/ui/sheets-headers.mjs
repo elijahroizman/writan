@@ -14,7 +14,7 @@ try {
   const dialog = page.getByRole('dialog', { name: 'Header and footer' })
   const setup = () => page.evaluate(() => window.__sheets.pageSetup(0).texts)
   const tool = (name) => dialog.getByRole('button', { name, exact: true })
-  const open = () => inspectorTab(page, 'Sheet').then(() => view.getByRole('button', { name: 'Header and footer…' }).click())
+  const open = () => inspectorTab(page, 'Document').then(() => view.getByRole('button', { name: 'Header and footer…' }).click())
   const close = async () => {
     await tool('Done').click()
     await dialog.waitFor({ state: 'detached' })

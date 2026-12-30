@@ -43,7 +43,7 @@ try {
   const clipOf = () => page.evaluate(() => window.__slides.elements.find((e) => e.id === window.__slides.state.frames[0])?.clip)
   const add = async (path) => {
     await page.evaluate((path) => (window.__fake.picked = path), path)
-    await inspectorTab(page, 'Insert')
+    await inspectorTab(page, 'Edit')
     await page.getByRole('button', { name: 'Media', exact: true }).click()
     await page.getByRole('button', { name: 'Video or sound file' }).click()
     return settled(clipOf, (clip) => !!clip)
@@ -71,7 +71,7 @@ try {
   // In the slideshow, a click starts it, and another on it pauses it.
   const show = () => page.evaluate(() => document.querySelector('.present') !== null)
   const present = async () => {
-    await inspectorTab(page, 'Design')
+    await inspectorTab(page, 'Document')
     await page.getByRole('button', { name: 'Play from this slide' }).click()
     await settled(show, (is) => is)
   }
@@ -87,7 +87,7 @@ try {
   await page.keyboard.press('Escape')
   await settled(show, (is) => !is)
 
-  await inspectorTab(page, 'Main')
+  await inspectorTab(page, 'Edit')
   await inspector('Video').locator('select').selectOption('auto')
   await inspector('Video').getByRole('switch', { name: 'Loop' }).click()
   await inspector('Video').getByRole('switch', { name: 'Mute' }).click()

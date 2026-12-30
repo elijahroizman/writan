@@ -52,7 +52,7 @@ export function IndentFields({ value, set, onEnter: back }: { value: ParaIndents
         {side('Left', 'left')}
         {side('Right', 'right')}
       </div>
-      <div className="ed-font-row">
+      <div className={first ? 'ed-font-row' : undefined}>
         <SelectField
           label="Special"
           value={kind}
@@ -69,17 +69,19 @@ export function IndentFields({ value, set, onEnter: back }: { value: ParaIndents
           }}
           onPicked={back}
         />
-        <NumberField
-          label={<span className="sr-label">Special indent by</span>}
-          value={first ? Math.abs(first) / TWIPS_PER_INCH : null}
-          precision={2}
-          step={0.25}
-          min={0}
-          max={22}
-          disabled={!enabled || !first}
-          onCommit={(v) => set({ firstLine: Math.round(v * TWIPS_PER_INCH) * (kind === 'hanging' ? -1 : 1) })}
-          onEnter={back}
-        />
+        {!!first && (
+          <NumberField
+            label={<span className="sr-label">Special indent by</span>}
+            value={first ? Math.abs(first) / TWIPS_PER_INCH : null}
+            precision={2}
+            step={0.25}
+            min={0}
+            max={22}
+            disabled={!enabled}
+            onCommit={(v) => set({ firstLine: Math.round(v * TWIPS_PER_INCH) * (kind === 'hanging' ? -1 : 1) })}
+            onEnter={back}
+          />
+        )}
       </div>
       <div className="grid-2">
         {space('Before', 'before')}

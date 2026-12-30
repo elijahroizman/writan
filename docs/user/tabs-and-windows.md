@@ -39,21 +39,18 @@ One folder is open at a time. For folders elsewhere, see [Files on servers](file
 
 Most documents have a sidebar on the left, with headings, slides, sheets or pages, and an inspector on the right, with formatting. ⌘\ and ⌥⌘\ hide and show them. Drag a sidebar's inner edge to resize it, or double-click the edge to undo that.
 
-In Word, PowerPoint and Excel, the inspector has three tabs:
+In Word, PowerPoint and Excel, the inspector has two tabs:
 
-- **Main** has what people use most, and the settings of what you've selected.
-- **Insert** has everything you can add. Once you've added something, **Main** comes back with its settings.
-- **Page**, **Design** or **Sheet** is about the document itself.
+- **Edit** has formatting, everything to insert, and the settings of what you've selected.
+- **Document** is about the document itself: its pages, theme or sheets, and checking its layout.
 
-Each tab is made of blocks. **Right-click the inspector** to turn blocks of that tab on or off. **Reorder…** in the same menu opens **Settings › Sidebars**. These start hidden:
+Each tab is made of blocks. **Right-click the inspector** to turn them on or off. The menu lists the ones that apply to what you've selected: those that show first, then the hidden ones. **Reorder…** opens **Settings › Sidebars**, which has them all. These start hidden:
 
 | Document | Blocks to turn on |
 | --- | --- |
-| Word | **Main:** Superscript and caps, Indents and spacing, Effects, Table options. **Page:** File |
-| PowerPoint | **Main:** Footer options, Spacing and columns, Effects, Cells and borders, Link, Alt text. **Design:** Present |
-| Excel | **Main:** Table options, Effects. **Sheet:** Page setup, File |
-
-Blocks under **When selected**, such as **Table**, show only while you've selected something they apply to.
+| Word | **Edit:** Caps and letter spacing, Indents and spacing, Effects, Table options, and Alt text for a shape or table. **Document:** File |
+| PowerPoint | **Edit:** Footer options, Spacing and columns, Effects, Cells and borders, Link, and Alt text for anything but a picture. **Document:** Present |
+| Excel | **Edit:** Table options, Effects, and Alt text for a shape or table. **Document:** Page setup, File |
 
 ## See two documents side by side
 

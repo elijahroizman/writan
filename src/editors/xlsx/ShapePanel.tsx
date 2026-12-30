@@ -111,18 +111,6 @@ export default function ShapePanel({ view, theme, onChange, onCrop, onDelete, on
         )}
         {menu && <ShapeMenu anchor={menu} groups={lines ? [LINES] : SHAPE_GROUPS} draw={draw} onPick={({ preset }) => onChange({ shape: 'preset', ids, preset })} onClose={() => setMenu(null)} />}
       </Section>
-      {written.length > 0 && (
-        <Section title="Text">
-          <TextFields look={text} theme={theme} fonts={FONTS} onChange={(patch) => onChange({ shape: 'text', ids: written, patch: patch as Partial<ShapeTextLook> })} />
-        </Section>
-      )}
-      {(fill || line) && (
-        <Section title={lines ? 'Line' : 'Fill & line'}>
-          {!lines && <FillFields label="Fill" look={fill} accent={accent} theme={theme} pickPicture={pickPicture} onChange={(fill) => set({ fill })} />}
-          <LineFields look={line} ends={shapes.some((s) => s.ends)} accent={accent} theme={theme} onChange={(line) => set({ line })} />
-        </Section>
-      )}
-      {one && <AltTextSection key={one.id} alt={one.alt} onChange={(alt) => onChange({ shape: 'set', ids, patch: { alt } })} />}
     </>
   )
   const effectFields = effects && (
@@ -130,5 +118,26 @@ export default function ShapePanel({ view, theme, onChange, onCrop, onDelete, on
       <EffectFields look={effects} accent={accent} theme={theme} onChange={(effects) => set({ effects })} />
     </Section>
   )
-  return <InspectorBlocks kind="xlsx" blocks={{ shape: shown, effects: effectFields }} />
+  return (
+    <InspectorBlocks
+      kind="xlsx"
+      names={{ shape: one ? NAMES[one.is] : 'Objects' }}
+      blocks={{
+        shape: shown,
+        'shape-text': written.length > 0 && (
+          <Section title="Text">
+            <TextFields look={text} theme={theme} fonts={FONTS} onChange={(patch) => onChange({ shape: 'text', ids: written, patch: patch as Partial<ShapeTextLook> })} />
+          </Section>
+        ),
+        fill: (fill || line) && (
+          <Section title={lines ? 'Line' : 'Fill & line'}>
+            {!lines && <FillFields label="Fill" look={fill} accent={accent} theme={theme} pickPicture={pickPicture} onChange={(fill) => set({ fill })} />}
+            <LineFields look={line} ends={shapes.some((s) => s.ends)} accent={accent} theme={theme} onChange={(line) => set({ line })} />
+          </Section>
+        ),
+        effects: effectFields,
+        [one?.is === 'picture' ? 'alt-text' : 'alt-shape']: one && <AltTextSection key={one.id} alt={one.alt} onChange={(alt) => onChange({ shape: 'set', ids, patch: { alt } })} />,
+      }}
+    />
+  )
 }

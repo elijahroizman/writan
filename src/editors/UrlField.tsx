@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { Button, TextField } from '../components/ui'
 
 /** A box for an address, with a button that puts it in and, once there's one, a button that takes it out. */
-export function UrlField({ placeholder, submitLabel, initial = '', autoFocus = false, onSubmit, onClear }: { placeholder: string; submitLabel: string; initial?: string; autoFocus?: boolean; onSubmit: (url: string) => void; onClear?: () => void }) {
+export function UrlField({ placeholder, submitLabel, initial = '', autoFocus = false, onSubmit, onClear, onCancel }: { placeholder: string; submitLabel: string; initial?: string; autoFocus?: boolean; onSubmit: (url: string) => void; onClear?: () => void; onCancel?: () => void }) {
   const [value, setValue] = useState(initial)
   const [busy, setBusy] = useState(false)
   useEffect(() => setValue(initial), [initial])
@@ -36,6 +36,7 @@ export function UrlField({ placeholder, submitLabel, initial = '', autoFocus = f
           {busy ? 'Adding…' : submitLabel}
         </Button>
         {onClear && initial && <Button onClick={onClear}>Remove</Button>}
+        {onCancel && <Button onClick={onCancel}>Cancel</Button>}
       </div>
     </div>
   )

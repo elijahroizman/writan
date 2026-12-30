@@ -48,6 +48,7 @@ import {
   Underline,
   Quote,
   LibraryBig,
+  MessageSquarePlus,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -57,7 +58,7 @@ import { CropOverlay } from '../../components/CropOverlay'
 import { CanvasBar, FindBar, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
 import { Button, IconButton, NumberField, PopoverMenu, Section, SelectField, TableSizePicker, ThemeColorsButton } from '../../components/ui'
 import { plainColor } from '../../lib/themeColors'
-import { Act, ActGrid, ColorDots, FormatPainter, painterActions, TabbedBlocks, TEXT_COLORS, Tools } from '../blocks'
+import { Act, ActGrid, ColorDots, FormatPainter, InsertBlock, painterActions, TabbedBlocks, TEXT_COLORS, Tools } from '../blocks'
 import { AltTextSection, finishAltText } from '../AltText'
 import { CheckSection } from '../../check/CheckSection'
 import type { CommentEditor } from '../../engine/word/comments'
@@ -126,7 +127,7 @@ import { NewShape, NewTextBox } from './NewShapes'
 import { sortStyles, StyleMenu } from './StyleMenu'
 import { Restriction } from './Restriction'
 import { TableParts, TableStyles } from './TableStyles'
-import { TrackedChanges, TRACKING_NEEDS_NAME } from './TrackedChanges'
+import { TrackedChanges, TrackSwitch, TRACKING_NEEDS_NAME } from './TrackedChanges'
 import './docx.css'
 
 // The link popover; the page view shows it beside the pages.
@@ -966,6 +967,7 @@ function Inspector({
   const alt = useEditorState((s) => s.alt)
   const decorates = useEditorState((s) => s.decorates)
   const ofTable = useEditorState((s) => !s.image && !s.drawing)
+  const pictured = useEditorState((s) => !!s.image)
   const altText = alt && <AltTextSection alt={alt} decorates={decorates} onChange={(alt) => editor?.run({ cmd: 'altText', alt })} />
 
   const alignment = alignCenter.isActive ? 'center' : alignRight.isActive ? 'right' : alignJustify.isActive ? 'justify' : alignLeft.isActive ? 'left' : null
@@ -979,19 +981,23 @@ function Inspector({
   useComments(comments)
   const tracked = useWordSelector((e) => e.state.tracking || e.revisions().length > 0, false)
   const commented = !!comments.draft || comments.threads.length > 0 || tracked
-  // Main's Insert makes room for what's selected, and so does text for an object.
-  const aside = !selected ? [] : ['insert', ...(commented ? [] : ['comments']), ...(onObject ? ['text'] : [])]
-  const inserts = (all: boolean) => (
-    <Section title="Insert">
-      <ActGrid>
+  // One that floats isn't in a paragraph.
+  const floats = useWordSelector((e) => e.state.drawing, false)
+  const aside = [...(commented ? [] : ['comments']), ...(onObject ? ['text', 'text-more'] : []), ...(floats ? ['paragraph', 'spacing'] : [])]
+  // Everything to insert, or only icons for the most used while something's selected, whose controls need the room.
+  const all = !selected
+  const inserts = (
+    <InsertBlock icons={!all}>
+      <ActGrid icons={!all}>
         <Act icon={<Table size={15} />} label="Table" active={tableOpen} onClick={() => setTableOpen(!tableOpen)} aria-expanded={tableOpen} />
         <ImageInsertTrigger className="act" title="Image">
           <ImageIcon size={15} />
           <span className="act-label">Image</span>
         </ImageInsertTrigger>
         <NewShape editor={editor} />
-        {all && <NewTextBox editor={editor} />}
+        <NewTextBox editor={editor} />
         <LinkButton />
+        <Act icon={<MessageSquarePlus size={15} />} label="Comment" aria-label="Insert comment" title={hasSelection ? withKeys('Add comment', 'docx.comment') : 'Select some text to comment on'} disabled={!hasSelection || !canComment || !host} onMouseDown={(e) => e.preventDefault()} onClick={() => host && comments.begin(host)} />
         <Act
           icon={<Sigma size={15} />}
           label="Equation"
@@ -1025,15 +1031,15 @@ function Inspector({
           }}
         />
       )}
-    </Section>
+    </InsertBlock>
   )
 
   return (
     <TabbedBlocks
       kind="docx"
-      selected={[selected, mathTag, inControl && 'control', excelLinks.links.length].filter(Boolean).join()}
-      asked={comments.draft ?? headerFooter?.editing}
+      asked={[comments.draft, headerFooter?.editing]}
       aside={aside}
+      names={{ image: pictured ? 'Image' : 'Shape' }}
       blocks={{
         text: (
           <>
@@ -1076,6 +1082,12 @@ function Inspector({
                 <CommandButton slot="text.strike" label="Strikethrough">
                   <Strikethrough size={15} />
                 </CommandButton>
+                <CommandButton slot="script.super" label="Superscript">
+                  <Superscript size={15} />
+                </CommandButton>
+                <CommandButton slot="script.sub" label="Subscript">
+                  <Subscript size={15} />
+                </CommandButton>
                 <CommandButton slot="format.clear" label="Clear formatting">
                   <RemoveFormatting size={15} />
                 </CommandButton>
@@ -1114,10 +1126,8 @@ function Inspector({
           </>
         ),
         'text-more': (
-          <Section title="Superscript and caps">
+          <Section title="Caps and letter spacing">
             <ActGrid>
-              <CommandAct slot="script.super" label="Superscript" icon={<Superscript size={15} />} />
-              <CommandAct slot="script.sub" label="Subscript" icon={<Subscript size={15} />} />
               <CommandAct slot="text.smallCaps" label="Small caps" icon={<CaseUpper size={15} />} />
             </ActGrid>
             <LetterSpacing value={letters.value} onCommit={letters.execute} onEnter={backToDocument} disabled={!letters.isEnabled} />
@@ -1186,8 +1196,7 @@ function Inspector({
             </ParagraphFormat>
           </Section>
         ),
-        insert: inserts(false),
-        'insert-all': inserts(true),
+        insert: inserts,
         references: (
           <Section title="References">
             <ReferenceActions canInsert={pageBreak.isEnabled} onReference={onReference} />
@@ -1199,15 +1208,12 @@ function Inspector({
             <MathInspectorSection mathTag={mathTag} onEdit={onEditMathModal} />
           </Suspense>
         ),
-        image: (
+        image: drawn && (
           <>
             <ImageSection onCrop={onCrop} onEdit={onEditImage} />
-            {drawn && (
-              <Suspense fallback={null}>
-                <ShapeSections />
-              </Suspense>
-            )}
-            {!ofTable && altText}
+            <Suspense fallback={null}>
+              <ShapeSections />
+            </Suspense>
           </>
         ),
         effects: drawn && (
@@ -1215,13 +1221,13 @@ function Inspector({
             <ShapeSections effects />
           </Suspense>
         ),
-        table: <TableSection />,
+        table: inTable && <TableSection />,
         'table-more': inTable && (
-          <>
-            <TableOptions />
-            {ofTable && altText}
-          </>
+          <TableOptions />
         ),
+        'alt-text': pictured && altText,
+        'alt-shape': !pictured && !ofTable && altText,
+        'alt-table': ofTable && altText,
         comments: (
           <CommentsSection store={comments} editor={host} canAdd={hasSelection} canComment={canComment}>
             <TrackedChanges />
@@ -1239,7 +1245,8 @@ function Inspector({
         ),
         page: <PageSection onWatermark={onWatermark} onHeaderFooter={onHeaderFooter} />,
         restriction: editor && (
-          <Section title="Editing restrictions">
+          <Section title="Review">
+            <TrackSwitch editor={editor} />
             <Restriction />
           </Section>
         ),
@@ -1472,6 +1479,7 @@ function TableSection() {
   return (
     <Section title="Table" actions={<span className="block-count">{`${table.rows} × ${table.columns}`}</span>}>
       <TableStyles table={table} />
+      <TableParts table={table} />
       <ActGrid fit>
         {line('insertRowAbove', 'Row above', 'Insert row above', <ArrowUpToLine size={15} />)}
         {line('insertRowBelow', 'Row below', 'Insert row below', <ArrowDownToLine size={15} />)}
@@ -1515,7 +1523,7 @@ function TableOptions() {
   if (!table) return null
   return (
     <Section title="Table options">
-      <TableParts table={table} />
+      <TableParts table={table} more />
       <Suspense fallback={null}>
         <TableWidths table={table} />
       </Suspense>
