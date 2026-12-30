@@ -1,6 +1,6 @@
 # Tables in Word
 
-Add a table with **Insert › Table** in the inspector: point at the size you want and click. Everything else is in the **Table** block, which shows while the caret is in a table.
+Add a table with **Insert › Table** in the inspector: point at the size you want and click. The **Table** block shows while the caret is in a table. For more parts of its style, column widths and repeating headers, right-click the inspector and pick **Table options**.
 
 ## Move around and select
 
@@ -10,7 +10,7 @@ Add a table with **Insert › Table** in the inspector: point at the size you wa
 
 ## Add and remove rows and columns
 
-Use the **Rows** and **Columns** buttons. New ones take the look of the cells beside them.
+Use **Row above**, **Row below**, **Column left** and **Column right**. New ones take the look of the cells beside them.
 
 ## Merge and split cells
 
@@ -22,18 +22,18 @@ Use the **Rows** and **Columns** buttons. New ones take the look of the cells be
 - Drag the line between two columns. The one beside it makes up the difference.
 - Hold ⇧ while you drag to change only that column, and the width of the table with it.
 - Double-click the line to fit the column to its text.
-- Type a width under **Column width, inches** for the selected columns.
+- Type a width under **Column width, inches** in **Table options** for the selected columns.
 - **Make columns the same width**, **Fit columns to their text** and **Fit table to the page** are buttons beside **Merge cells**.
 
 ## Repeat the header on each page
 
-Check **Repeat header row on each page**. To repeat more than one row, select them first, starting with the top one.
+Check **Repeat header row on each page** in **Table options**. To repeat more than one row, select them first, starting with the top one.
 
 ## Pick a table style
 
 The button at the top of the block names the table's style. Click it to choose another: the document's own styles, and Word's Plain, Grid and List tables in the document's colors.
 
-The checkboxes below turn parts of the style on or off for this table, such as **Header row**, **Total row** and **Row bands**.
+**Header row** and **Total row** turn those parts of the style on or off for this table. **Row bands** and the rest are in **Table options**.
 
 Picking a style removes borders and shading you set by hand, so choose the style first.
 

@@ -56,10 +56,10 @@ export function useTyped(value: string, onChange: (text: string) => void) {
 }
 
 /** The alt text of what's selected, in the inspector of all three Office editors. */
-export function AltTextSection({ alt, open = true, decorates = true, onChange }: { alt: AltText; open?: boolean; decorates?: boolean; onChange: (alt: AltText) => void }) {
+export function AltTextSection({ alt, decorates = true, onChange }: { alt: AltText; decorates?: boolean; onChange: (alt: AltText) => void }) {
   const typed = useTyped(alt.text, (text) => !alt.decorative && onChange({ text, decorative: false }))
   return (
-    <Section title="Alt text" collapsible defaultOpen={open || !!alt.text || alt.decorative}>
+    <Section title="Alt text">
       <TextArea
         aria-label="Alt text"
         placeholder="Describe it for someone who can’t see it"

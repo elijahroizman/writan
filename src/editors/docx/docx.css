@@ -153,12 +153,6 @@
 }
 
 /* The Style list with its menu. */
-.ed-style-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 4px;
-}
 
 /* A tab stop: where it is, how it lines text up, what fills it. */
 .ed-tab-row {

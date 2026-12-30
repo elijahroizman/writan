@@ -9,7 +9,7 @@ import type { WordEngine } from '../../engine/word/engine'
 import { loadImage } from '../../engine/word/Pages'
 import { useDocxEditor, useThemeColors, useWordSelector } from '../../engine/word/react'
 import { pickImages } from '../../lib/platform'
-import { Act, ActGrid } from '../blocks'
+import { Act, ActGrid, FormatPainter } from '../blocks'
 import { EffectFields, FillFields, LineFields } from '../shapes/LookFields'
 import { ShapeMenu } from '../shapes/ShapeMenu'
 import { LINES, SHAPE_GROUPS } from '../shapes/shapes'
@@ -45,8 +45,8 @@ const SIDES = [
 ]
 const TITLES = { shape: 'Shape', line: 'Line', picture: 'Picture', group: 'Group', other: 'Object' }
 
-/** Shown while a picture, shape or group is selected, or a box's text is being edited. */
-export function ShapeSections() {
+/** Shown while a picture, shape or group is selected, or a box's text is being edited. With `effects`, just those, which are a block of their own. */
+export function ShapeSections({ effects }: { effects?: boolean }) {
   const editor = useDocxEditor()
   const drawn = useWordSelector((e) => !!(e.state.image || e.state.drawing || e.state.textBox), false)
   // What's selected is read by code that comes with the first use.
@@ -54,10 +54,10 @@ export function ShapeSections() {
   useEffect(() => {
     if (drawn && !ready) editor?.loadCommands().then(() => setReady(true), () => {})
   }, [drawn, editor, ready])
-  return drawn && ready ? <Sections /> : null
+  return drawn && ready ? <Sections only={effects} /> : null
 }
 
-function Sections() {
+function Sections({ only }: { only?: boolean }) {
   const editor = useDocxEditor()
   const packed = useWordSelector((e) => e.shapeInfoRaw(), '')
   const info = useMemo(() => (packed ? (JSON.parse(packed) as ShapeInfo) : null), [packed])
@@ -71,9 +71,15 @@ function Sections() {
   const place = (to: string, side?: string) => (run({ do: 'wrap', to, side }), editor.focus())
   const sided = wrap === 'square' || wrap === 'tight' || wrap === 'through'
   const { effects } = looks
+  if (only)
+    return kind === 'other' ? null : (
+      <Section title="Effects">
+        <EffectFields look={effects} accent={accent} theme={theme} onChange={(effects) => look({ effects })} />
+      </Section>
+    )
   return (
     <>
-      <Section title={editor.state.image ? 'Layout' : TITLES[kind]}>
+      <Section title={editor.state.image ? 'Layout' : TITLES[kind]} actions={<FormatPainter engine={editor} />}>
         {wrap && (
           <SelectField
             label="Text wrapping"
@@ -93,15 +99,10 @@ function Sections() {
         {menu && <ShapeMenu anchor={menu} groups={SHAPE_GROUPS} draw={(w, h) => editor.doc.shapeOutlines(w, h) ?? '{}'} onPick={({ preset }) => run({ do: 'change', preset })} onClose={() => setMenu(null)} />}
       </Section>
       {kind !== 'other' && (
-        <>
-          <Section title={kind === 'shape' || kind === 'group' ? 'Fill & line' : 'Outline'}>
-            {(kind === 'shape' || kind === 'group') && <FillFields label="Fill" look={looks.fill} accent={accent} theme={theme} pickPicture={() => pickPicture(editor)} onChange={(fill) => look({ fill })} />}
-            <LineFields look={looks.line} ends={kind === 'line'} accent={accent} theme={theme} onChange={(line) => look({ line })} />
-          </Section>
-          <Section title="Effects" collapsible defaultOpen={!!effects && Object.values(effects).some(Boolean)}>
-            <EffectFields look={effects} accent={accent} theme={theme} onChange={(effects) => look({ effects })} />
-          </Section>
-        </>
+        <Section title={kind === 'shape' || kind === 'group' ? 'Fill & line' : 'Outline'}>
+          {(kind === 'shape' || kind === 'group') && <FillFields label="Fill" look={looks.fill} accent={accent} theme={theme} pickPicture={() => pickPicture(editor)} onChange={(fill) => look({ fill })} />}
+          <LineFields look={looks.line} ends={kind === 'line'} accent={accent} theme={theme} onChange={(line) => look({ line })} />
+        </Section>
       )}
     </>
   )

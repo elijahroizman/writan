@@ -96,7 +96,6 @@ try {
   await button('Highlight: Yellow').click()
   let now = await look()
   check('or lowered, and highlighted', now.script === 'sub' && now.highlight === '#FFFF00', JSON.stringify(now))
-  await page.getByRole('button', { name: 'Spacing and columns' }).click()
   const spacing = section('Spacing and columns')
   await spacing.locator('select').selectOption('1.5')
   const type = async (label, value) => {

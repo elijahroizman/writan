@@ -129,7 +129,7 @@ export default function ChartPanel({ chart, onChange, onDelete }: { chart: Chart
     <InspectorBlocks
       kind="xlsx"
       blocks={{
-        chart: (
+        'chart-type': (
           <>
             <Section
               title="Chart"
@@ -178,9 +178,9 @@ export default function ChartPanel({ chart, onChange, onDelete }: { chart: Chart
                 <SelectField value={chart.legend ?? 'none'} options={LEGENDS} onChange={(v) => onChange({ legend: v })} />
               </div>
             </Section>
-            <AltTextSection alt={chart.alt} onChange={(alt) => onChange({ alt })} />
           </>
         ),
+        'alt-text': <AltTextSection alt={chart.alt} onChange={(alt) => onChange({ alt })} />,
         'chart-axes': !pie && !['other', 'radar', 'surface'].includes(chart.kind) && (
           <Section title="Axis titles">
             {axisField('X axis', bar ? chart.valTitle : chart.catTitle, bar ? 'valTitle' : 'catTitle')}

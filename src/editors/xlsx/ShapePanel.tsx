@@ -3,7 +3,7 @@
 import { Copy, Crop, FlipHorizontal2, FlipVertical2, Group, Shapes, Trash2, Ungroup } from 'lucide-react'
 import { useState } from 'react'
 import { AltTextSection } from '../AltText'
-import { Act, ActGrid } from '../blocks'
+import { Act, ActGrid, InspectorBlocks } from '../blocks'
 import { IconButton, NumberField, Section, SelectField } from '../../components/ui'
 import type { ShapeMoves, ShapeOp, ShapesView, ShapeTextLook } from '../../engine/sheets/shapes'
 import type { LooksPatch } from '../../engine/looks'
@@ -21,6 +21,8 @@ const MOVES: { value: ShapeMoves; label: string }[] = [
   { value: 'butKeepsSize', label: 'Only move' },
   { value: 'not', label: 'Stay in place' },
 ]
+
+const PIXELS_PER_INCH = 96
 
 export default function ShapePanel({ view, theme, onChange, onCrop, onDelete, onDuplicate, onGroup, draw, pickPicture }: {
   view: ShapesView
@@ -57,7 +59,7 @@ export default function ShapePanel({ view, theme, onChange, onCrop, onDelete, on
   const changeable = lines || shapes.every((s) => s.is === 'shape' || s.is === 'textBox' || s.is === 'picture')
   const written = shapes.filter((s) => s.textLook && (s.is !== 'group' || s.text)).map((s) => s.id)
   const text = shapes.find((s) => s.id === written[0])?.textLook ?? ({} as Partial<ShapeTextLook>)
-  return (
+  const shown = (
     <>
       <Section
         title={one ? NAMES[one.is] : `${shapes.length} objects`}
@@ -69,8 +71,8 @@ export default function ShapePanel({ view, theme, onChange, onCrop, onDelete, on
       >
         {one && (
           <div className="grid-2">
-            <NumberField label="W" value={one.w} min={0} onCommit={(w) => place({ w })} />
-            <NumberField label="H" value={one.h} min={0} onCommit={(h) => place({ h })} />
+            <NumberField label="W" suffix="in" value={one.w / PIXELS_PER_INCH} precision={2} step={0.1} min={0} onCommit={(w) => place({ w: w * PIXELS_PER_INCH })} />
+            <NumberField label="H" suffix="in" value={one.h / PIXELS_PER_INCH} precision={2} step={0.1} min={0} onCommit={(h) => place({ h: h * PIXELS_PER_INCH })} />
             {one.is !== 'other' && (
               <>
                 <NumberField label="∠" value={one.rot} suffix="°" onCommit={(rot) => place({ rot: ((rot % 360) + 360) % 360 })} />
@@ -87,46 +89,57 @@ export default function ShapePanel({ view, theme, onChange, onCrop, onDelete, on
           </div>
         )}
         <SelectField label="With cells" value={moves} options={moves ? MOVES : [{ value: '', label: 'Mixed' }, ...MOVES]} onChange={(to) => to && onChange({ shape: 'set', ids, patch: { moves: to as ShapeMoves } })} />
-        <LayerButtons onArrange={(how) => onChange({ shape: 'restack', ids, how })} canArrange={(how) => view.restack.includes(how)} />
-        <ActGrid>
+        <LayerButtons onArrange={(how) => onChange({ shape: 'restack', ids, how })} canArrange={(how) => view.restack.includes(how)}>
           <Act icon={<Copy size={15} />} label="Duplicate" onClick={onDuplicate} />
-          {shapes.length > 1 && <Act icon={<Group size={15} />} label="Group" onClick={() => onGroup('group')} />}
-          {shapes.some((s) => s.is === 'group') && <Act icon={<Ungroup size={15} />} label="Ungroup" onClick={() => onGroup('ungroup')} />}
           {changeable && (
             <Act
               icon={<Shapes size={15} />}
-              label="Shape…"
-              aria-label="Change shape"
-              title="Change shape"
+              label="Change shape"
               onClick={(e) => {
                 const r = e.currentTarget.getBoundingClientRect()
                 setMenu({ x: r.left, y: r.bottom + 4 })
               }}
             />
           )}
-          {one?.is === 'picture' && (
-            <Act icon={<Crop size={15} />} label="Crop" disabled={!one.media} title={one.media ? 'Crop' : 'A rotated or flipped picture can’t be cropped here'} onClick={onCrop} />
-          )}
-        </ActGrid>
+        </LayerButtons>
+        {(shapes.length > 1 || shapes.some((s) => s.is === 'group') || one?.is === 'picture') && (
+          <ActGrid>
+            {shapes.length > 1 && <Act icon={<Group size={15} />} label="Group" onClick={() => onGroup('group')} />}
+            {shapes.some((s) => s.is === 'group') && <Act icon={<Ungroup size={15} />} label="Ungroup" onClick={() => onGroup('ungroup')} />}
+            {one?.is === 'picture' && (
+              <Act icon={<Crop size={15} />} label="Crop" disabled={!one.media} title={one.media ? 'Crop' : 'A rotated or flipped picture can’t be cropped here'} onClick={onCrop} />
+            )}
+          </ActGrid>
+        )}
         {menu && <ShapeMenu anchor={menu} groups={lines ? [LINES] : SHAPE_GROUPS} draw={draw} onPick={({ preset }) => onChange({ shape: 'preset', ids, preset })} onClose={() => setMenu(null)} />}
       </Section>
-      {written.length > 0 && (
-        <Section title="Text">
-          <TextFields look={text} theme={theme} fonts={FONTS} onChange={(patch) => onChange({ shape: 'text', ids: written, patch: patch as Partial<ShapeTextLook> })} />
-        </Section>
-      )}
-      {(fill || line) && (
-        <Section title={lines ? 'Line' : 'Fill & line'}>
-          {!lines && <FillFields label="Fill" look={fill} accent={accent} theme={theme} pickPicture={pickPicture} onChange={(fill) => set({ fill })} />}
-          <LineFields look={line} ends={shapes.some((s) => s.ends)} accent={accent} theme={theme} onChange={(line) => set({ line })} />
-        </Section>
-      )}
-      {effects && (
-        <Section title="Effects" collapsible defaultOpen={Object.values(effects).some(Boolean)}>
-          <EffectFields look={effects} accent={accent} theme={theme} onChange={(effects) => set({ effects })} />
-        </Section>
-      )}
-      {one && <AltTextSection key={one.id} alt={one.alt} onChange={(alt) => onChange({ shape: 'set', ids, patch: { alt } })} />}
     </>
+  )
+  const effectFields = effects && (
+    <Section title="Effects">
+      <EffectFields look={effects} accent={accent} theme={theme} onChange={(effects) => set({ effects })} />
+    </Section>
+  )
+  return (
+    <InspectorBlocks
+      kind="xlsx"
+      names={{ shape: one ? NAMES[one.is] : 'Objects' }}
+      blocks={{
+        shape: shown,
+        'shape-text': written.length > 0 && (
+          <Section title="Text">
+            <TextFields look={text} theme={theme} fonts={FONTS} onChange={(patch) => onChange({ shape: 'text', ids: written, patch: patch as Partial<ShapeTextLook> })} />
+          </Section>
+        ),
+        fill: (fill || line) && (
+          <Section title={lines ? 'Line' : 'Fill & line'}>
+            {!lines && <FillFields label="Fill" look={fill} accent={accent} theme={theme} pickPicture={pickPicture} onChange={(fill) => set({ fill })} />}
+            <LineFields look={line} ends={shapes.some((s) => s.ends)} accent={accent} theme={theme} onChange={(line) => set({ line })} />
+          </Section>
+        ),
+        effects: effectFields,
+        [one?.is === 'picture' ? 'alt-text' : 'alt-shape']: one && <AltTextSection key={one.id} alt={one.alt} onChange={(alt) => onChange({ shape: 'set', ids, patch: { alt } })} />,
+      }}
+    />
   )
 }
