@@ -1,0 +1,6 @@
+# This Writan is a nightly, so apt leaves it alone instead of replacing it with a stable release.
+# To move to stable, pick Stable in Writan's Settings › Updates and press the update button.
+# Only nightly packages have this file (scripts/debian-repack.sh).
+Package: writan workspace
+Pin: release o=Workspace
+Pin-Priority: 50

@@ -36,7 +36,7 @@ Installing the package adds Writan's repository and its signing key. After that,
 
 The update button does it too: it asks for your password, updates only Writan and reopens it. On Omarchy it doesn't ask for a password while you're at the computer.
 
-The repositories have stable releases only. Nightlies install through the update button. Your system's own updates still replace a nightly with a newer stable release, unless you [stop them](#stop-updates).
+The repositories have stable releases only. Nightlies install through the update button. Your system's own updates leave a nightly alone. To move to stable, pick **Stable** in **Settings › Updates** and press the update button once a newer stable release is out.
 
 ### Stop updates
 
@@ -46,7 +46,7 @@ Edit the repository's entry. Upgrading Writan leaves your change alone.
 | --- | --- | --- |
 | Debian, Ubuntu | `/etc/apt/sources.list.d/writan.list` | Put `#` before the `deb` line |
 | Fedora | `/etc/yum.repos.d/writan.repo` | Set `enabled=0` |
-| Arch Linux, Omarchy | `/etc/pacman.conf` | Put `#` before the three lines of `[writan]` |
+| Arch Linux, Omarchy | `/etc/pacman.conf` | Put `#` before every line of the `[writan]` section |
 
 The update button then only shows what's new in stable releases. On the nightly channel it still installs nightlies.
 

@@ -168,11 +168,12 @@ The repositories are assets of pre-releases tagged `apt`, `rpm/packages`, `rpm/r
 
 - Packages go up first, then the index, then its signature. The version before stays, for people whose index is a step behind.
 - Installing a package adds the repository. A repository someone commented out or turned off has to stay off after an upgrade.
+- A nightly sorts before its stable release, so system updates would replace it. Its package holds those back: an APT preferences file, `excludepkgs` in the dnf repository file, or a `Usage` without `Upgrade` in `pacman.conf`. A stable package lifts it.
 - Tauri makes no Arch package, so `scripts/arch-package.sh` repacks the .deb.
 - The Update button on Arch runs `src-tauri/linux/pacman-update` as root, without a password on Omarchy. It has to stay safe for any arguments: it takes a version, never a URL, and checks the file against Writan's key alone.
 - It installs with `pacman -U`, because `pacman -Sy` without `-u` causes partial upgrades.
 
-`scripts/check-linux-packages.sh` tests installing and upgrading in an Arch container.
+`scripts/check-linux-packages.sh` tests installing and upgrading in an Arch container, and `scripts/check-linux-nightly.sh` that system updates leave a nightly alone on Debian, Fedora and Arch.
 
 ## Names that can't change
 
