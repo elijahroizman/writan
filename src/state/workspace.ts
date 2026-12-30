@@ -275,9 +275,11 @@ export function onEdited(listener: (tabId: string) => void): () => void {
 }
 
 const handles = new Map<string, EditorHandle>()
+/** Settles once the last editor's preview is looked after. The code for that loads with the first editor. */
+let watching: Promise<void> | undefined
 export const registerEditor = (tabId: string, handle: EditorHandle) => {
   handles.set(tabId, handle)
-  if (handle.preview) void import('../lib/previews/capture').then((m) => { if (handles.get(tabId) === handle) m.watch(tabId) }).catch(() => {})
+  if (handle.preview) watching = import('../lib/previews/capture').then((m) => { if (handles.get(tabId) === handle) m.watch(tabId) }).catch(() => {})
   return () => {
     if (handles.get(tabId) === handle) handles.delete(tabId)
   }
@@ -1613,6 +1615,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         }
       }
       const editsBefore = edits.get(tabId)
+      await watching
       await previewHooks.closing(tabId)
       // Typed in meanwhile, or in notes that aren't in the document yet: that's asked about too.
       await getEditor(tabId)?.commitPending?.()
