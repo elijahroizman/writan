@@ -316,22 +316,26 @@ export async function shareAsApp(context, page, relay) {
 /**
  * Makes a page join as the app does, before it loads: with a code, and keeping its copy on disk, in
  * the `--files` of `keep()`, a relay of its own with `--commands` that the test can kill with the
- * page. `invite()` is the link to the host's, whom nobody has to ask, and `stopped(session)` says
- * whether they've stopped sharing it. Shared with me is here in `list`, so it survives the page.
+ * page. `invite()` is the link to the host's, whom nobody has to ask, and `refusal(session)` is
+ * why they don't let anyone in, if they don't. Shared with me is here in `list`, so it survives the page.
  */
-export async function joinAsApp(context, page, { invite, keep, stopped }) {
+export async function joinAsApp(context, page, { invite, keep, refusal }) {
   const list = []
+  const tokens = new Map()
   const session = (url) => JSON.parse(Buffer.from(url.replace('writan-p2p://', ''), 'base64url')).session
   await context.exposeBinding('__guest', async (_, cmd, args) => {
     if (cmd.startsWith('kept_')) return keep().command(cmd, args)
     if (cmd === 'find') {
-      const entry = { addr: { id: 'host', addrs: [] }, session: /\/v1\/([^?]+)/.exec(await invite())[1], key: 'k', engine: engineId(fileURLToPath(new URL('../../..', import.meta.url))), version: '1.0.0' }
+      const [, id, token] = /\/v1\/([^?]+)\?token=(.*)/.exec(await invite())
+      tokens.set(id, token)
+      const entry = { addr: { id: 'host', addrs: [] }, session: id, key: 'k', engine: engineId(fileURLToPath(new URL('../../..', import.meta.url))), version: '1.0.0' }
       return { ok: `writan-p2p://${Buffer.from(JSON.stringify(entry)).toString('base64url')}` }
     }
     if (cmd === 'way') {
-      const link = await invite()
-      if (stopped(session(args.url))) return { error: { code: 'no-session', message: 'The host’s own words' } }
-      return { ok: { url: link.replace(/\/v1\/.*/, `/v1/${session(args.url)}`), token: /token=(.*)/.exec(link)[1] } }
+      const id = session(args.url)
+      const why = refusal(id)
+      if (why) return { error: why }
+      return { ok: { url: (await invite()).replace(/\/v1\/.*/, `/v1/${id}`), token: tokens.get(id) } }
     }
     const at = list.findIndex((d) => d.id === args?.id)
     if (cmd === 'open') return at < 0 ? { error: 'It isn’t in the list any more.' } : { ok: { invite: list[at].invite, seat: list[at].seat } }
@@ -442,8 +446,13 @@ export async function appPair(name) {
   const [a, b] = await Promise.all([launch(), launch()])
   let link = ''
   let kind = TYPING.docx
+  let differs = false
+  const refusal = (session) => {
+    if (!existsSync(join(dir, 'host', `host-${session}`))) return { code: 'no-session', message: 'The person sharing stopped sharing this document.' }
+    return differs ? { code: 'version', message: 'You and the person sharing have different versions of Writan, which can’t edit together.' } : null
+  }
   await shareAsApp(a.context, a.page, () => relay)
-  const { list } = await joinAsApp(b.context, b.page, { invite: () => link, keep: () => files, stopped: (session) => !existsSync(join(dir, 'host', `host-${session}`)) })
+  const { list } = await joinAsApp(b.context, b.page, { invite: () => link, keep: () => files, refusal })
   await Promise.all([start(a.page), start(b.page)])
 
   const share = (page) => page.evaluate(() => window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId] ?? null)
@@ -512,6 +521,8 @@ export async function appPair(name) {
       await starts(a.page)
       await ready(a.page)
     },
+    /** Whether Ada's Writan is another version than Bo's. */
+    differ: (now) => (differs = now),
     /** What anyone sends Ada gets no further than the connection. */
     freeze: () => relay.freeze(),
     thaw: () => relay.thaw(),

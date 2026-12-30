@@ -352,7 +352,7 @@ collabHooks.hosting = (tabId) => {
 }
 
 /** Tabs that show a file something else changed while its sharing was paused, with the session that
- * has the shared version (components/PausedOffer.tsx). */
+ * has the shared version (`SharedVersion` in App.tsx). */
 export const usePausedOffers = create<Record<string, string>>(() => ({}))
 
 if (isTauri) {

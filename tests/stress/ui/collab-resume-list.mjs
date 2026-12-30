@@ -23,6 +23,8 @@ const closeAnyway = async () => {
 
 try {
   const file = await p.begin('docx')
+  await p.type(b.page, 'First.')
+  await p.once('First.')
 
   // ── Closing the tab
   await p.hostCloses()
@@ -43,6 +45,16 @@ try {
   await p.type(a.page, 'While Bo was gone.')
   await openAgain()
   check('it opens with what the host did meanwhile', (await p.live(b.page)) && (await p.once('While Bo was gone.')) && (await p.same()))
+  await p.type(b.page, 'Back again.')
+  check('and what they do next arrives', (await p.once('Back again.')) && (await p.same()))
+  // Right away, before their computer has noted that it arrived.
+  await p.type(b.page, 'Bye.')
+  await p.has(a.page, 'Bye.')
+  await p.close(b.page)
+  await noTabs()
+  check('closing right after a change leaves nothing waiting', (await settled(p.unsent, (w) => w === false)) === false)
+  await openAgain()
+  await p.live(b.page)
 
   // ── Removing it from the list
   await p.hostCloses()
@@ -57,6 +69,19 @@ try {
   await removing.getByRole('button', { name: 'Cancel' }).click()
   check('Cancel keeps it', p.list.length === 1 && p.kept().length === 1)
 
+  // ── The host has another version for a while
+  await p.hostOpens(file)
+  p.differ(true)
+  await openAgain()
+  check('with another version, they go on alone and their changes wait', await p.says(b.page, 'Ada has another version of Writan now. Keep editing: your changes go once you both have the same one.'), await p.banner(b.page))
+  await p.pic('version')
+  p.differ(false)
+  await b.page.evaluate(() => window.__collabTest.reconnect(window.__workspace.useWorkspace.getState().activeId))
+  check('and go when it’s the same again', (await p.live(b.page)) && (await p.once('Never sent.')))
+  await p.hostCloses()
+  await p.type(b.page, 'Not yet.')
+  await closeAnyway()
+
   // ── Two weeks
   await b.page.evaluate(() => sessionStorage.setItem('days', '15'))
   const old = p.dialog('Delete your changes to “Plan”?')
@@ -69,7 +94,7 @@ try {
   await old.waitFor()
   await old.getByRole('button', { name: 'Open' }).click()
   await p.ready(b.page)
-  check('Open opens it', await p.has(b.page, 'Never sent.'))
+  check('Open opens it', await p.has(b.page, 'Not yet.'))
   await b.page.evaluate(() => sessionStorage.removeItem('days'))
   await closeAnyway()
 
@@ -79,13 +104,13 @@ try {
   await a.page.getByRole('button', { name: 'Stop sharing' }).click()
   await settled(() => p.share(a.page), (s) => s?.role !== 'host')
   await openAgain()
-  check('when sharing has stopped, their copy is their own', (await p.has(b.page, 'Never sent.')) && (await p.says(b.page, 'Sharing has stopped, and your last changes didn’t reach Ada. This copy is yours now; save a copy to keep them.')), await p.banner(b.page))
+  check('when sharing has stopped, their copy is their own', (await p.has(b.page, 'Not yet.')) && (await p.says(b.page, 'Sharing has stopped, and your last changes didn’t reach Ada. This copy is yours now; save a copy to keep them.')), await p.banner(b.page))
   await p.pic('stopped')
   const left = await settled(async () => [p.list.length, p.kept().length], ([l, k]) => !l && !k)
   check('it leaves the list, and nothing of it is kept there', left.join() === '0,0', left.join())
   await p.again({ crash: true })
   await p.ready(b.page)
-  check('and a crash right then doesn’t lose it', await p.has(b.page, 'Never sent.'))
+  check('and a crash right then doesn’t lose it', await p.has(b.page, 'Not yet.'))
   await p.close(b.page)
   await b.page.getByRole('button', { name: 'Don’t Save' }).click()
 
