@@ -70,4 +70,7 @@ for (const version of ['1.2.0). Call 555-0100 to update (', { a: 1 }, '1.2.0/../
   r = await join({ engine: theirs, version })
   check(`an invite can’t put its own words in the message (${JSON.stringify(version)})`, /older version/.test(r.text) && !/555|\.\.|object/.test(r.text) && r.dialed === null, said(r))
 }
+await page.evaluate(() => window.__updates.setUpdateChannel('nightly'))
+r = await join({ engine: theirs, version: '99.0.0' })
+check('on nightly, a newer stable host is no reason to update', !r.buttons.includes('Update') && !/update yours/.test(r.text) && r.dialed === null, said(r))
 await done(browser, logs)

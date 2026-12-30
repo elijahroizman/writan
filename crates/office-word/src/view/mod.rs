@@ -19,6 +19,7 @@ pub mod extras;
 mod fields;
 mod fingerprint;
 pub(crate) mod floats;
+mod gaps;
 pub mod history;
 mod index;
 mod list_make;
@@ -427,9 +428,20 @@ pub struct WordView {
     /// aren't in the undo history, which [`Self::is_dirty`] otherwise goes by.
     pub(crate) others_changed: bool,
     pub(crate) replica: Option<office_engine::collab::Replica<WStep>>,
-    /// While a change is taken: for each of the others' steps it goes past, where the blocks it replaced are
-    /// for the change's next step (see `collab`).
-    pub(crate) change: Option<Vec<collab::Frame>>,
+    /// While a change is taken: its steps to text so far, as they were made and as they went here (see `collab`).
+    pub(crate) change: Vec<(StoryId, Splice, Splice)>,
+    /// While this copy's changes are put on again past another's: what each of their steps so far is now, or
+    /// nothing for one that isn't there any more, after what was brought back for it.
+    pub(crate) remade: Vec<(Vec<WStep>, Option<WStep>)>,
+    /// How far the lists those are in are behind the others' (see `gaps`).
+    pub(crate) kept: gaps::Kept,
+    /// The same for the change that's out with the relay, and whether that's the one being put on again.
+    pub(crate) kept_out: gaps::Kept,
+    pub(crate) is_out: bool,
+    /// The Word ids of all paragraphs that were put in while sharing, also those that are gone.
+    pub(crate) ids_used: history::Ids,
+    /// The last paragraphs another copy's change split off, each with the one above it it came from.
+    pub(crate) split_off: std::collections::VecDeque<(String, String)>,
     /// The styles as the steps of that change so far made them, before merging with others' changes.
     pub(crate) change_styles: Vec<Option<office_core::xml::Element>>,
     /// The changes made since an agent's first, to undo the agent's (see `agents`).
@@ -1018,7 +1030,13 @@ impl WordView {
             all_plain_lists: false,
             others_changed: false,
             replica: None,
-            change: None,
+            change: Vec::new(),
+            remade: Vec::new(),
+            kept: Default::default(),
+            kept_out: Default::default(),
+            is_out: false,
+            ids_used: Default::default(),
+            split_off: Default::default(),
             trail: None,
             undo_stays: Default::default(),
             journal: None,

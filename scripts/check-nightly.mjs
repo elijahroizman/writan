@@ -96,7 +96,7 @@ test("a hotfix tagged after a nightly stays in the next nightly's notes", ({ git
   assert.match(r.stdout, /\[2 changes\]\(https:\/\/github\.com\/owner\/repo\/compare\/v1\.1\.0-nightly-2026-11-27-0930\.\.\.[0-9a-f]{40}\) since the last nightly\n$/)
 })
 
-test("the first nightly of a minor version starts at the stable release, not the last minor's nightlies", ({ git, commit, run }) => {
+test("the first nightly of a minor version starts at the last minor's last nightly, not the stable release", ({ git, commit, run }) => {
   commit('feat: first')
   git('tag', 'v1.0.0')
   commit('feat: in a 1.1.0 nightly')
@@ -108,7 +108,7 @@ test("the first nightly of a minor version starts at the stable release, not the
   commit('fix: after 1.1.0')
   const r = run(['notes'], { STABLE_RELEASES: 'v1.0.0\nv1.1.0' })
   assert.equal(r.status, 0, r.stderr)
-  assert.match(r.stdout, /\[1 change\]\(.*\/compare\/v1\.1\.0\.\.\..*\) since v1\.1\.0\n$/)
+  assert.match(r.stdout, /\[2 changes\]\(.*\/compare\/v1\.1\.0-nightly-2026-11-27-0930\.\.\..*\) since the last nightly\n$/)
 })
 
 test('the first new-style nightly starts at the last old-style one', ({ git, commit, run }) => {

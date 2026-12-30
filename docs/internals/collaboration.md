@@ -42,7 +42,10 @@ Before it's checked, a step moves past the changes its sender hadn't seen, and p
 
 ### Word
 
-- One paragraph changed by two people merges when the changed stretches don't overlap. Two insertions at one place both stay, the relay's first one first. A split or a join doesn't merge.
+- One paragraph changed by two people merges when the changed stretches don't overlap. Two insertions at one place both stay, the relay's first one first.
+- **Enter and Backspace merge the same way.** Where a paragraph starts counts as one more letter of the text (`merge::blocks`). What's typed where someone else presses Enter stays in the paragraph it was typed in. What both take out counts once, except a whole paragraph with text: undo has to know whose deletion that was.
+- **A step goes past the others' changes one at a time** (`crates/office-word/src/view/gaps.rs`). With only what they came to, a word typed both before and after another can't be told from it, and came out twice.
+- **A paragraph's id is never used again while sharing.** Someone may still be typing in one that was made and taken out again, and the merge and undo go by ids.
 - A paragraph's own formatting merges as a whole, and styles and list definitions merge setting by setting.
 - A style in use, or one another style is based on, is never removed by a change that hadn't seen that use.
 - Tracked changes are part of the paragraphs they mark. Accepting or rejecting must replace only the blocks it changes, or two people resolving different ones would collide.

@@ -6,8 +6,8 @@
 # around it, the way makepkg would. It needs dpkg-deb, GNU tar, zstd and gpg, and runs on the Ubuntu
 # release runner; nothing here runs pacman.
 #
-# Left out of the payload: the APT keyring (the Debian package manager's, and pacman wouldn't use
-# it) and /usr/bin/workspace (the wrapper for the pre-rename updater, which never ran on Arch).
+# Left out of the payload: the APT keyring and a nightly's APT preferences (the Debian package
+# manager's, and pacman wouldn't use them) and /usr/bin/workspace (the wrapper for the pre-rename updater, which never ran on Arch).
 # Added: the repository signing key as a pacman keyring (/usr/share/pacman/keyrings/writan*), which
 # .INSTALL hands to `pacman-key --populate`, and which signs the packages and the database of
 # Writan's pacman repository. .INSTALL also adds the [writan] repository to /etc/pacman.conf, the
@@ -80,7 +80,8 @@ root="$work/root"
 mkdir -p "$root" "$out"
 dpkg-deb --extract "$deb" "$root"
 rm -f "$root/usr/bin/workspace"
-rm -rf "$root/usr/share/keyrings"
+rm -rf "$root/usr/share/keyrings" "${root:?}/etc/apt"
+rmdir --ignore-fail-on-non-empty "${root:?}/etc" 2> /dev/null || true
 keyrings="$root/usr/share/pacman/keyrings"
 mkdir -p "$keyrings"
 cp "$key" "$keyrings/writan.gpg"
@@ -124,6 +125,10 @@ PKGINFO
 # added (the marker comment, the blank line before it and the section after it, with a mirror
 # the user put in its place), commented out or not, and nothing else.
 #
+# A nightly's section also gets `Usage = Sync Search Install`, which leaves out Upgrade, so
+# `pacman -Syu` doesn't replace the nightly with a stable release. A stable package takes the line
+# out again. Neither touches a commented-out section.
+#
 # On Omarchy (its `omarchy` package, or its [omarchy] repository in pacman.conf) the install also
 # writes a polkit rule that lets the active local session run the Update button's helper without a
 # password. Removing Writan, or an upgrade on a system that's no longer Omarchy, deletes it.
@@ -140,11 +145,25 @@ add_repo() {
   grep -Eq '^[[:space:]]*#*[[:space:]]*\[writan\]' /etc/pacman.conf && return 0
   cat >> /etc/pacman.conf <<'CONF'
 
-# Writan updates (https://github.com/elijahroizman/writan). Put a # before the next three lines to stop them.
+# Writan updates (https://github.com/elijahroizman/writan). Put a # before every line of this section to stop them.
 [writan]
 SigLevel = Required
 Server = https://github.com/elijahroizman/writan/releases/download/arch/$arch
 CONF
+}
+# $1 is the version just installed.
+hold_nightly() {
+  [ -f /etc/pacman.conf ] || return 0
+  case "$1" in *nightly*) nightly=1 ;; *) nightly=0 ;; esac
+  tmp="$(mktemp)"
+  awk -v nightly="$nightly" '
+    /^# Writan updates \(/ { sub(/the next three lines/, "every line of this section") }
+    /^[[:space:]]*\[/ { ours = /^[[:space:]]*\[writan\][[:space:]]*$/ }
+    ours && $0 == "Usage = Sync Search Install" { next }
+    { print }
+    ours && nightly == 1 && /^[[:space:]]*\[/ { print "Usage = Sync Search Install" }
+  ' /etc/pacman.conf > "$tmp" && [ "$(cat "$tmp")" != "$(cat /etc/pacman.conf)" ] && cat "$tmp" > /etc/pacman.conf
+  rm -f "$tmp"
 }
 remove_repo() {
   [ -f /etc/pacman.conf ] || return 0
@@ -180,8 +199,8 @@ RULE
     rm -f "$rule"
   fi
 }
-post_install() { refresh; add_repo; omarchy_rule; }
-post_upgrade() { refresh; add_repo; omarchy_rule; }
+post_install() { refresh; add_repo; hold_nightly "$1"; omarchy_rule; }
+post_upgrade() { refresh; add_repo; hold_nightly "$1"; omarchy_rule; }
 post_remove() { refresh; remove_repo; rm -f "$rule"; }
 INSTALL
 

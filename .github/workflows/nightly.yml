@@ -4,10 +4,10 @@ name: Nightly
 # pre-release of the next minor version, <major>.<minor + 1>.0-nightly.<UTC date and time> after
 # the latest published stable release, for example 1.1.0-nightly.202611280930 after 1.0.0 or a
 # 1.0.1 hotfix. That sorts after the stable release it follows and before the next minor one, so
-# a nightly copy moves onto that release by itself. A stable tag whose release hasn't published
-# doesn't count: a nightly built while v1.1.0's build is failing stays a 1.1.0 nightly, which
-# 1.1.0 replaces in the nightly feed once it's out. Same app ID and signing as a stable release,
-# so a copy switches channel in place.
+# a nightly copy that switches to stable moves onto that release, and one that stays on nightly goes
+# on to the next minor version's nightlies. A stable tag whose release hasn't published doesn't
+# count: a nightly built while v1.1.0's build is failing stays a 1.1.0 nightly. Same app ID and
+# signing as a stable release, so a copy switches channel in place.
 #
 # The updaters compare that version, so it goes into tauri.conf.json, latest.json and the
 # packages. Everything people see uses one name built from it (scripts/nightly.mjs): the tag
@@ -20,8 +20,8 @@ name: Nightly
 #
 # It publishes a GitHub pre-release with that tag holding the installers, the update bundles
 # and the Linux packages, with notes giving the "notes" input, a count of the fixes and a link to
-# every change since the previous nightly of the same minor version, or else the stable release it
-# follows (scripts/nightly.mjs), and deletes all but the newest 10 nightlies. Then the feed job points the nightly update feed (latest.json on the pre-release
+# every change since the previous nightly (scripts/nightly.mjs), and deletes all but the newest 10
+# nightlies. Then the feed job points the nightly update feed (latest.json on the pre-release
 # tagged "nightly") at it, unless the feed already has a newer version. It never touches the
 # stable feed or the APT, dnf and pacman repositories. Linux copies on the nightly channel install
 # the packages from the pre-release: the .deb and .rpm are signed with the updater key
@@ -352,18 +352,13 @@ jobs:
         run: scripts/hide-unfinished-nightly.sh "$RELEASE_ID"
 
   feed:
-    # Points the nightly feed at this nightly unless it has a newer version, such as a stable
-    # release published while this built (scripts/promote-feed.sh). The Release workflow's feed
-    # job shares the concurrency group, so the two never read and write the feed at once. Each
-    # workflow runs one at a time, so the group holds one job from each at most, and a waiting one
-    # is never replaced by a newer one. Rerunning it is safe.
+    # Points the nightly feed at this nightly unless it has a newer version, as when an older run
+    # is rerun (scripts/promote-feed.sh). Nothing else writes the feed, and this workflow runs one
+    # at a time, so two never read and write it at once. Rerunning it is safe.
     name: Nightly feed
     needs: [prepare, publish]
     if: inputs.publish
     runs-on: ubuntu-24.04
-    concurrency:
-      group: writan-update-feed
-      cancel-in-progress: false
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: ${{ needs.prepare.outputs.tag }}
