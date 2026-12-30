@@ -34,6 +34,8 @@ pub mod shared;
 pub(crate) mod socket;
 pub mod store;
 pub mod tailnet;
+#[cfg(test)]
+mod turns;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
