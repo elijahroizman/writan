@@ -767,7 +767,10 @@ interface WorkspaceState {
   themeMode: ThemeMode
   leftOpen: Record<DocKind, boolean>
   rightOpen: Record<DocKind, boolean>
+  /** Files are being dragged over the window. */
   dropHover: boolean
+  /** What they'd go into there, if they wouldn't open. */
+  dropInto: Element | null
 
   activate(id: string): void
   /** Show `id` beside the tab in front (a copy of it if they're the same), or leave split view with null. Word and PDF only. */
@@ -846,7 +849,7 @@ interface WorkspaceState {
   /** Switch between light and dark (⇧⌘L): a fixed choice from then on. */
   setTheme(theme: Theme): void
   setThemeMode(mode: ThemeMode): void
-  setDropHover(on: boolean): void
+  setDropHover(on: boolean, into?: Element | null): void
 }
 
 const STORAGE = {
@@ -995,6 +998,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     leftOpen: initialPanels.left,
     rightOpen: initialPanels.right,
     dropHover: false,
+    dropInto: null,
 
     activate: (id) => {
       const { split, activeId, tabs } = get()
@@ -1751,7 +1755,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       localStorage.setItem(STORAGE.themeMode, JSON.stringify(mode))
     },
 
-    setDropHover: (dropHover) => set({ dropHover }),
+    setDropHover: (dropHover, into) => set({ dropHover, dropInto: into ?? null }),
   }
 })
 

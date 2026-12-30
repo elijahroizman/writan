@@ -28,7 +28,7 @@ Pick a tool under **Annotate** in the inspector:
 | **Add comment** | See [below](#comment-on-a-pdf). |
 | **Text** | Click where the text goes, then type. |
 | **Draw** | Draw freehand. Strokes you make without a pause become one drawing. |
-| **Image** | Choose a picture. It lands in the middle of the page, ready to drag. |
+| **Image** | Choose a picture. It lands in the middle of the page, ready to drag. You can also drop picture files on a page. |
 
 With **Select**, click a drawing, text box or picture to drag it, resize it from its corner, or delete it with the Delete key. Highlights can only be deleted. Marks are saved as standard PDF annotations, so other PDF apps show them.
 
