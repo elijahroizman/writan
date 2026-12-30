@@ -6,7 +6,7 @@
 // window.__fake.failWrite = 'message' makes every write_file reject with that message.
 import { chromium, webkit } from 'playwright'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -164,12 +164,13 @@ export const AGENTS = ['--mcp', 'agents-test-token', '--bridge', 'agents-test-ke
  * Starts a relay for this test alone, on a free port, and stops it when the test's process ends.
  * `share(page)`, before the page loads, makes the page share through it. Build it first:
  *   cd src-tauri && cargo build -p collab-relay
+ * `port` takes one it had before, for a relay that comes back.
  * RELAY_BIN=path runs another build. `args` are passed on: with AGENTS it also serves Writan's
  * MCP server for agents at `mcp`, which the page with that bridge key answers.
  */
-export async function startRelay(args = []) {
+export async function startRelay(args = [], { port: wanted = 0 } = {}) {
   if (!existsSync(relayBin)) throw new Error(`No relay at ${relayBin}. Run: cd src-tauri && cargo build -p collab-relay`)
-  const child = spawn(relayBin, ['--port', '0', ...args], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const child = spawn(relayBin, ['--port', String(wanted), ...args], { stdio: [args.includes('--commands') ? 'pipe' : 'ignore', 'pipe', 'inherit'] })
   process.once('exit', () => child.kill('SIGKILL'))
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => process.exit(1))
   const port = await new Promise((resolve, reject) => {
@@ -188,8 +189,119 @@ export async function startRelay(args = []) {
   // It mustn't keep the test's process alive.
   child.unref()
   child.stdout.unref()
+  child.stdin?.unref()
   const url = `ws://127.0.0.1:${port}`
-  return { url, mcp: `http://127.0.0.1:${port}/mcp/agents-test-token`, share: (page) => page.addInitScript((relay) => localStorage.setItem('workspace.collabRelay', relay), url) }
+  const waiting = new Map()
+  let rest = ''
+  child.stdout.on('data', (chunk) => {
+    const lines = (rest + chunk).split('\n')
+    rest = lines.pop()
+    for (const line of lines.filter((l) => l.startsWith('{'))) {
+      const { id, ok, error } = JSON.parse(line)
+      waiting.get(id)?.({ ok, error })
+      waiting.delete(id)
+    }
+  })
+  /** With `--commands`: does what the app's page asks of Rust, and gives `{ ok }` or `{ error }`. */
+  const command = (cmd, args = {}) =>
+    new Promise((resolve) => {
+      const id = waiting.size + Math.random()
+      waiting.set(id, resolve)
+      child.stdin.write(`${JSON.stringify({ ...args, id, cmd })}\n`)
+    })
+  /** Stops it dead, as when the computer it's on loses power. */
+  const kill = () =>
+    new Promise((resolve) => {
+      child.once('exit', resolve)
+      child.kill('SIGKILL')
+    })
+  return { url, port, command, kill, mcp: `http://127.0.0.1:${port}/mcp/agents-test-token`, share: (page) => page.addInitScript((relay) => localStorage.setItem('workspace.collabRelay', relay), url) }
+}
+
+/**
+ * Makes a page share as the app does, before it loads: with sessions `relay()` keeps on disk and can go
+ * on with, so it needs `--files` and `--commands`. The page's files are real ones. `relay` is asked
+ * each time, as the test can stop one and start another. Guests are pages without `tauri` that join
+ * with the link. The page's `__native.publish` can be set to an error for codes to fail with.
+ */
+export async function shareAsApp(context, page, relay) {
+  await context.exposeBinding('__relay', (_, cmd, args) => relay().command(cmd, args))
+  await context.exposeBinding('__write', (_, path, data) => writeFileSync(path, Buffer.from(data, 'base64')))
+  await page.addInitScript(() => {
+    const real = window.__TAURI_INTERNALS__.invoke
+    const native = (window.__native = { conns: new Map(), last: 0, sessions: new Map(), publish: null, hang: null })
+    const ask = async (cmd, args) => {
+      const { ok, error } = await window.__relay(cmd, args)
+      if (error) throw error
+      return ok
+    }
+    const published = (session) => ({ inviteUrl: `${native.sessions.get(session).url}?token=${native.sessions.get(session).token}`, code: '123456', addresses: [], internet: false, internetError: null })
+    const shared = (s) => {
+      if (s?.session && s.token) native.sessions.set(s.session, { url: s.localUrl, token: s.token })
+      return s
+    }
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+      switch (cmd) {
+        case 'collab_share': {
+          const s = await ask('share')
+          shared({ ...s, localUrl: `${await window.__relayUrl()}/v1/${s.session}` })
+          return { ...s, localUrl: native.sessions.get(s.session).url, ...(args.private ? {} : published(s.session)) }
+        }
+        case 'collab_publish':
+          if (native.publish) throw native.publish
+          return published(args.session)
+        case 'collab_paused':
+          return ask('paused', args)
+        case 'collab_resume':
+          return shared(await ask('resume', args))
+        case 'collab_resume_apart':
+          return shared(await ask('resume_apart', args))
+        case 'collab_check_paused':
+          return ask('check', { days: Number(sessionStorage.getItem('days') ?? 0) })
+        case 'collab_answer_paused':
+          return ask('answer', args)
+        case 'collab_remove':
+          await ask('remove', args)
+          return { code: '654321', codeError: null }
+        case 'collab_connect': {
+          const conn = ++native.last
+          const ws = new WebSocket(args.url)
+          ws.binaryType = 'arraybuffer'
+          await new Promise((resolve, reject) => {
+            ws.onopen = resolve
+            ws.onerror = () => reject('Couldn’t connect.')
+          })
+          native.conns.set(conn, ws)
+          ws.onmessage = (e) => args.events.onmessage(typeof e.data === 'string' ? new TextEncoder().encode(e.data).buffer : e.data)
+          ws.onclose = () => args.events.onmessage({ closed: 'closed' })
+          return conn
+        }
+        case 'collab_send': {
+          const bytes = new Uint8Array(args)
+          native.conns.get(Number(opts.headers['x-conn']))?.send(bytes[0] === 1 ? bytes : new TextDecoder().decode(bytes))
+          return null
+        }
+        case 'collab_close':
+          native.conns.get(args.conn)?.close()
+          return null
+        case 'write_file': {
+          const path = decodeURIComponent(opts.headers['x-path'])
+          if (window.__fake.failWrite) throw window.__fake.failWrite
+          const bytes = new Uint8Array(args)
+          let text = ''
+          for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768))
+          // For a test that stops the page in the middle of a save, before the file is replaced or after.
+          if (native.hang === 'before') await new Promise(() => {})
+          await window.__write(path, btoa(text))
+          if (native.hang === 'after') await new Promise(() => {})
+          window.__fake.writes.push({ path, size: bytes.length, at: Date.now() })
+          return null
+        }
+      }
+      return real(cmd, args, opts)
+    }
+  })
+  await context.exposeBinding('__relayUrl', () => relay().url)
 }
 
 /** Runs in the page before the app: a stand-in for window.__TAURI_INTERNALS__. */

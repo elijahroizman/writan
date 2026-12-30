@@ -136,8 +136,8 @@ export interface Share {
   internetError?: string | null
   /** For the host: shared with this computer's AI agents only, with no code yet (`openToAgents`). */
   private?: boolean
-  /** For the host: why the session isn't kept in a file any more, so that it can't go on after
-   * Writan quits. Nothing shows it yet, since none can (docs/internals/collaboration-connections.md). */
+  /** For the host: why the session isn't kept in a file any more, so that sharing ends when the
+   * document closes instead of pausing. */
   unkept?: 'full' | 'slow' | 'big' | 'failed'
 }
 
@@ -343,6 +343,21 @@ collabHooks.inSession = (tabId) => {
 collabHooks.hosting = (tabId) => {
   const share = useCollab.getState()[tabId]
   return share?.role === 'host' && !share.private && (share.status === 'live' || share.status === 'connecting')
+}
+
+/** Tabs that show a file something else changed while its sharing was paused, with the session that
+ * has the shared version (components/PausedOffer.tsx). */
+export const usePausedOffers = create<Record<string, string>>(() => ({}))
+
+if (isTauri) {
+  collabHooks.paused = async (path) => {
+    // A page that was reloaded: what it shared is paused first.
+    await resetNative()
+    const { invoke } = await import('@tauri-apps/api/core')
+    return invoke('collab_paused', { path }).then((paused) => paused === true, () => false)
+  }
+  collabHooks.goOn = async (tabId, path, bytes) => (await import('./session')).goOn(tabId, path, bytes)
+  collabHooks.goOnApart = async (session) => (await import('./session')).goOnApart(session)
 }
 
 /** For tabs that are about to stop sharing: whose last changes each waits for, once that has taken

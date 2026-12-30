@@ -16,7 +16,7 @@ import {
 } from './state/modals'
 import { Button, KindIcon } from './components/ui'
 import { LazyBoundary } from './components/LazyBoundary'
-import { resetNative, useArrivals, useCollab, useCollecting, useKept, useLost, useUndoLeft } from './collab/state'
+import { resetNative, useArrivals, useCollab, useCollecting, useKept, useLost, usePausedOffers, useUndoLeft } from './collab/state'
 import { canAsk, toggleAsk, useAsk } from './collab/agents/ask'
 import { inOrder, useAgentsStatus } from './collab/agents/status'
 import { Home } from './components/Home'
@@ -303,6 +303,31 @@ function SharingEnded() {
     <div className="collab-banner" role="status">
       <span>{share.message}</span>
       <Button onClick={() => void useWorkspace.getState().save(activeId, { saveAs: true })}>Save a Copy…</Button>
+    </div>
+  )
+}
+
+/**
+ * Above a document this person shared, whose file something else changed while sharing was paused: it
+ * opened as the file is now, and this opens what the others have, in a tab of its own.
+ */
+function SharedVersion() {
+  const activeId = useWorkspace((s) => s.activeId)
+  const session = usePausedOffers((s) => s[activeId])
+  const [opening, setOpening] = useState(false)
+  if (!session) return null
+  return (
+    <div className="collab-banner" role="status">
+      <span>This file was changed outside Writan while sharing was paused, so it isn’t shared now. The shared version is still here, with everyone’s changes.</span>
+      <Button
+        disabled={opening}
+        onClick={() => {
+          setOpening(true)
+          void collabHooks.goOnApart(session).finally(() => setOpening(false))
+        }}
+      >
+        Open Shared Version
+      </Button>
     </div>
   )
 }
@@ -1013,6 +1038,7 @@ export default function App() {
             openRequested()
           })
         } else await drainPending()
+        if (platform.isTauri) void import('./collab/checkPaused').then((m) => m.checkPaused())
       })().finally(preloadOfficeEditors)
     }
     unlisteners.push(platform.listen<string>('menu', (id) => void runCommand(id)))
@@ -1165,6 +1191,7 @@ export default function App() {
       {/* One rounded panel under the tabs: the tab in front joins it. */}
       <div className="app-body">
         <SharingEnded />
+        <SharedVersion />
         <div className="app-main">
           {explorer && (
             <Suspense fallback={null}>
