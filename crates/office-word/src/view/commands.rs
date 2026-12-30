@@ -1376,16 +1376,22 @@ impl WordView {
         let s = edit::split_para(root, &at, next);
         e.splices.extend(s.splices);
         e.selection = s.selection;
+        // It's one change, so that someone else's of the same paragraph meets all of it.
+        let push = |splices: &mut Vec<Splice>, s: Splice| {
+            if !splices.last_mut().is_some_and(|split| split.take_in(&s)) {
+                splices.push(s);
+            }
+        };
         if let Some(sel) = e.selection.as_ref().filter(|_| kept.elements().next().is_some()) {
             if let Some(s) = edit::change_para(root, &sel.focus.path, |p| {
                 p.origin = Origin::new(Element::new(ns::W, "p").with_child(kept));
             }) {
-                e.splices.push(s);
+                push(&mut e.splices, s);
             }
         }
         if ends_section {
             if let Some(s) = edit::change_para(root, &at.path, |p| set_section_end(p, None)) {
-                e.splices.push(s);
+                push(&mut e.splices, s);
             }
         }
         self.mark_new(&mut e, &split_at);

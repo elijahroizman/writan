@@ -15,6 +15,7 @@ use office_engine::on_demand;
 pub use office_engine::on_demand::{arrived, is_here, wanted};
 use office_engine::para::Ctx;
 use office_engine::pos::{Pos, Selection};
+use office_engine::trail::Undone;
 use office_slides::view::{Boxed, Graphics, ShapeArt};
 use serde_json::Value;
 
@@ -183,6 +184,12 @@ on_demand! {
     fn restrict_as(view: &mut WordView, draft: &Value) -> bool, else false;
     {
         serde_json::from_value(draft.clone()).is_ok_and(|draft: RestrictionDraft| view.restrict(&draft))
+    }
+
+    /// Takes back what agents did ([`WordView::collab_undo`]).
+    fn undo_agents(view: &mut WordView, clients: &str, from: u64, dry: bool) -> Undone, else Undone::default();
+    {
+        view.undo_agents(clients, from, dry)
     }
 
     fn read_password_check(view: &WordView) -> Option<String>, else None;
