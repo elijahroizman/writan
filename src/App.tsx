@@ -52,7 +52,7 @@ import { useTex } from './state/tex'
 import { syncMenu } from './state/shortcuts'
 import { listenForShortcuts } from './state/keyboard'
 import type { DocTab } from './state/workspace'
-import { closeOnQuit, collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, reopenAfterQuit, restoreSession, savedOrDiscarded, SPLIT_KINDS, stripEntries, tabOpenedFrom, useWorkspace } from './state/workspace'
+import { closeOnQuit, collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, reopenAfterQuit, restoreSession, savedOrDiscarded, SPLIT_KINDS, stripEntries, tabOpenedFrom, useLeaving, useWorkspace } from './state/workspace'
 import { preloadable } from './lib/preloadable'
 
 const CommandPalette = preloadable(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })))
@@ -225,14 +225,15 @@ const SetupScreen = preloadable(() => import('./components/Setup'))
  * Pictures opened together: a sidebar listing them and, beside it, the one in front in its own
  * viewer. Each keeps its editor while another is in front, so its unsaved changes stay.
  */
-const ImageSet = memo(function ImageSet({ group, members, activeId }: { group: string; members: DocTab[]; activeId: string }) {
+const ImageSet = memo(function ImageSet({ group, members, activeId, leaving }: { group: string; members: DocTab[]; activeId: string; leaving: DocTab[] }) {
   const active = members.some((t) => t.id === activeId)
+  const open = members.filter((t) => !leaving.includes(t))
   // Its thumbnails read every picture: not before the group is first shown (a restored session).
   const [shown, setShown] = useState(active)
   if (active && !shown) setShown(true)
   return (
     <div className="view image-set" data-active={active} inert={!active}>
-      {shown && <ImageSetSidebar group={group} members={members} activeId={activeId} />}
+      {shown && open.length > 0 && <ImageSetSidebar group={group} members={open} activeId={activeId} />}
       <div className="image-set-views">
         {members.map((tab) => (
           <EditorSlot key={tab.id} tab={tab} active={tab.id === activeId} />
@@ -334,6 +335,8 @@ function SharedVersion() {
 
 const EditorViews = memo(function EditorViews() {
   const tabs = useWorkspace((s) => s.tabs)
+  // Closed, and only here until their preview for Home is drawn.
+  const leaving = useLeaving((s) => s.tabs)
   const activeId = useWorkspace((s) => s.activeId)
   const split = useWorkspace((s) => s.split)
   const splitRatio = useWorkspace((s) => s.splitRatio)
@@ -348,9 +351,9 @@ const EditorViews = memo(function EditorViews() {
       <div className="view" data-active={activeId === HOME_TAB_ID} inert={activeId !== HOME_TAB_ID}>
         <Home />
       </div>
-      {stripEntries(tabs, activeId).map((entry) =>
+      {stripEntries([...tabs, ...leaving], activeId).map((entry) =>
         entry.group ? (
-          <ImageSet key={entry.group} group={entry.group} members={entry.members} activeId={activeId} />
+          <ImageSet key={entry.group} group={entry.group} members={entry.members} activeId={activeId} leaving={leaving} />
         ) : (
           <EditorSlot key={entry.id} tab={entry.members[0]} active={entry.id === activeId} pane={split?.[0] === entry.id ? 'left' : split?.[1] === entry.id ? 'right' : undefined} />
         ),
