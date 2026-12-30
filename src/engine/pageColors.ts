@@ -61,7 +61,8 @@ export function setPdfRealPages(real: boolean) {
 /** A PDF's dark page colors, or null while PDFs show their real colors. */
 export const pdfDarkPage = () => (pdfReal ? null : current)
 
-function subscribePdfPageColors(fn: () => void) {
+/** Hears when the colors PDFs or other documents show change. */
+export function subscribePdfPageColors(fn: () => void) {
   pdfListeners.add(fn)
   return () => void pdfListeners.delete(fn)
 }

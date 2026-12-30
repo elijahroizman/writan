@@ -616,8 +616,10 @@ export const previewHooks = {
   saved: (_tabId: string) => {},
   /** What a tab's preview shows changed without a save (a LaTeX compile finished). */
   redraw: (_tabId: string) => {},
-  /** A tab is closing. Cancel any preview that still depends on the open editor. */
-  closing: (_tabId: string) => {},
+  /** A tab is about to close: draws the preview it still owes, for half a second at most, as that needs its editor. */
+  closing: async (_tabId: string): Promise<void> => {},
+  /** It has closed. */
+  closed: (_tabId: string) => {},
 }
 
 /** Files left Recent, so their previews go (`null`: all of them). */
@@ -1610,7 +1612,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           return false
         }
       }
-      previewHooks.closing(tabId)
+      const editsBefore = edits.get(tabId)
+      await previewHooks.closing(tabId)
+      // Typed in meanwhile: that's asked about too.
+      if (edits.get(tabId) !== editsBefore) {
+        goOnSharing()
+        return get().closeTab(tabId)
+      }
+      // Closed twice in a row.
+      if (!get().tabs.some((t) => t.id === tabId)) return true
+      previewHooks.closed(tabId)
       const { tabs, activeId, split } = get()
       const index = tabs.findIndex((t) => t.id === tabId)
       const remaining = tabs.filter((t) => t.id !== tabId)
