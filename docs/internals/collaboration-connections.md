@@ -88,8 +88,9 @@ What must stay true:
 | Is what the last noted save wrote | It goes on. Later changes are unsaved. |
 | Is what a save was about to write | It goes on. Writan stopped before it could note the save, and does now. |
 | Is what that save was to replace | It goes on. The save never happened. |
+| Is what it was when sharing started | It goes on, unsaved if there were unsaved edits then. |
 | Is anything else | It opens as it is, not shared, with an offer to open the shared version in its own tab. |
-| Is gone | Writan says so at the next launch, once, with the same offer. |
+| Is gone, or never was | Writan says so at the next launch, once, with the same offer. |
 
 A changed file is never merged or replaced. A Save As moves the session to the new file, which the note of that save names.
 

@@ -13,7 +13,7 @@ interface Trouble {
   /** Null when the session can't be read. */
   name: string | null
   kind: string | null
-  what: 'moved' | 'unreadable' | 'old'
+  what: 'moved' | 'unsaved' | 'unreadable' | 'old'
 }
 
 const call = async <T>(cmd: string, args?: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
@@ -61,15 +61,16 @@ async function say({ session, name, what }: Trouble) {
     })
     return
   }
-  if (what === 'moved') {
+  if (what === 'moved' || what === 'unsaved') {
+    const moved = what === 'moved'
     const open = await showDialog({
       kind: 'info',
       unasked: true,
-      title: `${title} isn’t where it was`,
-      message: 'You were sharing it, and its file was moved, renamed or deleted. Writan still has the shared version, with everyone’s changes. Open it to go on sharing, then save it where you want it.',
+      title: moved ? `${title} isn’t where it was` : `You were sharing ${title}`,
+      message: moved ? 'You were sharing it, and its file was moved, renamed or deleted. Writan still has the shared version, with everyone’s changes. Open it to go on sharing, then save it where you want it.' : 'It was never saved. Writan still has it, with everyone’s changes. Open it to go on sharing.',
       buttons: [
         { label: 'Not Now', value: 'no' },
-        { label: 'Open Shared Version', value: 'open', primary: true },
+        { label: moved ? 'Open Shared Version' : 'Open', value: 'open', primary: true },
       ],
       cancelValue: 'no',
     })

@@ -388,8 +388,10 @@ pub struct Resumed {
     pub name: String,
     pub kind: String,
     /// How many of the changes the document's file has. `None` when something else changed it, or
-    /// it has none.
+    /// it lacks what wasn't saved when sharing started.
     pub saved: Option<u64>,
+    /// Whether the document has ever had a file.
+    pub has_file: bool,
     pub ways: Ways,
 }
 
@@ -536,6 +538,7 @@ impl Server {
             name: contents.head.name.clone(),
             kind: contents.head.kind.clone(),
             saved: None,
+            has_file: contents.outline().path().is_some(),
             ways: Ways::default(),
         };
         let mut state = self.state.lock().unwrap();
@@ -552,7 +555,7 @@ impl Server {
                 noted = keeper.add(Record::Note(note), done);
                 Some(seq)
             }
-            OnDisk::Changed => None,
+            OnDisk::Before | OnDisk::Changed => None,
         };
         keep.sessions.insert(session.to_owned(), keeper);
         if let Err(e) = noted {

@@ -363,6 +363,8 @@ pub enum GoneOn {
         kind: String,
         /// How many of the changes the document's file has.
         saved: Option<u64>,
+        /// Whether it has ever had one.
+        has_file: bool,
     },
     /// Something else changed the file, so its session stays paused.
     Changed { session: String },
@@ -432,6 +434,7 @@ async fn go_on<R: Runtime>(
             name: resumed.name,
             kind: resumed.kind,
             saved: resumed.saved,
+            has_file: resumed.has_file,
         })
     })
     .await?
