@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Version and release notes for a nightly build (.github/workflows/nightly.yml), and SemVer order
-// for the Release workflow's nightly feed. Run from the repository root with the tags fetched.
+// for the nightly feed (scripts/promote-feed.sh). Run from the repository root with the tags fetched.
 //
 //   node scripts/nightly.mjs version          1.1.0-nightly.202611280930: the next minor release
 //                                             after the latest published stable release, with
@@ -14,9 +14,8 @@
 //                                             1.0.0, v1.1.0-nightly-2026-11-28-0930 is
 //                                             1.1.0-nightly.202611280930.
 //   node scripts/nightly.mjs changes          What's new for whoever writes the highlights: each
-//                                             commit since the previous nightly since the latest
-//                                             published stable minor release, or else that stable
-//                                             release, that changes the app. Exits 3 when none do,
+//                                             commit since the previous nightly, or else the latest
+//                                             published stable release, that changes the app. Exits 3 when none do,
 //                                             so there's nothing to build a nightly for.
 //   node scripts/nightly.mjs notes [file]     The pre-release's notes, in Markdown: the highlights
 //                                             in the file, or else in the NOTES environment
@@ -29,8 +28,8 @@
 // The latest published stable release comes from STABLE_RELEASES: the tags of the GitHub
 // releases that are public and not pre-releases, which the workflow reads with gh. A stable tag
 // whose release never published doesn't count, so a nightly built while v1.1.0's build is failing
-// stays a 1.1.0 nightly, and 1.1.0 still replaces it in the nightly feed once it's out. Without
-// STABLE_RELEASES, outside GitHub Actions, the commands use the git tags instead, for a dry run.
+// stays a 1.1.0 nightly, older than 1.1.0. Without STABLE_RELEASES, outside GitHub Actions, the
+// commands use the git tags instead, for a dry run.
 //
 // A nightly is a pre-release of the next minor version: after 1.0.0, and after a 1.0.1 hotfix
 // too, it's 1.1.0-nightly.<stamp>. It sorts after the stable release it follows and before the
@@ -166,21 +165,17 @@ const APP = [
 ]
 
 /**
- * Where a nightly's list of changes starts: the newest earlier nightly this commit has since the
- * minor release `stable` belongs to, or else the stable release itself. A stable hotfix tagged
- * after a nightly doesn't reset it: a v1.0.1 hotfix tagged on main after a 1.1.0 nightly would be
- * the newest tag, and the hotfix's changes would be left out of the next 1.1.0 nightly, whose
- * readers never see 1.0.1's notes, as it's older than their nightly. Nightlies tagged the old way
+ * Where a nightly's list of changes starts: the newest earlier nightly this commit has, or else the
+ * stable release `stable`. A stable release tagged after that nightly doesn't reset it: copies on
+ * the nightly channel never get stable releases, so what went into one since the last nightly is
+ * new to them, and the next nightly has to be built for it and list it. Nightlies tagged the old way
  * (v1.0.1-nightly.202611291133) count too, so the first new-style one starts where they ended. A
  * failed nightly stays a draft, and a draft has no tag, so its changes show up in the next one.
  */
 function notesBaseline(stable) {
-  const [major, minor] = stable.split('.')
-  const minorRelease = `${major}.${minor}.0`
   const nightlies = git('tag', '--merged', 'HEAD', '--list', 'v*-nightly*')
     .split('\n')
     .filter((tag) => NIGHTLY_TAG.test(tag) || OLD_NIGHTLY_TAG.test(tag))
-    .filter((tag) => compareVersions(tagVersion(tag), minorRelease) > 0)
     .sort((a, b) => compareVersions(tagVersion(a), tagVersion(b)))
   if (nightlies.length) return { since: nightlies.at(-1), label: 'the last nightly' }
   try {
