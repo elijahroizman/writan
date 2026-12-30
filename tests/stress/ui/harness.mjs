@@ -192,6 +192,7 @@ export async function startRelay(args = [], { port: wanted = 0 } = {}) {
   child.stdin?.unref()
   const url = `ws://127.0.0.1:${port}`
   const waiting = new Map()
+  let commands = 0
   let rest = ''
   child.stdout.on('data', (chunk) => {
     const lines = (rest + chunk).split('\n')
@@ -205,7 +206,7 @@ export async function startRelay(args = [], { port: wanted = 0 } = {}) {
   /** With `--commands`: does what the app's page asks of Rust, and gives `{ ok }` or `{ error }`. */
   const command = (cmd, args = {}) =>
     new Promise((resolve) => {
-      const id = waiting.size + Math.random()
+      const id = ++commands
       waiting.set(id, resolve)
       child.stdin.write(`${JSON.stringify({ ...args, id, cmd })}\n`)
     })

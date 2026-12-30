@@ -211,7 +211,7 @@ impl Paused {
         sessions.retain(|id, s| {
             let trouble = |what| Trouble {
                 session: id.clone(),
-                name: Some(s.outline.head.name.clone()),
+                name: Some(s.outline.name()),
                 kind: Some(s.outline.head.kind.clone()),
                 what,
             };

@@ -379,7 +379,7 @@ impl RelayBridge {
 pub struct Resumed {
     pub token: String,
     pub host_key: String,
-    /// The document's, as they were when it was shared.
+    /// The document's.
     pub name: String,
     pub kind: String,
     /// How many of the changes the document's file has. `None` when something else changed it, or
@@ -519,7 +519,8 @@ impl Server {
             keep.paused.clone()
         };
         // Reads the file, so not with the relay's lock held.
-        let (store, contents) = paused.take(session)?;
+        let (store, mut contents) = paused.take(session)?;
+        contents.head.name = contents.outline().name();
         let on_disk = file.map_or(OnDisk::Changed, |(path, sha)| {
             let is = |p: &str| super::paused::same_file(p.as_ref(), path.as_ref());
             contents.outline().on_disk(is, Some(sha))

@@ -24,6 +24,8 @@ const text = (page) => page.evaluate(() => document.querySelector('.docx-pages')
 const type = (page, words) => page.evaluate((text) => window.__docxEditor.run({ cmd: 'insertText', text }), words)
 const has = (page, words) => settled(() => text(page), (t) => t.includes(words)).then((t) => t.includes(words))
 const share = (page) => page.evaluate(() => window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId] ?? null)
+/** `giveName`, once the question is there. It's asked only once. */
+const named = (page, name) => page.getByRole('dialog', { name: 'What’s your name?' }).waitFor({ timeout: 1500 }).then(() => giveName(page, name), () => {})
 const live = (page) => settled(() => share(page), (s) => s?.status === 'live').then((s) => s?.status === 'live')
 const banner = (page) => page.locator('.collab-banner').innerText().catch(() => '')
 const act = (page, what) => page.evaluate((what) => window.__collabTest[what](window.__workspace.useWorkspace.getState().activeId, true), what)
@@ -34,7 +36,7 @@ async function joinAs(page, name, invite) {
   const dialog = page.getByRole('dialog', { name: 'Join a shared document' })
   await dialog.getByLabel('Code or link').fill(invite)
   await dialog.getByRole('button', { name: 'Join' }).click()
-  await giveName(page, name)
+  await named(page, name)
 }
 
 try {
@@ -45,7 +47,7 @@ try {
   await a.page.waitForFunction(() => window.__docxEditor)
   await a.page.getByRole('button', { name: 'Share', exact: true }).click()
   await a.page.getByRole('dialog', { name: 'Share' }).getByRole('button', { name: /Share$/ }).last().click()
-  await giveName(a.page, 'Ada')
+  await named(a.page, 'Ada')
   check('the host shares', await live(a.page))
   await a.page.getByText('Closing the document pauses sharing until you open it again.').waitFor()
   await pic(a.page, 'panel')
@@ -69,8 +71,8 @@ try {
   // ── The host's computer stops dead.
   await type(a.page, 'Last words. ')
   await has(b.page, 'Last words.')
-  await relay.kill()
   await a.page.evaluate(() => window.__writeRecovery())
+  await relay.kill()
   await settled(() => banner(b.page), (t) => t.includes('Reconnecting'))
   await type(b.page, 'Alone. ')
   check('the guest goes on editing', (await banner(b.page)).includes('Reconnecting') && (await text(b.page)).includes('Alone.'))

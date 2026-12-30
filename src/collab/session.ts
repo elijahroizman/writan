@@ -1224,7 +1224,10 @@ function lostTransport(link: Link, reason: string, hold = false) {
 function waitForHost(link: Link) {
   if (!link.recovering || link.closed) return
   const host = hostName(link)
-  update(link.tabId, { message: `${host} closed the document. Keep editing: your changes go once ${host === 'The person sharing' ? 'it’s' : `${host} has it`} open again.` })
+  // Everyone's changes go through the host, so until then the guests don't have each other's either.
+  const others = useCollab.getState()[link.tabId]?.peers.some((p) => !p.host && !p.agent)
+  const what = others ? 'you and the others get each other’s changes' : 'your changes go'
+  update(link.tabId, { message: `${host} closed the document. Keep editing: ${what} once ${host === 'The person sharing' ? 'it’s' : `${host} has it`} open again.` })
 }
 
 const hostName = (link: Link) => useCollab.getState()[link.tabId]?.peers.find((p) => p.host)?.name || 'The person sharing'
