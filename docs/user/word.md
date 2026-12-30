@@ -25,7 +25,7 @@ Select text and use **Text** and **Paragraph** in the inspector. For a look you'
 **Insert** in the inspector puts these in at the caret:
 
 - **Table:** see [tables](word-tables.md).
-- **Image**, **Shape** and **Text box:** see [pictures and shapes](word-pictures-and-shapes.md). You can also paste a picture. Dropping one on the window opens it in a tab of its own.
+- **Image**, **Shape** and **Text box:** see [pictures and shapes](word-pictures-and-shapes.md). You can also paste a picture, or drop one on the page.
 - **Link:** select the words first (⇧⌘K). ⌘-click a link to open it.
 - **Equation:** see [equations](equations.md).
 - **Header**, **Footer**, **Page break** and **Section break:** see [page layout](word-layout.md).

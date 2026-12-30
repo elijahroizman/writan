@@ -28,7 +28,7 @@ Drag across cells to select them. You can then:
 
 ## Add and crop pictures
 
-Use **Insert › Image**, or paste a picture. In the inspector:
+Use **Insert › Image**, paste a picture, or drop picture files on the slide where you want them. In the inspector:
 
 - **Crop** cuts off its edges.
 - **Crop to shape** gives it the outline of a shape.

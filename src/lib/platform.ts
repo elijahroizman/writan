@@ -389,7 +389,11 @@ export async function pickImages({ multiple = false } = {}): Promise<File[]> {
   const { open } = await dialog()
   const picked = await open({ multiple, directory: false, filters: [{ name: 'Images', extensions: Object.keys(IMAGE_TYPES) }] })
   if (!picked) return []
-  const paths = Array.isArray(picked) ? picked : [picked]
+  return readPictures(Array.isArray(picked) ? picked : [picked])
+}
+
+/** Reads picture files, each with the type its name says. */
+export function readPictures(paths: string[]): Promise<File[]> {
   return Promise.all(
     paths.map(async (path) => {
       const name = basename(path)
@@ -604,18 +608,24 @@ export async function listen<T>(event: string, handler: (payload: T) => void): P
   return listen<T>(event, (e) => handler(e.payload))
 }
 
-/** Files dragged from Finder onto the window. */
-export async function onFileDrop(handler: (paths: string[]) => void, onHover?: (hovering: boolean) => void): Promise<Unlisten> {
+/** Files dragged from Finder onto the window, and where on the page they are, or null once they've left. */
+export async function onFileDrop(handler: (paths: string[], at: { x: number; y: number }) => void, onHover: (at: { paths: string[]; x: number; y: number } | null) => void): Promise<Unlisten> {
   if (!isTauri) return () => {}
   const { getCurrentWebview } = await import('@tauri-apps/api/webview')
+  // Tauri calls every position physical, but only on Windows is it in the screen's pixels.
+  const scale = () => (isWindows ? window.devicePixelRatio : 1)
+  let paths: string[] = []
   return getCurrentWebview().onDragDropEvent((event) => {
     const p = event.payload
-    if (p.type === 'over' || p.type === 'enter') onHover?.(true)
-    else if (p.type === 'leave') onHover?.(false)
-    else if (p.type === 'drop') {
-      onHover?.(false)
-      handler(p.paths)
+    if (p.type === 'leave') return onHover(null)
+    const at = { x: p.position.x / scale(), y: p.position.y / scale() }
+    if (p.type === 'drop') {
+      onHover(null)
+      return handler(p.paths, at)
     }
+    // Only the first event of a drag says what's dragged.
+    if (p.type === 'enter') paths = p.paths
+    onHover({ paths, ...at })
   })
 }
 
