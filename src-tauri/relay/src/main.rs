@@ -46,6 +46,7 @@ mod collab {
     mod keep;
     pub mod mcp;
     pub mod p2p;
+    pub mod paused;
     mod random;
     pub mod relay;
     pub mod server;
@@ -86,7 +87,7 @@ fn main() {
     let server = Server::start(Policy::Open, &[port])
         .unwrap_or_else(|e| exit(&format!("couldn't listen on port {port}: {e}")));
     if let Some(files) = files {
-        server.keep_files(files.into());
+        server.keep_files(collab::paused::Paused::new(files.into()));
     }
     println!(
         "Relay listening on ws://0.0.0.0:{}/v1/<session>",
@@ -140,9 +141,13 @@ impl HostEvents for LetIn {
 
 async fn share_over_internet(server: Server, build: Build) -> ! {
     let cell = Arc::new(OnceLock::new());
-    let host = P2pHost::start(server.bridge(), Arc::new(LetIn(cell.clone())), build)
+    let key = iroh::SecretKey::generate();
+    let host = P2pHost::start(server.bridge(), Arc::new(LetIn(cell.clone())), build, key)
         .await
         .unwrap_or_else(|e| exit(&e));
+    if !host.is_online().await {
+        exit(collab::p2p::OFFLINE);
+    }
     let host = cell.get_or_init(|| host);
     let url = directory::directory_url();
     let mut shared = HashSet::new();

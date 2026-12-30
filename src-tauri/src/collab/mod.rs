@@ -25,6 +25,7 @@ pub mod directory;
 pub(crate) mod keep;
 pub mod mcp;
 pub mod p2p;
+pub mod paused;
 mod random;
 pub mod relay;
 pub mod server;
@@ -37,16 +38,17 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
+use iroh::SecretKey;
 use p2p::{Build, DirectoryEntry, HostEvents, P2pClient, P2pHost};
+use paused::{Found, Paused, Trouble};
 pub(crate) use random::random_text;
-use server::RelayBridge;
 use server::Server;
 
 /// The relay's port when it's free. Guests looking for a join code ask this port.
@@ -54,6 +56,9 @@ const PORT: u16 = codes::DISCOVERY_PORT;
 
 /// The relay, while anything is shared.
 static SERVER: Mutex<Option<Server>> = Mutex::new(None);
+
+/// The sessions that wait for their document to be opened again.
+static PAUSED: OnceLock<Arc<Paused>> = OnceLock::new();
 
 /// This app's `iroh` endpoint, while something is shared over the internet.
 static P2P_HOST: LazyLock<tokio::sync::Mutex<Option<Arc<P2pHost>>>> =
@@ -316,10 +321,11 @@ pub async fn collab_share<R: Runtime>(
     build: Build,
 ) -> Result<ShareInfo, String> {
     let _ = (name, kind);
+    let paused = read_paused(&app).await;
     let (session, token, host_key, port) = {
         let mut slot = SERVER.lock().unwrap();
-        let server = running(&mut slot, files_root(&app))
-            .map_err(|e| format!("Couldn't start sharing: {e}"))?;
+        let server =
+            running(&mut slot, paused).map_err(|e| format!("Couldn't start sharing: {e}"))?;
         let session = random_text(12)?;
         let token = random_text(24)?;
         let host_key = random_text(24)?;
@@ -341,8 +347,137 @@ pub async fn collab_share<R: Runtime>(
     })
 }
 
+/// A document whose sharing goes on.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase", tag = "state")]
+pub enum GoneOn {
+    /// It's shared again. The page connects as for `ShareInfo`, but brings no document: it gets
+    /// that, with every change, in the relay's welcome. `collab_publish` then gives it a code.
+    #[serde(rename_all = "camelCase")]
+    Shared {
+        session: String,
+        token: String,
+        host_key: String,
+        local_url: String,
+        name: String,
+        kind: String,
+        /// How many of the changes the document's file has.
+        saved: Option<u64>,
+    },
+    /// Something else changed the file, so its session stays paused.
+    Changed { session: String },
+}
+
+/// Whether the document at `path` was shared from here, and its sharing is paused.
+#[tauri::command]
+pub async fn collab_paused<R: Runtime>(app: AppHandle<R>, path: String) -> bool {
+    match paused(&app) {
+        Some(paused) => blocking(move || paused.has(&path)).await.unwrap_or(false),
+        None => false,
+    }
+}
+
+/// Goes on sharing the document at `path`, whose bytes have the SHA-256 `sha`. `None` when its
+/// sharing isn't paused.
+#[tauri::command]
+pub async fn collab_resume<R: Runtime>(
+    app: AppHandle<R>,
+    path: String,
+    sha: String,
+) -> Result<Option<GoneOn>, String> {
+    let Some(paused) = paused(&app) else {
+        return Ok(None);
+    };
+    let (at, now) = (path.clone(), sha.clone());
+    let session = match blocking(move || paused.find(&at, &now)).await? {
+        None => return Ok(None),
+        Some(Found::Changed(session)) => return Ok(Some(GoneOn::Changed { session })),
+        Some(Found::Same(session)) => session,
+    };
+    go_on(&app, session, Some((path, sha))).await.map(Some)
+}
+
+/// Goes on with a session whatever its document's file is now, for a tab of its own.
+#[tauri::command]
+pub async fn collab_resume_apart<R: Runtime>(
+    app: AppHandle<R>,
+    session: String,
+) -> Result<GoneOn, String> {
+    go_on(&app, session, None).await
+}
+
+async fn go_on<R: Runtime>(
+    app: &AppHandle<R>,
+    session: String,
+    file: Option<(String, String)>,
+) -> Result<GoneOn, String> {
+    let paused = read_paused(app).await;
+    blocking(move || {
+        let mut slot = SERVER.lock().unwrap();
+        let server =
+            running(&mut slot, paused).map_err(|e| format!("Couldn't start sharing: {e}"))?;
+        let file = file
+            .as_ref()
+            .map(|(path, sha)| (path.as_str(), sha.as_str()));
+        let resumed = server.resume(&session, file).map_err(|e| match e {
+            store::OpenError::Busy => "Another copy of Writan shares it.".to_owned(),
+            store::OpenError::Io(e) => format!("What Writan kept of it can't be read: {e}"),
+            _ => "What Writan kept of it can't be read.".to_owned(),
+        })?;
+        Ok(GoneOn::Shared {
+            local_url: format!("ws://127.0.0.1:{}/v1/{session}", server.port()),
+            session,
+            token: resumed.token,
+            host_key: resumed.host_key,
+            name: resumed.name,
+            kind: resumed.kind,
+            saved: resumed.saved,
+        })
+    })
+    .await?
+}
+
+/// At launch: deletes paused sessions whose time is up, and says what's to be said of the others
+/// (`Paused::check`).
+#[tauri::command]
+pub async fn collab_check_paused<R: Runtime>(app: AppHandle<R>) -> Result<Vec<Trouble>, String> {
+    match paused(&app) {
+        Some(paused) => blocking(move || paused.check(SystemTime::now())).await,
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The person's answer about an old session (`Paused::answer`).
+#[tauri::command]
+pub async fn collab_answer_paused<R: Runtime>(
+    app: AppHandle<R>,
+    session: String,
+    delete: bool,
+) -> Result<(), String> {
+    let paused = paused(&app).ok_or("Couldn't find Writan's data folder.")?;
+    let id = session.clone();
+    blocking(move || paused.answer(&id, delete)).await??;
+    if delete {
+        if let Some(server) = SERVER.lock().unwrap().as_ref() {
+            // Whoever asks for it from now on hears that it's over.
+            server.end_session(&session);
+        }
+    }
+    Ok(())
+}
+
+/// Runs `job` where it may wait for the disk.
+async fn blocking<T: Send + 'static>(
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(job)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Gives a session shared with this computer's agents only (`collab_share` with `private`) a code,
-/// so people can join it too.
+/// so people can join it too. The same for one that goes on, and for one whose code works on the
+/// local network only, which gets one for the internet if that works now.
 #[tauri::command]
 pub async fn collab_publish<R: Runtime>(
     app: AppHandle<R>,
@@ -356,6 +491,9 @@ pub async fn collab_publish<R: Runtime>(
 /// Gives `session` its code. Unless `internet` is false, the code goes in the directory, for
 /// guests anywhere. When that fails (offline, say), the code is for the local network, as
 /// `internetError` says. Guests wait for the host to let them in either way.
+///
+/// For a session that goes on, whoever was let in can come back the way they came, also when
+/// that way has no code now, or can't be reached yet.
 async fn publish<R: Runtime>(
     app: &AppHandle<R>,
     session: &str,
@@ -363,21 +501,26 @@ async fn publish<R: Runtime>(
     internet: bool,
     build: Build,
 ) -> Result<Published, String> {
-    let (port, bridge) = {
-        let slot = SERVER.lock().unwrap();
-        let server = slot
-            .as_ref()
-            .filter(|s| s.has_session(session))
-            .ok_or("Sharing stopped before it started.")?;
-        (server.port(), server.bridge())
-    };
+    let (port, ways) = with_session(session, |server| (server.port(), server.ways(session)))?;
+    if ways.nearby {
+        if let Ok(host) = nearby(app, build.clone()).await {
+            host.let_back(session, token)?;
+        }
+    }
     let online = if internet {
-        Some(share_online(app, bridge, session, token, build.clone()).await)
+        Some(share_online(app, session, token, build.clone(), ways.internet).await)
     } else {
         None
     };
     let (code, internet, internet_error) = match online {
-        Some(Ok(code)) => (code, true, None),
+        Some(Ok(code)) => {
+            // One for the network from before would still work after this one is replaced.
+            with_session(session, |server| server.drop_code(session))?;
+            if let Some(host) = LAN_HOST.lock().await.as_ref() {
+                host.change_key(session)?;
+            }
+            (code, true, None)
+        }
         // An internet code is never answered on the local network, where it would still work
         // after it's been replaced.
         other => (
@@ -386,6 +529,7 @@ async fn publish<R: Runtime>(
             other.and_then(Result::err),
         ),
     };
+    with_session(session, |server| server.has_way(session, internet))?;
     let addresses: Vec<String> = lan_addresses().iter().map(Ipv4Addr::to_string).collect();
     let first = addresses.first().map_or("127.0.0.1", String::as_str);
     Ok(Published {
@@ -397,25 +541,57 @@ async fn publish<R: Runtime>(
     })
 }
 
-/// Starts this app's endpoint if need be and puts `session` in the directory.
+/// Runs `f` with the relay's server, unless `session` has ended.
+fn with_session<T>(session: &str, f: impl FnOnce(&Server) -> T) -> Result<T, String> {
+    let slot = SERVER.lock().unwrap();
+    let server = slot.as_ref().filter(|s| s.has_session(session));
+    server
+        .map(f)
+        .ok_or_else(|| "Sharing stopped before it started.".to_owned())
+}
+
+/// This computer's identities for the internet and the local network (`p2p::identity`). Without the
+/// file they're in, sharing works all the same, and guests just can't come back after a restart.
+async fn identity<R: Runtime>(app: &AppHandle<R>) -> (SecretKey, SecretKey) {
+    let root = files_root(app);
+    let kept = blocking(move || {
+        p2p::identity(&root?)
+            .inspect_err(|e| eprintln!("writan: {e}"))
+            .ok()
+    });
+    let kept = kept.await.ok().flatten();
+    kept.unwrap_or_else(|| (SecretKey::generate(), SecretKey::generate()))
+}
+
+/// Starts this app's endpoint if need be and puts `session` in the directory. With `back`, those who
+/// were let in over the internet can come back as soon as it's reached, whatever comes of that.
 async fn share_online<R: Runtime>(
     app: &AppHandle<R>,
-    bridge: RelayBridge,
     session: &str,
     token: &str,
     build: Build,
+    back: bool,
 ) -> Result<String, String> {
     let host = {
         let mut slot = P2P_HOST.lock().await;
         if slot.is_none() {
+            let bridge = with_session(session, Server::bridge)?;
             let events = Arc::new(AppHostEvents { app: app.clone() });
-            *slot = Some(Arc::new(P2pHost::start(bridge, events, build).await?));
+            let key = identity(app).await.0;
+            *slot = Some(Arc::new(P2pHost::start(bridge, events, build, key).await?));
         }
-        slot.clone().expect("set above")
+        let host = slot.clone().expect("set above");
+        if back {
+            host.let_back(session, token)?;
+        }
+        host
     };
-    let registered = host
-        .register(session, token, directory::directory_url())
-        .await;
+    let registered = if host.is_online().await {
+        host.register(session, token, directory::directory_url())
+            .await
+    } else {
+        Err(p2p::OFFLINE.to_owned())
+    };
     if registered.is_err() {
         let mut slot = P2P_HOST.lock().await;
         if slot.as_ref().is_some_and(|h| h.is_empty()) {
@@ -425,40 +601,37 @@ async fn share_online<R: Runtime>(
     registered
 }
 
-/// Starts the local network's endpoint if need be, lets guests ask to join `session` there, and
-/// gives it a code the relay answers lookups for on the network.
+/// The local network's endpoint, started if it isn't running.
+async fn nearby<R: Runtime>(app: &AppHandle<R>, build: Build) -> Result<Arc<P2pHost>, String> {
+    let mut slot = LAN_HOST.lock().await;
+    if slot.is_none() {
+        let server = SERVER.lock().unwrap().as_ref().map(Server::bridge);
+        let bridge = server.ok_or("Sharing stopped before it started.")?;
+        let events = Arc::new(AppHostEvents { app: app.clone() });
+        let key = identity(app).await.1;
+        *slot = Some(Arc::new(P2pHost::local(bridge, events, build, key).await?));
+    }
+    Ok(slot.clone().expect("set above"))
+}
+
+/// Lets guests ask to join `session` on the local network, and gives it a code the relay answers
+/// lookups for there.
 async fn share_nearby<R: Runtime>(
     app: &AppHandle<R>,
     session: &str,
     token: &str,
     build: Build,
 ) -> Result<String, String> {
-    let bridge = SERVER
-        .lock()
-        .unwrap()
-        .as_ref()
-        .ok_or("Sharing stopped before it started.")?
-        .bridge();
-    let mut slot = LAN_HOST.lock().await;
-    if slot.is_none() {
-        let events = Arc::new(AppHostEvents { app: app.clone() });
-        *slot = Some(Arc::new(
-            P2pHost::local(bridge, events, build.clone()).await?,
-        ));
-    }
-    let host = slot.clone().expect("set above");
+    let host = nearby(app, build.clone()).await?;
     let added = (|| {
         let key = host.add_local(session, token)?;
         let found = found(&host, session, key, build)?;
-        let server = SERVER.lock().unwrap();
-        let server = server
-            .as_ref()
-            .ok_or("Sharing stopped before it started.")?;
-        server.add_code(found)
+        with_session(session, |server| server.change_code(found))?
     })();
     if added.is_err() {
         host.unregister(session);
-        if host.is_empty() {
+        let mut slot = LAN_HOST.lock().await;
+        if slot.as_ref().is_some_and(|h| h.is_empty()) {
             slot.take().expect("checked").shutdown();
         }
     }
@@ -542,7 +715,8 @@ async fn change_keys(session: &str) -> Result<Changed, String> {
         nearby: None,
     };
     if let Some(host) = P2P_HOST.lock().await.clone() {
-        if host.change_key(session)?.is_some() {
+        let has_code = host.has_code(session);
+        if host.change_key(session)?.is_some() && has_code {
             changed.online = Some(host);
         }
     }
@@ -631,31 +805,42 @@ fn files_root<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     Some(app.path().app_data_dir().ok()?.join("collab"))
 }
 
-/// At launch: takes away the session files an earlier one left (`store::clear_left`).
-pub fn clear_left_files<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(root) = files_root(app) {
-        keep::spawn(move || drop(store::clear_left(&root)));
+/// The sessions that are paused, or `None` without a data folder.
+fn paused<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<Paused>> {
+    if let Some(paused) = PAUSED.get() {
+        return Some(paused.clone());
     }
+    let root = files_root(app)?;
+    Some(PAUSED.get_or_init(|| Paused::new(root)).clone())
 }
 
-/// The relay's server, started if it isn't running. It keeps its sessions in files in `root`.
-fn running(slot: &mut Option<Server>, root: Option<PathBuf>) -> std::io::Result<&Server> {
+/// `paused`, once it has read them, so that nothing waits for that with a lock held.
+async fn read_paused<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<Paused>> {
+    let paused = paused(app)?;
+    let theirs = paused.clone();
+    let _ = blocking(move || theirs.ids()).await;
+    Some(paused)
+}
+
+/// The relay's server, started if it isn't running. It keeps its sessions in files, and those that
+/// are paused in `paused`.
+fn running(slot: &mut Option<Server>, paused: Option<Arc<Paused>>) -> std::io::Result<&Server> {
     if slot.is_none() {
         let server = Server::start_app(&[PORT, 0])?;
-        if let Some(root) = root {
-            server.keep_files(root);
+        if let Some(paused) = paused {
+            server.keep_files(paused);
         }
         *slot = Some(server);
     }
     Ok(slot.as_ref().expect("started above"))
 }
 
-/// Stops sharing: everyone in the session is told and disconnected, and its code leaves the
-/// directory. When nothing else is shared, the relay stops listening, and when nothing is shared
+/// Stops sharing, or with `pause` until the document is opened again: everyone in the session is told
+/// and disconnected, and its code leaves the directory. When nothing else is shared, the relay stops listening, and when nothing is shared
 /// over the internet or the network, so does that endpoint.
 #[tauri::command]
-pub async fn collab_unshare(session: String) {
-    // The page has just sent its last changes and `end`, and closed its connection. Those come
+pub async fn collab_unshare(session: String, pause: Option<bool>) {
+    // The page has just sent its last changes and `end` or `pause`, and closed its connection. Those come
     // through a socket, which this call can overtake: the others would then miss them, and not
     // hear that some are missing. So the session ends by itself, unless that takes too long.
     for _ in 0..100 {
@@ -672,7 +857,11 @@ pub async fn collab_unshare(session: String) {
     {
         let mut slot = SERVER.lock().unwrap();
         if let Some(server) = slot.as_ref() {
-            server.end_session(&session);
+            if pause.unwrap_or(false) {
+                server.pause_session(&session);
+            } else {
+                server.end_session(&session);
+            }
             if server.session_count() == 0 {
                 *slot = None;
             }
@@ -754,9 +943,9 @@ pub async fn agents_tailnet_set<R: Runtime>(
     .map_err(|e| e.to_string())?
 }
 
-/// Forgets what an earlier page started: its connections and the sessions it shared. The page
-/// calls it when it loads, so reloading it doesn't leave others editing a session no page
-/// follows.
+/// Forgets what an earlier page started: its connections and the sessions it shared, which are
+/// paused. The page calls it when it loads, so reloading it doesn't leave others editing a session
+/// no page follows. It goes on with them as it opens their documents again.
 #[tauri::command]
 pub async fn collab_reset() {
     for (_, c) in CLIENTS.lock().unwrap().drain() {
@@ -765,7 +954,7 @@ pub async fn collab_reset() {
     // The page counts its attempts from 1 again.
     *JOINING.lock().unwrap() = Joining::default();
     if let Some(server) = SERVER.lock().unwrap().take() {
-        server.end_all();
+        server.pause_all();
     }
     for host in [&*P2P_HOST, &*LAN_HOST] {
         if let Some(host) = host.lock().await.take() {
@@ -774,12 +963,12 @@ pub async fn collab_reset() {
     }
 }
 
-/// On quit: everyone in a shared document hears that it ended, and its codes leave the directory.
+/// On quit: everyone in a shared document hears that it's closed, and its codes leave the directory.
 /// Waits a few seconds at most, and only when something is shared over the internet or the
 /// network.
 pub fn end_on_exit() {
     if let Some(server) = SERVER.lock().unwrap().take() {
-        server.end_all();
+        server.pause_all();
     }
     let take = |slot: &tokio::sync::Mutex<Option<Arc<P2pHost>>>| {
         slot.try_lock().ok().and_then(|mut slot| slot.take())
@@ -795,7 +984,7 @@ pub fn end_on_exit() {
             tokio::join!(close(internet), close(nearby));
         });
     }
-    keep::settle(Duration::from_millis(500));
+    keep::settle(keep::LIMIT);
 }
 
 /// Opens a connection to a relay (`ws://` or `wss://`) and returns its id.
@@ -1017,7 +1206,7 @@ mod tests {
         ));
         host.send(r#"{"t":"end","missing":true}"#.into());
         host.close();
-        tauri::async_runtime::block_on(collab_unshare("s".into()));
+        tauri::async_runtime::block_on(collab_unshare("s".into(), None));
 
         let next = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(next().starts_with(r#"{"t":"op""#));

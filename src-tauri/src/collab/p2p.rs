@@ -19,14 +19,20 @@
 //! document is shared: the host renews it in the directory every couple of minutes, so it also
 //! stops soon after the app does, crashed or not.
 //!
+//! The endpoint keeps its identity (`identity`), so guests who were let in find it again after
+//! Writan restarted, with their seat and without a code (`P2pHost::let_back`).
+//!
 //! Without the internet, the app runs a second endpoint that has no relays and asks no servers
 //! (`P2pHost::local`), and the relay's code lookup on the network (`codes.rs`) answers with that
 //! endpoint, the session and a key, in place of the directory. Everything after that is the same:
 //! QUIC between the two computers, and the host lets each guest in or not.
 
+use std::collections::hash_map::Entry::{Occupied, Vacant};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -36,8 +42,9 @@ use base64::Engine;
 use iroh::endpoint::{
     presets, Connection, Incoming, PortmapperConfig, QuicTransportConfig, RecvStream, SendStream,
 };
-use iroh::{Endpoint, EndpointAddr, EndpointId};
+use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 
 use super::client::MAX_INCOMING;
@@ -45,6 +52,7 @@ use super::directory;
 use super::relay::{hashed, Bytes, Seat, BINARY_MAGIC, MAX_FRAME};
 use super::server::RelayBridge;
 use super::socket::{Cmd, WRITE_TIMEOUT};
+use super::store::{create_private, create_root, open_private, publish};
 use words::{dial_error, refusal, GuestSide, HostSide, HUNG_UP, NO_WORDS, UNEXPECTED};
 
 /// The browser's guest compiles this file too, and formats it.
@@ -78,6 +86,8 @@ const APPROVAL: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60 });
 const HELLO: Duration = Duration::from_secs(10);
 /// Sharing waits this long for the endpoint to reach n0's relays, so its address has one.
 const ONLINE: Duration = Duration::from_secs(5);
+/// Why it doesn't share over the internet when that fails.
+pub const OFFLINE: &str = "Couldn't reach the internet relays.";
 /// A side that says nothing for this long is gone: asleep, off the network, or crashed. iroh asks
 /// every 5 seconds, so that's two misses. A guest that was only out of reach comes back by itself.
 /// It's also QUIC's own limit, of which the shorter of the two sides' counts, so the host's holds
@@ -204,6 +214,43 @@ fn trim_scratch(buf: &mut Vec<u8>) {
         buf.clear();
         buf.shrink_to(SCRATCH_CAP);
     }
+}
+
+/// The keys of this computer's two endpoints, for the internet and the local network, from the
+/// secret in `root`, which is made the first time. Whoever has that file can pose as this host to
+/// the guests who come back.
+pub fn identity(root: &Path) -> io::Result<(SecretKey, SecretKey)> {
+    let path = root.join("endpoint.key");
+    let secret = match read_secret(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            create_root(root)?;
+            let mut secret = [0; 32];
+            getrandom::fill(&mut secret).map_err(io::Error::other)?;
+            let new = root.join("endpoint.key.new");
+            // One left by a crash.
+            let _ = std::fs::remove_file(&new);
+            // Closed before it's renamed.
+            let mut file = create_private(&new)?;
+            file.write_all(&secret)?;
+            file.sync_all()?;
+            drop(file);
+            publish(&new, &path)?;
+            secret
+        }
+        read => read?,
+    };
+    // One each: a guest finds an endpoint by its key alone.
+    let key = |which: &str| {
+        let digest = Sha256::new().chain_update(which).chain_update(secret);
+        SecretKey::from_bytes(&digest.finalize().into())
+    };
+    Ok((key("writan internet"), key("writan nearby")))
+}
+
+fn read_secret(path: &Path) -> io::Result<[u8; 32]> {
+    let mut secret = [0; 32];
+    open_private(path, false)?.read_exact(&mut secret)?;
+    Ok(secret)
 }
 
 fn transport() -> QuicTransportConfig {
@@ -351,6 +398,19 @@ struct Asking {
 }
 
 impl Entry {
+    /// One without a code, whose key nobody knows yet.
+    fn new(token: &str) -> Result<Entry, String> {
+        Ok(Entry {
+            token: token.to_owned(),
+            code: String::new(),
+            key: super::random_text(16)?,
+            removals: 0,
+            waiting: 0,
+            tries: VecDeque::new(),
+            room: None,
+        })
+    }
+
     /// Counts a person the host is about to be asked about, unless `MAX_TRIES` were asked about
     /// lately and not let in.
     fn may_ask(&mut self, now: Instant) -> bool {
@@ -389,26 +449,29 @@ pub struct P2pHost {
 }
 
 impl P2pHost {
+    /// The internet's endpoint, with the identity `key`. It may not have reached the internet yet
+    /// ([`P2pHost::is_online`]). Guests can come once it has.
     pub async fn start(
         bridge: RelayBridge,
         events: Arc<dyn HostEvents>,
         build: Build,
+        key: SecretKey,
     ) -> Result<Self, String> {
         let endpoint = Endpoint::builder(presets::N0)
+            .secret_key(key)
             .transport_config(transport())
             .alpns(vec![ALPN.to_vec()])
             .bind()
             .await
             .map_err(|e| format!("Couldn't start sharing over the internet: {e}"))?;
-        // Without a relay, guests behind another router couldn't reach this one.
-        if tokio::time::timeout(ONLINE, endpoint.online())
-            .await
-            .is_err()
-        {
-            endpoint.close().await;
-            return Err("Couldn't reach the internet relays.".into());
-        }
         Ok(Self::with(endpoint, bridge, events, build))
+    }
+
+    /// Whether it reaches n0's relays, after a moment. Without one, guests behind another router
+    /// couldn't reach this computer, so a code would be no use.
+    pub async fn is_online(&self) -> bool {
+        let online = tokio::time::timeout(ONLINE, self.endpoint.online());
+        online.await.is_ok()
     }
 
     /// The local network's endpoint: no relays, nothing asked of servers or the router, on
@@ -417,16 +480,21 @@ impl P2pHost {
         bridge: RelayBridge,
         events: Arc<dyn HostEvents>,
         build: Build,
+        key: SecretKey,
     ) -> Result<Self, String> {
-        let bind = |port: u16| async move {
-            local_builder()
-                .alpns(vec![ALPN.to_vec()])
-                .clear_ip_transports()
-                .bind_addr(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))
-                .map_err(|e| e.to_string())?
-                .bind()
-                .await
-                .map_err(|e| e.to_string())
+        let bind = |port: u16| {
+            let key = key.clone();
+            async move {
+                local_builder()
+                    .secret_key(key)
+                    .alpns(vec![ALPN.to_vec()])
+                    .clear_ip_transports()
+                    .bind_addr(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))
+                    .map_err(|e| e.to_string())?
+                    .bind()
+                    .await
+                    .map_err(|e| e.to_string())
+            }
         };
         let endpoint = match bind(LOCAL_PORT).await {
             Ok(endpoint) => endpoint,
@@ -451,20 +519,20 @@ impl P2pHost {
 
     /// Lets guests who found `session` on the network ask to join it with the key this returns.
     pub fn add_local(&self, session: &str, token: &str) -> Result<String, String> {
-        let key = super::random_text(16)?;
-        self.inner.lock().unwrap().sessions.insert(
-            session.to_owned(),
-            Entry {
-                token: token.to_owned(),
-                code: String::new(),
-                key: key.clone(),
-                removals: 0,
-                waiting: 0,
-                tries: VecDeque::new(),
-                room: None,
-            },
-        );
+        let entry = Entry::new(token)?;
+        let key = entry.key.clone();
+        let mut inner = self.inner.lock().unwrap();
+        inner.sessions.insert(session.to_owned(), entry);
         Ok(key)
+    }
+
+    /// Lets those back into `session` who have a seat, before it has a code or without one. Nothing
+    /// changes for a session that's shared here already.
+    pub fn let_back(&self, session: &str, token: &str) -> Result<(), String> {
+        let entry = Entry::new(token)?;
+        let mut inner = self.inner.lock().unwrap();
+        inner.sessions.entry(session.to_owned()).or_insert(entry);
+        Ok(())
     }
 
     fn with(
@@ -550,21 +618,20 @@ impl P2pHost {
             );
             return Err("Sharing stopped.".into());
         }
-        inner.sessions.insert(
-            session.to_owned(),
-            Entry {
-                token: token.to_owned(),
-                code: room.code.clone(),
-                key,
-                removals: 0,
-                waiting: 0,
-                tries: VecDeque::new(),
-                room: Some(Room {
-                    url,
-                    secret: room.host_secret,
-                }),
-            },
-        );
+        // Someone with a seat may be on their way in already.
+        let entry = match inner.sessions.entry(session.to_owned()) {
+            Occupied(entry) => entry.into_mut(),
+            Vacant(place) => place.insert(Entry::new(token)?),
+        };
+        let had = entry.room.replace(Room {
+            url,
+            secret: room.host_secret,
+        });
+        entry.key = key;
+        let old = std::mem::replace(&mut entry.code, room.code.clone());
+        if let Some(had) = had {
+            delete_room(had, old);
+        }
         Ok(room.code)
     }
 
@@ -666,6 +733,15 @@ impl P2pHost {
         }
     }
 
+    /// Whether `session` has a code here.
+    pub fn has_code(&self, session: &str) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .sessions
+            .get(session)
+            .is_some_and(|s| s.room.is_some())
+    }
+
     /// Whether nothing is shared or being shared, so the endpoint can close.
     pub fn is_empty(&self) -> bool {
         let inner = self.inner.lock().unwrap();
@@ -753,14 +829,16 @@ fn refuse(error: &str) -> Answer {
 /// Checks a guest's key, or an agent's `seat`, and that their engine is this app's. The key and the
 /// seat last as long as the session, though a new code replaces the key and the host can end a seat.
 /// For an agent joining with a guest's seat, that guest's name. And the session's `removals`.
+/// `why_not` is what to say of a session that isn't shared here (`RelayBridge::why_not`).
 fn check(
     inner: &mut Inner,
     join: &Join,
     seat: Option<Seat>,
+    why_not: &'static str,
 ) -> Result<(Option<String>, u64), (&'static str, &'static str)> {
     let no = |why| Err((why, refusal(why)));
     let Some(s) = inner.sessions.get_mut(&join.session) else {
-        return no("no-session");
+        return no(why_not);
     };
     let owner = if join.seat.is_empty() {
         if !constant_time_eq(s.key.as_bytes(), join.key.as_bytes()) {
@@ -873,9 +951,15 @@ async fn admit(
         let _ = answer(send, &refuse("bad-message")).await;
         return None;
     };
+    // Its host closed it a moment ago, so nobody's seat is known, though it still is.
+    if bridge.is_paused(&join.session) {
+        let _ = answer(send, &refuse("paused")).await;
+        return None;
+    }
     let theirs = (!join.seat.is_empty()).then(|| hashed(&join.seat));
     let seat = theirs.as_ref().and_then(|s| bridge.seat(&join.session, s));
-    let checked = check(&mut inner.lock().unwrap(), &join, seat);
+    let why_not = bridge.why_not(&join.session);
+    let checked = check(&mut inner.lock().unwrap(), &join, seat, why_not);
     let (owner, removals) = match checked {
         Ok(v) => v,
         Err((why, message)) => {
@@ -913,7 +997,7 @@ async fn admit(
     let asks = {
         let mut inner = inner.lock().unwrap();
         let asks = match inner.sessions.get_mut(&join.session) {
-            None => Err("no-session"),
+            None => Err(bridge.why_not(&join.session)),
             Some(s) if theirs.is_none() && s.removals != removals => {
                 s.waiting = s.waiting.saturating_sub(1);
                 Err("expired")
@@ -1000,7 +1084,9 @@ async fn admit(
         seat.is_none_or(|s| s.removed)
     };
     if token.is_some() && theirs.as_ref().is_some_and(ended) {
-        let _ = answer(send, &refuse("removed")).await;
+        let paused = bridge.is_paused(&join.session);
+        let why = if paused { "paused" } else { "removed" };
+        let _ = answer(send, &refuse(why)).await;
         return None;
     }
     if late {
@@ -1019,7 +1105,7 @@ async fn admit(
             return None;
         }
         None => {
-            let _ = answer(send, &refuse("no-session")).await;
+            let _ = answer(send, &refuse(bridge.why_not(&join.session))).await;
             return None;
         }
     };
@@ -1036,7 +1122,7 @@ async fn admit(
                 match inner.sessions.get(&join.session) {
                     Some(s) if s.removals != removals => Some("expired"),
                     Some(_) if bridge.let_in(&join.session, &theirs, &name) => None,
-                    _ => Some("no-session"),
+                    _ => Some(bridge.why_not(&join.session)),
                 }
             };
             if let Some(why) = refused {
@@ -1544,9 +1630,14 @@ mod tests {
             server.bridge().handle(h, HOST_HELLO);
             let events = Arc::new(Events::default());
             let host = Arc::new(
-                P2pHost::local(server.bridge(), events.clone(), Build::default())
-                    .await
-                    .unwrap(),
+                P2pHost::local(
+                    server.bridge(),
+                    events.clone(),
+                    Build::default(),
+                    SecretKey::generate(),
+                )
+                .await
+                .unwrap(),
             );
             let (id, port) = host.local_addr().unwrap();
             let key = host.add_local("doc", "tok").unwrap();
