@@ -8,6 +8,7 @@ The tab with the Writan logo is Home (⌘T). It has a button for each kind of ne
 
 - A file you open from the open folder has no card of its own under **All**. Its folder's card stands for it. Pick a filter such as **Office** or **PDF** to see the files themselves.
 - Files leave **Recent** 30 days after you last opened them. **Settings › General › Keep recent files** changes that, and **Clear file history** empties the list.
+- A card shows the start of the file as you last had it open: dark if [your pages are dark](appearance.md#keep-pages-white-in-dark-mode), white if they aren't. After you switch, a file you haven't opened since keeps its old colors until you open it.
 
 ## Work with tabs
 
