@@ -20,7 +20,7 @@ export function checksFor(paths) {
   const changed = (...patterns) => paths.some((path) => patterns.some((p) => p.test(path)))
   const crates = [...new Set(paths.map((p) => /^crates\/(office-[a-z-]+)\//.exec(p)?.[1]).filter(Boolean))].sort()
   const workspace = changed(/^crates\/(Cargo\.(toml|lock)|\.cargo\/)/, /^\.cargo\//)
-  const app = changed(/^src-tauri\/.*\.(rs|toml|lock)$/, /^\.cargo\//, /^crates\/collab-wasm\/src\/words\.rs$/)
+  const app = changed(/^src-tauri\/.*\.(rs|toml|lock)$/, /^\.cargo\//, /^crates\/collab-wasm\/src\/refusals\.rs$/)
   const cargo = (name, args, cwd) => ({ name, cmd: ['cargo', ...args], cwd, cargo: true })
   const node = (name, ...args) => ({ name, cmd: [process.execPath, ...args], cwd: '.' })
   const checks = []

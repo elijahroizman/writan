@@ -21,7 +21,9 @@ Sharing puts the host's iroh address, the session and a random key under a six-d
 - **The host sends the relay's token only after letting someone in.** Neither an invite nor a lookup's answer has it.
 - **Guessing codes is the directory's to limit**, by address. The host limits how many guests can connect and wait at once.
 
-The directory never sees a document, a change or the token. It does know every code and key, and could name another computer. That's what the two words are for.
+**The directory is trusted to name the right computer.** It never sees a document, a change or the token, but it knows every code and key. A hacked one could name another computer, which could dial the host as the guest and pass everything on. iroh wouldn't notice, since each side does talk to the endpoint it dialed. On a local network, whoever answers a lookup first could do the same. Writan 1.2 had both people compare two words against this. That's gone, because it was a step in every join that people had to do right for it to count. [Pairing computers](remote-files.md#two-words) still has it.
+
+**Nothing a host writes is shown to someone who isn't in yet,** since it could say anything. Refusals are only codes, and the guest has its own text for them (`crates/collab-wasm/src/refusals.rs`). The host does see a guest's name.
 
 ## On the local network
 
@@ -33,29 +35,11 @@ When the host can't reach n0's relays or the directory, the code is for the loca
 - **Ports:** 47811 (TCP and UDP) for lookups and 47812 (UDP) for the endpoint, or any free port. They're fixed so that a firewall can allow them.
 - **macOS asks before an app may reach the local network.** Sharing and joining send an empty mDNS query so that it asks right then. It can't be asked for the answer, so a guest whose connection fails with "no route to host" tries again for a minute (`src/collab/network.ts`).
 
-## Two words
-
-A hacked directory could name another computer, and on a local network anyone who hears the search can answer first. That computer could dial the host as the guest and pass everything on. iroh wouldn't notice, since each side does talk to the endpoint it dialed. So both people see the same two words, and they differ when someone is in between.
-
-The exchange is at the top of `crates/collab-wasm/src/words.rs`, which the app compiles too, so a browser and the app can't disagree. What must stay true:
-
-- **The host commits to its random value before it sees the guest's.** Words made from the ids alone would fall to someone trying keys. This way someone in between matches one time in 65,536, however much computing they have.
-- **The host's person is asked before the host's value goes out.** The other way round, an attacker could compare first and hang up unseen.
-- **The host is asked about at most 10 people it didn't let in, in 3 minutes** (`MAX_TRIES`). That's longer than a guest's words can stay up, so each press of **Join** gives an attacker at most 10 chances. The price is that someone with the code can keep others out for a few minutes.
-- **Nothing retries by itself** after the guest's value is out.
-- **It can't be left out.** A guest without a seat stops unless it gets a commitment and then the right value, and a host never asks about one that skipped its part.
-- **Nothing the other side writes is shown before the words are compared**, since it could be "your words are lemon tornado". Refusals are only codes, and each side has its own text for them (`refusal`). A guest's name is the exception.
-- **A change to the word list or to what's hashed needs a new number in the label** in `ends`. Two versions with one engine can meet, and their words would differ with nobody in between.
-
-It all rests on people comparing. Someone in between can also let the guest into a document of their own. Then the host sees a request whose words nobody can confirm.
-
-[Pairing computers](remote-files.md#adding-a-computer-with-a-code) uses the same words.
-
 ## Seats
 
 A guest who is let in gets a seat: 128 random bits of their own, good for as long as the session lasts, pauses included. It lets them come back without being asked about, and their agents ask to join with it.
 
-- A seat needs no words, because it only ever came over a connection whose words were compared, and it's used with that same endpoint.
+- It's only used with the endpoint it came from, which iroh checks.
 - The host keeps only its hash, and never tells the others whose it is. An agent's person is sent as a client id instead.
 - A seat outlives a new code.
 - **The relay decides on seats, under its one lock, and checks again with each hello.** So someone who was let through just before being removed doesn't get in.
@@ -201,7 +185,7 @@ A browser joins with the code like anyone else, through the guest's half of `p2p
 
 ## Tests
 
-- `cargo test --lib -- collab` in `src-tauri` covers the relay, the words, the lookups and the session's file on slow, full and failing disks.
+- `cargo test --lib -- collab` in `src-tauri` covers the relay, joining, the lookups and the session's file on slow, full and failing disks.
 - `src-tauri/relay` is the standalone relay, built from the app's own files without Tauri. With `--p2p` it shares over the internet and lets everyone in.
 - `tests/stress/ui/collab-resume.mjs`, `collab-resume-file.mjs` and `collab-resume-copies.mjs` kill the host and start it again. `collab-resume-guest.mjs` and `collab-resume-list.mjs` do that to a guest. The pages in them do what the app's do, with a real relay and real files (`shareAsApp` and `joinAsApp` in `harness.mjs`).
 - `tests/stress/ui/collab-reconnect.mjs`, `collab-stop.mjs`, `collab-remove.mjs`, `collab-guest-quit.mjs` and `shared-with-me.mjs` cover the page.

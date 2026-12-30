@@ -2660,7 +2660,7 @@ button.section-title:hover {
   margin-left: auto;
 }
 
-/* The two words both people compare before one lets the other in (components/JoinWords.tsx):
+/* The two words two computers show when they're paired (components/JoinWords.tsx):
    a line of their own, big enough to read out. */
 .join-words {
   flex-basis: 100%;
@@ -2686,16 +2686,6 @@ button.section-title:hover {
   word-spacing: 0.2em;
   user-select: text;
   -webkit-user-select: text;
-}
-
-.arrival.join-request:has(.join-words) {
-  flex-wrap: wrap;
-  width: 320px;
-  padding: 12px;
-}
-
-.arrival.join-request:has(.join-words) .arrival-text {
-  flex: 1;
 }
 
 /* A change of yours that someone else's beat (collab/LostChanges.tsx): it stays until it's

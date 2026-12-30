@@ -15,7 +15,7 @@ A guest's engine has to be the sharer's ([one engine for everyone](collaboration
 
 ## Joining
 
-The page looks the code up and dials the host like the app does, with the guest's half of the code in WebAssembly (`crates/collab-wasm`, `src/collab/webJoin.ts`). The host needs nothing extra: it asks about a browser guest with [two words](collaboration-connections.md#two-words) like about anyone else. [Reconnecting](collaboration-connections.md#when-the-connection-drops) is the same too.
+The page looks the code up and dials the host like the app does, with the guest's half of the code in WebAssembly (`crates/collab-wasm`, `src/collab/webJoin.ts`). The host needs nothing extra: it asks about a browser guest like about anyone else. [Reconnecting](collaboration-connections.md#when-the-connection-drops) is the same too.
 
 A browser has no UDP, so it always goes through n0's relays. Codes for the local network don't work in it.
 
