@@ -647,14 +647,15 @@ export async function askSaveCopy(name: string, host: string, refused: boolean):
   return answer as 'save' | 'discard' | 'cancel'
 }
 
-/** “Do you want to save the changes…?”, asked before a document with unsaved changes closes. */
-export async function askSaveChanges(name: string): Promise<'save' | 'discard' | 'cancel'> {
+/** “Do you want to save the changes…?”, asked before a document with unsaved changes closes. One that's
+ * `shared` keeps them for the next time all the same, for everyone in it. */
+export async function askSaveChanges(name: string, shared = false): Promise<'save' | 'discard' | 'cancel'> {
   const answer = await showDialog({
     kind: 'warning',
     title: `Do you want to save the changes you made to “${name}”?`,
-    message: 'Your changes will be lost if you don’t save them.',
+    message: shared ? 'If you don’t, the file stays as it is. The people you share it with keep the changes, and they’re back when you open it again.' : 'Your changes will be lost if you don’t save them.',
     buttons: [
-      { label: 'Don’t Save', value: 'discard', danger: true },
+      { label: 'Don’t Save', value: 'discard', danger: !shared },
       { label: 'Cancel', value: 'cancel' },
       { label: 'Save', value: 'save', primary: true },
     ],

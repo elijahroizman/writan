@@ -143,7 +143,7 @@ async function storeServerRow(tabId: string, path: string, base: string, content
   }
   forceFullSnapshot.delete(tabId)
   unadoptedOldIds.delete(tabId)
-  storedMeta.set(tabId, { path, title: now.title, base, index })
+  storedMeta.set(tabId, { path, title: now.title, base, index, session: undefined })
   if (gen) walState.set(tabId, { gen, seq: op ? 1 : 0, count: op ? 1 : 0, bytes: op.length })
   else {
     walState.delete(tabId)
@@ -224,7 +224,7 @@ export async function storeServerEdits(tab: DocTab & { path: string }, editor: R
             const index = tabs.findIndex((t) => t.id === tabId)
             const before = storedMeta.get(tabId)
             if (index !== -1 && (before?.title !== tabs[index].title || before.index !== index)) {
-              const meta = { path, title: tabs[index].title, base, index }
+              const meta = { path, title: tabs[index].title, base, index, session: undefined }
               await updateDocMetadata(tabId, meta)
               storedMeta.set(tabId, meta)
             }

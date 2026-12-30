@@ -5,6 +5,7 @@ import './share.css'
 import { Check, CircleStop, Copy, Link2, LogIn, LogOut, RefreshCw, UserMinus } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import type { Share } from '../collab/state'
 import { canRemove, colorFor, join, letIn, newCode, removeGuest, share, shownName, stop, stopOnceDone, useCollab, type Peer } from '../collab/session'
 import { cancelJoins, parseCode, parseInvite } from '../collab/transport'
 import { PeerAvatar } from '../collab/cursors'
@@ -37,6 +38,9 @@ function NetworkNote({ state }: { state: Network }) {
 
 
 const Avatar = PeerAvatar
+
+/** What closing the document does to its sharing. */
+const whenClosed = (unkept: Share['unkept']) => (unkept ? `${unkept === 'full' ? 'The disk is full' : 'Writan can’t keep it on this disk'}, so sharing ends when you close the document.` : 'Closing the document pauses sharing until you open it again.')
 
 export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.RefObject<HTMLButtonElement | null> }) {
   const state = useCollab((s) => s[tabId])
@@ -208,10 +212,10 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
       <>
         <header className="share-head">
           <h2 id="share-title">{host ? (state.internet ? 'Shared' : 'Shared on your network') : 'Editing a shared document'}</h2>
-          {state.status === 'connecting' ? <p>Connecting…</p> : !host && <p>The person sharing keeps the file.</p>}
+          <p>{state.status === 'connecting' ? 'Connecting…' : host ? whenClosed(state.unkept) : 'The person sharing keeps the file.'}</p>
         </header>
         <div className="share-body">
-          {host && (state.code || state.invite) && (
+          {host && (state.code || state.invite || state.internetError) && (
             <div className="share-sec">
               {state.code && (
                 <div className="share-code">
@@ -220,7 +224,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
                     <span className="share-code-gap" />
                     {state.code.slice(3)}
                   </span>
-                  {state.internet && (
+                  {(state.internet || state.internetError) && (
                     <IconButton label="New code" disabled={renewing} onClick={() => void renew()}>
                       <RefreshCw size={14} />
                     </IconButton>
@@ -249,7 +253,15 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
                   </IconButton>
                 </div>
               )}
-              {state.internetError && <p className="share-note">Sharing over the internet didn’t start ({state.internetError}), so the code works on your network only.</p>}
+              {state.internetError && state.code && <p className="share-note">Sharing over the internet didn’t start ({state.internetError}), so the code works on your network only.</p>}
+              {state.internetError && !state.code && (
+                <>
+                  <p className="share-note">Writan couldn’t get a code ({state.internetError}). People you let in before don’t need one.</p>
+                  <Button disabled={renewing} onClick={() => void renew()}>
+                    {renewing ? <Spinner size={14} /> : null} Get a Code
+                  </Button>
+                </>
+              )}
             </div>
           )}
           {error && <p className="share-error">{error}</p>}

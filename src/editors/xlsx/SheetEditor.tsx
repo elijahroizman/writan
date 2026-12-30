@@ -107,7 +107,7 @@ import type { PageEnds, SetPage } from './PageSetup'
 import { NUMBER_FORMATS } from './numberFormats'
 import type { PivotActions, PivotDialog } from './PivotPanel'
 import type { SortFilterActions } from './SortFilter'
-import { registerEditor, useWorkspace } from '../../state/workspace'
+import { collabHooks, registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { registerOpenWorkbook, updateOpenWorkbookMeta } from '../../links/excelLinks'
 import './sheets.css'
@@ -262,8 +262,9 @@ export default function SheetEditor({ tab, active }: EditorProps) {
         if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) Object.assign(window, { __sheets: e })
         useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
         setEngine(e)
-        // A copy of what someone else shares has it from them.
-        if (useCollab.getState()[tab.id]?.role !== 'guest') void e.refreshOnOpen().catch(() => {})
+        // A copy of what someone else shares has it from them. The others hear of it only once this
+        // one takes part.
+        if (useCollab.getState()[tab.id]?.role !== 'guest') void collabHooks.caughtUp(tab.id).then(() => (live ? e.refreshOnOpen() : undefined)).catch(() => {})
         documentReady(tab.id)
       })
       .catch((e) => {
@@ -1333,8 +1334,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       Object.assign(d, { runs, restyled })
       showParts(d, [text.length, text.length])
     }
+    // It can also come once the workbook is open: a shared one has to get its changes first.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine])
+  }, [engine, tab.openEntry])
   const stepFind = (d: number) => {
     if (!matchCount) return
     const i = (matchIndex + d + matchCount) % matchCount
