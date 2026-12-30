@@ -135,6 +135,7 @@ The app keeps a guest's copy too, in `<app data>/collab/guests/` (`src-tauri/src
 - **Rust writes what the connection hears** before the page has it, on a thread of its own. Nobody waits for that, since the host has it all.
 - **Unsent changes are a file beside the log,** written 0.7 seconds after an edit. They only fit the change they were made on, so the file names it (`Unsent`), and is written once the log has it on disk. They can't be in the log: each change from someone else moves them.
 - **A copy that opens applies the log up to that change, then the unsent ones, then the rest,** so they meet the others' changes as they would have in the first run. The change that was out keeps its id, and the relay recognizes it if it had arrived.
+- **The log can be ahead of the unsent changes** when Writan crashes: they went out, and came back, since those were last written. Each change says which of its copy's own it is (`own`), so what the log already has isn't made again.
 - **The host is dialed only after that.** Its answer can be that this copy is the person's own now, and then crash recovery has to have it before the kept one goes.
 - Joining with a new code opens the kept copy as well. Otherwise what's unsent would stay behind.
 

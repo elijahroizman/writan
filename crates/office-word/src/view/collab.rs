@@ -1864,6 +1864,74 @@ mod tests {
         });
     }
 
+    /// A crash right after changes went out: the disk still has them as waiting.
+    #[test]
+    fn nothing_is_made_twice_when_the_disk_was_behind() {
+        each_case(TestNet::rounds(200), |round| {
+            let mut next = super::super::layout_tests::random(u64::from(round) + 11);
+            let (paras, b) = (["Alpha", "Beta", "Gamma"], bytes(&["Alpha", "Beta", "Gamma"]));
+            let mut room = Room::new(&paras, 3);
+            let mut net = TestNet::new(&[1.0, 40.0, 60.0]);
+            let mut noted = (0, serde_json::json!([]));
+            // Words made nowhere else, and whether they have to be there in the end, unless their maker
+            // heard that someone else's change took their place: `None` before they're on its disk.
+            let mut words: Vec<(String, Option<bool>)> = Vec::new();
+            let mut lost = String::new();
+            for step in 0..40u32 {
+                let i = next(3) as usize;
+                let v = &mut room.views[i];
+                let p = next(v.blocks(StoryId::Body).len() as u32);
+                let Block::Paragraph(para) = &v.blocks(StoryId::Body)[p as usize] else { continue };
+                let len = text::len(para);
+                caret(v, p, if next(2) == 0 { len } else { 0 });
+                if next(6) == 0 {
+                    v.enter();
+                } else {
+                    let word = format!("<{step}>");
+                    v.insert_text(&word);
+                    words.push((word, (i != 1).then_some(true)));
+                }
+                net.flush(&mut room, i);
+                net.until(&mut room, net.now + f64::from(next(50)));
+                match next(8) {
+                    0 | 1 => {
+                        noted = net.note(&mut room, 1);
+                        words.iter_mut().for_each(|w| _ = w.1.get_or_insert(true));
+                    }
+                    2 => {
+                        words.iter_mut().for_each(|w| _ = w.1.get_or_insert(false));
+                        // Those that had lost already, and weren't told of yet.
+                        let here = room.texts(1).join("\n");
+                        words.iter_mut().filter(|w| !here.contains(&w.0)).for_each(|w| w.1 = Some(false));
+                        lost += &room.views[1].collab_lost().to_string();
+                        net.crash(&mut room, 1, WordView::open(&b).unwrap(), &noted);
+                        if next(2) == 0 {
+                            let word = format!("<{step}!>");
+                            caret(&mut room.views[1], 0, 0);
+                            room.views[1].insert_text(&word);
+                            words.push((word, Some(true)));
+                        }
+                        noted = net.note(&mut room, 1);
+                        net.back(&mut room, 1);
+                    }
+                    _ => {}
+                }
+            }
+            net.settle(&mut room);
+            room.agree();
+            let all = room.texts(0).join("\n");
+            room.views.iter().for_each(|v| lost += &v.collab_lost().to_string());
+            for (word, there) in &words {
+                let n = all.matches(word.as_str()).count();
+                let told = lost.contains(word.as_str());
+                assert!(
+                    n == 1 || n == 0 && (told || *there != Some(true)),
+                    "round {round}: {word} is there {n} times, told {told}, in\n{all}"
+                );
+            }
+        });
+    }
+
     #[test]
     fn typing_lands_where_it_was_made_past_several_changes() {
         let mut room = Room::new(&["Alpha", "Bravo", "Charlie", "Delta", "Same", "Same"], 2);

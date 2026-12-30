@@ -7572,6 +7572,32 @@ mod tests {
         }
     }
 
+    /// What a crash finds on the disk can be from before the last changes went out.
+    #[test]
+    fn an_older_value_doesnt_come_back_over_a_newer_one() {
+        let b = book();
+        let mut room = Room::new(&b, 2);
+        let mut net = collab::TestNet::new(&[0.0, 10.0]);
+        let v = &mut room.views[1];
+        for (cell, text) in [("B9", "on its way"), ("A9", "1")] {
+            v.set_input(0, at(cell), text);
+        }
+        net.flush(&mut room, 1);
+        room.views[1].set_input(0, at("A9"), "2");
+        let noted = net.note(&mut room, 1);
+        net.settle(&mut room);
+        room.views[1].set_input(0, at("A9"), "3");
+        net.settle(&mut room);
+        net.crash(&mut room, 1, SheetsView::open(&b, "Book.xlsx").unwrap(), &noted);
+        assert!(!room.views[1].collab_pending());
+        net.back(&mut room, 1);
+        net.settle(&mut room);
+        for v in &room.views {
+            assert_eq!(v.cell_info(0, at("A9")).display, "3");
+            assert_eq!(v.cell_info(0, at("B9")).display, "on its way");
+        }
+    }
+
     /// Three copies, each getting the changes in its own time, type values and formulas, format,
     /// insert and delete rows, columns and sheets, undo and redo: they always end up the same.
     /// Each item keeps what was typed beside it.
@@ -7590,8 +7616,22 @@ mod tests {
             // What the relay has ordered, and how much of it each copy has.
             let mut log: Vec<serde_json::Value> = Vec::new();
             let mut got = [0usize; 3];
+            let (mut noted, mut run) = ((0, json!([])), 0);
             for step in 0..50 {
                 let i = next(3) as usize;
+                // In some, one crashes, with what it had unsent a while before. It then hears all there is.
+                if round % 4 == 0 && next(6) == 0 {
+                    if next(2) == 0 {
+                        run += 1;
+                        let fresh = named_items(1).0.views.remove(0);
+                        room.views[1] = collab::after_crash(fresh, 1, &log[..got[1]], &noted, run);
+                        for op in &log[got[1]..] {
+                            room.views[1].collab_receive(op);
+                        }
+                        got[1] = log.len();
+                    }
+                    noted = (got[1], room.views[1].collab_unsent());
+                }
                 // Every other round, copies quit in the middle of it all and go on where they were.
                 if round % 2 == 1 && next(8) == 0 {
                     let was = room.normalized(i);
