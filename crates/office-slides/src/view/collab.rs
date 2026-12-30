@@ -109,6 +109,19 @@ impl SlidesView {
         collab::stage(self)
     }
 
+    /// What changed here and hasn't come back from the relay, for another run to go on with.
+    pub fn collab_unsent(&mut self) -> Value {
+        collab::unsent(self)
+    }
+
+    /// Makes another run's `collab_unsent` this copy's own changes. Returns how many of them it took.
+    pub fn collab_put_back(&mut self, changes: &Value, count: u64) -> usize {
+        let taken = collab::put_back(self, changes, count);
+        self.others_changed |= taken > 0;
+        self.sync_caret();
+        taken
+    }
+
     pub fn collab_receive(&mut self, op: &Value) -> bool {
         let changed = collab::receive(self, op);
         if self.replica.as_mut().is_some_and(|r| r.take_changed_by_others()) {
@@ -1400,6 +1413,12 @@ mod tests {
         fn collab_receive(&mut self, op: &Value) -> bool {
             SlidesView::collab_receive(self, op)
         }
+        fn collab_unsent(&mut self) -> Value {
+            SlidesView::collab_unsent(self)
+        }
+        fn collab_put_back(&mut self, changes: &Value, count: u64) -> usize {
+            SlidesView::collab_put_back(self, changes, count)
+        }
     }
 
     /// Copies of one presentation, and a relay that orders what they send.
@@ -2193,12 +2212,20 @@ mod tests {
                 seed ^= seed << 17;
                 seed % n.max(1)
             };
-            let mut room = Room::new(&[&["One", "Body text"], &["Two", ""], &["Three", "More"]], 3);
+            let texts: &[&[&str]] = &[&["One", "Body text"], &["Two", ""], &["Three", "More"]];
+            let b = deck(texts);
+            let mut room = Room(collab::TestRoom::from_views((0..3).map(|_| SlidesView::open(&b).unwrap()).collect()));
             let delays = [0.1, 10.0 + next(100) as f64, 100.0 + next(400) as f64];
             let mut net = TestNet::new(&delays);
             for _ in 0..40 {
                 net.until(&mut room, net.now + next(120) as f64);
                 let i = next(3) as usize;
+                // Every other round, copies quit in the middle of it all and go on where they were.
+                if round % 2 == 1 && next(8) == 0 {
+                    let was = state(&room.views[i]);
+                    net.restart(&mut room, i, SlidesView::open(&b).unwrap());
+                    assert_eq!(state(&room.views[i]), was, "round {round}");
+                }
                 let v = &mut room.views[i];
                 let n = v.slides().len() as u64;
                 let slide = next(n) as usize;

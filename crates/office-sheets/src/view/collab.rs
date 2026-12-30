@@ -441,6 +441,21 @@ impl SheetsView {
         collab::stage(self)
     }
 
+    /// What changed here and hasn't come back from the relay, for another run to go on with.
+    pub fn collab_unsent(&mut self) -> Value {
+        collab::unsent(self)
+    }
+
+    /// Makes another run's `collab_unsent` this copy's own changes. Returns how many of them it took.
+    pub fn collab_put_back(&mut self, changes: &Value, count: u64) -> usize {
+        let taken = collab::put_back(self, changes, count);
+        self.others_changed |= taken > 0;
+        self.calc = None;
+        self.recalculate();
+        self.changed(None);
+        taken
+    }
+
     /// Applies a change the relay ordered, then works the formulas out again, as a local
     /// change does.
     pub fn collab_receive(&mut self, op: &Value) -> bool {
@@ -4396,6 +4411,12 @@ mod tests {
         fn collab_receive(&mut self, op: &serde_json::Value) -> bool {
             SheetsView::collab_receive(self, op)
         }
+        fn collab_unsent(&mut self) -> serde_json::Value {
+            SheetsView::collab_unsent(self)
+        }
+        fn collab_put_back(&mut self, changes: &serde_json::Value, count: u64) -> usize {
+            SheetsView::collab_put_back(self, changes, count)
+        }
     }
 
     /// Copies of one workbook, and a relay that orders what they send.
@@ -7566,6 +7587,13 @@ mod tests {
             let mut got = [0usize; 3];
             for step in 0..50 {
                 let i = next(3) as usize;
+                // Every other round, copies quit in the middle of it all and go on where they were.
+                if round % 2 == 1 && next(8) == 0 {
+                    let was = room.normalized(i);
+                    let fresh = named_items(1).0.views.remove(0);
+                    collab::go_on(&mut room.views[i], i, fresh, &log[..got[i]], log.len() as u64);
+                    assert_eq!(room.normalized(i), was, "round {round}, step {step}");
+                }
                 if next(2) == 0 {
                     if got[i] < log.len() {
                         room.views[i].collab_receive(&log[got[i]]);
