@@ -12,7 +12,7 @@ Writan opens files from strangers, shares documents over the internet and lets A
 
 - **A file can't do anything but show itself.** Opening a document must not run its macros or scripts, read other files, or send anything anywhere without the person asking.
 - **Nobody joins without being let in.** A code or link lets someone ask. The host approves each person.
-- **What's shared is readable only by the people in it.** Relays and the code directory carry or point to it, and can't read it.
+- **What's shared is readable only by the people in it.** Relays carry it and can't read it. The code directory only points to it.
 - **A paired computer reaches only the folders chosen for it.** The helper on a server can do what the account that signed in can do, and no more.
 - **Updates are signed.** Writan doesn't install one that isn't.
 - **[PRIVACY.md](PRIVACY.md) is true.** Sending something it doesn't list is a security problem.
