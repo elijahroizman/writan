@@ -58,8 +58,7 @@ use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
 use super::relay::{
-    decode_binary_envelope, encode_binary_envelope, hashed, owners_seat, Offer, Passed, Ways,
-    MAX_FRAME,
+    self, decode_binary_envelope, encode_binary_envelope, Offer, Passed, Ways, MAX_FRAME,
 };
 use super::turns::{Step, Turns};
 
@@ -508,19 +507,7 @@ impl Outline {
 
     /// Whether someone may come in with a seat, by its hash, now that this computer has the session.
     pub fn lets_in(&self, seat: &str) -> bool {
-        let offer = self.offer();
-        let is_owner = |o: &Offer| hashed(&owners_seat(&o.host_key)) == seat;
-        if self.head.guest.is_some() && offer.is_some_and(is_owner) {
-            return true;
-        }
-        let there = offer.into_iter().flat_map(|o| &o.notes);
-        let mut theirs = there.chain(&self.notes).filter_map(|n| match n {
-            Note::Guest { seat, removed, .. } => Some((seat, removed)),
-            _ => None,
-        });
-        // The last says how it is now.
-        let last = theirs.rfind(|(s, _)| *s == seat);
-        last.is_some_and(|(_, removed)| !removed)
+        relay::lets_in(&self.notes, seat)
     }
 
     /// Whether they never were.

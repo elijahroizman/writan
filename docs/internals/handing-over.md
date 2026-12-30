@@ -23,6 +23,7 @@ A session has a **turn**, a number that starts at 0 with its owner. One computer
 
 - **Everyone's changes wait,** the holder's too, since it can be a stand-in who goes on typing. A change that's only on one side would keep everyone who has it from following. The page's own `hold` is a second reason to wait, and each ends by itself.
 - An offer is over when they can't have it, their connection goes, they come back on another one, or 8 seconds pass. They hear `void`. If the holder is leaving, the next one is asked. If the owner had asked for it back, it stays, and what waited is taken.
+- **Whoever could be asked is reachable before that,** for as long as they're in the session (`listens` in `src-tauri/src/collab/mod.rs`). Getting online took a Mac over four seconds, so it often missed the 8. This isn't undone the moment they leave, since after a lost connection they're soon back.
 - **A ready computer forgets an offer only on `void`, a newer offer, or being let into the session anywhere.** Never because time passed or someone can't be reached. An offer that never counted does no harm, because nobody ever says its pass.
 
 ## Finding it again

@@ -81,28 +81,29 @@ static LAN_HOST: LazyLock<tokio::sync::Mutex<Option<Arc<P2pHost>>>> =
 
 enum Conn {
     Ws(client::Client),
-    P2p(P2pClient),
+    /// With how others would reach this computer, if it could have the document next (`handover.rs`).
+    P2p(P2pClient, relay::Ways),
 }
 
 impl Conn {
     fn send(&self, data: String) -> bool {
         match self {
             Conn::Ws(c) => c.send(data),
-            Conn::P2p(c) => c.send(data),
+            Conn::P2p(c, _) => c.send(data),
         }
     }
 
     fn send_binary(&self, data: relay::Bytes) -> bool {
         match self {
             Conn::Ws(c) => c.send_binary(data),
-            Conn::P2p(c) => c.send_binary(data),
+            Conn::P2p(c, _) => c.send_binary(data),
         }
     }
 
     fn close(&self) {
         match self {
             Conn::Ws(c) => c.close(),
-            Conn::P2p(c) => c.close(),
+            Conn::P2p(c, _) => c.close(),
         }
     }
 }
@@ -665,12 +666,21 @@ async fn bridge<R: Runtime>(app: &AppHandle<R>) -> Result<server::RelayBridge, S
     .await?
 }
 
-/// How others have to be able to reach this computer though nothing is open (`Paused::listens`).
+/// How others have to be able to reach this computer though it shares nothing: for sessions that went from one computer
+/// to another (`Paused::listens`), and for one it's in that could be its own next. Getting online takes seconds, and
+/// whoever leaves waits for it.
 async fn listens() -> relay::Ways {
-    match PAUSED.get().cloned() {
+    let mut all = match PAUSED.get().cloned() {
         Some(paused) => blocking(move || paused.listens()).await.unwrap_or_default(),
         None => relay::Ways::default(),
+    };
+    for conn in CLIENTS.lock().unwrap().values() {
+        if let Conn::P2p(_, ways) = conn {
+            all.internet |= ways.internet;
+            all.nearby |= ways.nearby;
+        }
     }
+    all
 }
 
 /// Only one at a time opens or closes for that, so that nothing goes by how it was before the other.
@@ -740,11 +750,14 @@ async fn run_errands<R: Runtime>(app: AppHandle<R>) {
                 running.spawn(run_errand(bridge.clone(), errand));
             }
         }
-        let next = schedule.next();
-        let next = next.map_or(Duration::from_secs(300), |at| {
-            let wait = at.saturating_duration_since(Instant::now());
-            wait.max(Duration::from_secs(if failed { 20 } else { 1 }))
-        });
+        let next = match schedule.next() {
+            _ if failed => Duration::from_secs(20),
+            Some(at) => {
+                let wait = at.saturating_duration_since(Instant::now());
+                wait.max(Duration::from_secs(1))
+            }
+            None => Duration::from_secs(300),
+        };
         tokio::select! {
             () = NEWS.notified() => {}
             () = tokio::time::sleep(next) => {}
@@ -1490,13 +1503,18 @@ pub async fn collab_connect_p2p<R: Runtime>(
     let guests = guests(&app);
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let closed_cb = closed.clone();
+    let can_host = keep.is_some() && agent.is_none();
+    let ways = relay::Ways {
+        internet: can_host && !invite.is_nearby(),
+        nearby: can_host && invite.is_nearby(),
+    };
     let guest = p2p::Guest {
         name,
         seat: seat.unwrap_or_default(),
         resume: resume.unwrap_or(false),
         engine,
         at,
-        can_host: keep.is_some() && agent.is_none(),
+        can_host,
         agent,
     };
     let joined = p2p::connect(
@@ -1541,8 +1559,12 @@ pub async fn collab_connect_p2p<R: Runtime>(
     {
         let mut clients = CLIENTS.lock().unwrap();
         if !closed.load(Ordering::Acquire) {
-            clients.insert(conn, Conn::P2p(client));
+            clients.insert(conn, Conn::P2p(client, ways));
         }
+    }
+    if can_host {
+        // (Not when it closes: one that's lost is soon there again.)
+        NEWS.notify_one();
     }
     Ok(P2pConnInfo { conn, token, seat })
 }

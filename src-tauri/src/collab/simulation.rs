@@ -959,4 +959,10 @@ fn someone_away_while_it_was_elsewhere_and_back_still_gets_in() {
     world.heal(None);
     let conn = world.all[3].page.conn.as_ref().filter(|c| c.live);
     assert_eq!(conn.map(|c| c.to), Some(1));
+    // Also once 1's Writan restarted, with nobody there to have it open.
+    for step in [Do::Close(3), Do::Quiet, Do::Stop(1), Do::Start(1)] {
+        world.act(step);
+    }
+    let paused = &world.all[1].writan.as_ref().unwrap().paused;
+    assert!(paused.is_for(S, &seat));
 }
