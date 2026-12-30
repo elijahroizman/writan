@@ -126,8 +126,8 @@ import { launch, start, open, tabs, check, done } from './harness.mjs'
 
 // ── 3: Customise sidebars (hide, pointer drag & keyboard reorder, survive reload, restore defaults, right-click)
 {
-  // Full screen on a 13-inch MacBook.
-  const { browser, page, logs } = await launch({ defaultBlocks: true, viewport: { width: 1470, height: 918 } })
+  // The window as it first opens (src-tauri/tauri.conf.json).
+  const { browser, page, logs } = await launch({ defaultBlocks: true, viewport: { width: 1320, height: 860 } })
   await start(page)
 
   const openDocx = async () => {
@@ -144,12 +144,12 @@ import { launch, start, open, tabs, check, done } from './harness.mjs'
   const initialTitles = await inspectorTitles()
   check(
     'Word inspector starts with its main blocks in the default order',
-    JSON.stringify(initialTitles) === JSON.stringify(['Text', 'Paragraph', 'Insert', 'References', 'Comments']),
+    JSON.stringify(initialTitles) === JSON.stringify(['Text', 'Paragraph', 'Insert', 'Page', 'Comments']),
     JSON.stringify(initialTitles),
   )
 
   // The inspector's own menu opens Settings -> Sidebars.
-  await page.locator('.view[data-active=true] .pane.right').getByText('References').click({ button: 'right' })
+  await page.locator('.view[data-active=true] .pane.right').getByText('Comments').click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'Reorder…' }).click()
   await page.waitForSelector('.sidebar-blocks-list')
 
@@ -177,14 +177,14 @@ import { launch, start, open, tabs, check, done } from './harness.mjs'
   await page.mouse.move(toBox.x + toBox.width / 2, toBox.y + 4, { steps: 10 })
   await page.mouse.up()
 
-  // Keyboard reorder: move References to the end.
-  await page.getByRole('button', { name: 'Reorder References' }).focus()
+  // Keyboard reorder: move Page to the end.
+  await page.getByRole('button', { name: 'Reorder Page', exact: true }).focus()
   await page.keyboard.press('End')
 
   const livePreview = await shownIds()
   check(
     'Sidebars list reflects hidden and reordered blocks live',
-    JSON.stringify(livePreview) === JSON.stringify(['insert', 'text', 'header-footer', 'equation', 'image', 'table', 'comments', 'linked-excel', 'references']),
+    JSON.stringify(livePreview) === JSON.stringify(['insert', 'text', 'header-footer', 'equation', 'image', 'table', 'comments', 'linked-excel', 'page-short']),
     JSON.stringify(livePreview),
   )
   check('Reset to default is enabled after changing Word', !(await resetKindBtn.isDisabled()))
@@ -196,7 +196,7 @@ import { launch, start, open, tabs, check, done } from './harness.mjs'
   const updatedTitles = await inspectorTitles()
   check(
     'Word inspector hides Paragraph and applies reordered blocks',
-    JSON.stringify(updatedTitles) === JSON.stringify(['Insert', 'Text', 'Comments', 'References']),
+    JSON.stringify(updatedTitles) === JSON.stringify(['Insert', 'Text', 'Comments', 'Page']),
     JSON.stringify(updatedTitles),
   )
 
@@ -207,7 +207,7 @@ import { launch, start, open, tabs, check, done } from './harness.mjs'
   const reloadedTitles = await inspectorTitles()
   check(
     'sidebar customisation survives reload',
-    JSON.stringify(reloadedTitles) === JSON.stringify(['Insert', 'Text', 'Comments', 'References']),
+    JSON.stringify(reloadedTitles) === JSON.stringify(['Insert', 'Text', 'Comments', 'Page']),
     JSON.stringify(reloadedTitles),
   )
 
@@ -225,7 +225,7 @@ import { launch, start, open, tabs, check, done } from './harness.mjs'
   const resetWordPreview = await shownIds()
   check(
     'Reset to default restores Word order and visibility',
-    JSON.stringify(resetWordPreview) === JSON.stringify(['text', 'paragraph', 'insert', 'references', 'header-footer', 'equation', 'image', 'table', 'comments', 'linked-excel']),
+    JSON.stringify(resetWordPreview) === JSON.stringify(['text', 'paragraph', 'header-footer', 'equation', 'image', 'table', 'insert', 'page-short', 'comments', 'linked-excel']),
     JSON.stringify(resetWordPreview),
   )
   check('Reset to default disables after resetting Word', await page.getByRole('button', { name: 'Reset to default' }).isDisabled())
@@ -245,33 +245,44 @@ import { launch, start, open, tabs, check, done } from './harness.mjs'
   const restoredTitles = await inspectorTitles()
   check(
     'Restore defaults on Sidebars restores original order and visibility',
-    JSON.stringify(restoredTitles) === JSON.stringify(['Text', 'Paragraph', 'Insert', 'References', 'Comments']),
+    JSON.stringify(restoredTitles) === JSON.stringify(['Text', 'Paragraph', 'Insert', 'Page', 'Comments']),
     JSON.stringify(restoredTitles),
   )
 
   // Right-clicking the inspector shows and hides blocks, one after another.
   const pane = page.locator('.view[data-active=true] .pane.right')
   const item = (name) => page.getByRole('menuitemcheckbox', { name, exact: true })
-  await pane.getByText('References').click({ button: 'right' })
+  await pane.getByText('Comments').click({ button: 'right' })
+  await item('Insert').click()
   await item('References').click()
-  await item('Page').click()
-  check('the inspector’s menu shows and hides blocks and stays open', (await item('Page').getAttribute('aria-checked')) === 'true' && (await item('References').getAttribute('aria-checked')) === 'false')
+  check('the inspector’s menu shows and hides blocks and stays open', (await item('References').getAttribute('aria-checked')) === 'true' && (await item('Insert').getAttribute('aria-checked')) === 'false')
   const chosen = await inspectorTitles()
-  check('the inspector follows its menu', JSON.stringify(chosen) === JSON.stringify(['Text', 'Paragraph', 'Insert', 'Comments', 'Page']), JSON.stringify(chosen))
+  check('the inspector follows its menu', JSON.stringify(chosen) === JSON.stringify(['Text', 'Paragraph', 'References', 'Page', 'Comments']), JSON.stringify(chosen))
   await page.getByRole('menuitem', { name: 'Reset to default' }).click()
   const resetTitles = await inspectorTitles()
-  check('its Reset to default brings the main blocks back', JSON.stringify(resetTitles) === JSON.stringify(['Text', 'Paragraph', 'Insert', 'References', 'Comments']), JSON.stringify(resetTitles))
+  check('its Reset to default brings the main blocks back', JSON.stringify(resetTitles) === JSON.stringify(['Text', 'Paragraph', 'Insert', 'Page', 'Comments']), JSON.stringify(resetTitles))
   await pane.getByRole('textbox', { name: 'Font size' }).click({ button: 'right' })
   check('a text field keeps its own menu', (await page.getByRole('menu').count()) === 0)
 
-  // The blocks shown at first fit without scrolling.
+  // The fuller of two blocks takes the place of the shorter.
+  await pane.getByText('Comments').click({ button: 'right' })
+  await item('Page and columns').click()
+  check('Page and columns shows instead of Page', (await pane.getByLabel('Columns').count()) === 1 && (await pane.locator('.section-title', { hasText: /^Page$/ }).count()) === 1)
+  check('Reset to default is on after a change', await page.getByRole('menuitem', { name: 'Reset to default' }).isEnabled())
+  await page.getByRole('menuitem', { name: 'Reset to default' }).click()
+
+  // The blocks shown at first fill the window without scrolling, and none is collapsed.
   for (const kind of ['docx', 'pptx', 'xlsx']) {
     if (kind !== 'docx') await page.evaluate((kind) => window.__workspace.useWorkspace.getState().newDocument(kind), kind)
     await page.waitForSelector(`.view[data-active=true] .sidebar-scroll[data-editor=${kind}] .section`)
     // The last block, so all of them are there to measure.
-    await pane.locator('.section-title', { hasText: { docx: /^Comments$/, pptx: /^Theme colors and fonts$/, xlsx: /^Table$/ }[kind] }).waitFor()
-    const [needs, has] = await pane.locator('.sidebar-scroll').evaluate((el) => [el.scrollHeight, el.clientHeight])
-    check(`the ${kind} inspector fits a 13-inch MacBook`, needs <= has, `${needs} > ${has}`)
+    await pane.locator('.section-title', { hasText: { docx: /^Comments$/, pptx: /^Transition$/, xlsx: /^Insert$/ }[kind] }).waitFor()
+    if (kind === 'pptx') await pane.getByText('Background').waitFor()
+    const { needs, has, used, collapsed } = await pane.locator('.sidebar-scroll').evaluate((el) => {
+      const blocks = [...el.querySelectorAll('.section')]
+      return { needs: el.scrollHeight, has: el.clientHeight, used: Math.round(blocks.at(-1).getBoundingClientRect().bottom - el.getBoundingClientRect().top), collapsed: el.querySelectorAll('.section.collapsed').length }
+    })
+    check(`the ${kind} inspector fills the window as it first opens`, needs <= has && has - used < 24 && !collapsed, JSON.stringify({ needs, has, used, collapsed }))
   }
 
   await done(browser, logs)

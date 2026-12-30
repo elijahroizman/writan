@@ -74,7 +74,6 @@ try {
   await theme(section('Text'), 0, 'Accent 4')
   await theme(section('Fill & line'), 0, 'Accent 2, 40% lighter')
   await theme(section('Fill & line'), 1, 'Accent 6')
-  await section('Effects').getByRole('button', { name: 'Effects' }).click()
   await section('Effects').locator('label.field', { hasText: 'Glow' }).locator('input').fill('5')
   await page.keyboard.press('Enter')
   await theme(section('Effects'), 0, 'Accent 5')

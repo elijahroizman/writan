@@ -37,10 +37,10 @@ const FITS = [
   { value: '0,1', label: 'Fit all rows on one page' },
 ]
 const MARGINS = [
-  ['T', 'top', 2],
-  ['B', 'bottom', 3],
-  ['L', 'left', 0],
-  ['R', 'right', 1],
+  ['Top', 'top', 2],
+  ['Bottom', 'bottom', 3],
+  ['Left', 'left', 0],
+  ['Right', 'right', 1],
 ] as const
 
 const ERRORS: { value: ErrorsAs; label: string }[] = [
@@ -197,10 +197,9 @@ export function PageFields({ engine, setPage, onBreaksMenu, onHeaders }: { engin
       ) : (
         <NumberField label="Scale" value={setup.scale} suffix="%" min={10} max={400} step={5} onCommit={(v) => change({ scale: v })} />
       )}
-      <span className="field-caption">Margins, inches</span>
-      <div className="grid-2">
+      <div className="grid-2" role="group" aria-label="Margins">
         {MARGINS.map(([label, name, i]) => (
-          <NumberField key={name} label={label} value={inches(setup.margins[i])} precision={2} step={0.25} min={0} max={48} onCommit={(v) => change({ margins: { [name]: v } })} />
+          <NumberField key={name} label={label} suffix="in" value={inches(setup.margins[i])} precision={2} step={0.25} min={0} max={48} onCommit={(v) => change({ margins: { [name]: v } })} />
         ))}
       </div>
       {text('Print area', 'Print area', setup.area, 'Whole sheet', 'area')}

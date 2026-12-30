@@ -62,7 +62,6 @@ try {
   const ends = view.locator('.sg-break.own')
   await ends.first().waitFor({ state: 'attached' })
   check('the sheet shows where its pages end', (await ends.count()) >= 1)
-  await view.getByRole('button', { name: 'Page setup' }).click()
   await view.getByRole('button', { name: 'Page breaks' }).click()
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT })
   await page.getByRole('menuitem', { name: 'Hide where pages end', exact: true }).click()

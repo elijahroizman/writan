@@ -13,16 +13,12 @@ export const LinkSection = memo(function LinkSection({ engine, asked, onOpen, on
     { link: null as CellLink | null, at: '' },
   )
   const box = useRef<HTMLDivElement>(null)
-  // The cell one was last asked for on.
-  const last = useRef({ asked: 0, at: '' })
-  if (last.current.asked !== asked) last.current = { asked, at }
   useEffect(() => {
     if (asked) box.current?.querySelector('input')?.focus()
   }, [asked])
   return (
     <div ref={box}>
-    {/* Open for a cell with a link, and when one is asked for. */}
-    <Section key={`${!!link}:${asked}`} title="Link" collapsible defaultOpen={!!link || last.current.at === at}>
+    <Section key={`${!!link}:${asked}`} title="Link">
       {link && (
         <Button onClick={() => onOpen(link)}>
           <ExternalLink size={14} /> Open link

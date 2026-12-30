@@ -26,7 +26,7 @@ These aren't recorded:
 
 ## Make a form to fill in
 
-1. Put the caret where the answer goes and pick **Insert › Form control**: text, check box, drop-down list, combo box, date or picture.
+1. Put the caret where the answer goes and pick **Form control** under **Breaks and forms**, a block you show by right-clicking the inspector: text, check box, drop-down list, combo box, date or picture.
 2. In the inspector, set its title and placeholder, and for a list its choices, one on each line.
 3. Set **Editing** to **Fill in forms only**, so people can't change the rest.
 
@@ -36,7 +36,7 @@ To fill in a form, click a check box, pick from a list, choose a date in the ins
 
 ## Limit what people can change
 
-**Editing** sets what the document allows, in Word too:
+**Editing** sets what the document allows, in Word too. Right-click the inspector and pick **Editing restrictions** to show it:
 
 | Setting | What people can do |
 | --- | --- |

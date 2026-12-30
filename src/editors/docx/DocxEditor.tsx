@@ -30,8 +30,6 @@ import {
   ListOrdered,
   Milestone,
   Minus,
-  PanelBottom,
-  PanelTop,
   PilcrowLeft,
   PilcrowRight,
   RefreshCw,
@@ -64,7 +62,7 @@ import { AltTextSection, finishAltText } from '../AltText'
 import { CheckSection } from '../../check/CheckSection'
 import type { CommentEditor } from '../../engine/word/comments'
 import { commentEditor } from '../../engine/word/comments'
-import type { ControlKind, Restriction, WordEngine } from '../../engine/word/engine'
+import type { ControlKind, Restriction as RestrictionKind, WordEngine } from '../../engine/word/engine'
 import { wordPdfSnapshot } from '../../engine/word/pdf'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { LinkedExcelSection } from '../../links/LinkedExcelSection'
@@ -79,6 +77,7 @@ const LinkExcelModal = lazy(() => import('../../links/LinkExcelModal').then((m) 
 const MathInspectorSection = lazy(() => import('../../math/MathInspectorSection').then((m) => ({ default: m.MathInspectorSection })))
 const ShapeSections = lazy(() => import('./Shapes').then((m) => ({ default: m.ShapeSections })))
 const TableCells = lazy(() => import('./TableCells').then((m) => ({ default: m.TableCells })))
+const TableWidths = lazy(() => import('./TableCells').then((m) => ({ default: m.TableWidths })))
 
 import type { LatexMathSpec } from '../../math/latexTag'
 import { encodeLatexTag, normalizeHexColor, parseLatexTag } from '../../math/latexTag'
@@ -114,18 +113,19 @@ import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { useShared } from '../../collab/useShared'
 import { noteLeft, useCollab } from '../../collab/state'
 import { followSharedEdits } from '../../lib/partHistory'
-import { CommentPeek, CommentsSection, CommentStore } from './Comments'
+import { CommentPeek, CommentsSection, CommentStore, useComments } from './Comments'
 import { askName, personName, useName } from '../../state/name'
 import { CONTROLS } from './controlKinds'
 import { changeLayout, useCommands, withCommands } from './useCommands'
 import { IndentFields, LetterSpacing } from './fields'
 import { ListMenu } from './ListMenu'
-import { BreakMenu, HeaderFooterSection, PageSection } from './PageLayout'
+import { BreakMenu, HeaderFooterSection, PageSection, PageShortSection } from './PageLayout'
 import { ParagraphFormat } from './ParagraphFormat'
 import type { ReferenceDialog } from './References'
-import { NewShapes } from './NewShapes'
+import { NewShape, NewTextBox } from './NewShapes'
 import { sortStyles, StyleMenu } from './StyleMenu'
-import { TableStyles } from './TableStyles'
+import { Restriction } from './Restriction'
+import { TableParts, TableStyles } from './TableStyles'
 import { TrackedChanges, TRACKING_NEEDS_NAME } from './TrackedChanges'
 import './docx.css'
 
@@ -174,7 +174,7 @@ export default function DocxTab({ tab, active }: EditorProps) {
 }
 
 /** What a restricted document still lets people do. */
-const RESTRICTED: Record<Restriction, string> = {
+const RESTRICTED: Record<RestrictionKind, string> = {
   readOnly: 'This document is only for reading.',
   comments: 'This document only takes comments.',
   trackedChanges: 'This document only takes tracked changes.',
@@ -874,6 +874,12 @@ function CommandButton({ slot, label, children }: { slot: Parameters<typeof useE
   )
 }
 
+/** A `CommandButton` with its name. */
+function CommandAct({ slot, ...act }: { slot: Parameters<typeof useEditorCommand>[0]; label: string; title?: string; icon: ReactNode }) {
+  const cmd = useEditorCommand(slot)
+  return <Act {...act} active={cmd.isActive} disabled={!cmd.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => cmd.execute()} />
+}
+
 const HIGHLIGHTS: { value: string; name: string; color: string }[] = [
   { value: 'yellow', name: 'Yellow', color: '#ffff00' },
   { value: 'green', name: 'Green', color: '#00ff00' },
@@ -960,16 +966,27 @@ function Inspector({
   const alt = useEditorState((s) => s.alt)
   const decorates = useEditorState((s) => s.decorates)
   const ofTable = useEditorState((s) => !s.image && !s.drawing)
-  const altText = alt && <AltTextSection alt={alt} open={!ofTable} decorates={decorates} onChange={(alt) => editor?.run({ cmd: 'altText', alt })} />
+  const altText = alt && <AltTextSection alt={alt} decorates={decorates} onChange={(alt) => editor?.run({ cmd: 'altText', alt })} />
 
   const alignment = alignCenter.isActive ? 'center' : alignRight.isActive ? 'right' : alignJustify.isActive ? 'justify' : alignLeft.isActive ? 'left' : null
   const alignCommands = { left: alignLeft, center: alignCenter, right: alignRight, justify: alignJustify }
 
   const styleOptions = useMemo(() => sortStyles(style.options).map((o) => ({ value: o.styleId, label: o.name })), [style.options])
 
+  const restricted = useWordSelector((e) => !!e.state.restriction, false)
+  const inTable = useWordSelector((e) => !!e.state.table, false)
+  const onObject = useWordSelector((e) => !!(e.state.image || e.state.drawing), false)
+  const selected = onObject ? 'object' : headerFooter?.editing ? 'margin' : drawn ? 'box' : inTable ? 'table' : ''
+  useComments(comments)
+  const tracked = useWordSelector((e) => e.state.tracking || e.revisions().length > 0, false)
+  const commented = !!comments.draft || comments.threads.length > 0 || tracked
+  // What's about the whole document makes room for what's selected, and so does text for an object.
+  const aside = !selected ? [] : ['page-short', ...(commented ? [] : ['comments']), ...(onObject ? ['text'] : [])]
+
   return (
     <InspectorBlocks
       kind="docx"
+      aside={aside}
       blocks={{
         text: (
           <>
@@ -1012,15 +1029,6 @@ function Inspector({
                 <CommandButton slot="text.strike" label="Strikethrough">
                   <Strikethrough size={15} />
                 </CommandButton>
-                <CommandButton slot="text.smallCaps" label="Small caps">
-                  <CaseUpper size={15} />
-                </CommandButton>
-                <CommandButton slot="script.super" label="Superscript">
-                  <Superscript size={15} />
-                </CommandButton>
-                <CommandButton slot="script.sub" label="Subscript">
-                  <Subscript size={15} />
-                </CommandButton>
                 <CommandButton slot="format.clear" label="Clear formatting">
                   <RemoveFormatting size={15} />
                 </CommandButton>
@@ -1055,9 +1063,18 @@ function Inspector({
                   ))}
                 </div>
               )}
-              <LetterSpacing value={letters.value} onCommit={letters.execute} onEnter={backToDocument} disabled={!letters.isEnabled} />
             </Section>
           </>
+        ),
+        'text-more': (
+          <Section title="Superscript and caps">
+            <ActGrid>
+              <CommandAct slot="script.super" label="Superscript" icon={<Superscript size={15} />} />
+              <CommandAct slot="script.sub" label="Subscript" icon={<Subscript size={15} />} />
+              <CommandAct slot="text.smallCaps" label="Small caps" icon={<CaseUpper size={15} />} />
+            </ActGrid>
+            <LetterSpacing value={letters.value} onCommit={letters.execute} onEnter={backToDocument} disabled={!letters.isEnabled} />
+          </Section>
         ),
         paragraph: (
           <Section title="Paragraph">
@@ -1081,12 +1098,6 @@ function Inspector({
                   {icon}
                 </IconButton>
               ))}
-              <CommandButton slot="direction.ltr" label="Left-to-right paragraph">
-                <PilcrowRight size={15} />
-              </CommandButton>
-              <CommandButton slot="direction.rtl" label="Right-to-left paragraph">
-                <PilcrowLeft size={15} />
-              </CommandButton>
             </Tools>
             <Tools>
               <CommandButton slot="list.bullet" label="Bulleted list">
@@ -1119,19 +1130,22 @@ function Inspector({
           <Section title="Indents and spacing">
             <IndentFields value={editor ? indents.value : null} set={indents.set} onEnter={backToDocument} />
             <ParagraphFormat />
+            <ActGrid>
+              <CommandAct slot="direction.ltr" label="Left to right" title="Left-to-right paragraph" icon={<PilcrowRight size={15} />} />
+              <CommandAct slot="direction.rtl" label="Right to left" title="Right-to-left paragraph" icon={<PilcrowLeft size={15} />} />
+            </ActGrid>
           </Section>
         ),
         insert: (
           <Section title="Insert">
-            <ActGrid>
+            <ActGrid icons={!!selected}>
               <Act icon={<Table size={15} />} label="Table" active={tableOpen} onClick={() => setTableOpen(!tableOpen)} aria-expanded={tableOpen} />
-              <ImageInsertTrigger className="act">
+              <ImageInsertTrigger className="act" title="Image">
                 <ImageIcon size={15} />
                 <span className="act-label">Image</span>
               </ImageInsertTrigger>
+              <NewShape editor={editor} />
               <LinkButton />
-              <NewShapes editor={editor} />
-              <NewControl />
               <Act
                 icon={<Sigma size={15} />}
                 label="Equation"
@@ -1140,32 +1154,7 @@ function Inspector({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={onOpenMathModal}
               />
-              <Act
-                icon={<PanelTop size={15} />}
-                label="Header"
-                title={withKeys('Header on this page', 'docx.header')}
-                disabled={!editor}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => onHeaderFooter('header')}
-              />
-              <Act
-                icon={<PanelBottom size={15} />}
-                label="Footer"
-                title={withKeys('Footer on this page', 'docx.footer')}
-                disabled={!editor}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => onHeaderFooter('footer')}
-              />
               <Act icon={<SeparatorHorizontal size={15} />} label="Page break" disabled={!pageBreak.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => pageBreak.execute()} />
-              <BreakMenu disabled={!pageBreak.isEnabled} />
-              <Act
-                icon={<FileSpreadsheet size={15} />}
-                label="Excel"
-                title="Link a live range or chart from an open Excel workbook"
-                disabled={!editor}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={onOpenExcelModal}
-              />
             </ActGrid>
             {tableOpen && (
               <TableSizePicker
@@ -1178,8 +1167,25 @@ function Inspector({
             )}
           </Section>
         ),
+        'insert-more': (
+          <Section title="Breaks and forms">
+            <ActGrid>
+              <NewTextBox editor={editor} />
+              <NewControl />
+              <BreakMenu disabled={!pageBreak.isEnabled} />
+              <Act
+                icon={<FileSpreadsheet size={15} />}
+                label="From Excel"
+                title="Link a live range or chart from an open Excel workbook"
+                disabled={!editor}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={onOpenExcelModal}
+              />
+            </ActGrid>
+          </Section>
+        ),
         references: (
-          <Section title="References" collapsible defaultOpen={false}>
+          <Section title="References">
             <ReferenceActions canInsert={pageBreak.isEnabled} onReference={onReference} />
           </Section>
         ),
@@ -1200,9 +1206,15 @@ function Inspector({
             {!ofTable && altText}
           </>
         ),
-        table: (
+        effects: drawn && (
+          <Suspense fallback={null}>
+            <ShapeSections effects />
+          </Suspense>
+        ),
+        table: <TableSection />,
+        'table-more': inTable && (
           <>
-            <TableSection />
+            <TableOptions />
             {ofTable && altText}
           </>
         ),
@@ -1221,10 +1233,17 @@ function Inspector({
             />
           </Section>
         ),
-        page: <PageSection onWatermark={onWatermark} />,
+        'page-short': <PageShortSection onHeaderFooter={onHeaderFooter} />,
+        page: <PageSection onWatermark={onWatermark} onHeaderFooter={onHeaderFooter} />,
+        // While it's restricted, Comments has it.
+        restriction: editor && !restricted && (
+          <Section title="Editing restrictions">
+            <Restriction />
+          </Section>
+        ),
         check: editor && <CheckSection doc={{ kind: 'docx', engine: editor }} />,
         file: (
-          <Section title="File" collapsible defaultOpen={false}>
+          <Section title="File">
             <p className="ed-empty">{tab.path ? tab.path.replace(/^\/Users\/[^/]+/, '~') : 'Not saved yet'}</p>
           </Section>
         ),
@@ -1447,24 +1466,18 @@ function TableSection() {
       editor.run({ cmd: 'table', op, color: color ?? null })
       editor.focus()
     })
-  const button = (op: string, label: string, icon: ReactNode) => (
-    <IconButton label={label} onMouseDown={(e) => e.preventDefault()} onClick={() => run(op)}>
-      {icon}
-    </IconButton>
-  )
+  const line = (op: string, label: string, name: string, icon: ReactNode) => <Act icon={icon} label={label} title={name} aria-label={name} onMouseDown={(e) => e.preventDefault()} onClick={() => run(op)} />
   return (
     <Section title="Table" actions={<span className="block-count">{`${table.rows} × ${table.columns}`}</span>}>
       <TableStyles table={table} />
-      <Tools label="Rows">
-        {button('insertRowAbove', 'Insert row above', <ArrowUpToLine size={15} />)}
-        {button('insertRowBelow', 'Insert row below', <ArrowDownToLine size={15} />)}
-        {button('deleteRow', 'Delete row', <Minus size={15} />)}
-      </Tools>
-      <Tools label="Columns">
-        {button('insertColumnLeft', 'Insert column left', <ArrowLeftToLine size={15} />)}
-        {button('insertColumnRight', 'Insert column right', <ArrowRightToLine size={15} />)}
-        {button('deleteColumn', 'Delete column', <Minus size={15} />)}
-      </Tools>
+      <ActGrid fit>
+        {line('insertRowAbove', 'Row above', 'Insert row above', <ArrowUpToLine size={15} />)}
+        {line('insertRowBelow', 'Row below', 'Insert row below', <ArrowDownToLine size={15} />)}
+        {line('insertColumnLeft', 'Column left', 'Insert column left', <ArrowLeftToLine size={15} />)}
+        {line('insertColumnRight', 'Column right', 'Insert column right', <ArrowRightToLine size={15} />)}
+        {line('deleteRow', 'Delete row', 'Delete row', <Minus size={15} />)}
+        {line('deleteColumn', 'Delete column', 'Delete column', <Minus size={15} />)}
+      </ActGrid>
       <Suspense fallback={null}>
         <TableCells table={table} />
       </Suspense>
@@ -1490,6 +1503,20 @@ function TableSection() {
       <ActGrid columns={1}>
         <Act icon={<Trash2 size={15} />} label="Delete table" onMouseDown={(e) => e.preventDefault()} onClick={() => run('delete')} />
       </ActGrid>
+    </Section>
+  )
+}
+
+/** The rest of the table's settings: which of its parts look different, its columns' width and its header row. */
+function TableOptions() {
+  const table = useEditorState((s) => s.table)
+  if (!table) return null
+  return (
+    <Section title="Table options">
+      <TableParts table={table} />
+      <Suspense fallback={null}>
+        <TableWidths table={table} />
+      </Suspense>
     </Section>
   )
 }

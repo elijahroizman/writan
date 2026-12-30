@@ -4,20 +4,23 @@ import { Paintbrush } from 'lucide-react'
 import { IconButton, normalizeHex, ThemeColorsButton } from '../components/ui'
 import type { ThemeColors } from '../lib/themeColors'
 import { copyFormat, pasteFormat, startPainting, stopPainting, usePainter, type Painted } from '../engine/painter'
-import type { SidebarKind } from '../state/settings'
-import { useSettings } from '../state/settings'
+import { INSPECTOR_BLOCKS, useSettings, type SidebarKind } from '../state/settings'
 import './blocks.css'
 
-/** Renders an editor's inspector sections in the configured order, skipping hidden blocks. */
-export function InspectorBlocks({ kind, blocks }: { kind: SidebarKind; blocks: Partial<Record<string, ReactNode>> }) {
+/**
+ * Renders an editor's inspector sections in the configured order, skipping hidden blocks. `aside` are blocks that make
+ * room for what's selected.
+ */
+export function InspectorBlocks({ kind, blocks, aside }: { kind: SidebarKind; blocks: Partial<Record<string, ReactNode>>; aside?: readonly string[] }) {
   const config = useSettings((s) => s.sidebars[kind])
-  const hidden = new Set(config.hidden)
+  const hidden = new Set([...config.hidden, ...(aside ?? [])])
   return (
     <>
       {config.order.map((id) => {
-        if (hidden.has(id)) return null
         const node = blocks[id]
-        return node == null || node === false ? null : <Fragment key={id}>{node}</Fragment>
+        if (hidden.has(id) || node == null || node === false) return null
+        const full = INSPECTOR_BLOCKS[kind].find((b) => b.id === id)?.shortFor
+        return full && !hidden.has(full) ? null : <Fragment key={id}>{node}</Fragment>
       })}
     </>
   )
@@ -33,7 +36,7 @@ export function Act({
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & { icon: ReactNode; label: ReactNode; active?: boolean; end?: ReactNode }) {
   return (
-    <button type="button" className={`act ${active ? 'on' : ''} ${className}`} aria-pressed={active} {...rest}>
+    <button type="button" className={`act ${active ? 'on' : ''} ${className}`} aria-pressed={active} title={typeof label === 'string' ? label : undefined} {...rest}>
       {icon}
       <span className="act-label">{label}</span>
       {end}
@@ -41,9 +44,12 @@ export function Act({
   )
 }
 
-/** `fit` sizes the first column to its labels, leaving the second the rest, for long labels on the right. */
-export function ActGrid({ children, columns = 2, fit }: { children: ReactNode; columns?: 1 | 2 | 3; fit?: boolean }) {
-  return <div className={`act-grid ${columns === 1 ? 'one' : columns === 3 ? 'three' : ''} ${fit ? 'fit' : ''}`}>{children}</div>
+/**
+ * `fit` sizes the first column to its labels, leaving the second the rest, for long labels on the right.
+ * `icons` puts them all in one row without their labels, for Insert while something is selected.
+ */
+export function ActGrid({ children, columns = 2, fit, icons }: { children: ReactNode; columns?: 1 | 2 | 3; fit?: boolean; icons?: boolean }) {
+  return <div className={`act-grid ${icons ? 'icons' : columns === 1 ? 'one' : columns === 3 ? 'three' : ''} ${fit ? 'fit' : ''}`}>{children}</div>
 }
 
 /** A row of icon buttons that share the block's width. */
@@ -155,12 +161,17 @@ export function PickDot({ value, shown = true, picked = shown, title, label, dis
   )
 }
 
-/** Dots for a set of named colors, each opening the color picker. */
+/** A set of named colors, each opening the color picker. */
 export function NamedColors({ label, colors, onChange }: { label: string; colors: { key: string; name: string; hex: string }[]; onChange: (key: string, hex: string) => void }) {
   return (
-    <div className="color-dots named" role="group" aria-label={label}>
+    <div className="act-grid" role="group" aria-label={label}>
       {colors.map((c) => (
-        <PickDot key={c.key} value={normalizeHex(c.hex)} shown picked={false} title={c.name} label={c.name} onChange={(hex) => onChange(c.key, hex)} />
+        <label key={c.key} className="act">
+          <span className="color-dot custom" style={{ background: `#${normalizeHex(c.hex)}` }}>
+            <input type="color" value={`#${normalizeHex(c.hex) ?? '000000'}`} onChange={(e) => onChange(c.key, e.currentTarget.value.slice(1).toUpperCase())} />
+          </span>
+          <span className="act-label">{c.name}</span>
+        </label>
       ))}
     </div>
   )

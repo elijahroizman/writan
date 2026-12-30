@@ -60,7 +60,7 @@ export function TrackedChanges() {
       <BlockRow end={<Switch label="Track changes" checked={tracking} disabled={restricted} onChange={(on) => editor.setTracking(on, personName())} />}>
         Track changes <Count n={changes.length} />
       </BlockRow>
-      <Restriction />
+      {restricted && <Restriction />}
       {tracking && !name && (
         <Hint>
           Your changes are signed “Author”. <LinkButton onClick={() => void askName(TRACKING_NEEDS_NAME)}>Add your name</LinkButton>

@@ -19,7 +19,6 @@ try {
   for (const [row, col, text] of [[0, 0, 'Hours'], [0, 1, '8'], [1, 0, 'Pay'], [1, 1, '=B1*20']]) await run({ cmd: 'input', sheet: 0, row, col, text })
 
   // Which cells are locked, and the rest of the dialog.
-  await view.getByRole('button', { name: 'Sheet', exact: true }).click()
   await select(0, 1)
   await view.getByText('Lock the selected cells').click()
   await select(1, 1)
@@ -75,7 +74,6 @@ try {
   await page.waitForFunction(() => window.__sheets?.sheets.length)
   check('a crash leaves it on', !!(await page.evaluate(() => window.__sheets.protectionOf(0)))?.password)
   const off = page.getByRole('dialog', { name: 'Unprotect sheet' })
-  if (!(await view.getByRole('button', { name: 'Unprotect sheet' }).count())) await view.getByRole('button', { name: 'Sheet', exact: true }).click()
   await view.getByRole('button', { name: 'Unprotect sheet' }).click()
   await off.getByLabel('Password').fill('example')
   await off.getByRole('button', { name: 'Unprotect', exact: true }).click()

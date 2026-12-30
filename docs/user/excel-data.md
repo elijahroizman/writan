@@ -2,14 +2,14 @@
 
 Sort and filter a list, turn it into a table, fold rows away, highlight cells, and control what people can type.
 
-**Conditional formatting**, **Data validation** and **Rows and columns** are hidden in the inspector at first. Right-click the inspector to show them.
+**Conditional formatting**, **Data validation** and **Table options** are hidden in the inspector at first. Right-click the inspector to show them.
 
 ## Make a table
 
 1. Click a cell in your list. Its first row should have the column names.
-2. Click **Make table** under **Table** in the inspector.
+2. Click **Make table** under **Data** in the inspector.
 
-With a cell of the table selected, the same section changes its name and style, and turns the header row, total row and bands on or off. The total row starts with a total for the last column. Type a formula in its other cells to add more.
+With a cell of the table selected, the same section changes its style. **Table options** changes its name, and turns the header row, total row and bands on or off. The total row starts with a total for the last column. Type a formula in its other cells to add more.
 
 To rename a column, type over its header. Formulas can [use the columns by name](excel-formulas.md#use-a-tables-columns-by-name).
 

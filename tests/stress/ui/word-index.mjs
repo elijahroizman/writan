@@ -66,7 +66,6 @@ try {
   await says('old')
   check('the marks don’t show in the text', (await texts())[0] === 'A harbor shelters boats.', await texts())
   const tools = page.locator('section.section:visible', { has: page.locator('.section-title', { hasText: /^References$/ }) })
-  await page.getByRole('button', { name: 'References', exact: true }).click()
   await tools.getByRole('button', { name: 'Update fields', exact: true }).click()
   await page.getByText('Updated 1 index.').waitFor()
   await page.keyboard.press('Enter')

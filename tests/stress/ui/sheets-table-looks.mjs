@@ -61,7 +61,6 @@ try {
 
   // Icons.
   await run({ cmd: 'select', sheet: 0, anchor: [1, 1], focus: [3, 1] })
-  await view.getByRole('button', { name: 'Conditional formatting' }).click()
   await view.getByRole('button', { name: 'Add rule' }).click()
   const form = view.locator('.cf-form')
   await form.locator('select').first().selectOption({ label: 'Icons' })

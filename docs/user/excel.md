@@ -2,7 +2,7 @@
 
 Writan opens and edits Excel workbooks (`.xlsx`), and saves them in the same format. The sheets are listed on the left, the formula bar is above the cells, and the inspector is on the right. See [File types](file-types.md) for older workbooks, templates and files with macros, and [CSV files](csv.md) for those.
 
-Some sections of the inspector are hidden at first: **Conditional formatting**, **Data validation**, **Rows and columns**, **Page setup**, **Sheet**, **Check** and **File**. Right-click the inspector to show them.
+Some sections of the inspector are hidden at first: **Conditional formatting**, **Data validation**, **Page setup**, **Sheet**, **Check** and **File**. Right-click the inspector to show them.
 
 ## Work with sheets
 
@@ -22,7 +22,7 @@ Drag the small square at the corner of the selection over the cells to fill. Wri
 
 ## Format cells
 
-**Cells** in the inspector has the number format, font, colors and fill. **Alignment** has text position, **Merge**, **Wrap**, **Shrink** and **Borders**.
+**Cells** in the inspector has the number format, font, colors, fill, text position, **Merge**, **Wrap**, **Shrink to fit** and **Borders**.
 
 - **Number format of your own:** pick **Custom…**, type it and press Enter, for example `0 kg`.
 - **Part of a cell's text:** double-click the cell, select some letters, then format them. **Superscript** and **Subscript** show while letters are selected.

@@ -65,7 +65,6 @@ try {
 
   // With no sources yet, a citation starts with a new one.
   await select('Pizza')
-  await page.getByRole('button', { name: 'References', exact: true }).click()
   await act('Citation')
   await dialog.waitFor()
   await field('Author').fill('Baker, Anna Lee; Mary Jones')
@@ -147,7 +146,6 @@ try {
   const again = await cites()
   check('it’s all there once it’s opened again', again.style === 'IEEE' && again.sources.length === 2 && again.sources.every((s) => s.cited), again)
   await end('Pizza')
-  await page.getByRole('button', { name: 'References', exact: true }).click()
   await act('Citation')
   await dialog.waitFor()
   await press('Remove')

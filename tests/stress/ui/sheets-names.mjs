@@ -17,7 +17,6 @@ try {
   for (const [row, col, text] of [[0, 0, '2'], [1, 0, '3']]) await run({ cmd: 'input', sheet: 0, row, col, text })
   await run({ cmd: 'select', sheet: 0, anchor: [0, 0], focus: [1, 0] })
 
-  await view.getByRole('button', { name: 'Sheet', exact: true }).click()
   await view.getByRole('button', { name: 'Names…' }).click()
   const dialog = page.getByRole('dialog', { name: 'Names' })
   await dialog.getByRole('button', { name: 'Add name' }).click()

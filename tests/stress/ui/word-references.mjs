@@ -69,11 +69,9 @@ try {
   await run({ cmd: 'select', anchor: [picture, 0], focus: [picture, 1] })
 
   // Captions: for the picture, below it, and for the table, above it.
-  const references = page.getByRole('button', { name: 'References', exact: true, expanded: false })
-  await references.click()
   const clipped = await page.locator('.view[data-active="true"] .pane.right').evaluate((pane) => {
     pane.style.setProperty('--right-w', '200px')
-    const labels = [...pane.querySelectorAll('.act-label')].filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent)
+    const labels = [...pane.querySelectorAll('.act-grid:not(.icons) .act-label')].filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent)
     pane.style.removeProperty('--right-w')
     return labels
   })

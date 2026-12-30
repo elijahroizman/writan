@@ -1,6 +1,6 @@
 # Page layout in Word
 
-Paper, margins, columns and watermarks are in the **Page** block of the inspector. It's hidden at first: right-click the inspector and pick **Page**.
+The **Page** block of the inspector has the paper, margins, header and footer. For sections, columns and watermarks, right-click the inspector and pick **Page and columns**, which takes its place. Section breaks are in **Breaks and forms**, also hidden at first.
 
 ## Set the paper and margins
 
@@ -9,16 +9,16 @@ Pick US Letter, A4, US Legal or A5, then **Portrait** or **Landscape**. Margins 
 ## Turn one page sideways
 
 1. Select what should be on that page, such as a wide table.
-2. In **Page**, set **Apply to** to **Selected text**.
+2. In **Page and columns**, set **Apply to** to **Selected text**.
 3. Pick **Landscape**.
 
 Writan puts the selection in a section of its own. The pages before and after stay as they were.
 
 ## Use sections
 
-A section is a part of a document with its own paper, margins, columns, headers and footers. **Insert › Section break** starts one at the caret, on a new page, the same page, or the next even or odd page.
+A section is a part of a document with its own paper, margins, columns, headers and footers. **Section break**, under **Breaks and forms**, starts one at the caret, on a new page, the same page, or the next even or odd page.
 
-With more than one section, **Page** says which one the caret is in, and **Apply to** chooses between **This section** and **Whole document**.
+With more than one section, **Page** says which one the caret is in, and changes that one. In **Page and columns**, **Apply to** chooses between **This section** and **Whole document**.
 
 To join a section to the one before it, use **Remove section break**, or press Backspace at its start. As in Word, the joined text takes the paper, margins and columns of the section after the break.
 
@@ -44,7 +44,7 @@ While you're in one, the inspector also has:
 
 ## Add a watermark
 
-Click **Watermark** in **Page** for words or a picture behind the text of every page. Pick a word such as DRAFT, or **Other** for your own. For a picture, **Washout** makes it pale enough to read over.
+Click **Watermark** in **Page and columns** for words or a picture behind the text of every page. Pick a word such as DRAFT, or **Other** for your own. For a picture, **Washout** makes it pale enough to read over.
 
 Open the same dialog to change or remove a watermark, including one made in Word.
 

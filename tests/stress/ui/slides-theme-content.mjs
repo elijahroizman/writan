@@ -65,7 +65,8 @@ try {
     deck.applyTheme = (name) => (window.__themeApplied = apply(name))
   })
   for (const design of ['Graphite', 'Default', 'Copper']) {
-    await pick('Theme', design)
+    await page.evaluate(() => window.__slides.run({ cmd: 'selectFrames', ids: [] }))
+    await pick('Change theme', design)
     await page.evaluate(async () => void (await window.__themeApplied))
     const snapshot = await page.evaluate(() => {
       const deck = window.__slides
