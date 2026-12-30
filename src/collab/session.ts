@@ -764,6 +764,7 @@ function handleMessage(
     case 'paused':
       // An agent's copy doesn't come back by itself.
       if (link.agent) return finish(link, 'ended', 'The person sharing closed the document.')
+      if (link.role === 'host') return finish(link, 'disconnected', 'Sharing is paused until you open the document again.', true)
       finishTyping(link.tabId)
       lostTransport(link, 'The person sharing closed the document.')
       return waitForHost(link)
@@ -1073,7 +1074,7 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
     const transport = await connect(hosting.local.url, {
       message: (data) => onMessage(link, data),
       binary: (frame) => onBinary(link, frame),
-      closed: (reason) => finish(link, 'disconnected', `Sharing stopped: ${reason}`),
+      closed: (reason) => finish(link, 'disconnected', `Sharing stopped: ${reason}`, true),
     })
     if (link.closed) {
       transport.close()
@@ -1176,7 +1177,7 @@ async function hostAgain(on: GoneOn & { state: 'shared' }, path: string | null, 
     connect(on.localUrl, {
       message: (data) => take((opened) => onMessage(link, data, opened)),
       binary: (frame) => take((opened) => onBinary(link, frame, opened)),
-      closed: (reason) => finish(link, 'disconnected', `Sharing stopped: ${reason}`),
+      closed: (reason) => finish(link, 'disconnected', `Sharing stopped: ${reason}`, true),
     }).then((transport) => {
       if (link.closed) return transport.close()
       link.transport = transport
@@ -1713,7 +1714,8 @@ function catchUp(link: Link, unsent: Unsent | null) {
   link.queue = []
   link.seq = link.queuedSeq
   // It goes again once the host is there, unless they have it.
-  const out = doc.collabOut()
+  const whole = doc.collabOut()
+  const out = whole && tooBig(whole) ? fitted(link, whole) : whole
   const id = out && /"id":"([^"]+)"/.exec(out.slice(0, 200))?.[1]
   if (id) link.sent.set(id, `{"t":"op",${out.slice(1)}`)
   link.engine!.refresh()
