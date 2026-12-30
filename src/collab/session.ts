@@ -43,6 +43,7 @@ import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parse
 import { forgetShared, keepShared, OVER, reasonFor, sharedId, wayBack } from './shared'
 import type { SharedDocument } from '../state/sharedWithMe'
 import { askForNetwork } from './network'
+import { rawItems } from './rawJson'
 import { BUILD } from './version'
 
 export {
@@ -95,13 +96,13 @@ export function encodeBinaryEnvelope(header: Record<string, unknown>, payload: U
 }
 
 /** Decodes a `BINARY_MAGIC` envelope into its parsed JSON header and exact-sized payload slice. */
-export function decodeBinaryEnvelope(frame: Uint8Array): { msg: Record<string, unknown>; payload: Uint8Array } | null {
+export function decodeBinaryEnvelope(frame: Uint8Array): { msg: Record<string, unknown>; text: string; payload: Uint8Array } | null {
   if (frame.byteLength < 5 || frame[0] !== BINARY_MAGIC) return null
   const headLen = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(1, false)
   if (5 + headLen > frame.byteLength) return null
   try {
-    const msg = JSON.parse(utf8.decode(frame.subarray(5, 5 + headLen))) as Record<string, unknown>
-    return { msg, payload: frame.slice(5 + headLen) }
+    const text = utf8.decode(frame.subarray(5, 5 + headLen))
+    return { msg: JSON.parse(text) as Record<string, unknown>, text, payload: frame.slice(5 + headLen) }
   } catch {
     return null
   }
@@ -515,13 +516,13 @@ function onMessage(link: Link, data: string, opened?: (snapshot: { bytes: Uint8A
 function onBinary(link: Link, frame: Uint8Array, opened?: (snapshot: { bytes: Uint8Array; name: string; kind: string }) => string | null) {
   const decoded = decodeBinaryEnvelope(frame)
   if (!decoded) return
-  handleMessage(link, decoded.msg, null, opened, decoded.payload)
+  handleMessage(link, decoded.msg, decoded.text, opened, decoded.payload)
 }
 
 function handleMessage(
   link: Link,
   msg: Record<string, unknown>,
-  rawData: string | null,
+  rawData: string,
   opened?: (snapshot: { bytes: Uint8Array; name: string; kind: string }) => string | null,
   binaryPayload?: Uint8Array,
 ) {
@@ -556,8 +557,9 @@ function handleMessage(
       const ops = msg.ops as Record<string, unknown>[]
       for (const op of ops) if (op.client === link.client && typeof op.id === 'string') link.sent.delete(op.id)
       const seenSeq = Math.max(link.seq, link.queuedSeq)
+      const texts = ops.length ? rawItems(rawData, 'ops') : []
       const fresh = ops
-        .map((op) => ({ data: JSON.stringify(op), client: typeof op.client === 'string' ? op.client : null, seq: Number(op.seq) || 0 }))
+        .map((op, i) => ({ data: texts[i], client: typeof op.client === 'string' ? op.client : null, seq: Number(op.seq) || 0 }))
         .filter((op) => opened || op.seq > seenSeq)
       if (opened) link.queue = fresh
       else for (const op of fresh) link.queue.push(op)
@@ -568,7 +570,6 @@ function handleMessage(
       return
     }
     case 'op':
-      if (!rawData) return
       link.h = msg.h as string | undefined
       if (msg.client === link.client && typeof msg.id === 'string') link.sent.delete(msg.id)
       if (msg.client !== link.client) for (const f of changeListeners.get(link.tabId) ?? []) f(msg.client as string)
