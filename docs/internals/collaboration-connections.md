@@ -137,6 +137,7 @@ The host's app keeps the session in `<app data>/collab/host-<session>/`: the ope
 
 - **Nobody hears of a change before it's on disk**, its sender included (`src-tauri/src/collab/keep.rs`). Presence and welcomes wait behind the changes they rest on. So whatever a copy saw as taken survives a power cut.
 - **Sharing never depends on the disk.** When it's full, fails or takes over 2 seconds, or the file reaches 200 MB, everything waiting goes out and sharing goes on without a file. The Share panel says that this sharing ends when the document closes.
+- **A disk that was only slow gets another file** once it answers, up to five times. A computer can be busy for two seconds just as sharing starts, and that shouldn't end what survives closing the document.
 - **Nothing waits with the relay's lock held**, so one document's disk doesn't hold up another's.
 - **A failed sync isn't tried again.** The system may count the lost data as written, and let the next one succeed.
 - **A saved document can't take the place of the log.** Opened again it has the same content, but often other fingerprints: bold comes back as `bold` and `boldComplex`, say. The others' changes wouldn't fit it.
