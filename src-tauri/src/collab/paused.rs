@@ -224,15 +224,16 @@ impl Paused {
             let nowhere = path.is_none();
             let path = path.filter(|p| Path::new(p).is_absolute());
             let there = path.as_deref().map(|p| Path::new(p).try_exists());
+            // There's no file to open it from, so it's offered each time until it's opened or deleted.
+            if nowhere {
+                troubles.push(trouble(What::Unsaved));
+                return true;
+            }
             let young = store::fate(true, s.used, now) == Fate::Keep;
             if young {
-                let what = match there {
-                    _ if nowhere => What::Unsaved,
-                    Some(Ok(false)) => What::Moved,
-                    _ => return true,
-                };
-                if self.first_time(id, what) {
-                    troubles.push(trouble(what));
+                let moved = matches!(there, Some(Ok(false)));
+                if moved && self.first_time(id, What::Moved) {
+                    troubles.push(trouble(What::Moved));
                 }
                 return true;
             }
@@ -496,15 +497,16 @@ mod tests {
     }
 
     #[test]
-    fn one_that_never_had_a_file_is_offered_once() {
+    fn one_that_never_had_a_file_is_offered_until_its_opened_or_deleted() {
         let files = Files::new();
         files.share_as("doc", "a.docx", 1, 0, false);
-        let told = files.paused().check(after(0));
-        assert_eq!(whats(&told), [("doc", What::Unsaved)]);
-        assert!(files.paused().check(after(1)).is_empty());
-        assert_eq!(
-            whats(&files.paused().check(after(20))),
-            [("doc", What::Old)]
-        );
+        for days in [0, 1, 20] {
+            let told = files.paused().check(after(days));
+            assert_eq!(whats(&told), [("doc", What::Unsaved)]);
+        }
+        let paused = files.paused();
+        paused.check(after(20));
+        paused.answer("doc", true).unwrap();
+        assert!(files.paused().check(after(20)).is_empty());
     }
 }

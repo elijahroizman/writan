@@ -61,20 +61,36 @@ async function say({ session, name, what }: Trouble) {
     })
     return
   }
-  if (what === 'moved' || what === 'unsaved') {
-    const moved = what === 'moved'
+  if (what === 'moved') {
     const open = await showDialog({
       kind: 'info',
       unasked: true,
-      title: moved ? `${title} isn’t where it was` : `You were sharing ${title}`,
-      message: moved ? 'You were sharing it, and its file was moved, renamed or deleted. Writan still has the shared version, with everyone’s changes. Open it to go on sharing, then save it where you want it.' : 'It was never saved. Writan still has it, with everyone’s changes. Open it to go on sharing.',
+      title: `${title} isn’t where it was`,
+      message: 'You were sharing it, and its file was moved, renamed or deleted. Writan still has the shared version, with everyone’s changes. Open it to go on sharing, then save it where you want it.',
       buttons: [
         { label: 'Not Now', value: 'no' },
-        { label: moved ? 'Open Shared Version' : 'Open', value: 'open', primary: true },
+        { label: 'Open Shared Version', value: 'open', primary: true },
       ],
       cancelValue: 'no',
     })
     if (open === 'open') await collabHooks.goOnApart(session)
+    return
+  }
+  if (what === 'unsaved') {
+    const answer = await showDialog({
+      kind: 'info',
+      unasked: true,
+      title: `Go on sharing ${title}?`,
+      message: 'It was never saved. Writan still has it, with everyone’s changes. If you delete it, it’s gone.',
+      buttons: [
+        { label: 'Delete', value: 'delete', danger: true },
+        { label: 'Not Now', value: 'no' },
+        { label: 'Open', value: 'open', primary: true },
+      ],
+      cancelValue: 'no',
+    })
+    if (answer === 'open') await collabHooks.goOnApart(session)
+    if (answer === 'delete') await call('collab_answer_paused', { session, delete: true }).catch((err) => showError(String(err)))
     return
   }
   const answer = await showDialog({

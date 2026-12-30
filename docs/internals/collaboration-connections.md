@@ -90,7 +90,8 @@ What must stay true:
 | Is what that save was to replace | It goes on. The save never happened. |
 | Is what it was when sharing started | It goes on, unsaved if there were unsaved edits then. |
 | Is anything else | It opens as it is, not shared, with an offer to open the shared version in its own tab. |
-| Is gone, or never was | Writan says so at the next launch, once, with the same offer. |
+| Is gone | Writan says so at the next launch, once, with the same offer. |
+| Never was | Writan offers it at every launch until it's opened or deleted. There's no other way to it. |
 
 A changed file is never merged or replaced. A Save As moves the session to the new file, which the note of that save names.
 

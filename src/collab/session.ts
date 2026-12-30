@@ -16,7 +16,7 @@ import { base64ToBytes, bytesToBase64 } from '../lib/base64'
 import { convertedFrom } from '../lib/oldFormats'
 import { confirmDialog, isTauri, isWeb, showMessage } from '../lib/platform'
 import { personName, useName } from '../state/name'
-import { changingPassword, collabHooks, digest, diskDigest, getEditor, isLocked, useWorkspace, wakeTab } from '../state/workspace'
+import { changingPassword, collabHooks, digest, diskDigest, getEditor, isLocked, recoveryHooks, useWorkspace, wakeTab } from '../state/workspace'
 import { MAX_CHANGE,
   colorFor,
   collabRuntime,
@@ -179,6 +179,8 @@ interface Link {
   reconnectTries: number
   /** Goes up for each connection attempt, so an old one's events can't close the new one. */
   connection: number
+  /** Its document is being read to share it. */
+  starting?: boolean
   /** For an agent's copy: which agent, and whose (the name of the person whose tab it
    * follows), sent in the hello; and that tab. */
   agent?: string
@@ -481,6 +483,8 @@ function start(link: Link) {
   link.reconnectTries = 0
   flush(link)
   update(link.tabId, { status: 'live', message: null })
+  // Or a crash before the next edit would bring back both that copy and what's shared.
+  if (link.role === 'host') recoveryHooks.shared(link.tabId)
   if (link.saved !== undefined) void tellSaved(link, link.saved)
 }
 
@@ -1038,6 +1042,7 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
       // One converted from an older format has no file of its own until it's saved. Agents alone can
       // do without.
       if (!isPrivate && now?.path && convertedFrom(now) && !(await useWorkspace.getState().save(tabId))) throw new Error(OLD_FORMAT)
+      link.starting = true
       // Everyone starts from what's there, saved or not, and it stays unsaved.
       const { path, dirty } = useWorkspace.getState().tabs.find((t) => t.id === tabId) ?? {}
       unsaved = !!dirty
@@ -1881,6 +1886,8 @@ const NOTE_WITHIN = 1000
  * be in the session's file (below), so that what's saved has nothing that isn't. */
 async function beforeSaving(tabId: string): Promise<void> {
   const link = links.get(tabId)
+  // One that comes as sharing starts would change the file it says it started with.
+  for (const until = Date.now() + NOTE_WITHIN; link?.starting && !link.closed && !link.live && Date.now() < until; ) await new Promise((r) => setTimeout(r, 5))
   if (link?.role !== 'host' || !link.live) return
   flush(link)
   for (const until = Date.now() + NOTE_WITHIN; link.live && link.engine?.doc.collabPending() && Date.now() < until; ) await new Promise((r) => setTimeout(r, 5))
