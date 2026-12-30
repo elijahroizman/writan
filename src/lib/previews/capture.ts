@@ -14,9 +14,9 @@ import { isServerPath } from '../remote'
 import { previewPage } from './colors'
 import { forgetPreviews, hasPreview, putPreview } from './store'
 
-/** After the document shows. */
+/** After the document shows, or its picture changed without a save. */
 const FIRST_DELAY = 300
-/** After a save, or the editor's picture changed. */
+/** After a save. */
 const SAVE_DELAY = 100
 /** After pages turned dark or light: first the open ones do. */
 const COLORS_DELAY = 1500
@@ -138,9 +138,10 @@ function redraw(tabId: string, delay: number) {
   schedule(tabId, delay)
 }
 
-previewHooks.saved = previewHooks.redraw = (tabId) => redraw(tabId, SAVE_DELAY)
+previewHooks.saved = (tabId) => redraw(tabId, SAVE_DELAY)
+previewHooks.redraw = (tabId) => redraw(tabId, FIRST_DELAY)
 // Word and PDF tabs register before they have their document.
-whenReady((tabId) => redraw(tabId, FIRST_DELAY))
+whenReady(previewHooks.redraw)
 subscribePdfPageColors(() => watched.forEach((_, tabId) => redraw(tabId, COLORS_DELAY)))
 
 previewHooks.closing = stop
