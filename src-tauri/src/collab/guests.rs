@@ -1,0 +1,806 @@
+//! The copies of documents others share with this person, kept so that they can open one while its
+//! host is away, and so that what they typed still arrives after they quit. See
+//! `docs/internals/collaboration-connections.md` ("When a guest quits or crashes").
+//!
+//! `<app data>/collab/guests/host-<id>/` has the same `log` as a host's session (`store.rs`): the
+//! document as everyone opened it, and every change this copy heard. Beside it, `unsent.json` has
+//! the person's changes that the host hasn't sent back, as the engine gave them (`collabUnsent`).
+//! Both are secrets, like a host's.
+//!
+//! **Everything happens on one thread**, in the order it's asked: a change that's heard is in the log
+//! before the unsent changes that were made on top of it are written. Nobody who's typing or
+//! listening waits for the disk.
+//!
+//! **Losing any of this never disturbs the document that's open.** A copy that can't be kept is
+//! forgotten, and the page then does what it did before there were any: crash recovery keeps the
+//! person's copy as a document of their own.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
+
+use super::relay::{decode_binary_envelope, encode_binary_envelope, Bytes};
+use super::store::{
+    self, AsGuest, Contents, Fate, Head, History, Op, OpenError, Record, Store, VERSION,
+};
+
+const UNSENT: &str = "unsent.json";
+
+/// Which copy a connection is for.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Who {
+    /// The document's id in Shared with me (`shared.rs`).
+    pub id: String,
+    pub invite: String,
+    pub client: String,
+    pub client_key: String,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub version: String,
+}
+
+/// The person's changes that the host hasn't sent back, made on top of change `seq`, named `h`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Unsent {
+    pub seq: u64,
+    pub h: String,
+    /// The engine's JSON, as text: JavaScript can't hold all its numbers.
+    pub changes: String,
+}
+
+impl Unsent {
+    fn is_empty(&self) -> bool {
+        self.changes.trim() == "[]"
+    }
+}
+
+/// A copy whose person hasn't opened it for long, with changes that never arrived.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Waiting {
+    pub id: String,
+    pub name: String,
+}
+
+/// What a connection hears.
+pub enum Heard {
+    Text(String),
+    Binary(Vec<u8>),
+}
+
+/// A welcome, as far as it's kept.
+#[derive(Deserialize)]
+struct Welcome<'a> {
+    #[serde(default)]
+    epoch: Option<String>,
+    #[serde(default)]
+    h: Option<String>,
+    session: Session,
+    #[serde(borrow)]
+    ops: Vec<&'a RawValue>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Session {
+    name: String,
+    kind: String,
+}
+
+/// A kept copy, for the page, with the document's bytes after it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeptOut<'a> {
+    t: &'static str,
+    session: Session,
+    seq: u64,
+    h: &'a str,
+    invite: &'a str,
+    client: &'a str,
+    client_key: &'a str,
+    ops: Vec<Box<RawValue>>,
+    unsent: Option<Unsent>,
+}
+
+/// One that's open here.
+struct Copy {
+    store: Store,
+    history: History,
+}
+
+type Job = Box<dyn FnOnce(&mut Copies) + Send>;
+
+struct Copies {
+    root: PathBuf,
+    open: HashMap<String, Copy>,
+}
+
+/// The kept copies. Each call only hands its job to their thread.
+pub struct Guests {
+    jobs: Mutex<Sender<Job>>,
+}
+
+/// The folder's name for a document's id, which has other computers' text in it.
+fn key(id: &str) -> String {
+    let digest = Sha256::digest(id.as_bytes());
+    digest[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl Guests {
+    pub fn new(root: PathBuf) -> Arc<Guests> {
+        let (jobs, todo) = channel::<Job>();
+        let thread = std::thread::Builder::new().name("collab-guests".into());
+        // Without a thread every job is dropped, and so is who waits for its answer.
+        let _ = thread.spawn(move || {
+            let mut copies = Copies {
+                root,
+                open: HashMap::new(),
+            };
+            for job in todo {
+                job(&mut copies);
+            }
+        });
+        Arc::new(Guests {
+            jobs: Mutex::new(jobs),
+        })
+    }
+
+    fn ask(&self, job: impl FnOnce(&mut Copies) + Send + 'static) {
+        let _ = self.jobs.lock().unwrap().send(Box::new(job));
+    }
+
+    /// Asks and waits. Not where that can't wait for the disk.
+    fn wait<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Copies) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let (tell, told) = channel();
+        self.ask(move |copies| drop(tell.send(job(copies))));
+        told.recv()
+            .map_err(|_| "Writan can't keep copies of shared documents.".to_owned())?
+    }
+
+    /// The relay said something to a copy, before the page hears it.
+    pub fn hear(&self, who: &Who, heard: Heard) {
+        let wanted = match &heard {
+            Heard::Text(text) => text.starts_with(OP) || text.starts_with(WELCOME),
+            Heard::Binary(_) => true,
+        };
+        if wanted {
+            let who = who.clone();
+            self.ask(move |copies| copies.hear(&who, &heard));
+        }
+    }
+
+    /// Keeps the person's unsent changes in place of those from before. Returns once they're on
+    /// disk.
+    pub fn keep_unsent(&self, id: &str, unsent: Unsent) -> Result<(), String> {
+        let (tell, told) = channel();
+        let id = id.to_owned();
+        self.ask(move |copies| {
+            let failed = tell.clone();
+            let done = move |kept: Result<(), String>| drop(tell.send(kept));
+            if let Err(e) = copies.keep_unsent(&id, &unsent, done) {
+                let _ = failed.send(Err(e));
+            }
+        });
+        told.recv().unwrap_or(Err(GONE.to_owned()))
+    }
+
+    /// Opens a kept copy for the page to go on with: a binary envelope like a welcome's. `None`
+    /// when there's none, and an error for the person when changes of theirs went with it.
+    pub fn open(&self, id: &str) -> Result<Option<Bytes>, String> {
+        let id = id.to_owned();
+        self.wait(move |copies| copies.open(&id))
+    }
+
+    /// Whether the person has changes to it that never arrived.
+    pub fn has_unsent(&self, id: &str) -> bool {
+        let id = id.to_owned();
+        let has = self.wait(move |copies| Ok(copies.dir(&id).exists() && copies.has_unsent(&id)));
+        has.unwrap_or(false)
+    }
+
+    /// The document's tab closed. What's kept stays.
+    pub fn close(&self, id: &str) {
+        let id = id.to_owned();
+        self.ask(move |copies| copies.close(&id));
+    }
+
+    /// Its sharing is over for this person, or they left: nothing of it stays.
+    pub fn forget(&self, id: &str) {
+        let id = id.to_owned();
+        self.ask(move |copies| copies.forget(&id));
+    }
+
+    /// At launch: deletes the copies nobody opened for 14 days, but for those with changes that never
+    /// arrived, which the person is asked about.
+    pub fn check(&self, now: SystemTime) -> Vec<Waiting> {
+        let waiting = self.wait(move |copies| Ok(copies.check(now)));
+        waiting.unwrap_or_default()
+    }
+
+    /// Counts one as opened now.
+    pub fn keep_longer(&self, id: &str) {
+        let id = id.to_owned();
+        self.ask(move |copies| drop(store::keep_longer(&copies.root, &key(&id))));
+    }
+
+    /// Before quitting: what was asked so far is done, and on disk.
+    pub fn settle(&self) {
+        let _ = self.wait(|copies| {
+            for (_, copy) in copies.open.drain() {
+                let _ = copy.store.close().wait();
+            }
+            Ok(())
+        });
+    }
+}
+
+const GONE: &str = "This copy isn't kept any more.";
+const LOST: &str = "The copy Writan kept of this document can't be read, so the last changes you made in it are lost.";
+/// How the relay's changes and its welcome start.
+const OP: &str = r#"{"t":"op","h":""#;
+const WELCOME: &str = r#"{"t":"welcome""#;
+
+impl Copies {
+    fn dir(&self, id: &str) -> PathBuf {
+        self.root.join(format!("host-{}", key(id)))
+    }
+
+    fn hear(&mut self, who: &Who, heard: &Heard) {
+        let kept = match heard {
+            Heard::Text(text) => match text.strip_prefix(OP) {
+                Some(rest) => op(rest).map_or(Err(GONE.to_owned()), |(h, entry)| {
+                    self.add(&who.id, h, &entry)
+                }),
+                None => self.welcome(who, text, None),
+            },
+            Heard::Binary(frame) => match decode_binary_envelope(frame) {
+                Some((header, opening)) => self.welcome(who, header, Some(opening)),
+                None => return,
+            },
+        };
+        // It goes on without, and what's there of it isn't the document any more. The person's
+        // changes stay, if there are any.
+        if kept.is_err() && !self.has_unsent(&who.id) {
+            self.forget(&who.id);
+        }
+    }
+
+    fn welcome(&mut self, who: &Who, header: &str, opening: Option<&[u8]>) -> Result<(), String> {
+        let welcome: Welcome = serde_json::from_str(header).map_err(|e| e.to_string())?;
+        // A host from before changes had names.
+        let (Some(epoch), Some(h)) = (welcome.epoch, welcome.h) else {
+            return Ok(());
+        };
+        if let Some(opening) = opening {
+            // Someone joined anew what they have changes to that never arrived. Those stay.
+            if !self.open.contains_key(&who.id) && self.has_unsent(&who.id) {
+                return Ok(());
+            }
+            self.forget(&who.id);
+            let head = Head {
+                v: VERSION,
+                session: key(&who.id),
+                epoch: epoch.clone(),
+                engine: who.engine.clone(),
+                version: who.version.clone(),
+                kind: welcome.session.kind,
+                name: welcome.session.name,
+                token: String::new(),
+                host_key: String::new(),
+                path: None,
+                sha: None,
+                guest: Some(AsGuest {
+                    id: who.id.clone(),
+                    invite: who.invite.clone(),
+                    client: who.client.clone(),
+                    client_key: who.client_key.clone(),
+                }),
+            };
+            let store = Store::create(&self.root, &head, opening).map_err(|e| format!("{e:?}"))?;
+            let history = History::new(epoch);
+            self.open.insert(who.id.clone(), Copy { store, history });
+        }
+        let copy = self.open.get_mut(&who.id).ok_or(GONE)?;
+        for entry in welcome.ops {
+            copy.add(None, entry.get())?;
+        }
+        // It's the same history as the host's, to the last change.
+        if copy.history.name(copy.history.last()) == Some(h) {
+            Ok(())
+        } else {
+            Err(GONE.into())
+        }
+    }
+
+    fn add(&mut self, id: &str, h: &str, entry: &str) -> Result<(), String> {
+        let copy = self.open.get_mut(id).ok_or(GONE)?;
+        copy.add(Some(h), entry)
+    }
+
+    fn keep_unsent(
+        &mut self,
+        id: &str,
+        unsent: &Unsent,
+        done: impl FnOnce(Result<(), String>) + Send + 'static,
+    ) -> Result<(), String> {
+        let copy = self.open.get(id).ok_or(GONE)?;
+        // They'd be put on another document than they were made on.
+        if copy.history.name(unsent.seq).as_ref() != Some(&unsent.h) {
+            return Err(GONE.into());
+        }
+        let json = serde_json::to_vec(unsent).map_err(|e| e.to_string())?;
+        let told = move |kept: Result<(), _>| done(kept.map_err(|e| format!("{e:?}")));
+        let asked = copy.store.replace(UNSENT, json, told);
+        asked.map_err(|e| format!("{e:?}"))
+    }
+
+    /// `InvalidData` when what's there can't be read, now or later.
+    fn unsent(&self, id: &str) -> std::io::Result<Option<Unsent>> {
+        let Some(json) = store::read_beside(&self.root, &key(id), UNSENT)? else {
+            return Ok(None);
+        };
+        // One from serde would be another kind when it was cut short.
+        let unsent: Unsent = serde_json::from_slice(&json)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        Ok(Some(unsent).filter(|u| !u.is_empty()))
+    }
+
+    /// Whether there are any, or may be.
+    fn has_unsent(&self, id: &str) -> bool {
+        !matches!(self.unsent(id), Ok(None))
+    }
+
+    fn open(&mut self, id: &str) -> Result<Option<Bytes>, String> {
+        self.close(id);
+        match self.read(id) {
+            Ok((copy, kept)) => {
+                self.open.insert(id.to_owned(), copy);
+                let _ = store::keep_longer(&self.root, &key(id));
+                Ok(Some(kept))
+            }
+            Err(OpenError::Unreadable | OpenError::Older) => {
+                let lost = self.has_unsent(id);
+                // There's room for a new one.
+                self.forget(id);
+                if lost {
+                    return Err(LOST.into());
+                }
+                Ok(None)
+            }
+            // There's none, or maybe it can be read another time.
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn read(&self, id: &str) -> Result<(Copy, Bytes), OpenError> {
+        let (store, contents) = Store::open(&self.root, &key(id))?;
+        match self.for_page(id, contents) {
+            Ok((history, kept)) => Ok((Copy { store, history }, kept)),
+            Err(e) => {
+                // So that it can be deleted.
+                let _ = store.close().wait();
+                Err(e)
+            }
+        }
+    }
+
+    fn for_page(&self, id: &str, contents: Contents) -> Result<(History, Bytes), OpenError> {
+        let unsent = self.unsent(id).map_err(|e| match e.kind() {
+            std::io::ErrorKind::InvalidData => OpenError::Unreadable,
+            _ => OpenError::Io(e),
+        })?;
+        let mut history = History::new(contents.head.epoch.clone());
+        let Contents {
+            head,
+            opening,
+            records,
+            ..
+        } = contents;
+        let mut ops = Vec::new();
+        for record in records {
+            if let Record::Op(op) = record {
+                let entry = op.into_entry();
+                history.push(&entry);
+                ops.push(RawValue::from_string(entry).map_err(|_| OpenError::Unreadable)?);
+            }
+        }
+        // The log is written first, so this only comes of damage.
+        if let Some(unsent) = &unsent {
+            if history.name(unsent.seq).as_ref() != Some(&unsent.h) {
+                return Err(OpenError::Unreadable);
+            }
+        }
+        let guest = head.guest.ok_or(OpenError::Unreadable)?;
+        let out = KeptOut {
+            t: "kept",
+            session: Session {
+                name: head.name,
+                kind: head.kind,
+            },
+            seq: history.last(),
+            h: &history.name(history.last()).expect("the last change's"),
+            invite: &guest.invite,
+            client: &guest.client,
+            client_key: &guest.client_key,
+            ops,
+            unsent,
+        };
+        let header = serde_json::to_string(&out).map_err(|_| OpenError::Unreadable)?;
+        Ok((history, encode_binary_envelope(&header, &opening)))
+    }
+
+    fn close(&mut self, id: &str) {
+        if let Some(copy) = self.open.remove(id) {
+            let _ = copy.store.close().wait();
+        }
+    }
+
+    fn forget(&mut self, id: &str) {
+        self.close(id);
+        let _ = store::delete(&self.root, &key(id));
+    }
+
+    fn check(&mut self, now: SystemTime) -> Vec<Waiting> {
+        let mut waiting = Vec::new();
+        for folder in store::list(&self.root).unwrap_or_default() {
+            let mut used = now;
+            let outline = store::outline(&self.root, &folder, &mut used);
+            let (name, guest) = match outline {
+                Ok(outline) => (outline.head.name, outline.head.guest),
+                Err(OpenError::Unreadable | OpenError::Older) => (String::new(), None),
+                Err(_) => continue,
+            };
+            // Nobody can be asked about one that can't be read. Opening it says so.
+            let unsent = guest.as_ref().is_some_and(|g| self.has_unsent(&g.id));
+            match (store::fate(!unsent, used, now), guest) {
+                (Fate::Ask, Some(AsGuest { id, .. })) => waiting.push(Waiting { id, name }),
+                (Fate::Keep, _) => {}
+                _ => drop(store::delete(&self.root, &folder)),
+            }
+        }
+        waiting
+    }
+}
+
+impl Copy {
+    /// Adds the relay's next change, which it named `h`. One it has already does nothing.
+    fn add(&mut self, h: Option<&str>, entry: &str) -> Result<(), String> {
+        #[derive(Deserialize)]
+        struct Seq {
+            seq: u64,
+        }
+        let Seq { seq } = serde_json::from_str(entry).map_err(|e| e.to_string())?;
+        if seq <= self.history.last() {
+            return Ok(());
+        }
+        if seq != self.history.last() + 1 {
+            return Err(GONE.into());
+        }
+        let name = self.history.push(entry);
+        if h.is_some_and(|h| h != name) {
+            return Err(GONE.into());
+        }
+        let op = Op::named(&name, entry).ok_or(GONE)?;
+        self.store
+            .write(&Record::Op(op))
+            .map_err(|e| format!("{e:?}"))
+    }
+}
+
+/// A change's name and its log entry, from what comes after [`OP`].
+fn op(rest: &str) -> Option<(&str, String)> {
+    let (h, rest) = (rest.get(..16)?, rest.get(16..)?.strip_prefix("\",")?);
+    Some((h, format!("{{{rest}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::relay::encode_binary_envelope;
+    use super::*;
+    use std::time::Duration;
+
+    const EPOCH: &str = "00112233aabbccdd";
+    const DOC: &str = "host/doc";
+
+    /// A host's changes, and the copy that hears them.
+    struct Room {
+        tmp: tempfile::TempDir,
+        guests: Arc<Guests>,
+        log: Vec<String>,
+        history: History,
+    }
+
+    fn who() -> Who {
+        Who {
+            id: DOC.into(),
+            invite: "writan-p2p://x".into(),
+            client: "g1".into(),
+            client_key: "gk".into(),
+            engine: "e".into(),
+            version: "1".into(),
+        }
+    }
+
+    impl Room {
+        fn new() -> Room {
+            let tmp = tempfile::tempdir().unwrap();
+            let guests = Guests::new(tmp.path().join("guests"));
+            Room {
+                tmp,
+                guests,
+                log: Vec::new(),
+                history: History::new(EPOCH.into()),
+            }
+        }
+
+        /// The copy's Writan starts again, after a crash: nothing was closed.
+        fn again(&mut self) {
+            self.guests.settle();
+            self.guests = Guests::new(self.tmp.path().join("guests"));
+        }
+
+        fn h(&self) -> String {
+            self.history.name(self.history.last()).unwrap()
+        }
+
+        fn change(&mut self) -> String {
+            let seq = self.log.len() + 1;
+            let entry = format!(
+                r#"{{"seq":{seq},"client":"c","id":"c:{seq}","base":0,"steps":{{"n":-0}}}}"#
+            );
+            let h = self.history.push(&entry);
+            self.log.push(entry.clone());
+            format!(r#"{OP}{h}",{}"#, &entry[1..])
+        }
+
+        /// The host makes a change, and the copy hears it.
+        fn heard(&mut self) {
+            let op = self.change();
+            self.guests.hear(&who(), Heard::Text(op));
+        }
+
+        fn welcome(&self, since: usize) -> String {
+            format!(
+                r#"{WELCOME},"epoch":"{EPOCH}","h":"{}","session":{{"name":"Plan.docx","kind":"docx"}},"ops":[{}]}}"#,
+                self.h(),
+                self.log[since..].join(",")
+            )
+        }
+
+        fn join(&self) {
+            let frame = encode_binary_envelope(&self.welcome(0), b"opening");
+            self.guests.hear(&who(), Heard::Binary(frame.to_vec()));
+        }
+
+        fn unsent(&self, changes: &str) -> Unsent {
+            Unsent {
+                seq: self.history.last(),
+                h: self.h(),
+                changes: changes.into(),
+            }
+        }
+
+        fn keep(&self, changes: &str) -> Result<(), String> {
+            self.guests.keep_unsent(DOC, self.unsent(changes))
+        }
+
+        /// What opens: how many changes, and what's unsent.
+        fn open(&self) -> Result<Option<(usize, Option<Unsent>)>, String> {
+            #[derive(Deserialize)]
+            struct Kept<'a> {
+                seq: u64,
+                h: String,
+                client: String,
+                #[serde(borrow)]
+                ops: Vec<&'a RawValue>,
+                unsent: Option<Unsent>,
+            }
+            let Some(kept) = self.guests.open(DOC)? else {
+                return Ok(None);
+            };
+            let (header, opening) = decode_binary_envelope(&kept).unwrap();
+            let kept: Kept = serde_json::from_str(header).unwrap();
+            assert_eq!(opening, b"opening");
+            assert_eq!(kept.client, "g1");
+            assert_eq!(kept.seq as usize, kept.ops.len());
+            assert_eq!(Some(kept.h), self.history.name(kept.seq));
+            // To the last byte, so the engine reads the same numbers as everyone's.
+            for (op, was) in kept.ops.iter().zip(&self.log) {
+                assert_eq!(op.get(), was);
+            }
+            Ok(Some((kept.ops.len(), kept.unsent)))
+        }
+
+        fn file(&self, name: &str) -> PathBuf {
+            let folder = format!("host-{}", key(DOC));
+            self.tmp.path().join("guests").join(folder).join(name)
+        }
+
+        fn is_kept(&self) -> bool {
+            self.guests.settle();
+            self.file("log").exists()
+        }
+    }
+
+    fn days(n: u64) -> SystemTime {
+        SystemTime::now() + Duration::from_secs(n * 24 * 60 * 60)
+    }
+
+    #[test]
+    fn a_copy_opens_again_with_what_was_unsent() {
+        let mut room = Room::new();
+        room.change();
+        room.join();
+        room.heard();
+        room.keep(r#"[{"x":1}]"#).unwrap();
+        room.heard();
+        room.again();
+        let (ops, unsent) = room.open().unwrap().unwrap();
+        assert_eq!(ops, 3);
+        let unsent = unsent.unwrap();
+        assert_eq!((unsent.seq, &*unsent.changes), (2, r#"[{"x":1}]"#));
+        assert!(room.guests.has_unsent(DOC));
+        // It's back, hears what it missed, and nothing's unsent any more.
+        room.change();
+        room.change();
+        let text = room.welcome(3);
+        room.guests.hear(&who(), Heard::Text(text));
+        room.heard();
+        room.keep("[]").unwrap();
+        assert!(!room.guests.has_unsent(DOC));
+        room.again();
+        assert_eq!(room.open(), Ok(Some((6, None))));
+    }
+
+    #[test]
+    fn a_change_that_comes_again_is_kept_once() {
+        let mut room = Room::new();
+        room.join();
+        let op = room.change();
+        room.guests.hear(&who(), Heard::Text(op.clone()));
+        room.guests.hear(&who(), Heard::Text(op));
+        let text = room.welcome(0);
+        room.guests.hear(&who(), Heard::Text(text));
+        assert_eq!(room.open(), Ok(Some((1, None))));
+    }
+
+    #[test]
+    fn a_copy_with_a_gap_goes_unless_something_is_unsent() {
+        for changes in ["[]", "[1]"] {
+            let mut room = Room::new();
+            room.join();
+            room.heard();
+            room.keep(changes).unwrap();
+            room.change();
+            room.heard();
+            let left = room.open().unwrap();
+            match changes {
+                "[]" => assert!(left.is_none() && !room.is_kept()),
+                // What it rests on is all there.
+                _ => assert_eq!(left, Some((1, Some(room_unsent(&room, 1))))),
+            }
+        }
+    }
+
+    fn room_unsent(room: &Room, seq: u64) -> Unsent {
+        Unsent {
+            seq,
+            h: room.history.name(seq).unwrap(),
+            changes: "[1]".into(),
+        }
+    }
+
+    #[test]
+    fn unsent_changes_are_only_kept_with_what_they_were_made_on() {
+        let mut room = Room::new();
+        assert!(room.keep("[1]").is_err(), "nothing's open");
+        room.join();
+        room.heard();
+        let mut other = room.unsent("[1]");
+        other.h = "0123456789abcdef".into();
+        assert!(room.guests.keep_unsent(DOC, other).is_err());
+        room.keep("[1]").unwrap();
+        // Joining anew doesn't replace what's unsent.
+        room.again();
+        room.join();
+        assert!(room.keep("[2]").is_err());
+        let (_, unsent) = room.open().unwrap().unwrap();
+        assert_eq!(unsent.unwrap().changes, "[1]");
+    }
+
+    #[test]
+    fn a_damaged_copy_makes_room_and_says_what_is_lost() {
+        for (unsent, damage) in [("[]", "log"), ("[1]", "log"), ("[1]", UNSENT)] {
+            let mut room = Room::new();
+            room.join();
+            room.heard();
+            room.keep(unsent).unwrap();
+            room.again();
+            std::fs::write(room.file(damage), b"what").unwrap();
+            let opened = room.open();
+            match unsent {
+                "[]" => assert_eq!(opened, Ok(None)),
+                _ => assert_eq!(opened, Err(LOST.into()), "{damage}"),
+            }
+            assert!(!room.is_kept());
+            room.join();
+            assert_eq!(room.open(), Ok(Some((1, None))));
+        }
+    }
+
+    #[test]
+    fn a_log_cut_short_of_what_is_unsent_says_so() {
+        let mut room = Room::new();
+        room.join();
+        room.heard();
+        room.heard();
+        room.keep("[1]").unwrap();
+        room.again();
+        let log = std::fs::read(room.file("log")).unwrap();
+        std::fs::write(room.file("log"), &log[..log.len() - 3]).unwrap();
+        assert_eq!(room.open(), Err(LOST.into()));
+        assert!(!room.is_kept());
+    }
+
+    #[test]
+    fn a_copy_nobody_opens_goes_after_two_weeks_or_asks() {
+        for unsent in ["[]", "[1]"] {
+            let mut room = Room::new();
+            room.join();
+            room.heard();
+            room.keep(unsent).unwrap();
+            room.again();
+            assert_eq!(room.guests.check(days(13)), []);
+            assert!(room.is_kept());
+            let asked = room.guests.check(days(15));
+            if unsent == "[]" {
+                assert_eq!(asked, []);
+                assert!(!room.is_kept());
+                continue;
+            }
+            assert_eq!(asked[0].id, DOC);
+            assert_eq!(asked[0].name, "Plan.docx");
+            assert!(room.is_kept());
+            room.guests.keep_longer(DOC);
+            assert_eq!(room.guests.check(days(13)), []);
+            room.guests.forget(DOC);
+            assert!(!room.is_kept());
+        }
+    }
+
+    #[test]
+    fn an_old_copy_that_cant_be_read_goes_too() {
+        let mut room = Room::new();
+        room.join();
+        room.again();
+        std::fs::write(room.file("log"), b"what").unwrap();
+        assert_eq!(room.guests.check(days(1)), []);
+        assert!(room.is_kept());
+        assert_eq!(room.guests.check(days(15)), []);
+        assert!(!room.is_kept());
+    }
+
+    #[test]
+    fn nothing_of_a_document_is_in_a_name() {
+        let room = Room::new();
+        room.guests.hear(
+            &Who {
+                id: "../../x".into(),
+                ..who()
+            },
+            Heard::Binary(encode_binary_envelope(&room.welcome(0), b"opening").to_vec()),
+        );
+        room.guests.settle();
+        let folders = store::list(&room.tmp.path().join("guests")).unwrap();
+        assert_eq!(folders, [key("../../x")]);
+    }
+}

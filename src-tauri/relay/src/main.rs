@@ -21,8 +21,8 @@
 //! (`keep.rs`).
 //!
 //! `--commands`, with `--files`, does what the app's page asks of Rust about sharing (`mod.rs`), for
-//! browser tests of a host that quits and comes back: a JSON command a line on stdin, and its answer
-//! on stdout (`answer`).
+//! browser tests of a host or a guest that quits and comes back: a JSON command a line on stdin, and
+//! its answer on stdout (`answer`, `answer_guest`).
 //!
 //! `--p2p` also shares every session over the internet, as the app does: it puts each new one in
 //! the code directory (`WRITAN_JOIN_URL`, or Writan's) and prints `code <session> <code>`. Guests,
@@ -35,7 +35,10 @@ use std::io::{BufRead, Write};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use collab::directory;
+use collab::guests::{Guests, Heard, Who};
 use collab::p2p::{Build, HostEvents, P2pHost};
 use collab::paused::{Found, Paused};
 use collab::relay::Policy;
@@ -49,6 +52,7 @@ mod collab {
     pub mod client;
     pub mod codes;
     pub mod directory;
+    pub mod guests;
     mod keep;
     pub mod mcp;
     pub mod p2p;
@@ -94,6 +98,9 @@ fn main() {
     }
     let server = Server::start(Policy::Open, &[port])
         .unwrap_or_else(|e| exit(&format!("couldn't listen on port {port}: {e}")));
+    let guests = files
+        .as_ref()
+        .map(|files: &String| Guests::new(std::path::Path::new(files).join("guests")));
     let paused = files.map(|files| Paused::new(files.into()));
     if let Some(paused) = &paused {
         server.keep_files(paused.clone());
@@ -109,10 +116,14 @@ fn main() {
             server.port()
         );
     }
-    if let (true, Some(paused)) = (commands, paused) {
+    if let (true, Some(paused), Some(guests)) = (commands, paused, guests) {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
             let command: Value = serde_json::from_str(&line).unwrap_or_default();
-            let said = match answer(&server, &paused, &command) {
+            let answered = match command["cmd"].as_str() {
+                Some(cmd) if cmd.starts_with("kept_") => answer_guest(&guests, cmd, &command),
+                _ => answer(&server, &paused, &command),
+            };
+            let said = match answered {
                 Ok(value) => json!({ "id": command["id"], "ok": value }),
                 Err(e) => json!({ "id": command["id"], "error": e }),
             };
@@ -132,8 +143,8 @@ fn main() {
     }
 }
 
-/// What the app's command of that name does, but for codes and the internet. `days` from now is when
-/// a check takes place.
+/// What the app's command of that name does, but for codes and the internet. A check can take place
+/// `days` from now.
 fn answer(server: &Server, paused: &Arc<Paused>, command: &Value) -> Result<Value, String> {
     let text = |name: &str| command[name].as_str().unwrap_or_default();
     let go_on = |session: &str, file| {
@@ -160,11 +171,7 @@ fn answer(server: &Server, paused: &Arc<Paused>, command: &Value) -> Result<Valu
             Some(Found::Same(session)) => go_on(&session, Some((text("path"), text("sha")))),
         },
         "resume_apart" => go_on(text("session"), None),
-        "check" => {
-            let days = command["days"].as_u64().unwrap_or(0);
-            let now = SystemTime::now() + Duration::from_secs(days * 24 * 60 * 60);
-            serde_json::to_value(paused.check(now)).map_err(|e| e.to_string())
-        }
+        "check" => serde_json::to_value(paused.check(in_days(command))).map_err(|e| e.to_string()),
         "answer" => {
             paused.answer(text("session"), command["delete"] == true)?;
             Ok(Value::Null)
@@ -176,6 +183,50 @@ fn answer(server: &Server, paused: &Arc<Paused>, command: &Value) -> Result<Valu
         }
         other => Err(format!("unknown command {other}")),
     }
+}
+
+/// The same for a guest's kept copies, where `doc` is the document. What the page would hear comes with
+/// `kept_hear`, from whom and as `text` or `binary`.
+fn answer_guest(guests: &Guests, cmd: &str, command: &Value) -> Result<Value, String> {
+    let doc = command["doc"].as_str().unwrap_or_default();
+    match cmd {
+        "kept_hear" => {
+            let who: Who = serde_json::from_value(command["who"].clone())
+                .map_err(|e| format!("who's listening: {e}"))?;
+            let heard = match command["text"].as_str() {
+                Some(text) => Heard::Text(text.to_owned()),
+                None => {
+                    let frame = command["binary"].as_str().unwrap_or_default();
+                    Heard::Binary(BASE64.decode(frame).map_err(|e| e.to_string())?)
+                }
+            };
+            guests.hear(&who, heard);
+        }
+        "kept_open" => {
+            let kept = guests.open(doc)?;
+            return Ok(kept.map(|kept| BASE64.encode(&*kept)).into());
+        }
+        "kept_unsent" => {
+            let unsent = serde_json::from_value(command["unsent"].clone());
+            guests.keep_unsent(doc, unsent.map_err(|e| e.to_string())?)?;
+        }
+        "kept_has_unsent" => return Ok(guests.has_unsent(doc).into()),
+        "kept_close" if command["forget"] == true => guests.forget(doc),
+        "kept_close" => guests.close(doc),
+        "kept_longer" => guests.keep_longer(doc),
+        "kept_check" => {
+            let waiting = guests.check(in_days(command));
+            return serde_json::to_value(waiting).map_err(|e| e.to_string());
+        }
+        other => return Err(format!("unknown command {other}")),
+    }
+    Ok(Value::Null)
+}
+
+/// When a check takes place.
+fn in_days(command: &Value) -> SystemTime {
+    let days = command["days"].as_u64().unwrap_or(0);
+    SystemTime::now() + Duration::from_secs(days * 24 * 60 * 60)
 }
 
 /// Lets everyone who asks in, after a second.

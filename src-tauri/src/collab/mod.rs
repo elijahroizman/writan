@@ -22,6 +22,7 @@ pub mod background;
 pub mod client;
 pub mod codes;
 pub mod directory;
+pub mod guests;
 pub(crate) mod keep;
 pub mod mcp;
 pub mod p2p;
@@ -45,6 +46,7 @@ use serde::Serialize;
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
+use guests::{Guests, Heard, Unsent, Waiting, Who};
 use iroh::SecretKey;
 use p2p::{Build, DirectoryEntry, HostEvents, P2pClient, P2pHost};
 use paused::{Found, Paused, Trouble};
@@ -59,6 +61,9 @@ static SERVER: Mutex<Option<Server>> = Mutex::new(None);
 
 /// The sessions that wait for their document to be opened again.
 static PAUSED: OnceLock<Arc<Paused>> = OnceLock::new();
+
+/// The copies this person has of documents others share.
+static GUESTS: OnceLock<Arc<Guests>> = OnceLock::new();
 
 /// This app's `iroh` endpoint, while something is shared over the internet.
 static P2P_HOST: LazyLock<tokio::sync::Mutex<Option<Arc<P2pHost>>>> =
@@ -984,6 +989,9 @@ pub fn end_on_exit() {
             tokio::join!(close(internet), close(nearby));
         });
     }
+    if let Some(guests) = GUESTS.get() {
+        guests.settle();
+    }
     keep::settle(keep::LIMIT);
 }
 
@@ -1020,10 +1028,12 @@ pub async fn collab_connect(
 /// join from the Join dialog, for `collab_cancel_joins`.
 ///
 /// An AI agent in this app joins a document its person joined with their `seat` and which `agent`
-/// it is, and no `attempt`: closing the Join dialog doesn't give it up.
+/// it is, and no `attempt`: closing the Join dialog doesn't give it up. With `keep`, what a person's
+/// copy hears is kept on disk too (`guests.rs`).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // The page passes them by name.
-pub async fn collab_connect_p2p(
+pub async fn collab_connect_p2p<R: Runtime>(
+    app: AppHandle<R>,
     url: String,
     name: String,
     attempt: Option<u32>,
@@ -1031,6 +1041,7 @@ pub async fn collab_connect_p2p(
     agent: Option<String>,
     resume: Option<bool>,
     engine: String,
+    keep: Option<Who>,
     events: Channel<InvokeResponseBody>,
 ) -> Result<P2pConnInfo, JoinFailed> {
     let invite = p2p::parse_invite(&url)?;
@@ -1044,6 +1055,7 @@ pub async fn collab_connect_p2p(
         Frames(events.clone()),
         Frames(events),
     );
+    let guests = guests(&app);
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let closed_cb = closed.clone();
     let guest = p2p::Guest {
@@ -1057,9 +1069,22 @@ pub async fn collab_connect_p2p(
         invite,
         guest,
         move |words| on_words.words(words),
-        move |frame| match frame {
-            p2p::Frame::Text(data) => on_message.message(data),
-            p2p::Frame::Binary(data) => on_message.binary(data),
+        move |frame| {
+            let keep = keep.as_ref().zip(guests.as_ref());
+            match frame {
+                p2p::Frame::Text(data) => {
+                    if let Some((who, guests)) = keep {
+                        guests.hear(who, Heard::Text(data.to_owned()));
+                    }
+                    on_message.message(data);
+                }
+                p2p::Frame::Binary(data) => {
+                    if let Some((who, guests)) = keep {
+                        guests.hear(who, Heard::Binary(data.to_vec()));
+                    }
+                    on_message.binary(data);
+                }
+            }
         },
         move |reason| {
             {
@@ -1086,6 +1111,83 @@ pub async fn collab_connect_p2p(
         }
     }
     Ok(P2pConnInfo { conn, token, seat })
+}
+
+/// The copies of documents others share, or `None` without a data folder.
+fn guests<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<Guests>> {
+    if let Some(guests) = GUESTS.get() {
+        return Some(guests.clone());
+    }
+    let root = files_root(app)?.join("guests");
+    Some(GUESTS.get_or_init(|| Guests::new(root)).clone())
+}
+
+/// A copy of a document in Shared with me that was kept here, as a binary envelope for the page to go
+/// on with (`Guests::open`). Empty when there's none.
+#[tauri::command]
+pub async fn shared_kept_open<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+) -> Result<tauri::ipc::Response, String> {
+    let Some(guests) = guests(&app) else {
+        return Ok(tauri::ipc::Response::new(Vec::new()));
+    };
+    let kept = blocking(move || guests.open(&id)).await??;
+    Ok(tauri::ipc::Response::new(
+        kept.map_or_else(Vec::new, |k| k.to_vec()),
+    ))
+}
+
+/// Keeps a guest's unsent changes (`Guests::keep_unsent`).
+#[tauri::command]
+pub async fn shared_kept_unsent<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    unsent: Unsent,
+) -> Result<(), String> {
+    let guests = guests(&app).ok_or("Couldn't find Writan's data folder.")?;
+    blocking(move || guests.keep_unsent(&id, unsent)).await?
+}
+
+/// Whether a kept copy has changes that never arrived.
+#[tauri::command]
+pub async fn shared_kept_has_unsent<R: Runtime>(app: AppHandle<R>, id: String) -> bool {
+    match guests(&app) {
+        Some(guests) => blocking(move || guests.has_unsent(&id))
+            .await
+            .unwrap_or(false),
+        None => false,
+    }
+}
+
+/// A guest's tab closed, or with `forget` its sharing is over, and nothing of it stays.
+#[tauri::command]
+pub fn shared_kept_close<R: Runtime>(app: AppHandle<R>, id: String, forget: bool) {
+    if let Some(guests) = guests(&app) {
+        if forget {
+            guests.forget(&id);
+        } else {
+            guests.close(&id);
+        }
+    }
+}
+
+/// At launch: deletes the kept copies whose time is up, and says which the person has to be asked
+/// about (`Guests::check`).
+#[tauri::command]
+pub async fn shared_kept_check<R: Runtime>(app: AppHandle<R>) -> Result<Vec<Waiting>, String> {
+    match guests(&app) {
+        Some(guests) => blocking(move || guests.check(SystemTime::now())).await,
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The person keeps an old copy for as long again.
+#[tauri::command]
+pub fn shared_kept_longer<R: Runtime>(app: AppHandle<R>, id: String) {
+    if let Some(guests) = guests(&app) {
+        guests.keep_longer(&id);
+    }
 }
 
 /// Notes a join as waiting, unless it was given up already. What finishes when it's given up.

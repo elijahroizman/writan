@@ -20,9 +20,32 @@ const call = async <T>(cmd: string, args?: Record<string, unknown>) => (await im
 
 export async function checkPaused(): Promise<void> {
   const troubles = await call<Trouble[] | null>('collab_check_paused').catch(() => null)
-  if (!Array.isArray(troubles)) return
   // One at a time, so each is read before the next covers it.
-  for (const trouble of troubles) await say(trouble)
+  if (Array.isArray(troubles)) for (const trouble of troubles) await say(trouble)
+  const waiting = await call<{ id: string; name: string }[] | null>('shared_kept_check').catch(() => null)
+  if (Array.isArray(waiting)) for (const copy of waiting) await sayUnsent(copy)
+}
+
+/** A copy of someone else's document, with changes they never got (`Waiting` in guests.rs). */
+async function sayUnsent({ id, name }: { id: string; name: string }) {
+  const title = `“${stripExtension(name)}”`
+  const answer = await showDialog({
+    kind: 'warning',
+    unasked: true,
+    title: `Delete your changes to ${title}?`,
+    message: 'You haven’t opened it for two weeks, and the person sharing it never got your last changes. If you delete them, they’re gone.',
+    buttons: [
+      { label: 'Delete', value: 'delete', danger: true },
+      { label: 'Keep', value: 'keep' },
+      { label: 'Open', value: 'open', primary: true },
+    ],
+    cancelValue: 'keep',
+  })
+  if (answer === 'open') {
+    if (!(await collabHooks.goOnKept(id))) showError(`Writan can’t open ${title}.`)
+    return
+  }
+  await call(answer === 'delete' ? 'shared_kept_close' : 'shared_kept_longer', answer === 'delete' ? { id, forget: true } : { id }).catch((err) => showError(String(err)))
 }
 
 async function say({ session, name, what }: Trouble) {

@@ -522,8 +522,9 @@ struct Welcome<'a> {
     color: &'a str,
     host: bool,
     seq: u64,
-    /// The name of the last change, `seq` (`History`).
+    /// The name of the last change, `seq`, and of none (`History`).
     h: &'a str,
+    epoch: &'a str,
     #[serde(rename = "binarySnapshot", skip_serializing_if = "is_false")]
     binary_snapshot: bool,
     session: SessionInfo<'a>,
@@ -864,6 +865,7 @@ impl Relay {
             host_key: s.host_key.clone(),
             path: snapshot.file.path.clone(),
             sha: snapshot.file.sha.clone(),
+            guest: None,
         };
         Some((head, snapshot.bytes.as_raw()?))
     }
@@ -1510,6 +1512,7 @@ impl Relay {
             color: &color,
             host,
             seq: session.seq,
+            epoch: session.history.epoch(),
             h: &session
                 .history
                 .name(session.seq)

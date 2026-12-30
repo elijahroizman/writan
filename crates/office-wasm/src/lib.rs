@@ -62,6 +62,12 @@ macro_rules! impl_wasm_doc_common {
                 self.view.collab_unsent().to_string()
             }
 
+            /// The change that's out with the relay, as `collabTake` gave it, to send it again.
+            #[wasm_bindgen(js_name = collabOut)]
+            pub fn collab_out(&mut self) -> ::core::option::Option<::std::string::String> {
+                self.view.collab_out().map(|v| v.to_string())
+            }
+
             /// Makes those changes this copy's own; returns how many of them it took. `count` is
             /// where the numbers in its ids go on from.
             #[wasm_bindgen(js_name = collabPutBack)]

@@ -711,6 +711,12 @@ pub fn unsent<V: Shared>(v: &mut V) -> Value {
     Value::Array(out)
 }
 
+/// The change that's out with the relay, as [`take`] gave it, to send it again.
+pub fn out<V: Shared>(v: &mut V) -> Option<Value> {
+    let p = v.replica().as_ref()?.pending.front()?;
+    p.sent.as_ref().map(|sent| json!({ "id": p.id, "base": p.base, "steps": sent }))
+}
+
 /// Makes `changes`, another run's [`unsent`], this copy's own, when it has just applied the relay's
 /// changes up to the last that run had. `count` is where the numbers in its ids go on from, past any
 /// it used. Returns how many of the changes it took: it stops at one that doesn't fit, since those

@@ -243,9 +243,9 @@ export interface Back {
  * Joins a session found with a code (`writan-p2p://…`) as `name`. Resolves once the sharer
  * has let this copy in, with the token for the hello and, for a person, the seat their agents join
  * with. An agent joins with its person's seat (`as`), and closing the Join dialog doesn't give it
- * up.
+ * up. In the app, `keep` has what it hears kept on this computer (`Who` in src-tauri/src/collab/guests.rs).
  */
-export async function connectP2p(url: string, name: string, events: TransportEvents, as?: Back): Promise<{ transport: Transport; token: string; seat: string }> {
+export async function connectP2p(url: string, name: string, events: TransportEvents, as?: Back, keep?: Record<string, string>): Promise<{ transport: Transport; token: string; seat: string }> {
   // Numbered before anything waits, so `cancelJoins` covers it from the start, even when Rust
   // hears the cancel first.
   const attempt = as && !as.attended ? null : ++joinAttempts
@@ -254,7 +254,7 @@ export async function connectP2p(url: string, name: string, events: TransportEve
   const { invoke } = await import('@tauri-apps/api/core')
   let joined: { token: string; seat: string } | undefined
   const { transport } = await native(async (channel) => {
-    const info = await invoke<{ conn: number; token: string; seat: string }>('collab_connect_p2p', { url, name, attempt, seat: as?.seat ?? null, agent: as?.agent ?? null, resume: as?.resume ?? false, engine: BUILD.engine, events: channel })
+    const info = await invoke<{ conn: number; token: string; seat: string }>('collab_connect_p2p', { url, name, attempt, seat: as?.seat ?? null, agent: as?.agent ?? null, resume: as?.resume ?? false, engine: BUILD.engine, keep: keep ?? null, events: channel })
     joined = info
     return info.conn
   }, events)

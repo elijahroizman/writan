@@ -105,6 +105,19 @@ pub struct Head {
     /// it's saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha: Option<String>,
+    /// For a copy of a document someone else shares (`guests.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest: Option<AsGuest>,
+}
+
+/// How a guest's copy goes on with a document: which it is in Shared with me, and as whom.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AsGuest {
+    pub id: String,
+    pub invite: String,
+    pub client: String,
+    pub client_key: String,
 }
 
 /// A change, as the relay ordered it. Only [`Op::named`] and the reader make one, so it can always
@@ -629,6 +642,8 @@ type Done = Box<dyn FnOnce(Result<(), StoreError>) + Send>;
 
 struct Waiting {
     payload: Vec<u8>,
+    /// Not a record, but what this file is to have.
+    file: Option<PathBuf>,
     /// Who hears once it's on disk. `None`: nobody needs to, and it doesn't make the writer sync.
     done: Option<Done>,
 }
@@ -722,7 +737,31 @@ impl Writer {
         }
         q.size = size;
         q.bytes += payload.len();
-        q.waiting.push_back(Waiting { payload, done });
+        q.waiting.push_back(Waiting {
+            payload,
+            file: None,
+            done,
+        });
+        drop(q);
+        self.shared.changed.notify_one();
+        Ok(())
+    }
+
+    /// Replaces a file once every record before this is synced.
+    fn replace(&self, file: PathBuf, payload: Vec<u8>, done: Done) -> Result<(), StoreError> {
+        let mut q = self.shared.queue();
+        if let Some(e) = &q.failed {
+            return Err(e.clone());
+        }
+        if q.bytes + payload.len() > MAX_QUEUED {
+            return Err(StoreError::Slow);
+        }
+        q.bytes += payload.len();
+        q.waiting.push_back(Waiting {
+            payload,
+            file: Some(file),
+            done: Some(done),
+        });
         drop(q);
         self.shared.changed.notify_one();
         Ok(())
@@ -790,7 +829,7 @@ fn run(disk: impl Disk, size: u64, shared: &Shared) {
             (std::mem::take(&mut q.waiting), q.closing)
         };
         let result = (|| {
-            for w in &batch {
+            for w in batch.iter().filter(|w| w.file.is_none()) {
                 let len = (w.payload.len() as u32).to_be_bytes();
                 disk.write_all(&len)?;
                 disk.write_all(&checksum(&len, &w.payload).to_be_bytes())?;
@@ -817,8 +856,14 @@ fn run(disk: impl Disk, size: u64, shared: &Shared) {
             return;
         }
         shared.queue().bytes -= batch.iter().map(|w| w.payload.len()).sum::<usize>();
-        for done in batch.into_iter().filter_map(|w| w.done) {
-            done(Ok(()));
+        for w in batch {
+            // Only now, so that the records it rests on are on disk before it is.
+            let result = w.file.map_or(Ok(()), |file| {
+                replace_file(&file, &w.payload).map_err(|e| StoreError::from(&e))
+            });
+            if let Some(done) = w.done {
+                done(result);
+            }
         }
         let mut q = shared.queue();
         if q.closing && q.waiting.is_empty() {
@@ -978,6 +1023,32 @@ pub(super) fn publish(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Replaces a file of the session's whole, so that a power cut leaves the old one or the new one.
+fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let new = path.with_extension("new");
+    // One left by a crash.
+    let _ = fs::remove_file(&new);
+    let write = || {
+        // Closed before it's renamed.
+        let mut file = create_private(&new)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    };
+    write().inspect_err(|_| drop(fs::remove_file(&new)))?;
+    publish(&new, path)
+}
+
+/// What a file beside a session's log has. `None` when there's none.
+pub fn read_beside(root: &Path, session: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
+    let mut file = match open_private(&folder(root, session)?.join(name), false) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
 fn lock_file(dir: &Path) -> io::Result<File> {
     let path = dir.join("lock");
     match create_private(&path) {
@@ -1121,6 +1192,18 @@ impl Store {
         self.writer.put(record, None)
     }
 
+    /// Replaces the file `name` in the session's folder, once every record before this is on disk.
+    /// Like [`Store::append`], this doesn't wait, and `done` runs only if this is `Ok`.
+    pub fn replace(
+        &self,
+        name: &str,
+        bytes: Vec<u8>,
+        done: impl FnOnce(Result<(), StoreError>) + Send + 'static,
+    ) -> Result<(), StoreError> {
+        self.writer
+            .replace(self.dir.join(name), bytes, Box::new(done))
+    }
+
     /// Has what's waiting written and synced, and then lets go of the session. Doesn't wait for
     /// that: [`Closing::wait`] does.
     pub fn close(self) -> Closing {
@@ -1207,30 +1290,33 @@ pub enum Left {
     NotOurs,
 }
 
-/// Looks at a session without opening it, and lets go of it again.
+/// Reads a session's outline and lets go of it again. `used`: when its log was last written, also
+/// when the rest can't be read.
+pub fn outline(root: &Path, session: &str, used: &mut SystemTime) -> Result<Outline, OpenError> {
+    let (_dir, _lock, mut file) = take(root, session)?;
+    let meta = file.metadata()?;
+    *used = meta.modified()?;
+    let (mut notes, mut last_seq) = (Vec::new(), 0);
+    let mut from = BufReader::with_capacity(64 << 10, &mut file);
+    let (head, _, _, cut) = read_log(&mut from, meta.len(), |r| match r {
+        Record::Op(op) => last_seq = op.seq,
+        Record::Note(note) => notes.push(note),
+    })?;
+    if head.session != session {
+        return Err(OpenError::Unreadable);
+    }
+    Ok(Outline {
+        head,
+        notes,
+        last_seq,
+        cut,
+    })
+}
+
+/// Looks at a host's session without opening it.
 pub fn look(root: &Path, session: &str) -> Left {
     let mut used = SystemTime::now();
-    let looked = (|| {
-        let (_dir, _lock, mut file) = take(root, session)?;
-        let meta = file.metadata()?;
-        used = meta.modified()?;
-        let (mut notes, mut last_seq) = (Vec::new(), 0);
-        let mut from = BufReader::with_capacity(64 << 10, &mut file);
-        let (head, _, _, cut) = read_log(&mut from, meta.len(), |r| match r {
-            Record::Op(op) => last_seq = op.seq,
-            Record::Note(note) => notes.push(note),
-        })?;
-        if head.session != session {
-            return Err(OpenError::Unreadable);
-        }
-        Ok(Outline {
-            head,
-            notes,
-            last_seq,
-            cut,
-        })
-    })();
-    match looked {
+    match outline(root, session, &mut used) {
         Ok(outline) if outline.ended() || outline.is_private() => Left::Nothing,
         Ok(outline) => Left::Session {
             outline: Box::new(outline),
@@ -1330,6 +1416,7 @@ pub(super) mod tests {
             host_key: "hk".into(),
             path: Some(HERE.into()),
             sha: Some("s0".into()),
+            guest: None,
         }
     }
 

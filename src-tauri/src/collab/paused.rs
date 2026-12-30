@@ -332,6 +332,7 @@ mod tests {
                 host_key: "h".into(),
                 path: Some(path.clone()),
                 sha: Some(sha),
+                guest: None,
             };
             let store = Store::create(&self.root(), &head, b"opening").unwrap();
             let mut history = store::History::new(head.epoch);

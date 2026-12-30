@@ -195,6 +195,8 @@ const sharing = [
   ['tests/stress/ui/agents-together.mjs', 29],
   ['tests/stress/ui/collab-resume-file.mjs', 25],
   ['tests/stress/ui/collab-reconnect.mjs', 22],
+  ['tests/stress/ui/collab-resume-guest.mjs', 20],
+  ['tests/stress/ui/collab-resume-list.mjs', 20],
   ['tests/stress/ui/agents-editing.mjs', 16],
   ['tests/stress/ui/agents-undo.mjs', 15],
   ['tests/stress/ui/collab-resume-copies.mjs', 15],
