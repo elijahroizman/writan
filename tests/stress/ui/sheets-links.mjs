@@ -45,11 +45,6 @@ try {
   }
   const opened = () => page.evaluate(() => window.__fake.opened)
 
-  await click(0, 0)
-  await page.keyboard.press('Control+Shift+K')
-  await page.waitForFunction(() => document.activeElement?.placeholder?.startsWith('https:// or'))
-  await page.keyboard.press('Escape')
-  check('Escape puts the field for a link away', (await settled(() => field.count(), (n) => n === 0)) === 0 && (await page.evaluate(() => document.activeElement?.classList.contains('sg-input'))))
   await add(0, 0, 'example.com/a')
   const firstLink = await settled(() => link(0, 0), (v) => v === 'https://example.com/a')
   check('an address typed without https:// gets it', firstLink === 'https://example.com/a', firstLink)

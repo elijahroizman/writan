@@ -39,18 +39,24 @@ One folder is open at a time. For folders elsewhere, see [Files on servers](file
 
 Most documents have a sidebar on the left, with headings, slides, sheets or pages, and an inspector on the right, with formatting. ⌘\ and ⌥⌘\ hide and show them. Drag a sidebar's inner edge to resize it, or double-click the edge to undo that.
 
-In Word, PowerPoint and Excel, the inspector has two tabs:
+The inspector is made of blocks, and starts with the ones people use most. **Right-click the inspector** to turn any block on or off. **Reorder…** in the same menu opens **Settings › Sidebars**. These start hidden:
+
+| Document | Blocks to turn on |
+| --- | --- |
+| Word | **Indents and spacing**, **Page**, **Check**, **File** |
+| PowerPoint | **Footers**, **Slide size**, **Present**, **Check** |
+| Excel | **Conditional formatting**, **Data validation**, **Rows and columns**, **Page setup**, **Sheet**, **Check**, **File** |
+
+Other blocks, such as **Table**, show only while you've selected something they apply to.
+
+### Try the inspector with tabs
+
+Turn on **Settings › Labs › Tabs in the inspector** to split the inspector of Word, PowerPoint and Excel in two. It's a beta, and the other pages here describe the inspector without it.
 
 - **Edit** has formatting, everything to insert, and the settings of what you've selected.
 - **Document** is about the document itself: its pages, theme or sheets, and checking its layout.
 
-Each tab is made of blocks. **Right-click the inspector**, or use the button beside the tabs, to turn them on or off. The menu lists the ones that apply to what you've selected: those that show first, then the hidden ones. **Reorder…** opens **Settings › Sidebars**, which has them all. These start hidden:
-
-| Document | Blocks to turn on |
-| --- | --- |
-| Word | **Edit:** Caps and letter spacing, Indents and spacing, Effects, Table options, and Alt text for a shape or table. **Document:** File |
-| PowerPoint | **Edit:** Footer options, Spacing and columns, Effects, Cells and borders, Link, and Alt text for anything but a picture. **Document:** Present |
-| Excel | **Edit:** Table options, Effects, and Alt text for a shape or table. **Document:** Page setup, File |
+Some blocks have other names or places there. Right-click the inspector, or use the button beside the tabs, to turn on hidden ones. What you turn on or off there doesn't change the inspector without tabs.
 
 ## See two documents side by side
 

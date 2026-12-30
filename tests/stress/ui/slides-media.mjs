@@ -1,7 +1,7 @@
 // Videos and sounds in a presentation: added from a file, played on the slide and in the slideshow, started by
 // themselves, looped and muted, and there once it's saved and opened again. The clip is recorded in the page, and a
 // file made here says how PowerPoint's trims are kept. SHOTS=folder saves pictures.
-import { check, done, inspectorTab, launch, settled, start } from './harness.mjs'
+import { check, done, launch, settled, start } from './harness.mjs'
 
 const shots = process.env.SHOTS
 const { browser, page, logs } = await launch({ viewport: { width: 1280, height: 1000 } })
@@ -43,7 +43,6 @@ try {
   const clipOf = () => page.evaluate(() => window.__slides.elements.find((e) => e.id === window.__slides.state.frames[0])?.clip)
   const add = async (path) => {
     await page.evaluate((path) => (window.__fake.picked = path), path)
-    await inspectorTab(page, 'Edit')
     await page.getByRole('button', { name: 'Media', exact: true }).click()
     await page.getByRole('button', { name: 'Video or sound file' }).click()
     return settled(clipOf, (clip) => !!clip)
@@ -71,7 +70,6 @@ try {
   // In the slideshow, a click starts it, and another on it pauses it.
   const show = () => page.evaluate(() => document.querySelector('.present') !== null)
   const present = async () => {
-    await inspectorTab(page, 'Document')
     await page.getByRole('button', { name: 'Play from this slide' }).click()
     await settled(show, (is) => is)
   }
@@ -87,7 +85,6 @@ try {
   await page.keyboard.press('Escape')
   await settled(show, (is) => !is)
 
-  await inspectorTab(page, 'Edit')
   await inspector('Video').locator('select').selectOption('auto')
   await inspector('Video').getByRole('switch', { name: 'Loop' }).click()
   await inspector('Video').getByRole('switch', { name: 'Mute' }).click()

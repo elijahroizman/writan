@@ -1,7 +1,7 @@
 // A deleted table linked to a workbook: “Update all” takes its link off the list, and undoing the deletion brings
 // both back, in the document and in the saved file. A link whose table is gone isn't saved.
 // node tests/stress/ui/linked-excel-undo.mjs   (ENGINE=webkit for WebKit)
-import { check, done, inspectorTab, launch, open, settled, start } from './harness.mjs'
+import { launch, start, check, done, open, settled } from './harness.mjs'
 
 const { browser, page, logs } = await launch()
 try {
@@ -35,7 +35,6 @@ try {
       )
     const run = (cmd) => page.evaluate(([engine, cmd]) => window[engine].run(cmd), [engine, cmd])
 
-    await inspectorTab(page, 'Edit')
     await view.locator('button[title="Link a live range or chart from an open Excel workbook"]').click()
     await modal.locator('[data-testid="excel-link-range"]').fill('A1:B2')
     await modal.locator('[data-testid="excel-link-insert-btn"]').click()

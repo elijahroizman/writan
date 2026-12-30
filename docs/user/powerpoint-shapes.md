@@ -16,7 +16,7 @@ A line has a handle at each end. Drag an end onto a shape, and dots show where i
 
 ## Add a table
 
-Click **Insert › Table** and pick its size. **Table** in the inspector has styles, a header row, banded rows, and the number of rows and columns. Merging, fills and borders are in **Cells and borders**, a hidden block: right-click the inspector to show it.
+Click **Insert › Table** and pick its size. **Table** in the inspector has styles, a header row, banded rows, and the number of rows and columns.
 
 Drag across cells to select them. You can then:
 
@@ -32,13 +32,13 @@ Use **Insert › Image**, or paste a picture. In the inspector:
 
 - **Crop** cuts off its edges.
 - **Crop to shape** gives it the outline of a shape.
-- **Edit image** opens it in the [Images editor](images.md). Double-clicking the picture does the same. Saving there changes the picture on every slide that shows it.
+- **Edit** opens it in the [Images editor](images.md). Double-clicking the picture does the same. Saving there changes the picture on every slide that shows it.
 
 Add [alt text](alt-text.md) to describe a picture to people who use a screen reader.
 
 ## Fills, lines and effects
 
-Select one or more objects to change them under **Fill & line** and **Effects**. Right-click the inspector to show **Effects**:
+Select one or more objects to change them under **Fill & line** and **Effects**:
 
 - **Fill:** a color, a gradient, a pattern or a picture. Click the gradient bar to add a color, drag a color to move it, and press Delete to remove it.
 - **Line:** its color, width and dashes. Lines also have arrowheads at **Start** and **End**.

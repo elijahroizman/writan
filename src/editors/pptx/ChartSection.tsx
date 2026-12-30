@@ -4,6 +4,7 @@ import type { MenuEntry } from '../../components/ui'
 import { ColorField, IconButton, PopoverMenu, Section, SelectField } from '../../components/ui'
 import type { ChartInfo, ChartTable, SlidesEngine } from '../../engine/slides/engine'
 import { showError } from '../../lib/platform'
+import { useTabbedSidebars } from '../../state/settings'
 import { Act, ActGrid, PickDot } from '../blocks'
 import { CHART_KINDS, pasted, tableOf, withoutRow, withRow, withSeries, type DataCell } from './chartKinds'
 import { TextEntry } from './TextEntry'
@@ -41,6 +42,7 @@ export function ChartMenu({
 }
 
 export function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number; chart: ChartInfo }) {
+  const tabbed = useTabbedSidebars()
   const [selected, setSelected] = useState(0)
   const series = Math.min(selected, chart.series.length - 1)
   const current = chart.series[series]
@@ -71,6 +73,17 @@ export function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: 
     if (next) setTable(() => next)
     else void showError('Some of what was copied isn’t a number.', 'Couldn’t paste')
   }
+  const removeSeries = () => setTable((t) => ({ ...t, series: t.series.filter((_, i) => i !== series) }))
+  const addSeries = (
+    <Act
+      icon={<Plus size={15} />}
+      label="Add series"
+      onClick={() => {
+        setTable(withSeries)
+        setSelected(chart.series.length)
+      }}
+    />
+  )
   return (
     <Section title="Chart">
       {chart.grows && !chart.newer && (
@@ -84,13 +97,13 @@ export function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: 
       <TextEntry label="Chart title" value={chart.title} commit={(value) => edit('title', value)} />
       {chart.axes && (
         <div className="grid-2">
-          <TextEntry label={'X axis title'} value={chart.axes[0]} commit={(value) => edit('categoryTitle', value)} />
-          <TextEntry label={'Y axis title'} value={chart.axes[1]} commit={(value) => edit('valueTitle', value)} />
+          <TextEntry label={tabbed || chart.kind === 'scatter' ? 'X axis title' : 'Category axis title'} value={chart.axes[0]} commit={(value) => edit('categoryTitle', value)} />
+          <TextEntry label={tabbed || chart.kind === 'scatter' ? 'Y axis title' : 'Value axis title'} value={chart.axes[1]} commit={(value) => edit('valueTitle', value)} />
         </div>
       )}
       {chart.kind && <SelectField label="Legend" value={chart.legend ?? 'none'} options={LEGENDS} onChange={(value) => edit('legend', value)} />}
       {chart.series.length > 1 && (
-        <div className={chart.growsSeries ? 'ed-style-row' : undefined}>
+        <div className={tabbed && chart.growsSeries ? 'ed-style-row' : undefined}>
           <SelectField
             label="Series"
             value={String(series)}
@@ -100,8 +113,8 @@ export function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: 
               setPage(0)
             }}
           />
-          {chart.growsSeries && (
-            <IconButton label="Delete series" onClick={() => setTable((t) => ({ ...t, series: t.series.filter((_, i) => i !== series) }))}>
+          {tabbed && chart.growsSeries && (
+            <IconButton label="Delete series" onClick={removeSeries}>
               <Trash2 size={15} />
             </IconButton>
           )}
@@ -111,6 +124,12 @@ export function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: 
         <TextEntry label="Series name" value={current.name} commit={(value) => edit('name', value)} onPaste={paste(-1)} />
         <ColorField label="Series color" value={current.color} onChange={(hex) => edit('color', hex)} />
       </div>
+      {!tabbed && chart.growsSeries && (
+        <ActGrid>
+          {addSeries}
+          <Act icon={<Trash2 size={15} />} label="Delete series" disabled={chart.series.length < 2} onClick={removeSeries} />
+        </ActGrid>
+      )}
       {pages > 1 && (
         <SelectField
           label="Points"
@@ -168,8 +187,8 @@ export function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: 
           )
         })}
       </div>
-      <ActGrid>
-        {chart.grows && (
+      {chart.grows && (
+        <ActGrid columns={tabbed && chart.growsSeries ? 2 : 1}>
           <Act
             icon={<Plus size={15} />}
             label="Add row"
@@ -178,18 +197,9 @@ export function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: 
               setPage(Math.floor(current.values.length / size))
             }}
           />
-        )}
-        {chart.growsSeries && (
-          <Act
-            icon={<Plus size={15} />}
-            label="Add series"
-            onClick={() => {
-              setTable(withSeries)
-              setSelected(chart.series.length)
-            }}
-          />
-        )}
-      </ActGrid>
+          {tabbed && chart.growsSeries && addSeries}
+        </ActGrid>
+      )}
     </Section>
   )
 }

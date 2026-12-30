@@ -8,6 +8,7 @@ import { BlockRow, InspectorBlocks } from '../blocks'
 import { Checkbox, ColorField, IconButton, NumberField, Section, Segmented, SelectField, Switch, TextField } from '../../components/ui'
 import type { ChartGrouping, ChartKind, ChartView, ErrorBars, Trendline } from '../../engine/sheets/engine'
 import { typeOf, type ChartType } from '../../engine/sheets/chartParts'
+import { useTabbedSidebars } from '../../state/settings'
 import { kindsFor, needsOf } from './chartKinds'
 
 const LEGENDS = [
@@ -100,6 +101,7 @@ type Patch = Record<string, unknown>
 
 /** `onChange` says whether the chart took the change. */
 export default function ChartPanel({ chart, onChange, onDelete }: { chart: ChartView; onChange: (patch: Patch) => boolean; onDelete: () => void }) {
+  const tabbed = useTabbedSidebars()
   const [selected, setSelected] = useState(0)
   const [refused, setRefused] = useState<ChartType | null>(null)
   const type = typeOf(chart)
@@ -129,7 +131,7 @@ export default function ChartPanel({ chart, onChange, onDelete }: { chart: Chart
     <InspectorBlocks
       kind="xlsx"
       blocks={{
-        'chart-type': (
+        [tabbed ? 'chart-type' : 'chart']: (
           <>
             <Section
               title="Chart"
@@ -178,9 +180,10 @@ export default function ChartPanel({ chart, onChange, onDelete }: { chart: Chart
                 <SelectField value={chart.legend ?? 'none'} options={LEGENDS} onChange={(v) => onChange({ legend: v })} />
               </div>
             </Section>
+            {!tabbed && <AltTextSection alt={chart.alt} onChange={(alt) => onChange({ alt })} />}
           </>
         ),
-        'alt-text': <AltTextSection alt={chart.alt} onChange={(alt) => onChange({ alt })} />,
+        'alt-text': tabbed && <AltTextSection alt={chart.alt} onChange={(alt) => onChange({ alt })} />,
         'chart-axes': !pie && !['other', 'radar', 'surface'].includes(chart.kind) && (
           <Section title="Axis titles">
             {axisField('X axis', bar ? chart.valTitle : chart.catTitle, bar ? 'valTitle' : 'catTitle')}
