@@ -258,7 +258,6 @@
 .rt-image {
   width: 120px;
   height: 90px;
-  background: #f1f1f2;
 }
 
 /* A preview drawn while the file was open (lib/previews): the page's top rises from the
