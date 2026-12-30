@@ -2,14 +2,14 @@
 
 import { darkPage, pdfDarkPage, useDarkPage, usePdfDarkPage } from '../../engine/pageColors'
 
-const isPdf = (kind: string) => kind === 'pdf' || kind === 'latex'
+const pageOf = (kind: string) => (kind === 'pdf' || kind === 'latex' ? pdfDarkPage() : darkPage())
 
 /** The dark page's colors a preview of this kind is drawn in now, or null for the real ones. A picture is always itself. */
-export const previewPage = (kind: string) => (kind === 'image' ? null : isPdf(kind) ? pdfDarkPage() : darkPage())
+export const previewPage = (kind: string) => (kind === 'image' ? null : pageOf(kind))
 
-/** Whether previews of a kind are dark, for a component, which draws again when that changes. */
+/** Whether a kind's cards are dark (but for a picture itself), for a component, which draws again when that changes. */
 export function useDarkPreviews(): (kind: string) => boolean {
   useDarkPage()
   usePdfDarkPage()
-  return (kind) => !!previewPage(kind)
+  return (kind) => !!pageOf(kind)
 }

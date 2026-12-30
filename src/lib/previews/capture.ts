@@ -16,7 +16,7 @@ const SAVE_DELAY = 400
 /** Give up on a first preview the editor can't draw yet (still laying out) after this many tries. */
 const TRIES = 4
 /** How long a closing tab waits for a preview that's still due. */
-const CLOSE_WAIT = 500
+const CLOSE_WAIT = 1000
 
 interface Watched {
   timer: number

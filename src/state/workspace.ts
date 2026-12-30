@@ -616,7 +616,7 @@ export const previewHooks = {
   saved: (_tabId: string) => {},
   /** What a tab's preview shows changed without a save (a LaTeX compile finished). */
   redraw: (_tabId: string) => {},
-  /** A tab is about to close: draws the preview it still owes, for half a second at most, as that needs its editor. */
+  /** A tab is about to close: draws the preview it still owes, for a second at most, as that needs its editor. */
   closing: async (_tabId: string): Promise<void> => {},
   /** It has closed. */
   closed: (_tabId: string) => {},

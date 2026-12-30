@@ -182,13 +182,20 @@ function paper(height: number) {
 /** The whole picture, with what's see-through in it left so. */
 export function imagePreview(image: HTMLCanvasElement): HTMLCanvasElement {
   const scale = Math.min(1, IMAGE_SIZE / Math.max(image.width, image.height))
-  const canvas = document.createElement('canvas')
-  canvas.width = Math.max(1, Math.round(image.width * scale))
-  canvas.height = Math.max(1, Math.round(image.height * scale))
-  const ctx = canvas.getContext('2d')!
-  ctx.imageSmoothingQuality = 'high'
-  ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
-  return canvas
+  const [width, height] = [image.width, image.height].map((v) => Math.max(1, Math.round(v * scale)))
+  // By halves: WebKit skips pixels when it shrinks a picture further at once, which breaks up small text.
+  let from = image
+  for (let by = 2 ** Math.max(0, Math.ceil(Math.log2(1 / scale)) - 1); ; by /= 2) {
+    const canvas = document.createElement('canvas')
+    canvas.width = width * by
+    canvas.height = height * by
+    const ctx = canvas.getContext('2d')!
+    ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(from, 0, 0, canvas.width, canvas.height)
+    if (from !== image) from.width = from.height = 0
+    if (by === 1) return canvas
+    from = canvas
+  }
 }
 
 const cssVar = (name: string, fallback: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback
