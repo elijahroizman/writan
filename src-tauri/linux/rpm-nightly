@@ -1,0 +1,2 @@
+This Writan is a nightly. Only nightly packages have this file (.github/workflows/build.yml), and
+while it's here the install script keeps stable releases in Writan's dnf repository from replacing it.

@@ -4,7 +4,7 @@
 import './share.css'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { agentEditsLeft, type AgentEdits, undoAgentEdits, type Undone, useAgentEdits, useAgentUndo } from '../collab/agentEdits'
+import { agentEditsLeft, type AgentEdits, loadAgentUndo, undoAgentEdits, type Undone, useAgentEdits, useAgentUndo } from '../collab/agentEdits'
 import { PeerAvatar } from '../collab/cursors'
 import { keyLabel } from '../lib/keys'
 import { Button } from './ui'
@@ -24,6 +24,7 @@ export function AgentUndoPanel({ tabId, anchor }: { tabId: string; anchor: React
   const [note, setNote] = useState<string | null>(null)
   // Read again after each undo.
   const [turn, setTurn] = useState(0)
+  useEffect(() => void loadAgentUndo(tabId)?.then(() => setTurn((n) => n + 1)), [tabId])
   const left = useMemo(() => new Map(agents.map((a) => [a.name, agentEditsLeft(tabId, a)])), [agents, tabId, turn])
 
   useLayoutEffect(() => {

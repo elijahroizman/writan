@@ -445,6 +445,41 @@ fn the_files_own_comments_are_shared_too() {
     assert_eq!(room.agree()["deleted"], json!(["0"]));
 }
 
+/// A reply is a change of no steps, between two that have some.
+#[test]
+fn what_was_typed_after_a_comment_stays_when_someone_elses_change_comes_in() {
+    let mut room = Room::open(commented(), 2);
+    let v = room.v(0);
+    caret(v, 2, 0);
+    v.insert_text("Out. ");
+    let out = v.collab_take().unwrap();
+    for text in ["One. ", "Two. "] {
+        v.insert_text(text);
+        v.collab_stage();
+        reply(v, "0", "Mia", "Yes");
+        v.collab_stage();
+    }
+    v.insert_text("Three. ");
+    v.collab_stage();
+    // Someone else's come in while the first is on its way.
+    for at in 1..4 {
+        caret(room.v(1), 0, 0);
+        room.v(1).insert_text("x");
+        let op = room.v(1).collab_take().unwrap();
+        let op = json!({ "seq": at, "client": "c1", "id": op["id"], "base": op["base"], "steps": op["steps"] });
+        for i in [0, 1] {
+            room.v(i).collab_receive(&op);
+        }
+    }
+    let op = json!({ "seq": 4, "client": "c0", "id": out["id"], "base": out["base"], "steps": out["steps"] });
+    for i in [0, 1] {
+        room.v(i).collab_receive(&op);
+    }
+    let now = texts(room.v(0));
+    assert_eq!([&now[0], &now[2]], ["xxxIntro", "Out. One. Two. Three. End"]);
+    assert_eq!(room.v(0).collab_lost(), json!([]));
+}
+
 #[test]
 fn saving_puts_the_markers_around_the_text() {
     let mut room = Room::open(commented(), 2);

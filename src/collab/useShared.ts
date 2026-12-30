@@ -7,7 +7,7 @@ export function useShared(tabId: string, engine: CollabEngine | null) {
   useEffect(() => {
     if (!engine) return undefined
     tabEngines.set(tabId, engine)
-    engine.nothingToUndo = () => offerAgentUndo(tabId)
+    engine.nothingToUndo = () => void offerAgentUndo(tabId)
     engine.undoLeft = (cmd, all, done) => noteUndoLeft(tabId, cmd, all, done)
     const detach = collabRuntime.attach(tabId, engine)
     return () => {
