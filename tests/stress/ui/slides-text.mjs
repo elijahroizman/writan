@@ -140,7 +140,7 @@ try {
       const w = window.__workspace.useWorkspace.getState()
       window.__slides.run({ cmd: 'markSaved' })
       await w.closeTab(w.activeId)
-      for (let i = 0; i < 40 && (photos.copies.size || photos.jobs.size || small.copies.size); i++) await new Promise((r) => setTimeout(r, 50))
+      for (let i = 0; i < 40 && photos.copies.size; i++) await new Promise((r) => setTimeout(r, 50))
       return [photos.copies.size, photos.jobs.size, small.copies.size]
     })
     check('closing the deck frees its photos', left.every((n) => n === 0), left.join())

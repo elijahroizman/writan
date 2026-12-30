@@ -3,7 +3,9 @@
 // canvas with the fonts already loaded), the top left of the sheet on show, the PDF sidebar's
 // thumbnail of page 1 (a LaTeX file's compiled PDF too), the image viewer's canvas, and the first
 // lines of a note or text file. All in the colors pages have on screen (engine/pageColors.ts).
-// Nothing here opens or lays out a file. Loaded lazily, when a preview is due.
+// Nothing here opens or lays out a file. What isn't all there yet (fonts, code that loads on demand,
+// the rest of a layout) is waited for or gives null: a stored preview stays until the file changes.
+// Loaded lazily, when a preview is due.
 
 import { draw } from '../../collab/agents/picture'
 import type { PaintItem, PaintStyle } from '../../engine/paint'
@@ -27,11 +29,12 @@ const IMAGE_SIZE = 400
 const shown = (css: string, role: PageRole = 'ink') => pageColor(css, role)
 const paperNow = () => shown('#ffffff', 'fill')
 
-/** Word: the top of the first page. */
+/** Word: the top of the first page, once the document is laid out whole. */
 export async function wordPreview(e: WordEngine): Promise<HTMLCanvasElement | null> {
-  if (!e.state.page.total) return null
-  let p = e.paintStandalone(0)
-  if (!(await e.drewWhole().catch(() => true))) p = e.paintStandalone(0)
+  if (!e.state.page.total || e.partial) return null
+  const paint = () => e.withFonts(() => e.paintStandalone(0))
+  let p = await paint()
+  if (!(await e.drewWhole())) p = await paint()
   if (!p.width) return null
   const view = { x: 0, y: 0, w: p.width, h: Math.min(p.height, p.width * PAGE_ASPECT) }
   return draw({ width: p.width, height: p.height, ...onScreen(p.items, e.styles), media: e.media, paper: paperNow() }, PREVIEW_WIDTH / p.width, [], view)
@@ -40,8 +43,8 @@ export async function wordPreview(e: WordEngine): Promise<HTMLCanvasElement | nu
 /** PowerPoint: the first slide. */
 export async function slidesPreview(e: SlidesEngine): Promise<HTMLCanvasElement | null> {
   if (!e.slides.length || !e.width) return null
-  let items = e.paintItems(0)
-  if (!(await e.drewWhole().catch(() => true))) items = e.paintItems(0)
+  await e.outlined()
+  const items = await e.drawWhole(() => e.paintItems(0), { outlines: true })
   // As the editor shows it: a dark slide, or one on a picture, stays as it is on a dark page.
   const { paper } = e.screenHtml(0)
   const look = paper ? { ...onScreen(items, e.styles, 'ink', paper), paper: paperNow() } : { items, styles: e.styles }
@@ -60,8 +63,11 @@ export async function sheetPreview(e: SheetsEngine): Promise<HTMLCanvasElement |
   const r1 = Math.min(g.rowAt(view.h), g.info.rows - 1)
   // First, as it brings the code that styles a PivotTable's cells too.
   const pictures = await e.paintPictures(s, true)
-  const painted = JSON.parse(e.doc.paint(s, 0, r1 + 1, 0, c1 + 1)) as { items: PaintItem[]; styles: PaintStyle[] }
-  e.styles.add(painted.styles)
+  const painted = await e.withFonts(() => {
+    const p = JSON.parse(e.doc.paint(s, 0, r1 + 1, 0, c1 + 1)) as { items: PaintItem[]; styles: PaintStyle[] }
+    e.styles.add(p.styles)
+    return p
+  })
   // Grid lines first, so filled cells cover them as they do in the editor.
   const items: PaintItem[] = []
   for (let c = 1; c <= c1 + 1; c++) items.push({ t: 'line', x1: g.left(g.x(c), 0), y1: 0, x2: g.left(g.x(c), 0), y2: view.h, color: '#e2e2e2', w: 1 })

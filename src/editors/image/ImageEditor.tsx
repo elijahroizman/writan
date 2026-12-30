@@ -3,7 +3,7 @@ import type { EditorProps } from '../../App'
 import { FindBar } from '../../components/Workbench'
 import { documentReady } from '../../lib/analytics/documents'
 import { registerActiveEditorFocus } from '../../lib/editorFocus'
-import { registerEditor, saveNear, useWorkspace } from '../../state/workspace'
+import { previewHooks, registerEditor, saveNear, useWorkspace } from '../../state/workspace'
 import { mountViewer, type ImageSearchResult, type ImageViewer } from './viewer'
 import './image.css'
 
@@ -34,6 +34,7 @@ export default function ImageEditor({ tab, active }: EditorProps) {
         opened = useWorkspace.getState().openUnsaved(bytes, name, { replace: opened, near: near() })
       },
       onSearchChanged: (result) => setFound(result),
+      onShown: () => previewHooks.redraw(tab.id),
     })
     instance.current = viewer
     const unregister = registerEditor(tab.id, {

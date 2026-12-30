@@ -957,6 +957,11 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     this.notify(true)
   }
 
+  /** Whether only the first blocks are laid out so far. */
+  get partial() {
+    return this.progressive
+  }
+
   /** Finishes laying out a large document whose first blocks opened progressively. */
   finishProgressive() {
     if (!this.progressive) return
