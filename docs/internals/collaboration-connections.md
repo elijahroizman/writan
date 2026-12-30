@@ -21,7 +21,7 @@ Sharing puts the host's iroh address, the session and a random key under a six-d
 - **The host sends the relay's token only after letting someone in.** Neither an invite nor a lookup's answer has it.
 - **Guessing codes is the directory's to limit**, by address. The host limits how many guests can connect and wait at once.
 
-**The directory is trusted to name the right computer.** It never sees a document, a change or the token, but it knows every code and key. A hacked one could name another computer, which could dial the host as the guest and pass everything on. iroh wouldn't notice, since each side does talk to the endpoint it dialed. On a local network, whoever answers a lookup first could do the same. Nightlies before 1.2 had both people compare two words against this. That's gone, because it was a step in every join that people had to do right for it to count. [Pairing computers](remote-files.md#two-words) still has it.
+**The directory is trusted to name the right computer.** It never sees a document, a change or the token, but it knows every code and key. A hacked one could name another computer, which could dial the host as the guest and pass everything on. iroh wouldn't notice, since each side does talk to the endpoint it dialed. On a local network, whoever answers a lookup first could do the same. Writan 1.2 had both people compare two words against this. That's gone, because it was a step in every join that people had to do right for it to count. [Pairing computers](remote-files.md#two-words) still has it.
 
 **Nothing a host writes is shown to someone who isn't in yet,** since it could say anything. Refusals are only codes, and the guest has its own text for them (`crates/collab-wasm/src/refusals.rs`). The host does see a guest's name.
 
