@@ -2,6 +2,7 @@ import { type ChangeEvent, useEffect, useRef, useState } from 'react'
 import { Section, Switch, TextArea } from '../components/ui'
 import type { AltText } from '../engine/alt'
 import { BlockRow } from './blocks'
+import { useTabbedSidebars } from '../state/settings'
 
 /** How long after the last key the document gets what was typed. */
 const PAUSE = 500
@@ -56,10 +57,11 @@ export function useTyped(value: string, onChange: (text: string) => void) {
 }
 
 /** The alt text of what's selected, in the inspector of all three Office editors. */
-export function AltTextSection({ alt, decorates = true, onChange }: { alt: AltText; decorates?: boolean; onChange: (alt: AltText) => void }) {
+export function AltTextSection({ alt, open = true, decorates = true, onChange }: { alt: AltText; open?: boolean; decorates?: boolean; onChange: (alt: AltText) => void }) {
+  const tabbed = useTabbedSidebars()
   const typed = useTyped(alt.text, (text) => !alt.decorative && onChange({ text, decorative: false }))
   return (
-    <Section title="Alt text">
+    <Section title="Alt text" collapsible={!tabbed} defaultOpen={tabbed || open || !!alt.text || alt.decorative}>
       <TextArea
         aria-label="Alt text"
         placeholder="Describe it for someone who can’t see it"

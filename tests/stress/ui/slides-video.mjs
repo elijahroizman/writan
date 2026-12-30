@@ -4,7 +4,7 @@
 // Vimeo video keeps the code it needs, in the player and in the saved file.
 // node tests/stress/ui/slides-video.mjs   (ENGINE=webkit for WebKit)
 import JSZip from 'jszip'
-import { check, done, inspectorTab, launch, start } from './harness.mjs'
+import { launch, start, check, done } from './harness.mjs'
 
 const { browser, context, page, logs } = await launch({ tauri: false })
 // No network: the poster falls back to a plain one, and the player is a stand-in page.
@@ -18,7 +18,6 @@ try {
   await canvas.waitFor()
   const elements = () => page.evaluate(() => window.__slides.elements)
 
-  await inspectorTab(page, 'Edit')
   await page.getByRole('button', { name: 'Media', exact: true }).click()
   // Only addresses that can play on the slide are taken.
   const before = (await elements()).length
@@ -85,7 +84,6 @@ try {
   await page.getByRole('button', { name: 'Remove', exact: true }).click()
   check('removing the link stops it', await page.locator('.sc-frame-overlay').count() === 0)
 
-  await inspectorTab(page, 'Edit')
   await page.getByRole('button', { name: 'Media', exact: true }).click()
   await field.fill('https://vimeo.com/123456/abcdef0123')
   await page.getByRole('button', { name: 'Add', exact: true }).click()

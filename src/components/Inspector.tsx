@@ -1,7 +1,7 @@
 import type { MouseEvent, ReactNode } from 'react'
 import { createContext, useEffect, useMemo, useRef, useState } from 'react'
 import { menuTaken } from '../lib/webMenu'
-import { isDefaultSidebar, sidebarKind, useSettings, type InspectorTabId, type SidebarKind } from '../state/settings'
+import { inspectorBlocks, isDefaultSidebar, sidebarKind, sidebarOf, useSettings, useTabbedSidebars, type InspectorTabId, type SidebarKind } from '../state/settings'
 import { useWorkspace } from '../state/workspace'
 import { PopoverMenu } from './ui'
 
@@ -55,17 +55,22 @@ export function Inspector({ docKind, children }: { docKind: string; children: Re
   )
 }
 
-/** The blocks there are for what's selected: those that show, then those that are hidden. */
+/** The inspector's blocks. With tabs, only those for what's selected: the ones that show, then the ones that are hidden. */
 function BlocksMenu({ kind, offered, anchor, onClose }: { kind: SidebarKind; offered: readonly Offered[]; anchor: { x: number; y: number }; onClose: () => void }) {
-  const config = useSettings((s) => s.sidebars[kind])
+  const config = useSettings((s) => sidebarOf(s, kind))
+  const defs = inspectorBlocks(kind, useTabbedSidebars())
   // A shortcut can go to another tab while it's open.
   useEffect(() => useWorkspace.subscribe((now, before) => now.activeId !== before.activeId && onClose()), [onClose])
   const { showBlock, resetSidebar, setOpen } = useSettings.getState()
   // As they were when it opened, so none moves from under the pointer.
-  const [groups] = useState(() => [
-    { heading: 'Shown', blocks: offered.filter(({ id }) => !config.hidden.includes(id)) },
-    { heading: 'Hidden', blocks: offered.filter(({ id }) => config.hidden.includes(id)) },
-  ])
+  const [groups] = useState(() =>
+    defs.some((b) => b.tab)
+      ? [
+          { heading: 'Shown', blocks: offered.filter(({ id }) => !config.hidden.includes(id)) },
+          { heading: 'Hidden', blocks: offered.filter(({ id }) => config.hidden.includes(id)) },
+        ]
+      : [{ heading: 'Show in inspector', blocks: config.order.map((id) => ({ id, name: defs.find((b) => b.id === id)?.label ?? id })) }],
+  )
   return (
     <PopoverMenu
       anchor={anchor}
@@ -82,7 +87,7 @@ function BlocksMenu({ kind, offered, anchor, onClose }: { kind: SidebarKind; off
             }
           }),
         ),
-        { label: 'Reset to default', separatorBefore: true, disabled: isDefaultSidebar(kind, config), onSelect: () => resetSidebar(kind) },
+        { label: 'Reset to default', separatorBefore: true, disabled: isDefaultSidebar(defs, config), onSelect: () => resetSidebar(kind) },
         { label: 'Reorder…', onSelect: () => setOpen(true, 'sidebars') },
       ]}
     />
