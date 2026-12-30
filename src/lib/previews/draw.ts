@@ -54,20 +54,24 @@ export async function slidesPreview(e: SlidesEngine): Promise<HTMLCanvasElement 
 /** Excel and CSV: the top left of the sheet on show, with light grid lines, as a 3:2 picture. */
 export async function sheetPreview(e: SheetsEngine): Promise<HTMLCanvasElement | null> {
   const s = e.state.sheet
-  const g = e.geometryOf(s)
-  if (!g.width || !g.height) return null
   // Five or six columns across, so the numbers still read at the card's size.
-  const w = Math.min(480, g.width)
-  const view = { x: g.left(0, w), y: 0, w, h: Math.min(320, g.height) }
-  const c1 = Math.min(g.colAt(view.w), g.info.cols - 1)
-  const r1 = Math.min(g.rowAt(view.h), g.info.rows - 1)
-  // First, as it brings the code that styles a PivotTable's cells too.
+  const paint = () => {
+    const g = e.geometryOf(s)
+    if (!g.width || !g.height) return null
+    const w = Math.min(480, g.width)
+    const view = { x: g.left(0, w), y: 0, w, h: Math.min(320, g.height) }
+    const c1 = Math.min(g.colAt(view.w), g.info.cols - 1)
+    const r1 = Math.min(g.rowAt(view.h), g.info.rows - 1)
+    const painted = JSON.parse(e.doc.paint(s, 0, r1 + 1, 0, c1 + 1)) as { items: PaintItem[]; styles: PaintStyle[] }
+    e.styles.add(painted.styles)
+    return { g, view, c1, r1, painted }
+  }
+  // Fonts first, as they can move rows, and what's on them. The pictures bring the code that styles a PivotTable's cells too.
+  await e.withFonts(paint)
   const pictures = await e.paintPictures(s, true)
-  const painted = await e.withFonts(() => {
-    const p = JSON.parse(e.doc.paint(s, 0, r1 + 1, 0, c1 + 1)) as { items: PaintItem[]; styles: PaintStyle[] }
-    e.styles.add(p.styles)
-    return p
-  })
+  const cellsNow = await e.withFonts(paint)
+  if (!cellsNow) return null
+  const { g, view, c1, r1, painted } = cellsNow
   // Grid lines first, so filled cells cover them as they do in the editor.
   const items: PaintItem[] = []
   for (let c = 1; c <= c1 + 1; c++) items.push({ t: 'line', x1: g.left(g.x(c), 0), y1: 0, x2: g.left(g.x(c), 0), y2: view.h, color: '#e2e2e2', w: 1 })

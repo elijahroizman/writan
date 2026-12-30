@@ -119,6 +119,11 @@ export class PdfEngine {
     return engine
   }
 
+  /** Whether the next call would have to start a worker and open the file again. */
+  get asleep() {
+    return !!this.suspended
+  }
+
   /**
    * Stop the worker and hand all its memory back (for a background tab with nothing unsaved).
    * It comes back by itself, reopening `bytes`, the next time anything is asked of it.

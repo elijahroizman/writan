@@ -95,7 +95,11 @@ async function draw(tabId: string, w: Watched) {
 
   const started = performance.now()
   const canvas = await editor.preview()
-  if (!canvas || !current()) return again()
+  if (!canvas) return again()
+  if (!current()) {
+    canvas.width = canvas.height = 0
+    return again()
+  }
   w.due = false
   const drawn = performance.now()
   const { width, height } = canvas
@@ -143,5 +147,9 @@ previewHooks.redraw = (tabId) => redraw(tabId, FIRST_DELAY)
 // Word and PDF tabs register before they have their document.
 whenReady(previewHooks.redraw)
 subscribePdfPageColors(() => watched.forEach((_, tabId) => redraw(tabId, COLORS_DELAY)))
+// One that couldn't be drawn in the background (a PDF asleep) is once it's looked at.
+useWorkspace.subscribe(({ activeId }, before) => {
+  if (activeId !== before.activeId && watched.get(activeId)?.due) redraw(activeId, FIRST_DELAY)
+})
 
 previewHooks.closing = stop
