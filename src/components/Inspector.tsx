@@ -15,9 +15,11 @@ export const InspectorTabs = createContext<{
   tab: InspectorTabId
   setTab: (tab: InspectorTabId) => void
   slot: HTMLElement | null
+  /** Opens its menu of blocks at a place on the screen. */
+  openMenu: (at: { x: number; y: number }) => void
   /** The blocks that would show now if none were hidden, for its menu. */
   offered: { current: readonly Offered[] }
-}>({ tab: 'edit', setTab: () => {}, slot: null, offered: { current: [] } })
+}>({ tab: 'edit', setTab: () => {}, slot: null, openMenu: () => {}, offered: { current: [] } })
 
 /** The inspector's column. Right-clicking it, even with every block hidden, picks which blocks it shows. */
 export function Inspector({ docKind, children }: { docKind: string; children: ReactNode }) {
@@ -30,7 +32,7 @@ export function Inspector({ docKind, children }: { docKind: string; children: Re
     if (scroll.current) scroll.current.scrollTop = 0
   }, [tab])
   const offered = useRef<readonly Offered[]>([])
-  const tabs = useMemo(() => ({ tab, setTab, slot, offered }), [tab, slot])
+  const tabs = useMemo(() => ({ tab, setTab, slot, offered, openMenu: setMenu }), [tab, slot])
   const openMenu = (e: MouseEvent) => {
     // React also passes on clicks in dialogs and menus that a block opened.
     if (!kind || !(e.currentTarget.contains(e.target as Node) || slot?.contains(e.target as Node)) || menuTaken(e.nativeEvent)) return

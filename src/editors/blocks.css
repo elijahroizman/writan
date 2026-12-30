@@ -75,10 +75,14 @@
 
 /* The inspector's tabs share its width. */
 .inspector-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   padding-bottom: 8px;
 }
 
 .inspector-tabs .pill-tabs {
+  flex: 1;
   flex-wrap: nowrap;
 }
 

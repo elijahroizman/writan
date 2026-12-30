@@ -9,7 +9,6 @@ import {
   ArrowDownAZ,
   ArrowDownZA,
   ArrowUpDown,
-  Baseline,
   Funnel,
   Grid2x2,
   RotateCw,
@@ -70,10 +69,10 @@ import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls,
 import { CropOverlay, type Rect } from '../../components/CropOverlay'
 import { finishAltText } from '../AltText'
 import { loadImage } from '../pptx/loadImage'
-import { Act, ActGrid, BlockRow, ColorButton, Count, FormatPainter, InsertBlock, painterActions, TabbedBlocks, Tools } from '../blocks'
+import { Act, ActGrid, BlockRow, ColorDots, Count, FormatPainter, InsertBlock, painterActions, TabbedBlocks, TEXT_COLORS, Tools } from '../blocks'
 import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
-import { Button, CenterState, Checkbox, ColorField, IconButton, NumberField, PopoverMenu, Section, SelectField, Switch, TextField, ThemeColorsButton } from '../../components/ui'
+import { Button, CenterState, Checkbox, ColorField, IconButton, NumberField, PopoverMenu, Section, SelectField, Switch, TextField } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
 import type { CellComment, SelectionStats, SortPlan } from '../../engine/sheets/engine'
 import { forgetCopy, readClipboard } from '../../engine/sheets/clipboard'
@@ -2918,9 +2917,8 @@ const CellTextSection = memo(function CellTextSection({
             </IconButton>
           </>
         )}
-        <ColorButton value={t.color} label="Text color" icon={<Baseline size={15} />} onChange={(hex) => onFormat({ color: hex })} />
-        {!t.csv && <ThemeColorsButton theme={engine.theme} value={t.color} onPick={(color) => onFormat({ color })} />}
       </Tools>
+      <ColorDots value={t.color} colors={TEXT_COLORS} label="Text color" theme={t.csv ? undefined : engine.theme} onChange={(color) => onFormat({ color })} />
       <CellFillFields look={fill} accent={engine.theme.find((c) => c[0] === 'accent1')?.[1] ?? '#4472C4'} theme={t.csv ? undefined : engine.theme} onChange={(look) => onFormat(fillPatch(look))}>
         <Act
           icon={<Grid2x2 size={15} />}
@@ -2994,12 +2992,16 @@ const CellAlignFields = memo(function CellAlignFields({
             {icon}
           </IconButton>
         ))}
+        <IconButton label={merged ? 'Unmerge' : 'Merge'} title={merged ? 'Unmerge cells' : 'Merge cells'} active={merged} onClick={onMerge}>
+          <Merge size={15} />
+        </IconButton>
+        <IconButton label="Wrap" title="Wrap text" active={wrap} onClick={() => onFormat({ wrap: !wrap })}>
+          <WrapText size={15} />
+        </IconButton>
+        <IconButton label="Shrink" title="Shrink text to fit its cell" active={shrink} onClick={() => onFormat({ shrink: !shrink })}>
+          <Shrink size={15} />
+        </IconButton>
       </Tools>
-      <ActGrid columns={3}>
-        <Act icon={<Merge size={15} />} label={merged ? 'Unmerge' : 'Merge'} title={merged ? 'Unmerge cells' : 'Merge cells'} onClick={onMerge} />
-        <Act icon={<WrapText size={15} />} label="Wrap" title="Wrap text" active={wrap} onClick={() => onFormat({ wrap: !wrap })} />
-        <Act icon={<Shrink size={15} />} label="Shrink" title="Shrink text to fit its cell" active={shrink} onClick={() => onFormat({ shrink: !shrink })} />
-      </ActGrid>
       {borderColor && (
         <div className="ed-pair">
           <SelectField value={BORDER_LINES.some((l) => l.value === borderStyle) ? borderStyle : null} placeholder="Other" options={BORDER_LINES} onChange={(style) => onFormat({ borderStyle: style })} />

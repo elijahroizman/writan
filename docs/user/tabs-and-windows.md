@@ -44,7 +44,7 @@ In Word, PowerPoint and Excel, the inspector has two tabs:
 - **Edit** has formatting, everything to insert, and the settings of what you've selected.
 - **Document** is about the document itself: its pages, theme or sheets, and checking its layout.
 
-Each tab is made of blocks. **Right-click the inspector** to turn them on or off. The menu lists the ones that apply to what you've selected: those that show first, then the hidden ones. **Reorder…** opens **Settings › Sidebars**, which has them all. These start hidden:
+Each tab is made of blocks. **Right-click the inspector**, or use the button beside the tabs, to turn them on or off. The menu lists the ones that apply to what you've selected: those that show first, then the hidden ones. **Reorder…** opens **Settings › Sidebars**, which has them all. These start hidden:
 
 | Document | Blocks to turn on |
 | --- | --- |
