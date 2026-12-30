@@ -17,7 +17,6 @@ import {
   Crop,
   FileSpreadsheet,
   Grid2x2,
-  Highlighter,
   Image as ImageIcon,
   Images,
   IndentDecrease,
@@ -26,6 +25,7 @@ import {
   Pencil,
   Link,
   List,
+  ListChevronsUpDown,
   ListEnd,
   ListOrdered,
   Milestone,
@@ -56,9 +56,9 @@ import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
 import { CanvasBar, FindBar, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
-import { Button, IconButton, NumberField, PopoverMenu, Section, SelectField, TableSizePicker, ThemeColorsButton } from '../../components/ui'
+import { Button, IconButton, normalizeHex, NumberField, PopoverMenu, Section, SelectField, TableSizePicker, ThemeColorsButton } from '../../components/ui'
 import { plainColor } from '../../lib/themeColors'
-import { Act, ActGrid, ColorDots, FormatPainter, InsertBlock, painterActions, TabbedBlocks, TEXT_COLORS, Tools } from '../blocks'
+import { Act, ActGrid, ColorDots, ColorPicks, FormatPainter, InsertBlock, painterActions, TabbedBlocks, TEXT_COLORS, ToolRow, Tools } from '../blocks'
 import { AltTextSection, finishAltText } from '../AltText'
 import { CheckSection } from '../../check/CheckSection'
 import type { CommentEditor } from '../../engine/word/comments'
@@ -896,14 +896,14 @@ function ReferenceActions({ canInsert, onReference }: { canInsert: boolean; onRe
     <Act icon={<Icon size={15} />} label={label} title={withKeys(hint, shortcut)} disabled={disabled} onMouseDown={(e) => e.preventDefault()} onClick={onClick} />
   )
   return (
-    <ActGrid fit>
+    <ActGrid lead>
       {action(Asterisk, 'Footnote', 'docx.footnote', 'Insert a footnote (Esc to return)', () => insertNote(editor, 'footnote'))}
-      {action(ListEnd, 'Endnote', 'docx.endnote', 'Insert an endnote (Esc to return)', () => insertNote(editor, 'endnote'))}
       {action(TableOfContents, 'Contents', 'docx.contents', 'Create a table of contents from headings', () => insertContents(editor))}
-      {action(Images, 'Table of figures', 'docx.figures', 'List captions by label', () => onReference('figures'))}
       {action(Captions, 'Caption', 'docx.caption', 'Caption the selected picture, table or equation', () => onReference('caption'), !canInsert && !inBox)}
-      {action(Milestone, 'Cross-reference', 'docx.cross-reference', 'Insert a cross-reference', () => onReference('reference'), !editor)}
       {action(Quote, 'Citation', 'docx.citation', 'Cite a source', () => onReference('citation'), !editor)}
+      {action(ListEnd, 'Endnote', 'docx.endnote', 'Insert an endnote (Esc to return)', () => insertNote(editor, 'endnote'))}
+      {action(Images, 'Table of figures', 'docx.figures', 'List captions by label', () => onReference('figures'))}
+      {action(Milestone, 'Cross-reference', 'docx.cross-reference', 'Insert a cross-reference', () => onReference('reference'), !editor)}
       {action(LibraryBig, 'Bibliography', 'docx.bibliography', 'List cited sources', () => onReference('bibliography'))}
       {action(Bookmark, 'Bookmark', 'docx.bookmark', 'Bookmark the selection', () => onReference('bookmark'), !canInsert && !inBox)}
       {action(RefreshCw, 'Update fields', 'docx.update-fields', 'Refresh numbers, references and tables of contents', () => updateFields(editor), !editor)}
@@ -955,7 +955,6 @@ function Inspector({
   const editor = useDocxEditor()
   const backToDocument = () => editor?.focus()
   const [tableOpen, setTableOpen] = useState(false)
-  const [highlightOpen, setHighlightOpen] = useState(false)
   const hasSelection = useHasSelectedText()
   const headerFooter = useHeaderFooterState()
   const canComment = useWordSelector((e) => !['readOnly', 'forms'].includes(e.state.restriction?.kind ?? ''), true)
@@ -988,7 +987,7 @@ function Inspector({
   const all = !selected
   const inserts = (
     <InsertBlock icons={!all}>
-      <ActGrid icons={!all}>
+      <ActGrid icons={!all} lead>
         <Act icon={<Table size={15} />} label="Table" active={tableOpen} onClick={() => setTableOpen(!tableOpen)} aria-expanded={tableOpen} />
         <ImageInsertTrigger className="act" title="Image">
           <ImageIcon size={15} />
@@ -1068,60 +1067,69 @@ function Inspector({
                   onEnter={backToDocument}
                 />
               </div>
-              <Tools>
-                <FormatPainter engine={editor} />
-                <CommandButton slot="text.bold" label={`Bold (${keyLabel('Mod+B')})`}>
-                  <Bold size={15} />
-                </CommandButton>
-                <CommandButton slot="text.italic" label={`Italic (${keyLabel('Mod+I')})`}>
-                  <Italic size={15} />
-                </CommandButton>
-                <CommandButton slot="text.underline" label={`Underline (${keyLabel('Mod+U')})`}>
-                  <Underline size={15} />
-                </CommandButton>
-                <CommandButton slot="text.strike" label="Strikethrough">
-                  <Strikethrough size={15} />
-                </CommandButton>
-                <CommandButton slot="script.super" label="Superscript">
-                  <Superscript size={15} />
-                </CommandButton>
-                <CommandButton slot="script.sub" label="Subscript">
-                  <Subscript size={15} />
-                </CommandButton>
-                <CommandButton slot="format.clear" label="Clear formatting">
-                  <RemoveFormatting size={15} />
-                </CommandButton>
-              </Tools>
-              <ColorDots value={color.value} colors={TEXT_COLORS} theme={theme} onChange={(hex) => color.execute(hex)} disabled={!color.isEnabled} label="Text color">
-                <IconButton
-                  label="Highlight"
-                  size="sm"
-                  active={highlightOpen || (!!highlight.value && highlight.value !== 'none')}
-                  aria-expanded={highlightOpen}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => setHighlightOpen(!highlightOpen)}
-                >
-                  <Highlighter size={14} />
-                </IconButton>
-              </ColorDots>
-              {highlightOpen && (
-                <div className="color-dots highlight-dots" role="group" aria-label="Highlight">
-                  {HIGHLIGHTS.map((h) => (
-                    <button
-                      key={h.value}
-                      type="button"
-                      aria-label={`${h.name} highlight`}
-                      aria-pressed={highlight.value === h.value}
-                      title={highlight.value === h.value ? `${h.name} highlight (click to remove)` : `${h.name} highlight`}
-                      className={`color-dot ${highlight.value === h.value ? 'on' : ''}`}
-                      style={{ background: h.color }}
-                      disabled={!highlight.isEnabled}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => highlight.execute(highlight.value === h.value ? 'none' : h.value)}
-                    />
-                  ))}
-                </div>
-              )}
+              <ToolRow>
+                <Tools label="Style">
+                  <CommandButton slot="text.bold" label={`Bold (${keyLabel('Mod+B')})`}>
+                    <Bold size={15} />
+                  </CommandButton>
+                  <CommandButton slot="text.italic" label={`Italic (${keyLabel('Mod+I')})`}>
+                    <Italic size={15} />
+                  </CommandButton>
+                  <CommandButton slot="text.underline" label={`Underline (${keyLabel('Mod+U')})`}>
+                    <Underline size={15} />
+                  </CommandButton>
+                  <CommandButton slot="text.strike" label="Strikethrough">
+                    <Strikethrough size={15} />
+                  </CommandButton>
+                </Tools>
+                <Tools label="Position">
+                  <CommandButton slot="script.super" label="Superscript">
+                    <Superscript size={15} />
+                  </CommandButton>
+                  <CommandButton slot="script.sub" label="Subscript">
+                    <Subscript size={15} />
+                  </CommandButton>
+                </Tools>
+                <Tools label="Formatting">
+                  <FormatPainter engine={editor} />
+                  <CommandButton slot="format.clear" label="Clear formatting">
+                    <RemoveFormatting size={15} />
+                  </CommandButton>
+                </Tools>
+              </ToolRow>
+              <ColorPicks
+                picks={[
+                  {
+                    label: 'Color',
+                    color: `#${normalizeHex(color.value) ?? '000000'}`,
+                    disabled: !color.isEnabled,
+                    colors: <ColorDots value={color.value} colors={TEXT_COLORS} theme={theme} onChange={(hex) => color.execute(hex)} disabled={!color.isEnabled} label="Text color" />,
+                  },
+                  {
+                    label: 'Highlight',
+                    color: HIGHLIGHTS.find((h) => h.value === highlight.value)?.color ?? null,
+                    disabled: !highlight.isEnabled,
+                    colors: (
+                      <div className="color-dots" role="group" aria-label="Highlight">
+                        {HIGHLIGHTS.map((h) => (
+                          <button
+                            key={h.value}
+                            type="button"
+                            aria-label={`${h.name} highlight`}
+                            aria-pressed={highlight.value === h.value}
+                            title={highlight.value === h.value ? `${h.name} highlight (click to remove)` : `${h.name} highlight`}
+                            className={`color-dot ${highlight.value === h.value ? 'on' : ''}`}
+                            style={{ background: h.color }}
+                            disabled={!highlight.isEnabled}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => highlight.execute(highlight.value === h.value ? 'none' : h.value)}
+                          />
+                        ))}
+                      </div>
+                    ),
+                  },
+                ]}
+              />
             </Section>
           </>
         ),
@@ -1135,52 +1143,58 @@ function Inspector({
         ),
         paragraph: (
           <Section title="Paragraph">
-            <Tools label="Alignment">
-              {(
-                [
-                  ['left', 'Align left', <AlignLeft size={15} key="l" />],
-                  ['center', 'Center', <AlignCenter size={15} key="c" />],
-                  ['right', 'Align right', <AlignRight size={15} key="r" />],
-                  ['justify', 'Justify', <AlignJustify size={15} key="j" />],
-                ] as const
-              ).map(([value, label, icon]) => (
-                <IconButton
-                  key={value}
-                  label={label}
-                  active={alignment === value}
-                  disabled={!alignCommands[value].isEnabled}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => alignCommands[value].execute()}
-                >
-                  {icon}
-                </IconButton>
-              ))}
-            </Tools>
-            <Tools>
-              <CommandButton slot="list.bullet" label="Bulleted list">
-                <List size={15} />
-              </CommandButton>
-              <CommandButton slot="list.numbered" label="Numbered list">
-                <ListOrdered size={15} />
-              </CommandButton>
-              <ListMenu />
-              <CommandButton slot="list.outdent" label="Decrease indent">
-                <IndentDecrease size={15} />
-              </CommandButton>
-              <CommandButton slot="list.indent" label="Increase indent">
-                <IndentIncrease size={15} />
-              </CommandButton>
-            </Tools>
-            <SelectField
-              label="Line spacing"
-              value={spacing.value != null ? String(spacing.value) : null}
-              options={(spacing.options.length ? spacing.options : [1, 1.15, 1.5, 2]).map((v) => ({ value: String(v), label: String(v) }))}
-              onChange={(v) => spacing.execute(Number(v))}
-              onPicked={backToDocument}
-              disabled={!spacing.isEnabled}
-              // Nothing set on the paragraph itself: it spaces lines as its style says.
-              placeholder="From style"
-            />
+            <ToolRow>
+              <Tools label="Alignment">
+                {(
+                  [
+                    ['left', 'Align left', <AlignLeft size={15} key="l" />],
+                    ['center', 'Center', <AlignCenter size={15} key="c" />],
+                    ['right', 'Align right', <AlignRight size={15} key="r" />],
+                    ['justify', 'Justify', <AlignJustify size={15} key="j" />],
+                  ] as const
+                ).map(([value, label, icon]) => (
+                  <IconButton
+                    key={value}
+                    label={label}
+                    active={alignment === value}
+                    disabled={!alignCommands[value].isEnabled}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => alignCommands[value].execute()}
+                  >
+                    {icon}
+                  </IconButton>
+                ))}
+              </Tools>
+              <Tools label="Indent">
+                <CommandButton slot="list.outdent" label="Decrease indent">
+                  <IndentDecrease size={15} />
+                </CommandButton>
+                <CommandButton slot="list.indent" label="Increase indent">
+                  <IndentIncrease size={15} />
+                </CommandButton>
+              </Tools>
+            </ToolRow>
+            <ToolRow>
+              <Tools label="Lists">
+                <CommandButton slot="list.bullet" label="Bulleted list">
+                  <List size={15} />
+                </CommandButton>
+                <CommandButton slot="list.numbered" label="Numbered list">
+                  <ListOrdered size={15} />
+                </CommandButton>
+                <ListMenu />
+              </Tools>
+              <SelectField
+                label={<ListChevronsUpDown size={15} aria-label="Line spacing" />}
+                value={spacing.value != null ? String(spacing.value) : null}
+                options={(spacing.options.length ? spacing.options : [1, 1.15, 1.5, 2]).map((v) => ({ value: String(v), label: String(v) }))}
+                onChange={(v) => spacing.execute(Number(v))}
+                onPicked={backToDocument}
+                disabled={!spacing.isEnabled}
+                // Nothing set on the paragraph itself: it spaces lines as its style says.
+                placeholder="From style"
+              />
+            </ToolRow>
           </Section>
         ),
         spacing: (

@@ -58,7 +58,7 @@ const tool = async (name, args = {}) => (await mcp('tools/call', { name, argumen
 const text = (page) => page.evaluate(() => document.querySelector('.docx-pages').innerText.trim())
 const type = (page, words) => page.evaluate((words) => { for (const ch of words) window.__docxEditor.run({ cmd: 'insertText', text: ch }) }, words)
 const share = (page) => page.evaluate(() => window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId] ?? null)
-const banner = (page) => page.locator('.collab-banner').innerText()
+const banner = (page) => page.locator('.notice').innerText()
 async function join(page, invite) {
   await page.getByRole('tab', { name: 'Home' }).click()
   await page.getByRole('button', { name: 'Join a shared document…' }).click()
@@ -130,7 +130,7 @@ try {
   })
   await b.page.waitForTimeout(150)
   await ask.getByRole('button', { name: 'Remove' }).click()
-  await b.page.locator('.collab-banner').waitFor()
+  await b.page.locator('.notice').waitFor()
   await b.page.evaluate(() => clearInterval(window.__typing))
   const told = await banner(b.page)
   check('they’re told who removed them', /^Ada removed you from this document/.test(told) && /This copy is yours now; save a copy to keep it\./.test(told), told)

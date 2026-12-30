@@ -17,7 +17,6 @@ import {
   FlipHorizontal2,
   FlipVertical2,
   Group,
-  Highlighter,
   IndentDecrease,
   IndentIncrease,
   Image as ImageIcon,
@@ -394,7 +393,7 @@ const InsertSection = memo(function InsertSection({
   return (
     <>
       <InsertBlock icons={icons}>
-        <ActGrid icons={icons}>
+        <ActGrid icons={icons} lead>
           <Act icon={<Type size={15} />} label="Text box" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'insertTextBox' })} />
           <Act
             icon={<Shapes size={15} />}
@@ -838,7 +837,6 @@ const TextSection = memo(function TextSection({ engine, count }: { engine: Slide
   const json = useEngineSelector(engine, (e) => e.selectedTextJson(), 'null')
   const style = useMemo(() => JSON.parse(json) as SelectedText | null, [json])
   const theme = useThemeColors(engine)
-  const [highlighting, setHighlighting] = useState(false)
   if (!style) return null
   const set = (patch: TextPatch) => engine.run({ cmd: 'textStyle', patch })
   const fonts = Array.from(new Set([engine.theme.body, engine.theme.heading, ...FONTS].filter(Boolean)))
@@ -853,42 +851,53 @@ const TextSection = memo(function TextSection({ engine, count }: { engine: Slide
           theme={theme}
           fonts={fonts}
           onChange={set}
-          before={<FormatPainter engine={engine} />}
-          beside={
-            <IconButton label="Highlight" size="sm" active={highlighting || (!!style.highlight && style.highlight !== 'none')} aria-expanded={highlighting} onMouseDown={(e) => e.preventDefault()} onClick={() => setHighlighting(!highlighting)}>
-              <Highlighter size={14} />
-            </IconButton>
-          }
-          after={
+          marks={
             <>
-              <IconButton label="Superscript" active={style.script === 'super'} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ script: style.script === 'super' ? 'none' : 'super' })}>
-                <Superscript size={15} />
-              </IconButton>
-              <IconButton label="Subscript" active={style.script === 'sub'} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ script: style.script === 'sub' ? 'none' : 'sub' })}>
-                <Subscript size={15} />
-              </IconButton>
-              <IconButton label="Bulleted list" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'bullet' })}>
-                <List size={15} />
-              </IconButton>
-              <IconButton label="Numbered list" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'numbered' })}>
-                <ListOrdered size={15} />
-              </IconButton>
-              <IconButton label="Decrease indent" disabled={style.level === 0} onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'listLevel', by: -1 })}>
-                <IndentDecrease size={15} />
-              </IconButton>
-              <IconButton label="Increase indent" disabled={style.level === 8} onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'listLevel', by: 1 })}>
-                <IndentIncrease size={15} />
-              </IconButton>
+              <Tools label="Position">
+                <IconButton label="Superscript" active={style.script === 'super'} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ script: style.script === 'super' ? 'none' : 'super' })}>
+                  <Superscript size={15} />
+                </IconButton>
+                <IconButton label="Subscript" active={style.script === 'sub'} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ script: style.script === 'sub' ? 'none' : 'sub' })}>
+                  <Subscript size={15} />
+                </IconButton>
+              </Tools>
+              <Tools label="Formatting">
+                <FormatPainter engine={engine} />
+              </Tools>
             </>
           }
+          beside={
+            <>
+              <Tools label="Lists">
+                <IconButton label="Bulleted list" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'bullet' })}>
+                  <List size={15} />
+                </IconButton>
+                <IconButton label="Numbered list" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'numbered' })}>
+                  <ListOrdered size={15} />
+                </IconButton>
+              </Tools>
+              <Tools label="Indent">
+                <IconButton label="Decrease indent" disabled={style.level === 0} onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'listLevel', by: -1 })}>
+                  <IndentDecrease size={15} />
+                </IconButton>
+                <IconButton label="Increase indent" disabled={style.level === 8} onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'listLevel', by: 1 })}>
+                  <IndentIncrease size={15} />
+                </IconButton>
+              </Tools>
+            </>
+          }
+          highlight={{
+            label: 'Highlight',
+            color: style.highlight && style.highlight !== 'none' ? style.highlight : null,
+            colors: (
+              <ColorDots label="Highlight" value={style.highlight} colors={HIGHLIGHTS} onChange={(hex) => set({ highlight: `#${hex}` })}>
+                <IconButton label="No highlight" size="sm" onMouseDown={(e) => e.preventDefault()} onClick={() => set({ highlight: 'none' })}>
+                  <SquareDashed size={14} />
+                </IconButton>
+              </ColorDots>
+            ),
+          }}
         />
-        {highlighting && (
-          <ColorDots label="Highlight" value={style.highlight} colors={HIGHLIGHTS} onChange={(hex) => set({ highlight: `#${hex}` })}>
-            <IconButton label="No highlight" size="sm" onMouseDown={(e) => e.preventDefault()} onClick={() => set({ highlight: 'none' })}>
-              <SquareDashed size={14} />
-            </IconButton>
-          </ColorDots>
-        )}
       </Section>
     </>
   )

@@ -209,7 +209,7 @@ export function Workbench({
 const NO_PANELS = { left: false, right: false }
 
 /** A side panel's width: the one dragged to (Resizer sets it on <html>), else the stylesheet's. */
-export const panelWidth = (side: 'left' | 'right') => parseFloat(document.documentElement.style.getPropertyValue(`--${side}-w`)) || (side === 'left' ? 236 : 272)
+export const panelWidth = (side: 'left' | 'right') => parseFloat(document.documentElement.style.getPropertyValue(`--${side}-w`)) || (side === 'left' ? 236 : 280)
 
 /** A split view pane's name, over its document; the focused pane's is highlighted. */
 function SplitHead({ tab }: { tab: DocTab }) {

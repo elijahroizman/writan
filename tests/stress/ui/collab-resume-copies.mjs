@@ -26,7 +26,7 @@ const text = (page) => page.evaluate(() => document.querySelector('.view[data-ac
 const has = (page, words) => settled(() => text(page), (t) => t.includes(words)).then((t) => t.includes(words))
 const type = (page, words) => page.evaluate((text) => window.__docxEditor.run({ cmd: 'insertText', text }), words)
 const close = (page) => page.evaluate(() => window.__workspace.useWorkspace.getState().closeTab())
-const banner = (page) => page.locator('.collab-banner').innerText().catch(() => '')
+const banner = (page) => page.locator('.notice').innerText().catch(() => '')
 const log = () => join(dir, 'collab', readdirSync(join(dir, 'collab')).find((n) => n.startsWith('host-')), 'log')
 
 /** Opens a sample as a file of its own, and shares it. */

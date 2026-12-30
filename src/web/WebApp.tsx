@@ -9,13 +9,13 @@ import '../components/settings.css'
 // their Share panel, joined through the same directory and connection as the app's Join. A test
 // can give a standalone relay's invite instead (#ws://…/v1/<session>?token=…).
 
-import { Download, FileDown, FileWarning } from 'lucide-react'
+import { Download, FileDown, FileWarning, Unplug } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Dialogs } from '../components/Dialogs'
 import { EditorSlot } from '../components/EditorSlot'
 import { AgentUndoButton } from '../components/AgentUndoButton'
 import { ShareButton, ShareFaces } from '../components/ShareButton'
-import { Button, CenterState, KindIcon, LinkButton, Logo, Spinner, Switch, TextField } from '../components/ui'
+import { Button, CenterState, KindIcon, LinkButton, Logo, Notice, Spinner, Switch, TextField } from '../components/ui'
 import { LostChanges } from '../collab/LostChanges'
 import { OtherVersion } from '../collab/version'
 import { engineOf, finishTyping, join, SHAREABLE, useCollab } from '../collab/session'
@@ -227,15 +227,11 @@ function Joined({ tabId }: { tabId: string }) {
         </Button>
         <DownloadWritan place="top_bar" primary />
       </header>
-      {(over || reconnecting) && (
-        <div className="collab-banner" role="status">
-          <span>{message}</span>
-        </div>
-      )}
       <div className="app-body">
         <div className="views">
           <EditorSlot tab={tab} active />
         </div>
+        {(over || reconnecting) && message && <Notice icon={reconnecting ? <Spinner size={16} /> : <Unplug size={16} />} text={message} />}
       </div>
       <LostChanges tabId={tabId} />
       {reportOpen && (

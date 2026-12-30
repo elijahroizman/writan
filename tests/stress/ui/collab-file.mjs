@@ -89,7 +89,7 @@ try {
 
   await a.page.getByRole('button', { name: 'Shared on your network' }).click()
   await a.page.getByRole('button', { name: 'Stop sharing' }).click()
-  await b.page.locator('.collab-banner').waitFor()
+  await b.page.locator('.notice').waitFor()
 
   check('the file goes when sharing ends', (await settled(folders, (all) => !all.length)).length === 0)
 } catch (err) {

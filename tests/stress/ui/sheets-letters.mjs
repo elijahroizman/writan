@@ -66,6 +66,7 @@ try {
   await keys('End')
   await page.keyboard.type('s')
   await back(5)
+  await view.getByRole('button', { name: 'Color', exact: true }).click()
   await view.getByLabel('Theme colors').first().click()
   await page.getByRole('menuitem', { name: 'Accent 2', exact: true }).click()
   await view.getByRole('textbox', { name: 'Font size' }).fill('8')

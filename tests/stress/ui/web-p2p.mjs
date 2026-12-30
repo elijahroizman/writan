@@ -89,7 +89,7 @@ try {
   // A drop reconnects with the seat the host gave the browser, with edits meanwhile kept.
   const tabId = await b.page.evaluate(() => window.__workspace.useWorkspace.getState().activeId)
   check('the test can drop the guest', await b.page.evaluate((id) => window.__collabTest.drop(id, true), tabId))
-  await b.page.locator('.collab-banner').waitFor()
+  await b.page.locator('.notice').waitFor()
   await b.page.locator('.docx-content-mount').click({ position: { x: 200, y: 120 } })
   await b.page.keyboard.press('Control+End')
   await b.page.keyboard.type(' Bo while offline.')

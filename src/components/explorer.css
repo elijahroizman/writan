@@ -1,11 +1,11 @@
 /* The open folder's sidebar (Explorer.tsx): one block in a padded column, like a document's sidebar. */
 .explorer {
   width: var(--explorer-w, 236px);
-  padding: 8px 0 8px 8px;
+  padding: 8px;
 }
 
 .explorer .sidebar-resizer {
-  right: -4px;
+  right: -3px;
 }
 
 .explorer-block {
@@ -13,8 +13,8 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 6px;
+  gap: 6px;
+  padding: 0;
   border-radius: var(--radius);
   background: var(--block);
 }
@@ -26,18 +26,19 @@
 
 .explorer-head {
   flex: none;
-  height: 26px;
+  height: 28px;
   display: flex;
   align-items: center;
   gap: 7px;
-  padding-left: 6px;
-  color: var(--fg-muted);
-  font-size: 12px;
+  padding-left: 8px;
+  color: var(--fg);
+  font-size: var(--text-md);
+  font-weight: 600;
 }
 
 .explorer-head > svg {
   flex: none;
-  color: var(--fg-faint);
+  color: var(--fg-muted);
 }
 
 .explorer-head .title {
@@ -98,6 +99,7 @@
   color: var(--fg-muted);
   text-align: left;
   white-space: nowrap;
+  font-weight: 400;
 }
 
 .explorer-row:hover {
@@ -111,7 +113,8 @@
 }
 
 .explorer-row.active {
-  background: var(--selected);
+  background: var(--on);
+  font-weight: 500;
 }
 
 .explorer-row.dir svg,
@@ -150,13 +153,14 @@
   margin-left: auto;
   overflow: hidden;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
   text-overflow: ellipsis;
+  font-weight: 400;
 }
 
 .explorer-empty {
   flex: none;
   margin: 0;
   padding: 6px 8px;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }

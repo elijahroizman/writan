@@ -44,8 +44,10 @@ try {
     await within.getByLabel('Theme colors').last().click()
     await page.getByRole('menuitem', { name, exact: true }).click()
   }
+  await block('Cells').getByRole('button', { name: 'Color', exact: true }).click()
   await theme(block('Cells').getByRole('group', { name: 'Text color' }), 'Accent 2')
   await becomes('text takes a color of the theme', (c) => c.color.endsWith('@accent2'))
+  await block('Cells').getByRole('button', { name: 'Fill', exact: true }).click()
   const fill = view.locator('.field', { hasText: 'Fill' }).locator('select')
   await fill.selectOption('color')
   await theme(block('Cells'), 'Accent 1, 40% lighter')

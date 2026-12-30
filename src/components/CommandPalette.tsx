@@ -698,7 +698,6 @@ export function CommandPalette() {
             aria-activedescendant={shown[index] ? `palette-${index}` : undefined}
             onChange={(e) => setQuery(e.currentTarget.value)}
           />
-          <kbd className="palette-esc">esc</kbd>
         </label>
         <div className="palette-list" id="palette-list" role="listbox" ref={list}>
           {shown.length === 0 && <div className="palette-empty">Nothing matches “{q}”.</div>}
@@ -732,6 +731,18 @@ export function CommandPalette() {
               </div>
             )
           })}
+        </div>
+        <div className="palette-keys" aria-hidden>
+          <span>
+            <Kbd keys="ArrowUp" />
+            <Kbd keys="ArrowDown" /> Move
+          </span>
+          <span>
+            <Kbd keys="Enter" /> Open
+          </span>
+          <span>
+            <Kbd keys="Escape" /> Close
+          </span>
         </div>
       </div>
     </Modal>

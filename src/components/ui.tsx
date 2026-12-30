@@ -3,14 +3,14 @@
 // Colours, radii and type come from the tokens at the top of styles/app.css (the brand board's
 // light and dark palettes), which themes override.
 
-import { Check, ChevronDown, Copy, FileText } from 'lucide-react'
+import { Check, ChevronDown, Copy, FileText, X } from 'lucide-react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, InputHTMLAttributes, TextareaHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { createContext, Fragment, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { DocKind } from '../lib/kinds'
 import { KINDS } from '../lib/kinds'
 import { LOGO_PATHS, LOGO_SHADES } from '../lib/logo'
-import { keyLabel } from '../lib/keys'
+import { keyCaps } from '../lib/keys'
 import { useModalFocus } from '../lib/modalFocus'
 import { isChoice, plainColor, themeChoices, type ThemeColors } from '../lib/themeColors'
 
@@ -68,11 +68,36 @@ export function KindIcon({ kind, size = 14 }: { kind: DocKind; size?: number }) 
   return <Icon size={size} strokeWidth={1.75} />
 }
 
-/** A file type's icon on a soft gray tile, as on Home's cards and in pickers. File types are gray: blue means selected. */
+/** A file type's icon on a soft gray tile, as on Home's cards and in pickers. File types are gray, so the accent stays for what to do next. */
 export function DocBadge({ kind, size = 22 }: { kind: DocKind; size?: number }) {
   return (
     <span className="doc-icon" style={{ width: size, height: size }}>
       <KindIcon kind={kind} size={Math.round(size * 0.62)} />
+    </span>
+  )
+}
+
+/** What a kind of file is shaped like. */
+export const shapeOf = (kind: string) => (kind === 'pptx' ? 'slide' : kind === 'xlsx' || kind === 'csv' ? 'sheet' : kind === 'image' ? 'image' : 'page')
+
+/** A blank file as a small drawing: a page, a slide or a sheet on white paper, with its kind's icon. */
+export function KindShape({ kind }: { kind: DocKind }) {
+  const shape = shapeOf(kind)
+  return (
+    <span className={`rt-paper rt-${shape}`} aria-hidden>
+      {shape === 'sheet' && <span className="rt-grid" />}
+      {shape === 'page' && (
+        <span className="rt-lines">
+          <i />
+          <i />
+          <i />
+          <i />
+          <i />
+        </span>
+      )}
+      <span className="rt-icon">
+        <KindIcon kind={kind} size={shape === 'page' ? 20 : 18} />
+      </span>
     </span>
   )
 }
@@ -188,7 +213,7 @@ export function Section({
     onOpenChange?.(next)
   }
   const mounted = open || keepMounted
-  // A soft block in a sidebar or inspector column, with a quiet gray head.
+  // A card in the inspector, or a flat part of the sidebar, under its title.
   return (
     <section className={`section ${open ? '' : 'collapsed'}`}>
       <header className="section-header">
@@ -756,15 +781,46 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
 
 /* ───────────────────────── Text ───────────────────────── */
 
-/** A shortcut, a Hotkeys string (Mod+Shift+K) shown in this platform's keys. Renders nothing for an empty one. */
+/** A shortcut, a Hotkeys string (Mod+Shift+K) shown as this platform's keys, a cap for each. Renders nothing for an empty one. */
 export function Kbd({ keys, className = '' }: { keys: string | null | undefined; className?: string }) {
   if (!keys) return null
-  return <kbd className={`kbd ${className}`}>{keyLabel(keys)}</kbd>
+  return (
+    <kbd className={`kbd ${className}`}>
+      {keyCaps(keys).map((cap, i) => (
+        <kbd key={i}>{cap}</kbd>
+      ))}
+    </kbd>
+  )
 }
 
 /** Secondary text under a label: “muted” for something to read, “faint” for something to skim. */
 export function Hint({ tone = 'muted', as: Tag = 'span', className = '', children }: { tone?: 'muted' | 'faint'; as?: 'span' | 'p'; className?: string; children: ReactNode }) {
   return <Tag className={`hint ${tone} ${className}`}>{children}</Tag>
+}
+
+/**
+ * Something to know about the document that's open, floating over its foot, so the document never moves.
+ * The first sentence of `text` is what happened and stands out; the rest is what to do. It can be
+ * hidden until it says something else.
+ */
+export function Notice({ icon, text, children }: { icon: ReactNode; text: string; children?: ReactNode }) {
+  const [hidden, setHidden] = useState('')
+  if (hidden === text) return null
+  const end = /[.…] /.exec(text)
+  const [first, rest] = end ? [text.slice(0, end.index + 1), text.slice(end.index + 1)] : [text, '']
+  return (
+    <div className="notice" role="status">
+      <span className="notice-icon">{icon}</span>
+      <p>
+        <strong>{first}</strong>
+        {rest}
+      </p>
+      {children}
+      <IconButton label="Hide" size="sm" onClick={() => setHidden(text)}>
+        <X size={14} />
+      </IconButton>
+    </div>
+  )
 }
 
 /** A dashed box saying there's nothing here yet. */
@@ -943,27 +999,6 @@ export function PillTabs<T extends string>({
           {o.color && <span className="pill-dot" style={{ background: o.color }} />}
           {o.label}
         </button>
-      ))}
-    </div>
-  )
-}
-
-/** Steps as dots: where you are in a short sequence (the welcome tour). */
-export function StepDots({ count, current, onPick, label = 'Steps' }: { count: number; current: number; onPick?: (index: number) => void; label?: string }) {
-  const id = useId()
-  return (
-    <div className="step-dots" role="tablist" aria-label={label}>
-      {Array.from({ length: count }, (_, i) => (
-        <button
-          key={`${id}-${i}`}
-          type="button"
-          role="tab"
-          aria-selected={i === current}
-          aria-label={`Step ${i + 1} of ${count}`}
-          className={i === current ? 'on' : i < current ? 'past' : ''}
-          disabled={!onPick}
-          onClick={() => onPick?.(i)}
-        />
       ))}
     </div>
   )

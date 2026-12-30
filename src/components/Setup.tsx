@@ -21,11 +21,13 @@ import { getUpdateChannel, setUpdateChannel } from '../state/updateChannel'
 import { useWorkspace } from '../state/workspace'
 import { useAgentSetup, useInstalledAgents } from './AiSettings'
 import { ModePicker, ThemeGrid } from './ThemePicker'
-import { Button, LinkButton, Logo, Modal, Segmented, Spinner, StepDots, Switch } from './ui'
+import { Button, LinkButton, Logo, Modal, Segmented, Spinner, Switch } from './ui'
 
 const PRIVACY_URL = 'https://github.com/elijahroizman/writan/blob/main/PRIVACY.md'
 
-type Step = 'welcome' | 'look' | 'agents' | 'details'
+type Step = 'look' | 'agents' | 'details'
+
+const STEPS: Record<Step, string> = { look: 'Look', agents: 'AI agents', details: 'Last details' }
 
 /** What happened on the way, for `onboarding_finished`. */
 interface Progress {
@@ -37,18 +39,18 @@ interface Progress {
 
 /**
  * The first run (state/setup.ts), and again from Settings › General › Show the tour again. Up to
- * four steps in the panel under the tabs: welcome, a look, AI agents, and the last details
- * (default apps, the terminal command, LaTeX, the update channel and usage data). AI agents lists
+ * three steps in a window, listed beside them: a look, AI agents, and the last details (default
+ * apps, the terminal command, LaTeX, the update channel and usage data). AI agents lists
  * only the agents installed here, and there's no such step when there are none. Back and Continue
  * move between them and Enter continues. There's no skipping: the last step asks about usage
  * data, and the update channel and that choice are recorded when it finishes.
  */
 export default function SetupScreen() {
-  const progress = useRef<Progress>({ connected: new Set(), cli: false, seen: new Set(['welcome']) })
+  const progress = useRef<Progress>({ connected: new Set(), cli: false, seen: new Set(['look']) })
   const agents = useInstalledAgents()
   // While Writan is still looking, the step stays: it's usually done long before anyone gets there.
-  const steps: Step[] = agents?.length === 0 ? ['welcome', 'look', 'details'] : ['welcome', 'look', 'agents', 'details']
-  const [current, setCurrent] = useState<Step>('welcome')
+  const steps: Step[] = agents?.length === 0 ? ['look', 'details'] : ['look', 'agents', 'details']
+  const [current, setCurrent] = useState<Step>('look')
   // The step after it, if the one shown has just gone: only the agents step can go.
   const step = steps.includes(current) ? steps.indexOf(current) : steps.indexOf('details')
   const gone = !steps.includes(current)
@@ -60,6 +62,7 @@ export default function SetupScreen() {
   const [channel, setChannel] = useState<UpdateChannel>(getUpdateChannel)
   const [analytics, setAnalyticsOn] = useState(() => analyticsShownOn(useAnalytics.getState().choice))
   const root = useRef<HTMLDivElement>(null)
+  const theme = useWorkspace((s) => s.theme)
   const last = step === steps.length - 1
   const furthest = Math.max(...steps.map((s, i) => (progress.current.seen.has(s) ? i : 0)))
 
@@ -108,8 +111,22 @@ export default function SetupScreen() {
     <Modal dim="blur" layer="welcome">
       <div ref={root} className="welcome" role="dialog" aria-modal="true" aria-labelledby="welcome-title" data-step={steps[step]}>
         <div className="welcome-flow">
+          <aside className="welcome-side">
+            <Logo size={44} variant={theme === 'light' ? 'light' : 'dark'} />
+            <h1>Welcome to Writan</h1>
+            <p>Word, PowerPoint, Excel and PDF, on your computer.</p>
+            <ol>
+              {steps.map((s, i) => (
+                <li key={s}>
+                  <button type="button" className={i === step ? 'on' : ''} aria-current={i === step ? 'step' : undefined} disabled={i > furthest} onClick={() => show(i)}>
+                    <span className="welcome-mark">{i < step ? <Check size={12} strokeWidth={2.5} /> : i + 1}</span>
+                    {STEPS[s]}
+                  </button>
+                </li>
+              ))}
+            </ol>
+          </aside>
           <div className="welcome-page" key={steps[step]}>
-            {steps[step] === 'welcome' && <WelcomeStep />}
             {steps[step] === 'look' && <LookStep />}
             {steps[step] === 'agents' && <AgentsStep ids={agents} onConnected={(id) => progress.current.connected.add(id)} />}
             {steps[step] === 'details' && (
@@ -118,8 +135,6 @@ export default function SetupScreen() {
           </div>
 
           <div className="welcome-nav">
-            <span className="welcome-nav-start" />
-            <StepDots count={steps.length} current={step} onPick={(i) => i <= furthest && show(i)} />
             <span className="welcome-nav-end">
               {step > 0 && (
                 <Button variant="quiet" onClick={() => show(step - 1)}>
@@ -141,21 +156,9 @@ export default function SetupScreen() {
 function Head({ title, line }: { title: ReactNode; line?: ReactNode }) {
   return (
     <header className="welcome-head">
-      <h1 id="welcome-title">{title}</h1>
+      <h2 id="welcome-title">{title}</h2>
       {line && <p>{line}</p>}
     </header>
-  )
-}
-
-/* ───────────────────────── Welcome ───────────────────────── */
-
-function WelcomeStep() {
-  const theme = useWorkspace((s) => s.theme)
-  return (
-    <div className="welcome-hello">
-      <Logo size={64} variant={theme === 'light' ? 'light' : 'dark'} />
-      <Head title="Welcome to Writan" line="Word, PowerPoint, Excel and PDF, on your computer." />
-    </div>
   )
 }
 

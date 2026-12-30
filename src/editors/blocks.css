@@ -1,11 +1,13 @@
 /* The editors' sidebar and inspector pieces, inside the shell's soft blocks (`Section`).
-   One type style: 13px, 12px gray secondary text, weights 400 and 500. Blue only when on. */
+   Everything in a block starts on the same line as its title. Rows that light up under the pointer
+   reach a little past it on both sides, so their icons stay on that line too. */
 
 /* Quiet icon + label rows, two to a line. */
 .act-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 2px;
+  gap: 0 4px;
+  margin: 0 -4px;
 }
 
 .act-grid.fit {
@@ -22,13 +24,13 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 7px;
+  padding: 0 6px;
   border: 0;
   border-radius: var(--radius-sm);
   background: none;
-  color: var(--fg-muted);
+  color: var(--fg);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 400;
   text-align: left;
 }
@@ -37,7 +39,7 @@
   flex: none;
   width: 15px;
   height: 15px;
-  color: var(--fg-faint);
+  color: var(--fg-muted);
 }
 
 .act .act-label {
@@ -53,8 +55,8 @@
 }
 
 .act.on {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--on);
+  color: var(--fg);
 }
 
 .act.on > svg {
@@ -73,34 +75,100 @@
   margin-left: auto;
 }
 
-/* The inspector's tabs share its width. */
+/* The inspector's tabs share its width, in a track like every other choice of a few (.segmented). */
 .inspector-tabs {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   padding-bottom: 8px;
 }
 
 .inspector-tabs .pill-tabs {
   flex: 1;
   flex-wrap: nowrap;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--well);
+  box-shadow: var(--well-shadow);
 }
 
 .inspector-tabs .pill-tabs button {
   flex: 1;
   min-width: 0;
+  height: 26px;
   justify-content: center;
+  border-radius: var(--radius-xs);
+}
+
+.inspector-tabs .pill-tabs button.on {
+  background: var(--control);
+  box-shadow: var(--control-shadow);
+}
+
+.inspector-tabs .icon-btn {
+  min-width: 28px;
+  height: 28px;
+}
+
+/* The four people reach for most as tiles, then the rest two to a line. */
+.act-grid.lead {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0 6px;
+  margin: 0;
+}
+
+.act-grid.lead > .act {
+  grid-column: span 2;
+  margin: 0 -4px;
+}
+
+.act-grid.lead > .act:nth-child(-n + 4) {
+  grid-column: span 1;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  height: 58px;
+  margin: 0 0 6px;
+  padding: 0 2px;
+  background: var(--control);
+  box-shadow: var(--control-shadow);
+  font-size: var(--text-sm);
+}
+
+.act-grid.lead > .act:nth-child(-n + 4):hover:not(:disabled) {
+  background: var(--control-hover);
+}
+
+.act-grid.lead > .act:nth-child(-n + 4) > svg {
+  width: 18px;
+  height: 18px;
+  color: var(--fg);
+}
+
+.act-grid.lead > .act:nth-child(-n + 4) .act-label {
+  max-width: 100%;
 }
 
 /* A row of icons, named by their tooltips. */
 .act-grid.icons {
   display: flex;
+  gap: 2px;
+  margin: 0;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--well);
+  box-shadow: var(--well-shadow);
 }
 
 .act-grid.icons .act {
   flex: 1;
   justify-content: center;
   padding: 0;
+}
+
+.act-grid.icons .act {
+  height: 26px;
+  border-radius: var(--radius-xs);
 }
 
 .act-grid.icons .act-label {
@@ -110,10 +178,62 @@
   clip: rect(0 0 0 0);
 }
 
-/* A row of icon buttons sharing the block's width. */
+/* Tools joined in a track, like a choice of a few (.segmented): what's on stands up from it. */
 .block-tools {
   display: flex;
   gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--well);
+  box-shadow: var(--well-shadow);
+}
+
+.tool-row {
+  display: flex;
+  gap: 6px;
+}
+
+/* As wide as it has buttons, so they're all the same width across the row. */
+.tool-row > .block-tools {
+  flex: 1 1 0;
+}
+
+.tool-row > .block-tools:has(> :nth-child(2)) { flex-grow: 2; }
+.tool-row > .block-tools:has(> :nth-child(3)) { flex-grow: 3; }
+.tool-row > .block-tools:has(> :nth-child(4)) { flex-grow: 4; }
+.tool-row > .block-tools:has(> :nth-child(5)) { flex-grow: 5; }
+
+/* The choice of a few beside groups of tools takes as much room for each. */
+.tool-row > .segmented {
+  flex: 4 1 0;
+}
+
+.tool-row > .segmented button {
+  min-width: 0;
+  padding: 0;
+}
+
+/* What it's for, then its tools. */
+.line-tools {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: center;
+  padding-left: 2px;
+  font-weight: 400;
+}
+
+.tool-row > .field {
+  flex: 3 1 0;
+}
+
+.block-tools > .icon-btn {
+  border-radius: var(--radius-xs);
+}
+
+.block-tools > .icon-btn.active,
+.block-tools > .icon-btn.active:hover:not(:disabled) {
+  background: var(--control);
+  box-shadow: var(--control-shadow);
 }
 
 .block-tools > button,
@@ -121,7 +241,8 @@
   flex: 1;
   width: auto;
   min-width: 0;
-  height: 28px;
+  height: 26px;
+  padding: 0;
 }
 
 /* The theme picker only needs its negative margins beside a hex field. */
@@ -130,8 +251,8 @@
 }
 
 .block-count {
-  color: var(--fg-faint);
-  font-size: 12px;
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
@@ -143,9 +264,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 8px;
-  color: var(--fg-muted);
-  font-size: 13px;
+  padding: 0 2px;
+  color: var(--fg);
+  font-size: var(--text-md);
+  font-weight: 400;
 }
 
 /* Color dots */
@@ -154,7 +276,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 4px 0 6px;
+  padding: 0 0 0 2px;
 }
 
 .color-dots .grow {
@@ -164,8 +286,8 @@
 .color-dot {
   position: relative;
   flex: none;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -199,6 +321,56 @@
   border: 0;
 }
 
+/* A color to set: the color now, its name, and its colors under it when pressed. */
+.color-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: var(--row);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--control);
+  box-shadow: var(--control-shadow);
+  font-weight: 400;
+  text-align: left;
+}
+
+.color-pick:hover:not(:disabled) {
+  background: var(--control-hover);
+}
+
+.color-pick:disabled {
+  opacity: 0.4;
+}
+
+.color-pick .act-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.color-pick > svg {
+  flex: none;
+  color: var(--fg-faint);
+}
+
+.color-pick-now {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.35);
+}
+
+/* None set: struck through. */
+.color-pick-now.none {
+  background: linear-gradient(to top right, transparent 46%, var(--danger) 46%, var(--danger) 54%, transparent 54%);
+}
+
 /* Sidebar lists: outline, sheets */
 .ed-list {
   display: flex;
@@ -211,12 +383,12 @@
   padding: 0 8px;
   border-radius: var(--radius-sm);
   color: var(--fg-muted);
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 400;
 }
 
 .ed-list .list-item .label {
-  font-weight: 400;
+  font-weight: inherit;
 }
 
 .ed-list .list-item:hover {
@@ -225,15 +397,16 @@
 }
 
 .ed-list .list-item.active {
-  background: var(--selected);
+  background: var(--on);
   color: var(--fg);
+  font-weight: 500;
 }
 
 .ed-empty {
   margin: 0;
-  padding: 4px 8px 6px;
-  color: var(--fg-faint);
-  font-size: 12px;
+  padding: 2px 2px 4px;
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
   line-height: 16px;
 }
 
@@ -242,14 +415,14 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
 }
 
 /* A small number field beside a font list: no unit, centred. */
 .ed-font-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 56px;
-  gap: 4px;
+  gap: 6px;
 }
 
 .ed-font-row > .field:last-child input {
@@ -355,16 +528,22 @@
 .ed-side-block {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 6px;
+  gap: 6px;
+  padding: 6px 10px;
   border-radius: var(--radius);
   background: var(--block);
+  box-shadow: var(--card-shadow);
+}
+
+.pane.left .ed-side-block {
+  padding: 0;
+  box-shadow: none;
 }
 
 .ed-pair {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 4px;
+  gap: 6px;
 }
 
 .ed-pair.end-wide {

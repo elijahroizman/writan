@@ -125,7 +125,7 @@
   gap: 6px;
   padding: 6px;
   transform: translateX(-50%);
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--raised);
   box-shadow: var(--shadow-pop);
 }

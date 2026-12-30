@@ -1,7 +1,7 @@
 // The list and its rows are the New File dialog's, so this loads their styles too.
 import './new-file.css'
 import './convert-dialog.css'
-import { ArrowDown, ArrowUp, Check, ClipboardCopy, Download, FileStack, FileText, FolderOpen } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, ClipboardCopy, Download, FileStack, FileText, FolderOpen, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   bundleTabsToPdf,
@@ -16,7 +16,7 @@ import type { ConvertFormat } from '../lib/convert'
 import * as platform from '../lib/platform'
 import { useConvertDialog } from '../state/modals'
 import { getEditor, saveNear, useWorkspace } from '../state/workspace'
-import { DocBadge, Kbd, Modal } from './ui'
+import { Button, DocBadge, IconButton, Kbd, Modal } from './ui'
 
 export function ConvertModal() {
   const mode = useConvertDialog((s) => s.mode)
@@ -140,24 +140,10 @@ function ConvertFileDialog() {
           <div className="convert-head-text">
             <h2>Convert “{tab.title}”</h2>
           </div>
-          <button
-            type="button"
-            className="convert-switch"
-            disabled={!!busy}
-            onClick={() => useConvertDialog.getState().openBundle()}
-            title="Bundle open files into one PDF"
-          >
-            <FileStack size={13} />
-            <span>Bundle PDF…</span>
-          </button>
+          <IconButton label="Close (Esc)" onClick={dismiss}>
+            <X size={15} />
+          </IconButton>
         </div>
-
-        {showCopyMd && (
-          <button type="button" className="convert-copy-btn" onClick={() => void runCopyMarkdown()} disabled={!!busy}>
-            {copied ? <Check size={14} /> : <ClipboardCopy size={14} />}
-            <span>{copied ? 'Copied clean Markdown to clipboard' : 'Copy as clean Markdown (for LLMs)'}</span>
-          </button>
-        )}
 
         {targets.length === 0 ? (
           <p className="convert-empty muted">No conversion targets are available for this file type.</p>
@@ -186,6 +172,19 @@ function ConvertFileDialog() {
           </div>
         )}
 
+        <div className="convert-also">
+          {showCopyMd && (
+            <button type="button" className="new-file-item" onClick={() => void runCopyMarkdown()} disabled={!!busy}>
+              {copied ? <Check size={15} /> : <ClipboardCopy size={15} />}
+              <span>{copied ? 'Copied clean Markdown to clipboard' : 'Copy as clean Markdown (for LLMs)'}</span>
+            </button>
+          )}
+          <button type="button" className="new-file-item" disabled={!!busy} onClick={() => useConvertDialog.getState().openBundle()}>
+            <FileStack size={15} />
+            <span>Bundle open files into one PDF…</span>
+          </button>
+        </div>
+
         <div className="convert-footer">
           <div className="convert-mode" role="radiogroup" aria-label="Delivery mode">
             <button
@@ -210,7 +209,15 @@ function ConvertFileDialog() {
             </button>
           </div>
           {busy && <span className="convert-status muted" role="status">{busy}</span>}
-          {ocrRunning && <button type="button" className="btn" onClick={() => conversion.current?.abort()}>Cancel</button>}
+          {ocrRunning ? (
+            <Button onClick={() => conversion.current?.abort()}>Cancel</Button>
+          ) : (
+            targets.length > 0 && (
+              <Button variant="primary" disabled={!!busy} onClick={() => void runConvert((targets[index] ?? targets[0]).format)}>
+                Convert to {(targets[index] ?? targets[0]).label}
+              </Button>
+            )
+          )}
         </div>
         {error && <p className="convert-error">{error}</p>}
       </div>

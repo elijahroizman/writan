@@ -15,7 +15,7 @@ import { useWorkspace } from '../state/workspace'
 import { loadSharedWithMe, useSharedWithMe } from '../state/sharedWithMe'
 import { preloadable } from '../lib/preloadable'
 import { cancelWarm, scheduleWarm, warmEditor } from './editorLoader'
-import { EmptyState, IconButton, Kbd, KindIcon, Logo, PillTabs, PopoverMenu } from './ui'
+import { EmptyState, IconButton, Kbd, KindIcon, KindShape, Logo, PillTabs, PopoverMenu, shapeOf } from './ui'
 
 const SharedWithMe = preloadable(() => import('./SharedWithMe').then((m) => ({ default: m.SharedWithMe })))
 
@@ -37,7 +37,7 @@ type RecentGroup = (typeof RECENT_GROUPS)[number]['id']
 
 /**
  * Home: the logo, one search field (it opens the command palette) with Open and Join beside it,
- * a quiet row of new-file buttons, and Recent as cards. Files can be dropped anywhere on it.
+ * a tile for each kind of new file, and Recent as cards under the day each was opened. Files can be dropped anywhere on it.
  */
 export const Home = memo(function Home() {
   const recents = useWorkspace((s) => s.recents)
@@ -53,7 +53,7 @@ export const Home = memo(function Home() {
     opener: HTMLElement
     fromMore?: boolean
   } | null>(null)
-  const list = useRef<HTMLUListElement>(null)
+  const list = useRef<HTMLDivElement>(null)
   const recentHeader = useRef<HTMLDivElement>(null)
   const kinds = useEnabledKinds()
   const folders = useFolder((s) => s.recent)
@@ -126,8 +126,8 @@ export const Home = memo(function Home() {
                 onPointerDown={() => warmEditor(k.id)}
                 onClick={() => newDocument(k.id)}
               >
-                <KindIcon kind={k.id} size={15} />
-                {newName(k.create!.title)}
+                <KindShape kind={k.id} />
+                <span>{newName(k.create!.title)}</span>
               </button>
             ))}
         </div>
@@ -145,8 +145,12 @@ export const Home = memo(function Home() {
           {shown.length === 0 ? (
             <EmptyState>{recents.length + folders.length === 0 ? 'Files and folders you open show up here.' : `No recent ${group?.none ?? 'files'}.`}</EmptyState>
           ) : (
-            <ul className="recent-grid" ref={list}>
-              {shown.map((r) => (
+            <div className="recent-days" ref={list}>
+            {byDay(shown).map(({ day, files }) => (
+            <section key={day} aria-label={day}>
+            <h3>{day}</h3>
+            <ul className="recent-grid">
+              {files.map((r) => (
                 <li
                   key={r.path}
                   className="recent-item"
@@ -225,6 +229,9 @@ export const Home = memo(function Home() {
                 </li>
               ))}
             </ul>
+            </section>
+            ))}
+            </div>
           )}
         </section>
       </div>
@@ -269,7 +276,6 @@ export const Home = memo(function Home() {
 /** A row in the Recent list: a file, or a folder opened in the sidebar. */
 type Recent = RecentFile | { path: string; openedAt: number; kind: 'folder' }
 
-/** File types whose editors draw a preview of what they show (lib/previews/draw.ts). */
 /**
  * A card's picture: the file's preview when one was drawn while it was open, otherwise the shape
  * of what the file is (a page, a slide, a sheet, a folder) with its type's icon. Gray, like every
@@ -282,30 +288,20 @@ function Thumb({ kind, shot }: { kind: string; shot?: Shot }) {
         <Folder size={34} strokeWidth={1.25} />
       </span>
     )
-  const shape = kind === 'pptx' ? 'slide' : kind === 'xlsx' || kind === 'csv' ? 'sheet' : kind === 'image' ? 'image' : 'page'
   if (shot)
     return (
-      <span className={`rt-paper rt-shot rt-shot-${shape}`}>
+      <span className={`rt-paper rt-shot rt-shot-${shapeOf(kind)}`}>
         <img src={shot.url} width={shot.width} height={shot.height} alt="" loading="lazy" decoding="async" draggable={false} />
       </span>
     )
-  return (
-    <span className={`rt-paper rt-${shape}`}>
-      {shape === 'sheet' && <span className="rt-grid" />}
-      {shape === 'page' && (
-        <span className="rt-lines">
-          <i />
-          <i />
-          <i />
-          <i />
-          <i />
-        </span>
-      )}
-      <span className="rt-icon">
-        <KindIcon kind={kind} size={shape === 'page' ? 20 : 18} />
-      </span>
-    </span>
-  )
+  return <KindShape kind={kind} />
+}
+
+/** Files newest first, under the day they were opened. */
+function byDay(files: Recent[]) {
+  const midnight = new Date().setHours(0, 0, 0, 0)
+  const dayOf = (at: number) => (at >= midnight ? 'Today' : at >= new Date(midnight).setDate(new Date(midnight).getDate() - 1) ? 'Yesterday' : 'Earlier')
+  return ['Today', 'Yesterday', 'Earlier'].map((day) => ({ day, files: files.filter((f) => dayOf(f.openedAt) === day) })).filter((d) => d.files.length)
 }
 
 /** “New document” on its own in the New row: “Document”. */

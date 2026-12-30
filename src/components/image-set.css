@@ -19,7 +19,7 @@
   align-items: center;
   gap: 6px;
   padding: 8px 8px 6px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   outline: none;
   user-select: none;
 }
@@ -80,7 +80,7 @@
   align-items: center;
   gap: 5px;
   max-width: 100%;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--fg-faint);
 }
 

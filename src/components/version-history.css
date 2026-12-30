@@ -30,9 +30,10 @@
   flex-direction: column;
   gap: 2px;
   margin: 0 8px 8px;
-  padding: 6px;
+  padding: 8px 10px;
   border-radius: var(--radius);
   background: var(--block);
+  box-shadow: var(--card-shadow);
 }
 
 .vh-head {
@@ -53,8 +54,8 @@
 
 .vh h2 {
   margin: 0;
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--text-lg);
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -93,7 +94,7 @@
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  color: var(--fg-faint);
+  color: var(--fg-muted);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -166,7 +167,7 @@
   place-items: center;
   width: 48px;
   height: 48px;
-  border-radius: 12px;
+  border-radius: var(--radius);
   background: var(--panel);
   border: 1px solid var(--line);
   color: var(--fg);
@@ -180,14 +181,14 @@
   background: var(--raised);
   border-radius: 4px;
   box-shadow: var(--page-shadow);
-  font-size: 14px;
+  font-size: var(--text-md);
   line-height: 1.6;
   user-select: text;
 }
 
 .vh-page.mono {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   line-height: 1.55;
 }
 
@@ -237,7 +238,7 @@
   top: 2px;
   right: calc(100% + 10px);
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
 }
 
@@ -269,12 +270,13 @@
   flex: none;
   padding: 4px 12px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-xs);
   background: none;
   color: var(--fg-muted);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
   cursor: pointer;
+  font-weight: 400;
 }
 
 .vp-tab:hover {
@@ -334,7 +336,7 @@
   min-width: 0;
   display: flex;
   padding: 0 6px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   touch-action: none;
   user-select: none;
@@ -406,8 +408,8 @@
 
 .vh-daylabel {
   overflow: hidden;
-  color: var(--fg-faint);
-  font-size: 12px;
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -437,10 +439,10 @@
   flex-direction: column;
   align-items: center;
   padding: 4px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-xs);
   background: var(--fg);
   color: var(--panel);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   white-space: nowrap;
   pointer-events: none;
   transform: translateX(-50%);
@@ -448,8 +450,8 @@
 
 .vh-count {
   min-width: 56px;
-  color: var(--fg-faint);
-  font-size: 12px;
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
   text-align: right;
   white-space: nowrap;

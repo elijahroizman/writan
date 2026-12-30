@@ -1,5 +1,5 @@
-/* ── The first run (components/Setup.tsx): a floating window over Home, four calm steps, one idea
-   each, centred, with Skip, the step dots and Back / Continue in one row at a fixed place. */
+/* ── The first run (components/Setup.tsx): a window over Home, Writan and the steps on its left,
+   the step on its right, with Back and Continue in one row at a fixed place. */
 
 .welcome {
   position: fixed;
@@ -18,25 +18,110 @@
 
 /* A fixed box, so the nav row stays put while the steps change above it. */
 .welcome-flow {
-  width: min(680px, 100%);
-  min-height: min(540px, 100%);
+  width: min(880px, 100%);
+  min-height: min(620px, 100%);
   margin: auto;
-  padding: 32px 32px 20px;
+  padding: 0;
   display: grid;
   grid-template-rows: 1fr auto;
-  gap: 28px;
+  gap: 0;
   border-radius: var(--radius-panel);
   background: var(--panel);
   box-shadow: var(--shadow-pop);
+  grid-template-columns: 248px minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.welcome-side {
+  grid-row: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  padding: 28px 16px 24px;
+  border-right: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--fg) 3%, transparent);
+}
+
+.welcome-side > .logo {
+  margin: 0 8px 18px;
+}
+
+.welcome-side h1 {
+  margin: 0 8px;
+  font-size: var(--text-xl);
+  font-weight: 600;
+  line-height: 26px;
+  letter-spacing: -0.01em;
+}
+
+.welcome-side p {
+  margin: 6px 8px 28px;
+  color: var(--fg-muted);
+  line-height: 19px;
+}
+
+.welcome-side ol {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.welcome-side li button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 34px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--fg-muted);
+  text-align: left;
+}
+
+.welcome-side li button:not(:disabled, .on):hover {
+  background: var(--hover);
+}
+
+.welcome-side li button.on {
+  background: var(--on);
+  color: var(--fg);
+  font-weight: 500;
+}
+
+.welcome-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--rim);
+  font-size: var(--text-xs);
+}
+
+/* A small window has the steps' names in their own titles. */
+@media (max-width: 700px) {
+  .welcome .welcome-flow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .welcome-side {
+    display: none;
+  }
 }
 
 .welcome-page {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
+  align-items: stretch;
+  justify-content: flex-start;
   min-width: 0;
   animation: welcome-in 0.18s ease-out;
+  padding: 30px 28px 24px;
 }
 
 @keyframes welcome-in {
@@ -53,44 +138,33 @@
 }
 
 .welcome-head {
-  margin-bottom: 28px;
-  text-align: center;
+  margin-bottom: 18px;
 }
 
-.welcome-head h1 {
+.welcome-head h2 {
   margin: 0;
-  font-size: 15px;
-  font-weight: 500;
+  font-size: var(--text-lg);
+  font-weight: 600;
   line-height: 20px;
 }
 
 .welcome-head p {
-  margin: 6px 0 0;
+  margin: 4px 0 0;
   color: var(--fg-muted);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: var(--text-md);
+  line-height: 19px;
 }
 
-.welcome-hello {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 24px;
-}
-
-.welcome-hello .welcome-head {
-  margin: 0;
-}
-
-/* Skip, the dots, Back and Continue. */
+/* Back and Continue. */
 .welcome-nav {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  display: flex;
   align-items: center;
   gap: 12px;
+  justify-content: flex-end;
+  padding: 14px 20px;
+  border-top: 1px solid var(--line-soft);
 }
 
-.welcome-nav-start,
 .welcome-nav-end {
   display: flex;
   align-items: center;
@@ -105,26 +179,9 @@
   min-width: 96px;
 }
 
-.welcome .step-dots button {
-  background: color-mix(in srgb, var(--fg) 16%, transparent);
-}
-
-.welcome .step-dots button.past {
-  background: color-mix(in srgb, var(--fg) 36%, transparent);
-}
-
-.welcome .step-dots button.on {
-  width: 16px;
-  background: var(--fg-muted);
-}
-
-.welcome .step-dots button:not(:disabled) {
-  cursor: pointer;
-}
-
 .welcome-hint {
   color: var(--fg-muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 16px;
   overflow-wrap: anywhere;
 }
@@ -136,7 +193,7 @@
 
 .welcome-hint code {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--fg);
 }
 
@@ -150,7 +207,7 @@
   gap: 6px;
   padding: 0 4px;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
   white-space: nowrap;
 }
 
@@ -197,11 +254,7 @@
   padding: 10px 10px 10px 12px;
   border-radius: var(--radius);
   background: var(--block);
-}
-
-:root[data-theme='light'] .welcome-agent,
-:root[data-theme='light'] .welcome-rows {
-  box-shadow: 0 0 0 1px var(--line);
+  box-shadow: var(--card-shadow);
 }
 
 .welcome-agent .agent-logo {
@@ -222,6 +275,7 @@
   width: 100%;
   border-radius: var(--radius);
   background: var(--block);
+  box-shadow: var(--card-shadow);
 }
 
 .welcome-row {

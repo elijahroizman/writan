@@ -3,18 +3,18 @@
 .tex-install {
   width: min(440px, calc(100% - 32px));
   padding: 20px;
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
   background: var(--raised);
   box-shadow: var(--shadow-pop);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
 }
 
 .tex-install h2 {
   margin: 0;
-  font-size: 15px;
-  font-weight: 500;
+  font-size: var(--text-lg);
+  font-weight: 600;
 }
 
 .tex-install p {
@@ -30,7 +30,7 @@
 
 .tex-install-command {
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--line);
   line-height: 1.5;
   user-select: text;
@@ -43,7 +43,7 @@
   align-items: flex-start;
   gap: 2px;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--line);
   background: transparent;
   color: inherit;
@@ -74,7 +74,7 @@
 
 .tex-error {
   color: var(--danger);
-  font-size: 12px;
+  font-size: var(--text-sm);
   user-select: text;
   -webkit-user-select: text;
 }

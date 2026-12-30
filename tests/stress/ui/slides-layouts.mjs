@@ -29,6 +29,7 @@ try {
   // The title's color on the layout, as anyone would change it: click it, and pick one.
   const frame = await page.evaluate(() => window.__slides.elements.find((e) => e.placeholder === 'title'))
   await run({ cmd: 'selectFrames', ids: [Number(frame.id)] })
+  await section('Text').getByRole('button', { name: 'Color', exact: true }).click()
   await section('Text').getByRole('button', { name: 'Text color: Red' }).click()
   check('a color on a layout reaches its slides', (await title(1)).color === '#C00000', JSON.stringify(await title(1)))
   check('and not other layouts’', (await title(0)).color !== '#C00000')

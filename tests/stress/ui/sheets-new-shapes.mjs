@@ -73,6 +73,7 @@ try {
     await within.getByRole('button', { name: 'Theme colors' }).nth(nth).click()
     await page.getByRole('menuitem', { name, exact: true }).click()
   }
+  await section('Text').getByRole('button', { name: 'Color', exact: true }).click()
   await theme(section('Text'), 0, 'Accent 4')
   await theme(section('Fill & line'), 0, 'Accent 2, 40% lighter')
   await theme(section('Fill & line'), 1, 'Accent 6')

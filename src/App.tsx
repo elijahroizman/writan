@@ -14,7 +14,8 @@ import {
   useThemeEditor,
   useVersionHistory,
 } from './state/modals'
-import { Button, KindIcon } from './components/ui'
+import { Unplug } from 'lucide-react'
+import { Button, KindIcon, Notice, Spinner } from './components/ui'
 import { LazyBoundary } from './components/LazyBoundary'
 import { resetNative, useArrivals, useCollab, useCollecting, useKept, useLost, usePausedOffers, useUndoLeft } from './collab/state'
 import { canAsk, toggleAsk, useAsk } from './collab/agents/ask'
@@ -289,7 +290,7 @@ function SplitDivider() {
 }
 
 /**
- * Above a document someone else shared, once they've stopped or while the connection is down: says
+ * Over a document someone else shared, once they've stopped or while the connection is down: says
  * so and offers to save a copy. The tab stays open, with what was there. Once sharing is over it
  * goes when the document is saved somewhere.
  */
@@ -300,15 +301,14 @@ function SharingEnded() {
   // Only a lost connection has a message while it's connecting.
   if (saved || share?.role !== 'guest' || !share.message || share.status === 'live') return null
   return (
-    <div className="collab-banner" role="status">
-      <span>{share.message}</span>
+    <Notice key={activeId} icon={share.status === 'connecting' ? <Spinner size={16} /> : <Unplug size={16} />} text={share.message}>
       <Button onClick={() => void useWorkspace.getState().save(activeId, { saveAs: true })}>Save a Copy…</Button>
-    </div>
+    </Notice>
   )
 }
 
 /**
- * Above a document this person shared, whose file something else changed while sharing was paused: it
+ * Over a document this person shared, whose file something else changed while sharing was paused: it
  * opened as the file is now, and this opens what the others have, in a tab of its own.
  */
 function SharedVersion() {
@@ -317,8 +317,7 @@ function SharedVersion() {
   const [opening, setOpening] = useState(false)
   if (!session) return null
   return (
-    <div className="collab-banner" role="status">
-      <span>This file was changed outside Writan while sharing was paused, so it isn’t shared now. The shared version is still here, with everyone’s changes.</span>
+    <Notice key={activeId} icon={<Unplug size={16} />} text="This file isn’t shared now. It was changed outside Writan while sharing was paused. The shared version is still here, with everyone’s changes.">
       <Button
         disabled={opening}
         onClick={() => {
@@ -328,7 +327,7 @@ function SharedVersion() {
       >
         Open Shared Version
       </Button>
-    </div>
+    </Notice>
   )
 }
 

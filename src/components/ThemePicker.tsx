@@ -1,28 +1,46 @@
 // Picking light, dark or the system's, and a theme: the same controls in Settings › Appearance and
 // in the onboarding's look step. Styles are in settings.css.
 
-import { Monitor, Moon, Sun } from 'lucide-react'
+import { Moon, Sun } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { Appearance, ThemeDef } from '../lib/themes'
 import { orbBackground } from '../lib/themes'
 import { useAppearance } from '../state/appearance'
 import { useWorkspace } from '../state/workspace'
-import { Segmented } from './ui'
+import { ChoiceTiles } from './ui'
 
 /** System, Light or Dark. */
 export function ModePicker() {
   const mode = useWorkspace((s) => s.themeMode)
   const setThemeMode = useWorkspace((s) => s.setThemeMode)
   return (
-    <Segmented
+    <ChoiceTiles
+      label="Light or dark"
       value={mode}
       onChange={setThemeMode}
       options={[
-        { value: 'system', label: 'System', icon: <Monitor size={14} /> },
-        { value: 'light', label: 'Light', icon: <Sun size={14} /> },
-        { value: 'dark', label: 'Dark', icon: <Moon size={14} /> },
+        { value: 'system', label: 'System', icon: <ModePicture half /> },
+        { value: 'light', label: 'Light', icon: <ModePicture /> },
+        { value: 'dark', label: 'Dark', icon: <ModePicture dark /> },
       ]}
     />
+  )
+}
+
+/** Writan's window in a mode: a sidebar, a page and an inspector. `half` is light on one side and dark on the other. */
+function ModePicture({ dark, half }: { dark?: boolean; half?: boolean }) {
+  const window = (dark: boolean) => (
+    <span className={`mode-window ${dark ? 'dark' : ''}`}>
+      <i />
+      <i />
+      <i />
+    </span>
+  )
+  return (
+    <span className="mode-picture" aria-hidden>
+      {window(!!dark)}
+      {half && window(true)}
+    </span>
   )
 }
 

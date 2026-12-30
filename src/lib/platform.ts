@@ -647,17 +647,18 @@ export async function askSaveCopy(name: string, host: string, refused: boolean):
   return answer as 'save' | 'discard' | 'cancel'
 }
 
-/** “Do you want to save the changes…?”, asked before a document with unsaved changes closes. One that's
+/** “Save the changes to …?”, asked before a document with unsaved changes closes. One that's
  * `shared` keeps them for the next time all the same, for everyone in it, also when it has no file. */
-export async function askSaveChanges(name: string, shared?: 'file' | 'no file'): Promise<'save' | 'discard' | 'cancel'> {
+export async function askSaveChanges(name: string, file: DocKind, shared?: 'file' | 'no file'): Promise<'save' | 'discard' | 'cancel'> {
   const kept = {
     file: 'If you don’t, the file stays as it is. The people you share it with keep the changes, and they’re back when you open it again.',
     'no file': 'If you don’t, Writan keeps it with everyone’s changes, and offers it the next time it starts.',
   }
   const answer = await showDialog({
     kind: 'warning',
-    title: `Do you want to save the changes you made to “${name}”?`,
-    message: shared ? kept[shared] : 'Your changes will be lost if you don’t save them.',
+    file,
+    title: `Save the changes to “${name}”?`,
+    message: shared ? kept[shared] : 'They’re lost if you don’t.',
     buttons: [
       { label: 'Don’t Save', value: 'discard', danger: !shared },
       { label: 'Cancel', value: 'cancel' },

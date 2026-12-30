@@ -71,6 +71,7 @@ try {
   await section('Cells and borders').locator('.field').filter({ hasText: 'Cell fill' }).locator('select').selectOption({ label: 'Color' })
   await section('Cells and borders').getByRole('button', { name: 'Theme colors' }).first().click()
   await page.getByRole('menuitem', { name: 'Accent 2, 80% lighter' }).click()
+  await section('Text').getByRole('button', { name: 'Color', exact: true }).click()
   await section('Text').getByRole('button', { name: 'Theme colors' }).click()
   await page.getByRole('menuitem', { name: 'Accent 6', exact: true }).click()
   // The first row is bold by its style, and the second isn't.

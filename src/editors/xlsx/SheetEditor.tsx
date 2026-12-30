@@ -69,10 +69,10 @@ import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls,
 import { CropOverlay, type Rect } from '../../components/CropOverlay'
 import { finishAltText } from '../AltText'
 import { loadImage } from '../pptx/loadImage'
-import { Act, ActGrid, BlockRow, ColorDots, Count, FormatPainter, InsertBlock, painterActions, TabbedBlocks, TEXT_COLORS, Tools } from '../blocks'
+import { Act, ActGrid, BlockRow, ColorDots, ColorPicks, Count, FormatPainter, InsertBlock, painterActions, TabbedBlocks, TEXT_COLORS, ToolRow, Tools } from '../blocks'
 import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
-import { Button, CenterState, Checkbox, ColorField, IconButton, NumberField, PopoverMenu, Section, SelectField, Switch, TextField } from '../../components/ui'
+import { Button, CenterState, Checkbox, ColorField, IconButton, normalizeHex, NumberField, PopoverMenu, Section, SelectField, Switch, TextField } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
 import type { CellComment, SelectionStats, SortPlan } from '../../engine/sheets/engine'
 import { forgetCopy, readClipboard } from '../../engine/sheets/clipboard'
@@ -2713,7 +2713,7 @@ const SheetInspector = memo(function SheetInspector({
   const linking = link.is || !!asking
   const inserts = (icons: boolean) => (
     <InsertBlock icons={icons}>
-      <ActGrid icons={icons}>
+      <ActGrid icons={icons} lead>
         <Act
           icon={<ChartColumn size={15} />}
           label="Chart"
@@ -2895,43 +2895,55 @@ const CellTextSection = memo(function CellTextSection({
         <SelectField value={t.font} options={fontOptions} onChange={(f) => onFormat({ font: f })} />
         <NumberField label={<span className="sr-label">Font size</span>} value={t.size} precision={1} step={1} min={1} max={409} onCommit={(v) => onFormat({ size: v })} />
       </div>
-      <Tools>
-        {!t.csv && <FormatPainter engine={engine} />}
-        <IconButton label={`Bold (${keyLabel('Mod+B')})`} active={t.bold} onClick={() => onFormat({ bold: !t.bold })}>
-          <Bold size={15} />
-        </IconButton>
-        <IconButton label={`Italic (${keyLabel('Mod+I')})`} active={t.italic} onClick={() => onFormat({ italic: !t.italic })}>
-          <Italic size={15} />
-        </IconButton>
-        <IconButton label={`Underline (${keyLabel('Mod+U')})`} active={t.underline} onClick={() => onFormat({ underline: !t.underline })}>
-          <Underline size={15} />
-        </IconButton>
-        <IconButton label="Strikethrough" active={t.strike} onClick={() => onFormat({ strike: !t.strike })}>
-          <Strikethrough size={15} />
-        </IconButton>
+      <ToolRow>
+        <Tools label="Style">
+          <IconButton label={`Bold (${keyLabel('Mod+B')})`} active={t.bold} onClick={() => onFormat({ bold: !t.bold })}>
+            <Bold size={15} />
+          </IconButton>
+          <IconButton label={`Italic (${keyLabel('Mod+I')})`} active={t.italic} onClick={() => onFormat({ italic: !t.italic })}>
+            <Italic size={15} />
+          </IconButton>
+          <IconButton label={`Underline (${keyLabel('Mod+U')})`} active={t.underline} onClick={() => onFormat({ underline: !t.underline })}>
+            <Underline size={15} />
+          </IconButton>
+          <IconButton label="Strikethrough" active={t.strike} onClick={() => onFormat({ strike: !t.strike })}>
+            <Strikethrough size={15} />
+          </IconButton>
+        </Tools>
         {letters && (
-          <>
+          <Tools label="Position">
             <IconButton label="Superscript" active={letters.vert === 'super'} onClick={() => onFormat({ vert: letters.vert === 'super' ? null : 'super' })}>
               <Superscript size={15} />
             </IconButton>
             <IconButton label="Subscript" active={letters.vert === 'sub'} onClick={() => onFormat({ vert: letters.vert === 'sub' ? null : 'sub' })}>
               <Subscript size={15} />
             </IconButton>
-          </>
+          </Tools>
         )}
-      </Tools>
-      <ColorDots value={t.color} colors={TEXT_COLORS} label="Text color" theme={t.csv ? undefined : engine.theme} onChange={(color) => onFormat({ color })} />
-      <CellFillFields look={fill} accent={engine.theme.find((c) => c[0] === 'accent1')?.[1] ?? '#4472C4'} theme={t.csv ? undefined : engine.theme} onChange={(look) => onFormat(fillPatch(look))}>
-        <Act
-          icon={<Grid2x2 size={15} />}
-          label="Borders"
-          aria-haspopup="menu"
-          onClick={(e) => {
-            const r = e.currentTarget.getBoundingClientRect()
-            onOpenBordersMenu(r.left, r.bottom + 4)
-          }}
-        />
-      </CellFillFields>
+        <Tools label="Formatting">
+          {!t.csv && <FormatPainter engine={engine} />}
+          <IconButton
+            label="Borders"
+            aria-haspopup="menu"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect()
+              onOpenBordersMenu(r.left, r.bottom + 4)
+            }}
+          >
+            <Grid2x2 size={15} />
+          </IconButton>
+        </Tools>
+      </ToolRow>
+      <ColorPicks
+        picks={[
+          { label: 'Color', color: `#${normalizeHex(t.color) ?? '000000'}`, colors: <ColorDots value={t.color} colors={TEXT_COLORS} label="Text color" theme={t.csv ? undefined : engine.theme} onChange={(color) => onFormat({ color })} /> },
+          {
+            label: 'Fill',
+            color: fill?.kind === 'color' ? fill.hex : fill?.kind === 'gradient' ? `linear-gradient(90deg, ${fill.stops[0][1]}, ${fill.stops[fill.stops.length - 1][1]})` : fill?.kind === 'pattern' ? fill.fore : null,
+            colors: <CellFillFields look={fill} accent={engine.theme.find((c) => c[0] === 'accent1')?.[1] ?? '#4472C4'} theme={t.csv ? undefined : engine.theme} onChange={(look) => onFormat(fillPatch(look))} />,
+          },
+        ]}
+      />
     </>
   )
 })
@@ -2971,39 +2983,45 @@ const CellAlignFields = memo(function CellAlignFields({
   )
   return (
     <>
-      <Tools>
-        {(
-          [
-            ['left', 'Align left', <AlignLeft size={15} key="l" />],
-            ['center', 'Center', <AlignCenter size={15} key="c" />],
-            ['right', 'Align right', <AlignRight size={15} key="r" />],
-          ] as const
-        ).map(([value, label, icon]) => (
-          <IconButton key={value} label={label} active={align === value} onClick={() => onFormat({ align: value })}>
-            {icon}
+      <ToolRow>
+        <Tools label="Across">
+          {(
+            [
+              ['left', 'Align left', <AlignLeft size={15} key="l" />],
+              ['center', 'Center', <AlignCenter size={15} key="c" />],
+              ['right', 'Align right', <AlignRight size={15} key="r" />],
+            ] as const
+          ).map(([value, label, icon]) => (
+            <IconButton key={value} label={label} active={align === value} onClick={() => onFormat({ align: value })}>
+              {icon}
+            </IconButton>
+          ))}
+        </Tools>
+        <Tools label="Down">
+          {(
+            [
+              ['top', 'Top', <AlignVerticalJustifyStart size={15} key="t" />],
+              ['center', 'Middle', <AlignVerticalJustifyCenter size={15} key="m" />],
+              ['bottom', 'Bottom', <AlignVerticalJustifyEnd size={15} key="b" />],
+            ] as const
+          ).map(([value, label, icon]) => (
+            <IconButton key={value} label={label} active={valign === value} onClick={() => onFormat({ valign: value })}>
+              {icon}
+            </IconButton>
+          ))}
+        </Tools>
+        <Tools label="Text in the cell">
+          <IconButton label={merged ? 'Unmerge' : 'Merge'} title={merged ? 'Unmerge cells' : 'Merge cells'} active={merged} onClick={onMerge}>
+            <Merge size={15} />
           </IconButton>
-        ))}
-        {(
-          [
-            ['top', 'Top', <AlignVerticalJustifyStart size={15} key="t" />],
-            ['center', 'Middle', <AlignVerticalJustifyCenter size={15} key="m" />],
-            ['bottom', 'Bottom', <AlignVerticalJustifyEnd size={15} key="b" />],
-          ] as const
-        ).map(([value, label, icon]) => (
-          <IconButton key={value} label={label} active={valign === value} onClick={() => onFormat({ valign: value })}>
-            {icon}
+          <IconButton label="Wrap" title="Wrap text" active={wrap} onClick={() => onFormat({ wrap: !wrap })}>
+            <WrapText size={15} />
           </IconButton>
-        ))}
-        <IconButton label={merged ? 'Unmerge' : 'Merge'} title={merged ? 'Unmerge cells' : 'Merge cells'} active={merged} onClick={onMerge}>
-          <Merge size={15} />
-        </IconButton>
-        <IconButton label="Wrap" title="Wrap text" active={wrap} onClick={() => onFormat({ wrap: !wrap })}>
-          <WrapText size={15} />
-        </IconButton>
-        <IconButton label="Shrink" title="Shrink text to fit its cell" active={shrink} onClick={() => onFormat({ shrink: !shrink })}>
-          <Shrink size={15} />
-        </IconButton>
-      </Tools>
+          <IconButton label="Shrink" title="Shrink text to fit its cell" active={shrink} onClick={() => onFormat({ shrink: !shrink })}>
+            <Shrink size={15} />
+          </IconButton>
+        </Tools>
+      </ToolRow>
       {borderColor && (
         <div className="ed-pair">
           <SelectField value={BORDER_LINES.some((l) => l.value === borderStyle) ? borderStyle : null} placeholder="Other" options={BORDER_LINES} onChange={(style) => onFormat({ borderStyle: style })} />
@@ -3028,38 +3046,32 @@ const RowsColumnsSection = memo(function RowsColumnsSection({
   const { frozen, csv } = useEngineSelector(engine, (e) => ({ frozen: e.geometryOf(e.state.sheet).info.frozen.some(Boolean), csv: e.state.csv }), { frozen: false, csv: false })
   return (
     <Section title="Rows and columns">
-      <ActGrid fit>
-        <Act icon={<ArrowUpToLine size={15} />} label="Row above" title="Insert row above" onClick={() => onRun({ cmd: 'shiftRows', sheet: engine.state.sheet, at: engine.range.r0, n: 1 })} />
-        <Act icon={<ArrowDownToLine size={15} />} label="Row below" title="Insert row below" onClick={() => onRun({ cmd: 'shiftRows', sheet: engine.state.sheet, at: engine.range.r1 + 1, n: 1 })} />
-        <Act icon={<ArrowLeftToLine size={15} />} label="Column left" title="Insert column left" onClick={() => onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: engine.range.c0, n: 1 })} />
-        <Act icon={<ArrowRightToLine size={15} />} label="Column right" title="Insert column right" onClick={() => onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: engine.range.c1 + 1, n: 1 })} />
-        <DeleteLinesActs engine={engine} onRun={onRun} />
-        {!csv && <HideLinesActs engine={engine} onRun={onRun} />}
-        {!csv && (
-          <>
-            <Act
-              icon={<ListTree size={15} />}
-              label="Group"
-              title="Group rows or columns"
-              aria-haspopup="menu"
-              onClick={(e) => {
-                const r = e.currentTarget.getBoundingClientRect()
-                onGroupMenu(r.left, r.bottom + 4)
-              }}
-            />
-            <Act
-              icon={<Snowflake size={15} />}
-              label="Freeze panes"
-              active={frozen}
-              title="Keep rows or columns visible while scrolling"
-              onClick={(e) => {
-                const r = e.currentTarget.getBoundingClientRect()
-                onOpenFreezeMenu(r.left, r.bottom + 4)
-              }}
-            />
-          </>
-        )}
-      </ActGrid>
+      <LineTools engine={engine} onRun={onRun} rows csv={csv} />
+      <LineTools engine={engine} onRun={onRun} rows={false} csv={csv} />
+      {!csv && (
+        <ActGrid fit>
+          <Act
+            icon={<ListTree size={15} />}
+            label="Group"
+            title="Group rows or columns"
+            aria-haspopup="menu"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect()
+              onGroupMenu(r.left, r.bottom + 4)
+            }}
+          />
+          <Act
+            icon={<Snowflake size={15} />}
+            label="Freeze panes"
+            active={frozen}
+            title="Keep rows or columns visible while scrolling"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect()
+              onOpenFreezeMenu(r.left, r.bottom + 4)
+            }}
+          />
+        </ActGrid>
+      )}
       {csv && <SheetSizeFields engine={engine} onRun={onRun} />}
     </Section>
   )
@@ -3083,33 +3095,19 @@ function SheetSizeFields({ engine, onRun }: { engine: SheetsEngine; onRun: (cmd:
   )
 }
 
-/** The delete-rows and delete-columns actions, named for one line or several, so only they follow the selection's size. */
-const DeleteLinesActs = memo(function DeleteLinesActs({ engine, onRun }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown }) {
-  const { manyRows, manyCols } = useEngineSelector(
-    engine,
-    (e) => ({ manyRows: e.range.r1 > e.range.r0, manyCols: e.range.c1 > e.range.c0 }),
-    { manyRows: false, manyCols: false },
-  )
-  return (
-    <>
-      <Act icon={<Minus size={15} />} label={manyRows ? 'Delete rows' : 'Delete row'} onClick={() => { const r = engine.range; onRun({ cmd: 'deleteVisibleRows', sheet: engine.state.sheet, from: r.r0, to: r.r1 }) }} />
-      <Act icon={<Minus size={15} />} label={manyCols ? 'Delete columns' : 'Delete column'} onClick={() => { const r = engine.range; onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: r.c0, n: -(r.c1 - r.c0 + 1) }) }} />
-    </>
-  )
-})
-
-/** Hiding the selection's rows or columns, and showing those hidden in it or right beside it. */
-const HideLinesActs = memo(function HideLinesActs({ engine, onRun }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown }) {
-  const { manyRows, manyCols, allRows, allCols, rows, cols } = useEngineSelector(
+/** What can be done with the selection's rows, or its columns: add one on either side, delete, hide, and show those hidden in it or right beside it. */
+const LineTools = memo(function LineTools({ engine, onRun, rows, csv }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown; rows: boolean; csv: boolean }) {
+  const { many, all, hidden } = useEngineSelector(
     engine,
     (e) => {
       const { r0, c0, r1, c1 } = e.range
       const g = e.geometryOf(e.state.sheet)
-      return { manyRows: r1 > r0, manyCols: c1 > c0, allRows: r0 === 0 && r1 === g.info.rows - 1, allCols: c0 === 0 && c1 === g.info.cols - 1, rows: g.hidesAny(true, r0, r1), cols: g.hidesAny(false, c0, c1) }
+      const [from, to] = rows ? [r0, r1] : [c0, c1]
+      return { many: to > from, all: from === 0 && to === (rows ? g.info.rows : g.info.cols) - 1, hidden: g.hidesAny(rows, from, to) }
     },
-    { manyRows: false, manyCols: false, allRows: false, allCols: false, rows: false, cols: false },
+    { many: false, all: false, hidden: false },
   )
-  const hide = (rows: boolean, hide: boolean) => {
+  const setHidden = (hide: boolean) => {
     const targetSheet = engine.state.sheet
     const { r0, c0, r1, c1 } = engine.range
     const editRevision = engine.editRevision
@@ -3123,17 +3121,41 @@ const HideLinesActs = memo(function HideLinesActs({ engine, onRun }: { engine: S
       () => void showDialog({ kind: 'info', title, message: 'Check your internet connection and try again.', buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' }),
     )
   }
+  const insert = (after: boolean) => {
+    const { r0, c0, r1, c1 } = engine.range
+    onRun({ cmd: rows ? 'shiftRows' : 'shiftCols', sheet: engine.state.sheet, at: rows ? (after ? r1 + 1 : r0) : after ? c1 + 1 : c0, n: 1 })
+  }
+  const remove = () => {
+    const { r0, c0, r1, c1 } = engine.range
+    if (rows) onRun({ cmd: 'deleteVisibleRows', sheet: engine.state.sheet, from: r0, to: r1 })
+    else onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: c0, n: -(c1 - c0 + 1) })
+  }
+  const what = rows ? (many ? 'rows' : 'row') : many ? 'columns' : 'column'
   return (
-    <>
-      <Act icon={<EyeOff size={15} />} label={manyRows ? 'Hide rows' : 'Hide row'} disabled={allRows} onClick={() => hide(true, true)} />
-      <Act icon={<EyeOff size={15} />} label={manyCols ? 'Hide columns' : 'Hide column'} disabled={allCols} onClick={() => hide(false, true)} />
-      {(rows || cols) && (
-        <>
-          <Act icon={<Eye size={15} />} label="Show rows" title="Show the hidden rows" disabled={!rows} onClick={() => hide(true, false)} />
-          <Act icon={<Eye size={15} />} label="Show columns" title="Show the hidden columns" disabled={!cols} onClick={() => hide(false, false)} />
-        </>
-      )}
-    </>
+    <div className="line-tools">
+      <span>{rows ? 'Rows' : 'Columns'}</span>
+      <Tools label={rows ? 'Rows' : 'Columns'}>
+        <IconButton label={rows ? 'Row above' : 'Column left'} title={rows ? 'Insert row above' : 'Insert column left'} onClick={() => insert(false)}>
+          {rows ? <ArrowUpToLine size={15} /> : <ArrowLeftToLine size={15} />}
+        </IconButton>
+        <IconButton label={rows ? 'Row below' : 'Column right'} title={rows ? 'Insert row below' : 'Insert column right'} onClick={() => insert(true)}>
+          {rows ? <ArrowDownToLine size={15} /> : <ArrowRightToLine size={15} />}
+        </IconButton>
+        {!csv && (
+          <IconButton label={`Hide ${what}`} disabled={all} onClick={() => setHidden(true)}>
+            <EyeOff size={15} />
+          </IconButton>
+        )}
+        {!csv && hidden && (
+          <IconButton label={rows ? 'Show rows' : 'Show columns'} title={`Show the hidden ${rows ? 'rows' : 'columns'}`} onClick={() => setHidden(false)}>
+            <Eye size={15} />
+          </IconButton>
+        )}
+        <IconButton label={`Delete ${what}`} onClick={remove}>
+          <Trash2 size={15} />
+        </IconButton>
+      </Tools>
+    </div>
   )
 })
 
@@ -3251,13 +3273,10 @@ const CELL_FILL_KINDS = [
 ]
 
 /** Plain cell fill (none/color) rendered inline; gradient/pattern lazy-loads `LookFields.tsx`. */
-function CellFillFields({ look, accent, theme, onChange, children }: { look: FillLook | null; accent: string; theme?: ThemeColors; onChange: (look: FillLook) => void; /** Goes beside it. */ children: React.ReactNode }) {
+function CellFillFields({ look, accent, theme, onChange }: { look: FillLook | null; accent: string; theme?: ThemeColors; onChange: (look: FillLook) => void }) {
   if (look?.kind === 'gradient' || look?.kind === 'pattern') {
     return (
-      <>
-        {children}
-        <LazyFillFields cell label="Fill" look={look} kinds={['none', 'color', 'gradient', 'pattern']} accent={accent} theme={theme} onChange={onChange} />
-      </>
+      <LazyFillFields cell label="Fill" look={look} kinds={['none', 'color', 'gradient', 'pattern']} accent={accent} theme={theme} onChange={onChange} />
     )
   }
   const change = (to: string) => {
@@ -3272,10 +3291,9 @@ function CellFillFields({ look, accent, theme, onChange, children }: { look: Fil
     <>
       <div className="ed-pair">
         <SelectField label="Fill" value={look?.kind ?? null} placeholder="Mixed" options={CELL_FILL_KINDS} onChange={change} />
-        {children}
+        {look?.kind === 'color' && <ColorField value={look.hex} label="Fill color" theme={theme} onChange={(to) => onChange({ kind: 'color', hex: `#${to}` })} />}
+        {!look && <ColorField value={null} label="Fill color" theme={theme} onChange={(hex) => onChange({ kind: 'color', hex: `#${hex}` })} />}
       </div>
-      {look?.kind === 'color' && <ColorField value={look.hex} label="Fill color" theme={theme} onChange={(to) => onChange({ kind: 'color', hex: `#${to}` })} />}
-      {!look && <ColorField value={null} label="Fill color" theme={theme} onChange={(hex) => onChange({ kind: 'color', hex: `#${hex}` })} />}
     </>
   )
 }

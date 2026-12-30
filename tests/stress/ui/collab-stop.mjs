@@ -67,8 +67,8 @@ try {
   await host.evaluate(() => { const b = document.querySelector('.share-stop'); b.click(); b.click() })
   await stopped(host)
   check('stopping gets what was still on its way, even when pressed twice', (await text(host)).includes('All of this arrives.'), await text(host))
-  await guest.locator('.collab-banner').waitFor()
-  const over = await guest.locator('.collab-banner').innerText()
+  await guest.locator('.notice').waitFor()
+  const over = await guest.locator('.notice').innerText()
   check('the guest is told it stopped, with nothing lost', /^Sharing has stopped\. /.test(over), over)
 
   // ── A word being put together with an input method.
@@ -104,8 +104,8 @@ try {
   hostDelay = 0
   check('the guest gets all of the host’s last changes', all(await settled(() => text(guest), all)), await text(guest))
   const banner = async (page) => {
-    await page.locator('.collab-banner').waitFor({ timeout: 15_000 })
-    return page.locator('.collab-banner').innerText()
+    await page.locator('.notice').waitFor({ timeout: 15_000 })
+    return page.locator('.notice').innerText()
   }
   const whole = await banner(guest)
   check('and isn’t told that any are missing', /^Sharing has stopped\. This copy is yours now/.test(whole), whole)

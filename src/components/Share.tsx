@@ -160,6 +160,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
         <header className="share-head">
           <h2 id="share-title">{state?.status === 'ended' || state?.status === 'disconnected' ? 'Not shared any more' : isTauri ? 'Share' : 'Share on your network'}</h2>
           {state?.message && <p>{state.message}</p>}
+          {!state && <p>{isTauri ? 'You get a code to give people. You let each one in.' : 'You get a link to give people.'}</p>}
           {agentsHere.length > 0 && <p>{`${agentsHere.join(' and ')} ${agentsHere.length === 1 ? 'is' : 'are'} working in it from this computer.`}</p>}
         </header>
         {(!state || state.role === 'host') && (
@@ -168,19 +169,21 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
             {!isTauri && <p className="share-note">In the browser, sharing goes through the relay at the address in workspace.collabRelay.</p>}
           </div>
         )}
-        <footer className="share-foot">
-          {/* The web build follows one document, from its link. */}
-          {!isWeb && (
-            <button type="button" className="share-link" onClick={() => useSharePanel.setState({ tabId: null, joining: true })}>
-              <LogIn size={13} /> Join a shared document…
-            </button>
-          )}
+        <footer className="share-foot share-start">
           {state && !state.private ? (
-            <Button onClick={() => stop(tabId)}>Close</Button>
+            <Button block onClick={() => stop(tabId)}>
+              Close
+            </Button>
           ) : (
-            <Button variant="primary" disabled={busy} onClick={() => void start()}>
+            <Button variant="primary" block disabled={busy} onClick={() => void start()}>
               {busy ? <Spinner size={14} /> : null} Share
             </Button>
+          )}
+          {/* The web build follows one document, from its link. */}
+          {!isWeb && (
+            <button type="button" className="share-stop" onClick={() => useSharePanel.setState({ tabId: null, joining: true })}>
+              <LogIn size={15} /> Join a shared document…
+            </button>
           )}
         </footer>
       </>

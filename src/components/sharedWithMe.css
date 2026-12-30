@@ -59,7 +59,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .shared-more.icon-btn {
@@ -85,7 +85,7 @@
   background: none;
   color: var(--fg-faint);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .shared-all:hover,
@@ -100,7 +100,7 @@
 .shared-error {
   margin: 0 2px 8px;
   color: var(--fg-muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .shared-opening:focus {

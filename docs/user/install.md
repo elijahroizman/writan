@@ -31,12 +31,11 @@ The Windows installer isn't code signed yet, so Windows may stop it the first ti
 
 ## First launch
 
-The welcome screen has up to four steps, and everything in them is in Settings too:
+The welcome screen has up to three steps, and everything in them is in Settings too:
 
-1. A welcome.
-2. **Pick a look**: light or dark, and a theme.
-3. **AI agents**: a **Connect** button for each agent Writan finds on your computer. With none installed, this step isn't there.
-4. **Last details**: the default app, the terminal command, LaTeX, the update channel and anonymous usage data.
+1. **Pick a look**: light or dark, and a theme.
+2. **AI agents**: a **Connect** button for each agent Writan finds on your computer. With none installed, this step isn't there.
+3. **Last details**: the default app, the terminal command, LaTeX, the update channel and anonymous usage data.
 
 To see it again, choose **Settings › General › Show the tour again**. [Privacy](../../PRIVACY.md) lists what usage data contains.
 

@@ -38,7 +38,7 @@ const back = async () => {
 const save = (page, opts) => page.evaluate((opts) => window.__workspace.useWorkspace.getState().save(undefined, opts), opts)
 const close = (page) => page.evaluate(() => window.__workspace.useWorkspace.getState().closeTab())
 const folders = () => readdirSync(join(dir, 'collab')).filter((n) => n.startsWith('host-'))
-const banner = (page) => page.locator('.collab-banner').innerText().catch(() => '')
+const banner = (page) => page.locator('.notice').innerText().catch(() => '')
 const pic = (page, name) => (process.env.SHOTS ? shot(page, join(process.env.SHOTS, `resume-${name}.png`)) : undefined)
 /** Stops the host and its relay dead, and starts them again `days` later. */
 async function restart(days = 0) {
@@ -114,7 +114,7 @@ try {
   await type(b.page, 'From Bo alone. ')
   copyFileSync(sample('S1-docx-evil-links.docx'), final)
   await open(a.page, final)
-  await a.page.getByText('This file was changed outside Writan').waitFor()
+  await a.page.getByText('This file isn’t shared now').waitFor()
   await a.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.trim())
   check('a file something else changed opens as it is, not shared', (await share(a.page)) === null && !(await text(a.page)).includes('Unsaved.'))
   await pic(a.page, 'changed')

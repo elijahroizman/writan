@@ -6,7 +6,7 @@
   position: fixed;
   z-index: 60;
   box-sizing: border-box;
-  border-radius: 12px;
+  border-radius: var(--radius);
   background: var(--raised);
   color: var(--fg);
   box-shadow: var(--shadow-pop);
@@ -35,7 +35,7 @@
   display: flex;
   gap: 2px;
   padding: 2px;
-  border-radius: 9px;
+  border-radius: var(--radius-sm);
   background: var(--field);
 }
 
@@ -46,7 +46,7 @@
   height: 28px;
   padding: 0;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   background: transparent;
   cursor: pointer;
   opacity: 0.55;
@@ -110,7 +110,7 @@
   margin: 1px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--accent);
   color: var(--accent-fg);
   cursor: pointer;
@@ -135,7 +135,7 @@
   flex: none;
   padding: 4px 8px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   background: var(--press);
   color: var(--fg);
   font: inherit;
@@ -145,7 +145,7 @@
 .ask-error {
   padding: 6px 6px 2px;
   color: var(--menu-danger);
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .ask-note {
@@ -187,7 +187,7 @@
   height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-xs);
   background: var(--press);
   color: var(--fg-muted);
   cursor: pointer;

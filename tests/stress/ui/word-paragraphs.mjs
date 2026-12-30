@@ -123,6 +123,7 @@ try {
   }
   const group = (within, name) => within.getByRole('group', { name, exact: true })
   const docXml = async () => (await JSZip.loadAsync(await savedBytes())).file('word/document.xml').async('string')
+  await inSection('Text').getByRole('button', { name: 'Color', exact: true }).click()
   await themed(group(inSection('Text'), 'Text color'), 'Accent 1, 25% darker')
   await button('Bottom border').click()
   await themed(group(section, 'Border color'), 'Accent 2')

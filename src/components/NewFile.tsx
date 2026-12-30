@@ -5,7 +5,7 @@ import { useNewFile } from '../state/modals'
 import { useEnabledKinds } from '../state/latex'
 import { useWorkspace } from '../state/workspace'
 import { cancelWarm, scheduleWarm, warmEditor } from './editorLoader'
-import { Button, IconButton, Kbd, KindIcon, Modal } from './ui'
+import { Button, IconButton, Kbd, KindShape, Modal } from './ui'
 
 /**
  * ⌘N: pick the kind of file to create, and optionally its name. Arrows and return, or the
@@ -50,8 +50,8 @@ export function NewFilePicker() {
       const typing = e.target instanceof HTMLInputElement
       const at = Number(e.key)
       if (e.key === 'Escape') close()
-      else if (e.key === 'ArrowDown') setIndex((i) => (i + 1) % listItems.length)
-      else if (e.key === 'ArrowUp') setIndex((i) => (i - 1 + listItems.length) % listItems.length)
+      else if (e.key === 'ArrowDown' || (e.key === 'ArrowRight' && !typing)) setIndex((i) => (i + 1) % listItems.length)
+      else if (e.key === 'ArrowUp' || (e.key === 'ArrowLeft' && !typing)) setIndex((i) => (i - 1 + listItems.length) % listItems.length)
       else if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement && !e.target.closest('.new-file-list'))) create(listItems[idx], title)
       else if (!typing && at >= 1 && at <= Math.min(9, listItems.length) && !e.metaKey && !e.ctrlKey) create(listItems[at - 1], title)
       else return
@@ -64,7 +64,7 @@ export function NewFilePicker() {
 
   return (
     <Modal placement="top" dim="light" layer="picker" onClose={close}>
-      <div className="new-file" role="dialog" aria-modal="true" aria-labelledby="new-file-title">
+      <div className="new-file new-file-kinds" role="dialog" aria-modal="true" aria-labelledby="new-file-title">
         <div className="new-file-head">
           <h2 id="new-file-title">New file</h2>
           <IconButton label="Close (Esc)" onClick={close}>
@@ -88,11 +88,8 @@ export function NewFilePicker() {
               onPointerDown={() => warmEditor(k.id)}
               onClick={() => create(k, name)}
             >
-              <span className="new-file-icon">
-                <KindIcon kind={k.id} size={15} />
-              </span>
+              <KindShape kind={k.id} />
               <span className="new-file-name">{newName(k.title)}</span>
-              <span className="new-file-ext">.{k.ext}</span>
               {i < 9 && <Kbd keys={String(i + 1)} />}
             </button>
           ))}

@@ -40,7 +40,7 @@ Writan keeps a paused document for 14 days after you last had it open. Then it d
 
 ## If you lose the person sharing
 
-Keep editing. A bar above the document says whether they closed it or the connection dropped. Your changes go, and the others' arrive, once it's back. You don't have to be let in again.
+Keep editing. A note over the foot of the document says whether they closed it or the connection dropped. Your changes go, and the others' arrive, once it's back. You don't have to be let in again.
 
 You can close the document or quit Writan meanwhile, and a crash loses nothing either. Writan keeps your copy on your computer. After you quit with changes that haven't gone, it opens again by itself. Otherwise, open it from **Shared with me**.
 

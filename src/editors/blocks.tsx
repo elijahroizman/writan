@@ -1,7 +1,7 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
-import { Fragment, useContext, useEffect, useRef } from 'react'
+import { Fragment, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Paintbrush, SlidersHorizontal } from 'lucide-react'
+import { ChevronDown, Paintbrush, SlidersHorizontal } from 'lucide-react'
 import { InspectorTabs } from '../components/Inspector'
 import { IconButton, normalizeHex, PillTabs, Section, ThemeColorsButton } from '../components/ui'
 import type { ThemeColors } from '../lib/themeColors'
@@ -89,9 +89,10 @@ export function Act({
 /**
  * `fit` sizes the first column to its labels, leaving the second the rest, for long labels on the right.
  * `icons` puts them all in one row without their labels when there's little room.
+ * `lead` makes tiles of the first four, for the ones people reach for most.
  */
-export function ActGrid({ children, columns = 2, fit, icons }: { children: ReactNode; columns?: 1 | 2 | 3; fit?: boolean; icons?: boolean }) {
-  return <div className={`act-grid ${icons ? 'icons' : columns === 1 ? 'one' : columns === 3 ? 'three' : ''} ${fit ? 'fit' : ''}`}>{children}</div>
+export function ActGrid({ children, columns = 2, fit, icons, lead }: { children: ReactNode; columns?: 1 | 2 | 3; fit?: boolean; icons?: boolean; lead?: boolean }) {
+  return <div className={`act-grid ${icons ? 'icons' : lead ? 'lead' : columns === 1 ? 'one' : columns === 3 ? 'three' : ''} ${fit ? 'fit' : ''}`}>{children}</div>
 }
 
 /** What there is to insert, with a title, or in one untitled row of icons. The first child is the buttons, and the rest what they open. */
@@ -99,7 +100,12 @@ export function InsertBlock({ icons, children }: { icons?: boolean; children: Re
   return icons ? <div className="ed-side-block">{children}</div> : <Section title="Insert">{children}</Section>
 }
 
-/** A row of icon buttons that share the block's width. */
+/** Groups of tools side by side, each `Tools` as wide as its buttons need. */
+export function ToolRow({ children }: { children: ReactNode }) {
+  return <div className="tool-row">{children}</div>
+}
+
+/** Icon buttons joined in one track that fills the block's width. */
 export function Tools({ children, label }: { children: ReactNode; label?: string }) {
   return (
     <div className="block-tools" role={label ? 'group' : undefined} aria-label={label}>
@@ -196,6 +202,25 @@ export function ColorDots({
       <span className="grow" />
       {children}
     </div>
+  )
+}
+
+/** Colors to set, side by side: each a button with its name and the color now. The one that's pressed shows its colors under them. */
+export function ColorPicks({ picks }: { picks: { label: string; color: string | null; disabled?: boolean; colors: ReactNode }[] }) {
+  const [open, setOpen] = useState<string | null>(null)
+  return (
+    <>
+      <div className="ed-pair">
+        {picks.map((p) => (
+          <button key={p.label} type="button" className="color-pick" aria-expanded={open === p.label} disabled={p.disabled} onMouseDown={(e) => e.preventDefault() /* keep the selection */} onClick={() => setOpen(open === p.label ? null : p.label)}>
+            <span className={`color-pick-now ${p.color ? '' : 'none'}`} style={p.color ? { background: p.color } : undefined} />
+            <span className="act-label">{p.label}</span>
+            <ChevronDown size={14} />
+          </button>
+        ))}
+      </div>
+      {picks.find((p) => p.label === open)?.colors}
+    </>
   )
 }
 

@@ -459,7 +459,7 @@ export async function appPair(name) {
   const starts = (page) => page.waitForFunction(() => window.__workspace)
   const isLive = (s) => s?.status === 'live' && !s.message
   const live = async (page) => isLive(await settled(() => share(page), isLive))
-  const banner = (page) => page.locator('.collab-banner').innerText({ timeout: 1000 }).catch(() => '')
+  const banner = (page) => page.locator('.notice').innerText({ timeout: 1000 }).catch(() => '')
   const says = async (page, words) => (await settled(() => banner(page), (t) => t.includes(words))).includes(words)
   const text = (page) => page.evaluate(kind.read)
   const type = (page, words) => page.evaluate(kind.type, words)

@@ -55,7 +55,7 @@ try {
 
   // ── The connection drops, and both go on.
   check('the test can drop the guest', await dropped(b.page, 'drop'))
-  const banner = b.page.locator('.collab-banner')
+  const banner = b.page.locator('.notice')
   await banner.waitFor()
   await type(b.page, 'From Bo, offline. ')
   await type(a.page, ' From Ada, meanwhile.')

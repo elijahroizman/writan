@@ -1053,7 +1053,7 @@ function AppearancePage() {
   return (
     <>
       <SettingsSection title="Appearance">
-        <SettingsRow label="Light and dark" hint={keysFor('toggle-theme') ? `System follows your computer. ${shortcutLabel('toggle-theme')} switches.` : 'System follows your computer.'}>
+        <SettingsRow column label="Light and dark" hint={keysFor('toggle-theme') ? `System follows your computer. ${shortcutLabel('toggle-theme')} switches.` : 'System follows your computer.'}>
           <ModePicker />
         </SettingsRow>
 

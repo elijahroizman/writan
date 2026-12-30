@@ -3,6 +3,7 @@
 // rest wait their turn.
 
 import { create } from 'zustand'
+import type { DocKind } from './kinds'
 
 export interface DialogButton {
   label: string
@@ -17,6 +18,8 @@ export interface DialogButton {
 export interface DialogRequest {
   id: number
   kind: 'info' | 'warning' | 'error'
+  /** It's about a file of this kind: a picture of one takes the icon's place, and the answers stack under it. */
+  file?: DocKind
   title: string
   message?: string
   buttons: DialogButton[]

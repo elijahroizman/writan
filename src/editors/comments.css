@@ -47,13 +47,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .comment-when {
   flex: none;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .comment-actions {
@@ -65,7 +65,7 @@
   padding-left: 7px;
   border-left: 2px solid #f5b800;
   color: var(--fg-muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
   overflow: hidden;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -83,7 +83,7 @@
 
 .comment-text {
   color: var(--fg-muted);
-  font-size: 13px;
+  font-size: var(--text-md);
   line-height: 18px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -94,7 +94,7 @@
 .comment-reaction {
   margin-right: 6px;
   color: var(--fg-muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .comment-reply {
@@ -122,7 +122,7 @@
   max-height: 180px;
   overflow: hidden;
   padding: 10px;
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--raised);
   color: var(--fg);
   box-shadow: var(--shadow-pop);
@@ -139,5 +139,5 @@
 
 .comment-peek-more {
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }

@@ -27,7 +27,7 @@ const share = (page) => page.evaluate(() => window.__collab.useCollab.getState()
 /** `giveName`, once the question is there. It's asked only once. */
 const named = (page, name) => page.getByRole('dialog', { name: 'What’s your name?' }).waitFor({ timeout: 1500 }).then(() => giveName(page, name), () => {})
 const live = (page) => settled(() => share(page), (s) => s?.status === 'live').then((s) => s?.status === 'live')
-const banner = (page) => page.locator('.collab-banner').innerText().catch(() => '')
+const banner = (page) => page.locator('.notice').innerText().catch(() => '')
 const act = (page, what) => page.evaluate((what) => window.__collabTest[what](window.__workspace.useWorkspace.getState().activeId, true), what)
 const pic = (page, name) => (process.env.SHOTS ? shot(page, join(process.env.SHOTS, `resume-${name}.png`)) : undefined)
 

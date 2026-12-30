@@ -1,7 +1,7 @@
 import { CircleAlert, Info, TriangleAlert } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { answerDialog, useDialogs } from '../lib/dialogs'
-import { Button, Modal } from './ui'
+import { Button, KindShape, Modal } from './ui'
 
 const ICONS = { info: Info, warning: TriangleAlert, error: CircleAlert }
 
@@ -76,25 +76,27 @@ export function Dialogs() {
 
   if (!current) return null
   const Icon = ICONS[current.kind]
+  // Stacked, the main answer comes first.
+  const buttons = current.file ? [...current.buttons].sort((a, b) => Number(!!b.primary) - Number(!!a.primary)) : current.buttons
   return (
     <Modal placement="top" dim="light" layer="dialog" onClose={() => answerDialog(current.id, current.cancelValue)}>
       <div
         ref={ref}
-        className={`dialog dialog-${current.kind}`}
+        className={`dialog dialog-${current.kind} ${current.file ? 'dialog-file' : ''}`}
         role={current.kind === 'info' ? 'dialog' : 'alertdialog'}
         aria-modal="true"
         aria-labelledby={`dialog-title-${current.id}`}
         aria-describedby={current.message ? `dialog-message-${current.id}` : undefined}
       >
         <div className="dialog-body">
-          <Icon size={20} className="dialog-icon" />
+          {current.file ? <KindShape kind={current.file} /> : <Icon size={20} className="dialog-icon" />}
           <div className="dialog-text">
             <h2 id={`dialog-title-${current.id}`}>{current.title}</h2>
             {current.message && <p id={`dialog-message-${current.id}`}>{current.message}</p>}
           </div>
         </div>
         <div className="dialog-actions">
-          {current.buttons.map((b) => (
+          {buttons.map((b) => (
             <Button
               key={b.value}
               variant={b.primary ? (b.danger ? 'primary-danger' : 'primary') : b.danger ? 'danger' : 'default'}

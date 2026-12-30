@@ -1,9 +1,9 @@
 // The controls for how a shape's text looks, on a slide and on a sheet.
 
 import { AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Italic, Strikethrough, Underline } from 'lucide-react'
-import type { ReactNode } from 'react'
-import { ColorDots, TEXT_COLORS, Tools } from '../blocks'
-import { IconButton, NumberField, Segmented, SelectField } from '../../components/ui'
+import type { ComponentProps, ReactNode } from 'react'
+import { ColorDots, ColorPicks, TEXT_COLORS, ToolRow, Tools } from '../blocks'
+import { IconButton, normalizeHex, NumberField, Segmented, SelectField } from '../../components/ui'
 import type { ThemeColors } from '../../lib/themeColors'
 import { withKeys } from '../../state/shortcuts'
 
@@ -33,26 +33,34 @@ const ALIGNS: { value: Align; icon: ReactNode; title: string }[] = [
 ]
 
 /** `before` and `after` are more buttons beside bold and the like, and `beside` one at the end of the colors. */
-export function TextFields({ look, theme, fonts, before, after, beside, onChange }: { look: TextLook; theme?: ThemeColors; fonts: readonly string[]; before?: ReactNode; after?: ReactNode; beside?: ReactNode; onChange: (patch: { [K in keyof TextLook]?: NonNullable<TextLook[K]> }) => void }) {
+export function TextFields({ look, theme, fonts, marks, beside, highlight, onChange }: { look: TextLook; theme?: ThemeColors; fonts: readonly string[]; /** Groups of tools after bold and the rest. */ marks?: ReactNode; /** Groups of tools beside the alignment. */ beside?: ReactNode; highlight?: ComponentProps<typeof ColorPicks>['picks'][number]; onChange: (patch: { [K in keyof TextLook]?: NonNullable<TextLook[K]> }) => void }) {
+  const hex = normalizeHex(look.color)
   return (
     <>
       <div className="ed-font-row">
         <SelectField value={look.fontFamily ?? null} placeholder="Mixed fonts" options={fonts.map((f) => ({ value: f, label: f }))} onChange={(fontFamily) => onChange({ fontFamily })} />
         <NumberField label={<span className="sr-label">Font size</span>} value={look.fontSize ?? null} precision={1} min={1} max={400} onCommit={(fontSize) => onChange({ fontSize })} />
       </div>
-      <Tools>
-        {before}
-        {MARKS.map(({ key, label, icon }) => (
-          <IconButton key={key} label={label} active={!!look[key]} onMouseDown={(e) => e.preventDefault()} onClick={() => onChange({ [key]: !look[key] })}>
-            {icon}
-          </IconButton>
-        ))}
-        {after}
-      </Tools>
-      <Segmented value={look.align ?? null} onChange={(align) => onChange({ align })} options={ALIGNS} />
-      <ColorDots value={look.color} colors={TEXT_COLORS} label="Text color" theme={theme} onChange={(hex) => onChange({ color: `#${hex}` })}>
+      <ToolRow>
+        <Tools label="Style">
+          {MARKS.map(({ key, label, icon }) => (
+            <IconButton key={key} label={label} active={!!look[key]} onMouseDown={(e) => e.preventDefault()} onClick={() => onChange({ [key]: !look[key] })}>
+              {icon}
+            </IconButton>
+          ))}
+        </Tools>
+        {marks}
+      </ToolRow>
+      <ToolRow>
+        <Segmented value={look.align ?? null} onChange={(align) => onChange({ align })} options={ALIGNS} />
         {beside}
-      </ColorDots>
+      </ToolRow>
+      <ColorPicks
+        picks={[
+          { label: 'Color', color: hex ? `#${hex}` : null, colors: <ColorDots value={look.color} colors={TEXT_COLORS} label="Text color" theme={theme} onChange={(hex) => onChange({ color: `#${hex}` })} /> },
+          ...(highlight ? [highlight] : []),
+        ]}
+      />
     </>
   )
 }

@@ -22,20 +22,20 @@
 .render-report-facts h3,
 .render-report-sent h3 {
   margin: 0 0 4px;
-  font-size: 16px;
+  font-size: var(--text-lg);
 }
 .render-report-head p,
 .render-report-facts p,
 .render-report-sent p {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 .render-report-preview {
   margin: 14px 0;
   max-height: 300px;
   overflow: auto;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--canvas);
 }
 .render-report-preview img {
@@ -45,14 +45,14 @@
 }
 .render-report-facts {
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--field);
   border: 1px solid var(--line);
 }
 .render-report-facts ul {
   margin: 6px 0 8px 18px;
   padding: 0;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 .render-report-facts li + li {
   margin-top: 3px;
@@ -60,7 +60,7 @@
 .render-report-note-label {
   display: block;
   margin-top: 10px;
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 500;
 }
 .render-report-note {
@@ -70,7 +70,7 @@
   margin-top: 5px;
   padding: 7px 8px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-xs);
   background: var(--field);
   color: var(--fg);
   font: inherit;
@@ -90,12 +90,12 @@
 }
 .render-report-error {
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--text-md);
   margin: 12px 0 0;
 }
 .render-report-status {
   margin: 12px 0 0;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 .render-report-sent {
   margin-top: 14px;
