@@ -296,6 +296,16 @@ function fitted(link: Link, op: string): string {
   return JSON.stringify({ id, base, steps: { steps: link.agent ? [{ k: 'too-big' }] : [], media: [], extra } })
 }
 
+/** The change that's out with the relay, to send again. It may have moved since, past more than others keep. */
+function outAgain(link: Link): Iterable<string> {
+  const whole = link.engine!.doc.collabOut()
+  const out = whole && tooBig(whole) ? fitted(link, whole) : whole
+  const id = out && /"id":"([^"]+)"/.exec(out.slice(0, 200))?.[1]
+  link.sent.clear()
+  if (id) link.sent.set(id, `{"t":"op",${out.slice(1)}`)
+  return link.sent.values()
+}
+
 /** Sends what changed here, then where the caret is if that changed. */
 function flush(link: Link) {
   if (!link.engine || link.closed) return
@@ -477,7 +487,7 @@ function start(link: Link) {
   // welcome's log already had it (the echo, not the change, was what got lost). This happens
   // before `refresh`, whose change notice sends what was typed while disconnected: that has to
   // follow these, not go twice beside them.
-  if (link.recovering) for (const frame of [...link.sent.values()]) link.transport?.send(frame)
+  if (link.recovering) for (const frame of outAgain(link)) link.transport?.send(frame)
   engine.refresh()
   link.recovering = false
   link.reconnectTries = 0
@@ -1699,10 +1709,7 @@ function catchUp(link: Link, unsent: Unsent | null) {
   link.queue = []
   link.seq = link.queuedSeq
   // It goes again once the host is there, unless they have it.
-  const whole = doc.collabOut()
-  const out = whole && tooBig(whole) ? fitted(link, whole) : whole
-  const id = out && /"id":"([^"]+)"/.exec(out.slice(0, 200))?.[1]
-  if (id) link.sent.set(id, `{"t":"op",${out.slice(1)}`)
+  outAgain(link)
   link.engine!.refresh()
   noteLost(link)
   keepSoon(link)
