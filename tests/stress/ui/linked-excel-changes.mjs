@@ -1,7 +1,7 @@
 // Links to a workbook that changed while it was closed: a cut range says so, a renamed chart is found, links from
 // older Writans work, and “Update now” says why when it can't. A link that updates by itself says why beside it.
 import JSZip from 'jszip'
-import { launch, start, check, done, open, shot, settled } from './harness.mjs'
+import { inspectorTab, launch, start, check, done, open, shot, settled } from './harness.mjs'
 
 const { browser, page, logs } = await launch()
 const shots = process.env.SHOTS
@@ -47,6 +47,7 @@ try {
     await page.waitForFunction((app) => !!window[app], app)
     const insert = view.locator('button[title="Link a live range or chart from an open Excel workbook"]')
     const pick = () => modal.locator('[data-testid="excel-link-workbook"]').selectOption({ label: 'Book' })
+    await inspectorTab(page, 'Edit')
     await insert.click()
     await pick()
     await modal.locator('[data-testid="excel-link-range"]').fill('A1:C200')
@@ -58,6 +59,7 @@ try {
     await modal.locator('[data-testid="excel-link-range"]').fill('A1:C300')
     await modal.locator('[data-testid="excel-link-insert-btn"]').click()
     await modal.waitFor({ state: 'detached' })
+    await inspectorTab(page, 'Edit')
     await insert.click()
     await pick()
     await modal.locator('[data-testid="excel-link-kind-chart"]').click()

@@ -1,6 +1,6 @@
 // Editing layouts and masters: what's changed on them shows on the slides that use them, undoes, and is
 // there when the saved file is opened again.
-import { check, done, launch, start } from './harness.mjs'
+import { check, done, inspectorTab, launch, start } from './harness.mjs'
 
 const shots = process.env.SHOTS
 const { browser, page, logs } = await launch({ viewport: { width: 1400, height: 1000 } })
@@ -17,7 +17,9 @@ try {
   const shot = (name) => shots && page.screenshot({ path: `${shots}/${name}.png` })
 
   await run({ cmd: 'setActive', index: 1 })
-  await page.getByRole('button', { name: 'Edit layouts' }).click()
+  await inspectorTab(page, 'Document')
+  await page.getByRole('button', { name: 'Edit slide master and layouts' }).click()
+  await inspectorTab(page, 'Edit')
   const strip = page.getByRole('listbox', { name: 'Layouts' })
   await strip.waitFor()
   check('the slide’s layout opens', (await strip.locator('.slide-item.active .design-name').innerText()).trim() === 'Title and Content')
@@ -27,8 +29,7 @@ try {
   // The title's color on the layout, as anyone would change it: click it, and pick one.
   const frame = await page.evaluate(() => window.__slides.elements.find((e) => e.placeholder === 'title'))
   await run({ cmd: 'selectFrames', ids: [Number(frame.id)] })
-  await section('Text').getByPlaceholder('Text color').fill('#C00000')
-  await section('Text').getByPlaceholder('Text color').press('Enter')
+  await section('Text').getByRole('button', { name: 'Text color: Red' }).click()
   check('a color on a layout reaches its slides', (await title(1)).color === '#C00000', JSON.stringify(await title(1)))
   check('and not other layouts’', (await title(0)).color !== '#C00000')
   await shot('layout-text')
@@ -83,9 +84,10 @@ try {
   await page.waitForFunction(() => window.__slides.designs.filter((d) => d.master).length === 2)
   await section('Master').getByLabel('Master name').fill('Mine')
   await section('Master').getByLabel('Master name').press('Enter')
-  await page.getByRole('button', { name: 'Theme colors and fonts' }).click()
+  await inspectorTab(page, 'Document')
   await page.getByLabel('Accent 1', { exact: true }).fill('#c0392b')
   await page.locator('label.field', { hasText: /^Headings/ }).locator('select').selectOption('Georgia')
+  await inspectorTab(page, 'Edit')
   await page.waitForTimeout(200)
   await shot('new-master')
   const theme = (index) => page.evaluate((i) => window.__slides.themeAt(i ?? window.__slides.state.active), index)
@@ -110,7 +112,7 @@ try {
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
   await page.evaluate((b64) => window.__slides.run({ cmd: 'background', indexes: [0], fill: { kind: 'picture', media: window.__slides.doc.addPicture(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)), 'image/png') } }), png)
   check('a picture', (await behind()).fill?.kind === 'picture')
-  await section('Slide').getByRole('switch', { name: 'Master’s shapes' }).click()
+  await section('Slide').getByRole('switch', { name: 'Layout graphics' }).click()
   check('and without the master’s shapes', (await behind()).master === false)
 
   const again = await page.evaluate(async () => {

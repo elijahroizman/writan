@@ -1,6 +1,6 @@
 # Comments, changes and forms in Word
 
-Comments, tracked changes and editing restrictions are all under **Comments** in the inspector. They're saved the way Word saves them. The first time you comment or track a change, Writan asks for the name to sign it with.
+**Track changes** and editing restrictions are under **Review** on the inspector's **Document** tab. Comments and tracked changes are listed under **Comments** on **Edit** once there are any. They're saved the way Word saves them. The first time you comment or track a change, Writan asks for the name to sign it with.
 
 ## Comment on text
 
@@ -36,7 +36,7 @@ To fill in a form, click a check box, pick from a list, choose a date in the ins
 
 ## Limit what people can change
 
-**Editing** sets what the document allows, in Word too:
+**Editing**, on the inspector's **Document** tab, sets what the document allows, in Word too:
 
 | Setting | What people can do |
 | --- | --- |

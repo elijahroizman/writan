@@ -5,7 +5,7 @@ A PivotTable sums up a list by the values in its columns, such as sales by regio
 ## Make a PivotTable
 
 1. Click a cell in a list or table. Every column needs a name in the first row.
-2. Click **Make PivotTable…** under **Table** in the inspector.
+2. Click **PivotTable…** under **Data** in the inspector.
 3. Choose a new sheet or a cell, and click **Make**.
 4. Tick the fields you want in the inspector. Numbers go to **Values** and everything else to **Rows**.
 
@@ -52,7 +52,7 @@ Select a cell of the PivotTable and click **Chart** under **Insert**. The chart 
 
 A slicer has a button for each value of a field. A timeline has a bar of years, quarters, months or days.
 
-1. Select a cell of a table and click **Insert slicers…**, or a cell of a PivotTable and click **Slicers…**.
+1. Select a cell of a table or a PivotTable and click **Slicers…**.
 2. For dates in a PivotTable, you can choose **Timelines**.
 3. Tick the fields and click **Insert**.
 

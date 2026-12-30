@@ -1,4 +1,4 @@
-import { Baseline, Bold, Funnel, PaintBucket, Pencil, Plus, Sheet, Table2, Trash2 } from 'lucide-react'
+import { Baseline, Bold, PaintBucket, Pencil, Plus, Trash2 } from 'lucide-react'
 import { memo, useEffect, useState } from 'react'
 import type React from 'react'
 import { AltTextSection } from '../AltText'
@@ -46,16 +46,19 @@ function rangesOf(text: string) {
 
 /* ───────────── Tables ───────────── */
 
-const TABLE_PARTS = [
+const TABLE_ROWS = [
   ['header', 'Header row'],
   ['total', 'Total row'],
+] as const
+const TABLE_PARTS = [
   ['rowBands', 'Row bands'],
   ['columnBands', 'Column bands'],
   ['firstColumn', 'First column'],
   ['lastColumn', 'Last column'],
 ] as const
 
-export const TableSection = memo(function TableSection({ engine, onRun, onPivot, onSlicers }: { engine: SheetsEngine; onRun: Run; onPivot: () => void; onSlicers: () => void }) {
+/** Changes the table the picked cell is in, and what to say when that can't be done. */
+function useTable(engine: SheetsEngine) {
   const { table, sheet } = useEngineSelector(
     engine,
     (e) => ({ table: e.cell?.table ?? null, sheet: e.state.sheet }),
@@ -69,13 +72,37 @@ export const TableSection = memo(function TableSection({ engine, onRun, onPivot,
       () => setNote('Check your internet connection and try again.'),
     )
   }
+  return { table, note, setNote, change }
+}
+
+/** The style of the table the picked cell is in, and its first and last row. */
+export const TableStyle = memo(function TableStyle({ engine }: { engine: SheetsEngine }) {
+  const { table, note, change } = useTable(engine)
+  if (!table) return null
+  return (
+    <>
+      <StylePicker key={`${table.name} style`} label="Table style" value={table.style ?? ''} read={() => engine.tableStyles()} onPick={(style) => change({ style })} />
+      <div className="grid-2">
+        {TABLE_ROWS.map(([part, label]) => (
+          <Checkbox key={part} label={label} checked={table[part]} onChange={(on) => change({ [part]: on })} />
+        ))}
+      </div>
+      {note && <p className="ed-empty">{note}</p>}
+    </>
+  )
+})
+
+/** The rest of the table's settings: its name, and which more of its parts stand out. */
+export const TableOptions = memo(function TableOptions({ engine, onRun }: { engine: SheetsEngine; onRun: Run }) {
+  const { table, note, setNote, change } = useTable(engine)
+  if (!table) return null
+  const { name } = table
   const rename = (input: HTMLInputElement) => {
     const to = input.value.trim()
-    if (!table || !to || to === table.name) {
-      input.value = table?.name ?? ''
+    if (!to || to === name) {
+      input.value = name
       return setNote(null)
     }
-    const name = table.name
     const editRevision = engine.editRevision
     engine.afterCommands(
       () => {
@@ -92,69 +119,35 @@ export const TableSection = memo(function TableSection({ engine, onRun, onPivot,
   }
   return (
     <>
-      <Section title="Table" actions={table && <span className="block-count">{table.range}</span>}>
-        {table ? (
-          <TextField
-            key={table.name}
-            label="Name"
-            defaultValue={table.name}
-            aria-label="Table name"
-            spellCheck={false}
-            onKeyDown={(e) => keepKeys(e)}
-            onBlur={(e) => rename(e.currentTarget)}
-          />
-        ) : null}
-        {table && (
-          <>
-            <StylePicker key={`${table.name} style`} label="Table style" value={table.style ?? ''} read={() => engine.tableStyles()} onPick={(style) => change({ style })} />
-            <div className="grid-2">
-              {TABLE_PARTS.map(([part, label]) => (
-                <Checkbox key={part} label={label} checked={table[part]} onChange={(on) => change({ [part]: on })} />
-              ))}
-            </div>
-          </>
-        )}
-        <ActGrid columns={1}>
-          {!table && (
-            <Act
-              icon={<Table2 size={15} />}
-              label="Make table"
-              title="Use the first row as headers"
-              onClick={() => {
-                const targetSheet = sheet
-                const targetRange = engine.range
-                const editRevision = engine.editRevision
-                engine.afterCommands(
-                  () => {
-                    if (engine.editRevision !== editRevision) return
-                    setNote(refusal(onRun({ cmd: 'createTable', sheet: targetSheet, range: targetRange })))
-                  },
-                  () => setNote('Check your internet connection and try again.'),
-                )
-              }}
-            />
-          )}
-          {table && <Act icon={<Funnel size={15} />} label="Insert slicers…" title="Filter the table with buttons" onClick={onSlicers} />}
-          <Act icon={<Sheet size={15} />} label="Make PivotTable…" title="Summarize data by category" onClick={onPivot} />
-        </ActGrid>
+      <Section title="Table options">
+        <TextField key={name} label="Name" defaultValue={name} aria-label="Table name" spellCheck={false} onKeyDown={(e) => keepKeys(e)} onBlur={(e) => rename(e.currentTarget)} />
+        <div className="grid-2">
+          {TABLE_PARTS.map(([part, label]) => (
+            <Checkbox key={part} label={label} checked={table[part]} onChange={(on) => change({ [part]: on })} />
+          ))}
+        </div>
         {note && <p className="ed-empty">{note}</p>}
       </Section>
-      {table && (
-        <AltTextSection
-          key={table.range}
-          alt={table.alt}
-          open={false}
-          decorates={false}
-          onChange={(alt) => {
-            const name = table.name
-            const editRevision = engine.editRevision
-            engine.afterCommands(() => {
-              if (engine.editRevision === editRevision) onRun({ cmd: 'tableAltText', name, alt })
-            })
-          }}
-        />
-      )}
     </>
+  )
+})
+
+export const TableAltText = memo(function TableAltText({ engine, onRun }: { engine: SheetsEngine; onRun: Run }) {
+  const { table } = useTable(engine)
+  if (!table) return null
+  const { name } = table
+  return (
+    <AltTextSection
+      key={table.range}
+      alt={table.alt}
+      decorates={false}
+      onChange={(alt) => {
+        const editRevision = engine.editRevision
+        engine.afterCommands(() => {
+          if (engine.editRevision === editRevision) onRun({ cmd: 'tableAltText', name, alt })
+        })
+      }}
+    />
   )
 })
 
@@ -566,7 +559,7 @@ function ValidationForm({ engine, rule, onRun }: { engine: SheetsEngine; rule: V
       )}
       {spec.kind === 'custom' && field('Formula', 'value1', '=LEN(A1)<=10')}
       {spec.kind !== 'any' && <Checkbox checked={spec.allowBlank} onChange={(allowBlank) => set({ allowBlank })} label="Allow blank cells" />}
-      {field('Message', 'prompt', 'Shown when a cell is selected')}
+      {field('Message', 'prompt', 'Shown on selecting')}
       {spec.kind !== 'any' && (
         <>
           <Segmented

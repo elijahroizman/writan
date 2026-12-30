@@ -17,7 +17,8 @@ const PANELS: [Panel, string, ReactNode][] = [
   ['keep', 'Keep together', <FoldVertical size={15} key="k" />],
 ]
 
-export function ParagraphFormat() {
+/** `children` are more buttons for the row. */
+export function ParagraphFormat({ children }: { children?: ReactNode }) {
   const editor = useDocxEditor()
   const [open, setOpen] = useState<Panel | null>(null)
   const show = async (panel: Panel) => {
@@ -37,6 +38,7 @@ export function ParagraphFormat() {
             {icon}
           </IconButton>
         ))}
+        {children}
       </Tools>
       {open && (
         <Suspense fallback={null}>

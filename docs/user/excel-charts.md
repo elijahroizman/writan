@@ -35,7 +35,7 @@ Click **+** beside **Trendlines** or **Error bars**.
 ## Put a small chart in a cell
 
 1. Select the data, one row for each sparkline.
-2. Click **Sparklines** under **Insert**.
+2. Click **Insert › Chart** and pick **Sparklines…**.
 3. Pick **Line**, **Column** or **Win/loss**, check the cells they go in, and click **Insert**.
 
 Select a cell with a sparkline to change its type, data and colors, mark points such as the highest and lowest, or set its scale.

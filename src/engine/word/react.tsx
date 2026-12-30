@@ -748,12 +748,13 @@ export function useDocumentOutline() {
 }
 
 /** A button that asks for pictures and puts them in at the caret. */
-export function ImageInsertTrigger({ className, children }: { className?: string; children: ReactNode }) {
+export function ImageInsertTrigger({ className, title, children }: { className?: string; title?: string; children: ReactNode }) {
   const engine = useDocxEditor()
   return (
     <button
       type="button"
       className={`${className ?? ''} docx-toolbar__button`}
+      title={title}
       disabled={!engine}
       onMouseDown={(e) => e.preventDefault()}
       onClick={async () => {

@@ -3,7 +3,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
-import { BASE, TMP, check as report, done, giveName, launch, open } from './harness.mjs'
+import { BASE, check as report, done, giveName, inspectorTab, launch, open, TMP } from './harness.mjs'
 
 const check = (name, ok, detail) => report(name, ok, ok ? '' : JSON.stringify(detail))
 const shots = process.env.SHOTS
@@ -20,7 +20,8 @@ const type = async (n, at, t) => {
   await page.evaluate(() => window.__docxEditor.focus())
   await page.keyboard.type(t)
 }
-const section = page.locator('section.section:visible', { has: page.locator('.section-title', { hasText: /^Comments$/ }) })
+// In a block of its own, or in Comments once there are restrictions.
+const section = page.locator('.pane.right:visible')
 const editing = section.locator('label.field', { has: page.locator('.field-label', { hasText: /^Editing$/ }) }).locator('select')
 const dialog = page.locator('.style-dialog')
 const field = (name) => dialog.locator('label.field', { has: page.locator('.field-label', { hasText: name }) }).locator('input')
@@ -45,6 +46,7 @@ try {
 
   const [first] = await paragraphs()
   await run({ cmd: 'select', anchor: [first.path, 5], focus: [first.path, 9] })
+  await inspectorTab(page, 'Document')
   await editing.selectOption('readOnly')
   await field(/^Password/).fill('open sesame')
   await field(/^Type it again/).fill('open sesam')
@@ -60,6 +62,7 @@ try {
   await page.locator('.arrival', { hasText: 'only for reading' }).waitFor()
   await type(0, 'he', 'X')
   check('what’s left open can', (await text()) === 'Name heXre|Closed text', await text())
+  await inspectorTab(page, 'Document')
   check('nothing can be tracked or commented on', await section.getByRole('switch', { name: 'Track changes' }).isDisabled())
   await shot('read-only')
 
@@ -72,6 +75,7 @@ try {
   await page.waitForFunction(() => window.__docxEditor?.state.restriction && !window.__docxEditor.state.dirty)
   await type(1, 'Closed', 'X')
   check('it holds once it’s opened again', (await text()) === 'Name heXre|Closed text', await text())
+  await inspectorTab(page, 'Document')
   await editing.selectOption('')
   await field(/^Current password/).fill('wrong')
   await dialog.getByRole('button', { name: 'Remove', exact: true }).click()
@@ -84,24 +88,29 @@ try {
   check('the right one does', (await text()) === 'Name heXre|Closed! text' && (await restriction()) === null, await text())
 
   // Without a password, only comments, and only tracked changes.
+  await inspectorTab(page, 'Document')
   await editing.selectOption('comments')
   await dialog.getByRole('button', { name: 'Restrict', exact: true }).click()
   await dialog.waitFor({ state: 'detached' })
   const second = (await paragraphs())[1]
   await run({ cmd: 'select', anchor: [second.path, 0], focus: [second.path, 6] })
-  await section.getByRole('button', { name: /^Add comment/ }).click()
+  await inspectorTab(page, 'Edit')
+  await section.getByRole('button', { name: 'Insert comment' }).click()
   await section.getByPlaceholder('Add a comment').fill('Why?')
   await section.getByRole('button', { name: 'Comment', exact: true }).click()
   await giveName(page, 'Ada').catch(() => {})
   await section.getByText('Why?').waitFor()
   await type(1, 'Closed', 'X')
   check('only comments go in', (await text()) === 'Name heXre|Closed! text', await text())
+  await inspectorTab(page, 'Document')
   await editing.selectOption('trackedChanges')
   await dialog.getByRole('button', { name: 'Restrict', exact: true }).click()
   await dialog.waitFor({ state: 'detached' })
   await type(1, 'Closed', 'X')
+  await inspectorTab(page, 'Edit')
   check('then only tracked changes', (await page.evaluate(() => window.__docxEditor.revisions().length)) === 1 && (await section.getByRole('button', { name: 'Accept all' }).isDisabled()))
   await shot('tracked')
+  await inspectorTab(page, 'Document')
   await editing.selectOption('')
   await page.waitForFunction(() => !window.__docxEditor.state.restriction)
   check('with no password, nothing’s asked to take it off', (await dialog.count()) === 0)

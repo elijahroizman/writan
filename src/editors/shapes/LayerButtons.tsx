@@ -13,13 +13,14 @@ const LAYERS: { how: Restack; short: string; label: string; icon: ReactNode }[] 
   { how: 'backward', short: 'Backward', label: 'Send backward', icon: <MoveDown size={15} /> },
 ]
 
-/** `keys` adds a shortcut to what a button says when it's pointed at. */
-export function LayerButtons({ onArrange, canArrange, keys = (label) => label }: { onArrange: (how: Restack) => void; canArrange: (how: Restack) => boolean; keys?: (label: string, how: Restack) => string }) {
+/** `keys` adds a shortcut to what a button says when it's pointed at. `children` are more buttons for the row. */
+export function LayerButtons({ onArrange, canArrange, keys = (label) => label, children }: { children?: ReactNode; onArrange: (how: Restack) => void; canArrange: (how: Restack) => boolean; keys?: (label: string, how: Restack) => string }) {
   return (
-    <ActGrid>
+    <ActGrid icons>
       {LAYERS.map(({ how, short, label, icon }) => (
         <Act key={how} icon={icon} label={short} disabled={!canArrange(how)} title={keys(label, how)} aria-label={label} onClick={() => onArrange(how)} />
       ))}
+      {children}
     </ActGrid>
   )
 }

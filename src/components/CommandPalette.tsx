@@ -1,6 +1,7 @@
 import './command-palette.css'
 import type { LucideIcon } from 'lucide-react'
 import {
+  Activity,
   ArrowDown,
   Contrast,
   ArrowRight,
@@ -198,6 +199,7 @@ const COMMAND_ICONS: Record<string, LucideIcon> = {
   'xlsx.comment': MessageSquarePlus,
   'pdf.comment': MessageSquarePlus,
   'xlsx.note': MessageSquarePlus,
+  'xlsx.sparklines': Activity,
   'xlsx.link': Link,
   'docx.header': PanelTop,
   'docx.footer': PanelBottom,

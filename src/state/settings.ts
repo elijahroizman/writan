@@ -16,10 +16,14 @@ export type SidebarKind = 'docx' | 'pptx' | 'xlsx' | 'pdf' | 'md'
 export interface InspectorBlockDef {
   id: string
   label: string
+  /** What its heading and the inspector's menu say, when its label has to tell it from others in Settings. */
+  title?: string
   /** Plain-word condition for blocks that only appear when a matching selection or feature is active. */
   when?: string
-  /** Hidden until someone shows it: the rest fill a laptop's screen without scrolling. */
+  /** Hidden until someone shows it: the rest of a tab fits the app's window as it first opens, without scrolling. */
   extra?: true
+  /** The inspector's tab it's on, if not Edit. */
+  tab?: 'document'
 }
 
 export interface SidebarConfig {
@@ -39,63 +43,92 @@ export type SidebarsSettings = Record<SidebarKind, SidebarConfig>
 
 export const SIDEBAR_KINDS: readonly SidebarKind[] = ['docx', 'pptx', 'xlsx', 'pdf', 'md']
 
+export type InspectorTabId = 'edit' | 'document'
+
+/** The tabs of the Office inspectors. Edit is for what's in the document and what's selected, the other for the document itself. */
+export const INSPECTOR_TABS: readonly { value: InspectorTabId; label: string }[] = [
+  { value: 'edit', label: 'Edit' },
+  { value: 'document', label: 'Document' },
+]
+
 export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]> = {
   docx: [
     { id: 'text', label: 'Text' },
+    { id: 'text-more', label: 'Caps and letter spacing', extra: true },
+    { id: 'image', label: 'Image and shape', when: 'With an image or shape selected' },
+    { id: 'effects', label: 'Effects', when: 'With an image or shape selected', extra: true },
+    { id: 'alt-text', label: 'Alt text for pictures', title: 'Alt text', when: 'With a picture selected' },
+    { id: 'alt-shape', label: 'Alt text for shapes', title: 'Alt text', when: 'With a shape selected', extra: true },
     { id: 'paragraph', label: 'Paragraph' },
     { id: 'spacing', label: 'Indents and spacing', extra: true },
-    { id: 'insert', label: 'Insert' },
-    { id: 'references', label: 'References' },
     { id: 'header-footer', label: 'Header & footer', when: 'In a header or footer' },
     { id: 'equation', label: 'Equation', when: 'With an equation selected' },
-    { id: 'image', label: 'Image and shape', when: 'With an image or shape selected' },
     { id: 'table', label: 'Table', when: 'In a table' },
-    { id: 'comments', label: 'Comments' },
+    { id: 'table-more', label: 'Table options', when: 'In a table', extra: true },
+    { id: 'alt-table', label: 'Alt text for tables', title: 'Alt text', when: 'In a table', extra: true },
+    { id: 'insert', label: 'Insert' },
+    { id: 'comments', label: 'Comments', when: 'With comments or tracked changes' },
     { id: 'linked-excel', label: 'Linked Excel', when: 'With a link to a workbook' },
-    { id: 'page', label: 'Page', extra: true },
-    { id: 'check', label: 'Check', extra: true },
-    { id: 'file', label: 'File', extra: true },
+    { id: 'page', label: 'Page', tab: 'document' },
+    { id: 'restriction', label: 'Review', tab: 'document' },
+    { id: 'references', label: 'References', tab: 'document' },
+    { id: 'check', label: 'Check', tab: 'document' },
+    { id: 'file', label: 'File', tab: 'document', extra: true },
   ],
   pptx: [
     { id: 'insert', label: 'Insert' },
     { id: 'equation', label: 'Equation', when: 'With an equation selected' },
     { id: 'chart', label: 'Chart', when: 'With a chart selected' },
     { id: 'table', label: 'Table', when: 'With a table selected' },
+    { id: 'cells', label: 'Cells and borders', when: 'With a table selected', extra: true },
     { id: 'text', label: 'Text', when: 'With text selected' },
+    { id: 'text-more', label: 'Spacing and columns', when: 'With text selected', extra: true },
     { id: 'fill', label: 'Fill & line', when: 'With a shape or text box selected' },
-    { id: 'object', label: 'Object', when: 'With an object selected' },
-    { id: 'link', label: 'Link', when: 'With one object selected' },
-    { id: 'comments', label: 'Comments' },
+    { id: 'effects', label: 'Effects', when: 'With a shape or text box selected', extra: true },
+    { id: 'object', label: 'Shape and position', when: 'With an object selected' },
+    { id: 'link', label: 'Link', when: 'With one object selected', extra: true },
+    { id: 'alt-text', label: 'Alt text for pictures', title: 'Alt text', when: 'With a picture selected' },
+    { id: 'alt-shape', label: 'Alt text for other objects', title: 'Alt text', when: 'With another object selected', extra: true },
+    { id: 'slide', label: 'Slide' },
+    { id: 'footers', label: 'Footers' },
+    { id: 'footers-more', label: 'Footer options', extra: true },
+    { id: 'transition', label: 'Transition' },
     { id: 'animations', label: 'Animations', when: 'With an object selected, or on an animated slide' },
-    { id: 'slide', label: 'Slide', when: 'With nothing selected' },
-    { id: 'transition', label: 'Transition', when: 'With nothing selected' },
-    { id: 'footers', label: 'Footers', when: 'With nothing selected', extra: true },
-    { id: 'design', label: 'Design' },
-    { id: 'size', label: 'Slide size', when: 'With nothing selected', extra: true },
+    { id: 'comments', label: 'Comments', when: 'On a slide with comments' },
     { id: 'linked-excel', label: 'Linked Excel', when: 'With a link to a workbook' },
-    { id: 'present', label: 'Present', extra: true },
-    { id: 'check', label: 'Check', extra: true },
+    { id: 'design', label: 'Theme', tab: 'document' },
+    { id: 'theme', label: 'Theme colors and layouts', tab: 'document' },
+    { id: 'size', label: 'Slide size', tab: 'document' },
+    { id: 'check', label: 'Check', tab: 'document' },
+    { id: 'present', label: 'Present', tab: 'document', extra: true },
   ],
   xlsx: [
     { id: 'pivot', label: 'PivotTable', when: 'With a PivotTable selected' },
     { id: 'sparklines', label: 'Sparklines', when: 'With a sparkline selected' },
+    { id: 'shape', label: 'Shape and picture', when: 'With a shape or picture selected' },
+    { id: 'shape-text', label: 'Text', when: 'With a shape selected' },
+    { id: 'fill', label: 'Fill & line', when: 'With a shape or picture selected' },
+    { id: 'effects', label: 'Effects', when: 'With a shape or picture selected', extra: true },
     { id: 'cells', label: 'Cells' },
-    { id: 'alignment', label: 'Alignment' },
-    { id: 'comments', label: 'Comments' },
-    { id: 'link', label: 'Link' },
-    { id: 'sort-filter', label: 'Sort and filter' },
+    { id: 'link', label: 'Link', when: 'In a cell with a link' },
+    { id: 'comments', label: 'Comments', when: 'In a sheet with comments' },
+    { id: 'rows-columns', label: 'Rows and columns' },
+    { id: 'sort-filter', label: 'Data' },
+    { id: 'table-more', label: 'Table options', when: 'In a table', extra: true },
+    { id: 'alt-table', label: 'Alt text for tables', title: 'Alt text', when: 'In a table', extra: true },
     { id: 'chart', label: 'Insert' },
+    { id: 'chart-type', label: 'Chart', when: 'With a chart selected' },
     { id: 'chart-axes', label: 'Axis titles', when: 'With a chart selected' },
     { id: 'chart-series', label: 'Series', when: 'With a chart selected' },
-    { id: 'table', label: 'Table' },
-    { id: 'conditional', label: 'Conditional formatting', extra: true },
-    { id: 'validation', label: 'Data validation', extra: true },
-    { id: 'rows-columns', label: 'Rows and columns', extra: true },
-    { id: 'page-setup', label: 'Page setup', extra: true },
-    { id: 'sheet', label: 'Sheet', extra: true },
+    { id: 'alt-text', label: 'Alt text for pictures and charts', title: 'Alt text', when: 'With a picture or chart selected' },
+    { id: 'alt-shape', label: 'Alt text for shapes', title: 'Alt text', when: 'With a shape selected', extra: true },
     { id: 'encoding', label: 'Text encoding', when: 'In a CSV file' },
-    { id: 'check', label: 'Check', extra: true },
-    { id: 'file', label: 'File', extra: true },
+    { id: 'conditional', label: 'Conditional formatting', tab: 'document' },
+    { id: 'validation', label: 'Data validation', tab: 'document' },
+    { id: 'sheet', label: 'Sheet', tab: 'document' },
+    { id: 'page-setup', label: 'Page setup', tab: 'document', extra: true },
+    { id: 'check', label: 'Check', tab: 'document' },
+    { id: 'file', label: 'File', tab: 'document', extra: true },
   ],
   pdf: [
     { id: 'annotate', label: 'Annotate' },
@@ -150,10 +183,14 @@ export function validateSidebar(kind: SidebarKind, raw: unknown): SidebarConfig 
       }
     }
   }
+  const added = Array.isArray(raw.order) ? INSPECTOR_BLOCKS[kind].filter((b) => b.extra && !seen.has(b.id)).map((b) => b.id) : []
   // One that's new since goes after the one it's after by default.
   defaults.forEach((id, i) => {
     if (!seen.has(id)) order.splice(i ? order.indexOf(defaults[i - 1]) + 1 : 0, 0, id)
   })
+  // Each tab's blocks stay together, since they can't change places with the other's.
+  const late = (id: string) => INSPECTOR_BLOCKS[kind].some((b) => b.id === id && b.tab)
+  order.sort((a, b) => Number(late(a)) - Number(late(b)))
   const hiddenSeen = new Set<string>()
   const hidden: string[] = []
   if (Array.isArray(raw.hidden)) {
@@ -164,7 +201,7 @@ export function validateSidebar(kind: SidebarKind, raw: unknown): SidebarConfig 
       }
     }
   }
-  return { order, hidden }
+  return { order, hidden: [...hidden, ...added.filter((id) => !hiddenSeen.has(id))] }
 }
 
 export function validateSidebars(raw: unknown): SidebarsSettings {
@@ -176,19 +213,40 @@ export function validateSidebars(raw: unknown): SidebarsSettings {
   return out
 }
 
+/** The Office inspectors' blocks before version 5, in order, and those that were hidden by default in version 4. Before it, none was. */
+const BLOCKS_BEFORE_5: Partial<Record<SidebarKind, { order: string; hidden: string }>> = {
+  docx: { order: 'text paragraph spacing insert references header-footer equation image table comments linked-excel page check file', hidden: 'spacing page check file' },
+  pptx: { order: 'insert equation chart table text fill object link comments animations slide transition footers design size linked-excel present check', hidden: 'footers size present check' },
+  // 1.2.0 hid the encoding on a new install by mistake.
+  xlsx: { order: 'pivot sparklines cells alignment comments link sort-filter chart chart-axes chart-series table conditional validation rows-columns page-setup sheet encoding check file', hidden: 'conditional validation rows-columns page-setup sheet encoding check file' },
+}
+
+/** Blocks that were part of another one, by the one they came from. */
+const SPLIT_FROM: Record<string, string> = { encoding: 'sheet', 'alt-text': 'image' }
+
 /**
- * Every block showed by default before version 4, and settings were stored whole, so a sidebar with
- * nothing hidden or moved was almost always that default and takes the new one. A block split
- * from one that was hidden is hidden too.
+ * Settings are stored whole, so they say what someone chose only where they differ from the default they had. Those
+ * choices are kept, and everything else takes the new default. A block split from one they hid is hidden too.
  */
-function upgradeSidebars(sidebars: SidebarsSettings): SidebarsSettings {
-  const out = { ...sidebars }
+function upgradeSidebars(stored: SidebarsSettings, raw: unknown, version: number): SidebarsSettings {
+  const out = { ...stored }
   for (const kind of SIDEBAR_KINDS) {
-    const { order, hidden } = out[kind]
-    if (!hidden.length && INSPECTOR_BLOCKS[kind].every((b, i) => b.id === order[i])) out[kind] = defaultSidebar(kind)
+    const before = BLOCKS_BEFORE_5[kind]
+    const was = isRecord(raw) ? raw[kind] : undefined
+    if (!before || !isRecord(was) || !Array.isArray(was.order) || !Array.isArray(was.hidden)) continue
+    const { hidden } = was
+    const blocks = before.order.split(' ')
+    const order = was.order.filter((id) => blocks.includes(id))
+    const hiddenBefore = version < 4 ? [] : before.hidden.split(' ')
+    const hid = (id: string) => hidden.includes(id) && !hiddenBefore.includes(id)
+    const showed = (id: string) => blocks.includes(id) && !hidden.includes(id) && hiddenBefore.includes(id)
+    const moved = blocks.filter((id) => order.includes(id)).join() !== order.join()
+    const defaults = defaultSidebar(kind)
+    out[kind] = {
+      order: moved ? stored[kind].order : defaults.order,
+      hidden: defaults.order.filter((id) => hid(id) || (!order.includes(id) && hid(SPLIT_FROM[id])) || (defaults.hidden.includes(id) && !showed(id))),
+    }
   }
-  if (sidebars.docx.hidden.includes('paragraph')) out.docx = { ...out.docx, hidden: [...out.docx.hidden, 'spacing'] }
-  if (sidebars.xlsx.hidden.includes('sheet')) out.xlsx = { ...out.xlsx, hidden: [...out.xlsx.hidden, 'encoding'] }
   return out
 }
 
@@ -225,9 +283,9 @@ const KEY = 'workspace.settings'
  * Stored with the settings. Before 2, PDFs started with autosave off, so a stored `pdf: false`
  * was almost always that default rather than a choice; version 1 settings drop it. Before 3, recent
  * files were kept for 3 days by default, so version 2 settings drop a stored 3 the same way.
- * Before 4, sidebars showed every block (upgradeSidebars).
+ * Before 4, sidebars showed every block, and before 5 they had other blocks (upgradeSidebars).
  */
-const VERSION = 4
+const VERSION = 5
 
 /** The delays Settings offers. Anything else in storage is ignored. */
 const DELAYS = [1, 3, 10, 30]
@@ -249,7 +307,7 @@ function load(): Settings {
     const oldDefault = version < 3 && parsed.recentDays === 3
     const recentDays = typeof parsed.recentDays === 'number' && RECENT_DAYS.includes(parsed.recentDays) && !oldDefault ? parsed.recentDays : DEFAULT_SETTINGS.recentDays
     const stored = validateSidebars(parsed.sidebars)
-    const sidebars = version < 4 ? upgradeSidebars(stored) : stored
+    const sidebars = version < VERSION ? upgradeSidebars(stored, parsed.sidebars, version) : stored
     const labs = { pdfTables: isRecord(parsed.labs) && parsed.labs.pdfTables === true }
     if (!isRecord(parsed.autosave)) return { ...DEFAULT_SETTINGS, appIcon, previewDelay, history, recentDays, sidebars, labs }
     const old = parsed.autosave
