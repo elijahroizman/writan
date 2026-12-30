@@ -1,7 +1,7 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import { Fragment, useContext, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
-import { Paintbrush } from 'lucide-react'
+import { Paintbrush, SlidersHorizontal } from 'lucide-react'
 import { InspectorTabs } from '../components/Inspector'
 import { IconButton, normalizeHex, PillTabs, Section, ThemeColorsButton } from '../components/ui'
 import type { ThemeColors } from '../lib/themeColors'
@@ -33,7 +33,7 @@ const tabOf = (kind: SidebarKind, id: string) => INSPECTOR_BLOCKS[kind].find((b)
  * goes on there, such as a comment to write. `edit` goes in place of Edit's blocks.
  */
 export function TabbedBlocks({ kind, blocks, aside, names, asked, edit }: { kind: SidebarKind; blocks: Partial<Record<string, ReactNode>>; aside?: readonly string[]; names?: BlockNames; asked: readonly unknown[]; edit?: ReactNode }) {
-  const { tab, setTab, slot } = useContext(InspectorTabs)
+  const { tab, setTab, slot, openMenu } = useContext(InspectorTabs)
   const was = useRef(asked)
   useEffect(() => {
     if (asked.some((a, i) => a && a !== was.current[i])) setTab('edit')
@@ -46,6 +46,17 @@ export function TabbedBlocks({ kind, blocks, aside, names, asked, edit }: { kind
         createPortal(
           <div className="inspector-tabs" onMouseDown={(e) => e.preventDefault() /* the document keeps the keyboard */}>
             <PillTabs label="Inspector" value={tab} onChange={setTab} options={[...INSPECTOR_TABS]} />
+            <IconButton
+              label="Show or hide blocks"
+              size="sm"
+              aria-haspopup="menu"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect()
+                openMenu({ x: r.left, y: r.bottom + 4 })
+              }}
+            >
+              <SlidersHorizontal size={14} />
+            </IconButton>
           </div>,
           slot,
         )}

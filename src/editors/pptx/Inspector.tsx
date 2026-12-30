@@ -846,14 +846,7 @@ const TextSection = memo(function TextSection({ engine, count }: { engine: Slide
     <>
       <Section
         title="Text"
-        actions={
-          <span className="block-head-end">
-            {count > 1 && <Count n={count} />}
-            <IconButton label="Highlight" size="sm" active={highlighting || (!!style.highlight && style.highlight !== 'none')} aria-expanded={highlighting} onMouseDown={(e) => e.preventDefault()} onClick={() => setHighlighting(!highlighting)}>
-              <Highlighter size={14} />
-            </IconButton>
-          </span>
-        }
+        actions={count > 1 && <Count n={count} />}
       >
         <TextFields
           look={style}
@@ -861,6 +854,11 @@ const TextSection = memo(function TextSection({ engine, count }: { engine: Slide
           fonts={fonts}
           onChange={set}
           before={<FormatPainter engine={engine} />}
+          beside={
+            <IconButton label="Highlight" size="sm" active={highlighting || (!!style.highlight && style.highlight !== 'none')} aria-expanded={highlighting} onMouseDown={(e) => e.preventDefault()} onClick={() => setHighlighting(!highlighting)}>
+              <Highlighter size={14} />
+            </IconButton>
+          }
           after={
             <>
               <IconButton label="Superscript" active={style.script === 'super'} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ script: style.script === 'super' ? 'none' : 'super' })}>
@@ -953,13 +951,16 @@ function ArrangeSection({
   const { engine } = deck
   // A picture keeps its proportions, as dragging its handles does.
   const picture = el.type === 'image' && el.width > 0 && el.height > 0
+  const inches = (label: string, pixels: number, set: (pixels: number) => void, least?: number) => (
+    <NumberField label={label} suffix="in" value={pixels / PIXELS_PER_INCH} precision={2} step={0.1} min={least && least / PIXELS_PER_INCH} onCommit={(v) => set(v * PIXELS_PER_INCH)} />
+  )
   return (
     <Section title={objectName(el)}>
       <div className="grid-2">
-        <NumberField label="X" value={el.x} onCommit={(x) => update({ x })} />
-        <NumberField label="Y" value={el.y} onCommit={(y) => update({ y })} />
-        <NumberField label="W" value={el.width} min={1} onCommit={(width) => update(picture ? { width, height: Math.max(1, (el.height * width) / el.width) } : { width })} />
-        <NumberField label="H" value={el.height} min={1} onCommit={(height) => update(picture ? { height, width: Math.max(1, (el.width * height) / el.height) } : { height })} />
+        {inches('X', el.x, (x) => update({ x }))}
+        {inches('Y', el.y, (y) => update({ y }))}
+        {inches('W', el.width, (width) => update(picture ? { width, height: Math.max(1, (el.height * width) / el.width) } : { width }), 1)}
+        {inches('H', el.height, (height) => update(picture ? { height, width: Math.max(1, (el.width * height) / el.height) } : { height }), 1)}
         {/* PowerPoint doesn't turn these. */}
         {el.type !== 'chart' && el.type !== 'table' && (
           <>

@@ -22,6 +22,8 @@ const MOVES: { value: ShapeMoves; label: string }[] = [
   { value: 'not', label: 'Stay in place' },
 ]
 
+const PIXELS_PER_INCH = 96
+
 export default function ShapePanel({ view, theme, onChange, onCrop, onDelete, onDuplicate, onGroup, draw, pickPicture }: {
   view: ShapesView
   theme: ThemeColors
@@ -69,8 +71,8 @@ export default function ShapePanel({ view, theme, onChange, onCrop, onDelete, on
       >
         {one && (
           <div className="grid-2">
-            <NumberField label="W" value={one.w} min={0} onCommit={(w) => place({ w })} />
-            <NumberField label="H" value={one.h} min={0} onCommit={(h) => place({ h })} />
+            <NumberField label="W" suffix="in" value={one.w / PIXELS_PER_INCH} precision={2} step={0.1} min={0} onCommit={(w) => place({ w: w * PIXELS_PER_INCH })} />
+            <NumberField label="H" suffix="in" value={one.h / PIXELS_PER_INCH} precision={2} step={0.1} min={0} onCommit={(h) => place({ h: h * PIXELS_PER_INCH })} />
             {one.is !== 'other' && (
               <>
                 <NumberField label="∠" value={one.rot} suffix="°" onCommit={(rot) => place({ rot: ((rot % 360) + 360) % 360 })} />

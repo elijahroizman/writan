@@ -280,6 +280,9 @@ import { inspectorTab, launch, start, open, tabs, check, done } from './harness.
   await pane.getByRole('tab', { name: 'Edit' }).click({ button: 'right' })
   check('right-clicking a tab opens the menu', (await page.getByRole('menuitemcheckbox').count()) > 0)
   await page.keyboard.press('Escape')
+  await pane.getByRole('button', { name: 'Show or hide blocks' }).click()
+  check('and so does the button beside them', (await page.getByRole('menuitemcheckbox').count()) > 0)
+  await page.keyboard.press('Escape')
 
   // Its tabs stay where they're put, except for something that goes on in Edit, such as a header.
   const onTab = () => pane.locator('[role=tab][aria-selected=true]').textContent()
