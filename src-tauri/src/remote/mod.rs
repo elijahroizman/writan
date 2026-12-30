@@ -28,6 +28,7 @@ pub mod servers;
 pub mod ssh;
 #[cfg(all(test, target_os = "linux"))]
 mod ssh_tests;
+mod words;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

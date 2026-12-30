@@ -165,9 +165,6 @@ struct JoinRequestEvent<'a> {
     name: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     agent: Option<&'a str>,
-    /// For a person: the two words on their screen too.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    words: Option<&'a str>,
     waiting: bool,
 }
 
@@ -191,7 +188,7 @@ pub struct JoinFailed {
 impl From<String> for JoinFailed {
     fn from(message: String) -> Self {
         Self {
-            code: p2p::words::error_of(&message),
+            code: p2p::refusals::error_of(&message),
             message,
         }
     }
@@ -212,9 +209,9 @@ impl Frames {
         let _ = self.0.send(InvokeResponseBody::Raw(data.to_vec()));
     }
 
-    /// The two words the person sharing sees too, before anything else when joining with a code.
-    fn words(&self, words: String) {
-        let body = serde_json::json!({ "words": words }).to_string();
+    /// The person sharing is asked, before anything else when joining with a code.
+    fn waiting(&self) {
+        let body = serde_json::json!({ "waiting": true }).to_string();
         let _ = self.0.send(InvokeResponseBody::Json(body));
     }
 
@@ -235,7 +232,6 @@ impl<R: Runtime> HostEvents for AppHostEvents<R> {
         session: &str,
         name: &str,
         agent: Option<&str>,
-        words: Option<&str>,
         waiting: bool,
     ) {
         let event = JoinRequestEvent {
@@ -243,7 +239,6 @@ impl<R: Runtime> HostEvents for AppHostEvents<R> {
             session,
             name,
             agent,
-            words,
             waiting,
         };
         let _ = self.app.emit("collab-join-request", event);
@@ -1051,7 +1046,7 @@ pub async fn collab_connect(
 /// Joins a session found in the directory or on the network (`writan-p2p://…` from `collab_find`),
 /// as `name`, and
 /// returns the connection's id, the session's token for the hello and the seat for this person's
-/// agents. The two words both people see come first (`Frames::words`), then this waits for the host
+/// agents. Once the host is asked, the page hears so (`Frames::waiting`), then this waits for the host
 /// to let this copy in. `attempt` goes up with each
 /// join from the Join dialog, for `collab_cancel_joins`.
 ///
@@ -1078,7 +1073,7 @@ pub async fn collab_connect_p2p<R: Runtime>(
         Some(attempt) => Some(start_join(conn, attempt)?),
         None => None,
     };
-    let (on_words, on_message, on_closed) = (
+    let (on_waiting, on_message, on_closed) = (
         Frames(events.clone()),
         Frames(events.clone()),
         Frames(events),
@@ -1096,7 +1091,7 @@ pub async fn collab_connect_p2p<R: Runtime>(
     let joined = p2p::connect(
         invite,
         guest,
-        move |words| on_words.words(words),
+        move || on_waiting.waiting(),
         move |frame| {
             let keep = keep.as_ref().zip(guests.as_ref());
             match frame {
