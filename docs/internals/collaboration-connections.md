@@ -94,7 +94,7 @@ What must stay true:
 - **The host is a new copy each time,** with a new client id. Its engine numbers changes from 1 again, and the relay would take those for old ones sent twice.
 - **This computer's endpoints keep their keys** (`identity` in `p2p.rs`), or guests would have nobody to dial. There's one for the internet and one for the network, and a session goes on in each way it ever had a code for.
 - **Nobody hears `no-session` about a session that still has a folder.** That answer takes the document off the guest's list for good. The answer is `paused`, also for a session that can't be read.
-- **An update to Writan doesn't start another history.** The host and guests with the new engine all apply every change with it. Guests with the old one can't come back, and are told why.
+- **An update to Writan doesn't start another history.** The host and guests with the new engine all apply every change with it. Guests with the old one can't come back until they have it too. In the app their copy waits for that, and a browser's page is told to ask for a new link.
 - **Nothing goes online by itself at launch.** So guests can't reach a host whose Writan runs without the document open, unless something else is shared.
 
 ### What the file can be by then
@@ -130,7 +130,17 @@ If the host calls it off, `hold` is lifted and the kept changes count in the ord
 
 ## When a guest quits or crashes
 
-Coming back needs the guest's Writan to stay open. If something was unsent, crash recovery keeps their copy, and the next launch opens it as an unsaved document named "… (your copy)". Nothing merges it into the shared one. When they quit, Writan first waits up to 3 seconds for the changes to go.
+The app keeps a guest's copy too, in `<app data>/collab/guests/` (`src-tauri/src/collab/guests.rs`), with a log like [a host's](#the-session-on-disk). So the document opens from [Shared with me](#shared-with-me) while the host is away, and unsent changes go once the host is back, whoever quit or crashed meanwhile.
+
+- **Rust writes what the connection hears** before the page has it, on a thread of its own. Nobody waits for that, since the host has it all.
+- **Unsent changes are a file beside the log,** written 0.7 seconds after an edit. They only fit the change they were made on, so the file names it (`Unsent`), and is written once the log has it on disk. They can't be in the log: each change from someone else moves them.
+- **A copy that opens applies the log up to that change, then the unsent ones, then the rest,** so they meet the others' changes as they would have in the first run. The change that was out keeps its id, and the relay recognizes it if it had arrived.
+- **The host is dialed only after that.** Its answer can be that this copy is the person's own now, and then crash recovery has to have it before the kept one goes.
+- Joining with a new code opens the kept copy as well. Otherwise what's unsent would stay behind.
+
+**When it can't be kept,** as on a full disk, crash recovery has the person's copy. It opens as an unsaved document of their own, "… (your copy)", and nothing merges it. The questions at quitting and closing say which of the two it will be. A copy that's damaged goes, and the person is told if it had something unsent.
+
+At launch `Guests::check` deletes copies last opened 14 days ago, but asks about those with something unsent.
 
 In a browser nothing is kept. Closing the page with something unsent brings up the browser's own question.
 
@@ -148,7 +158,7 @@ The host's app keeps the session in `<app data>/collab/host-<session>/`: the ope
 
 ## Shared with me
 
-Home lists the documents others let this person into (`src-tauri/src/collab/shared.rs`). Opening one dials the host with the seat and `resume`, as a new copy.
+Home lists the documents others let this person into (`src-tauri/src/collab/shared.rs`). Opening one opens [the copy kept here](#when-a-guest-quits-or-crashes), which goes on as the same client. Without one, it dials the host with the seat and `resume`, as a new copy.
 
 - **`shared-with-me.json` lets anyone who copies it open those documents as this person** while they're shared, without the host being asked. It's readable by its owner only, and the page gets the list without the seats.
 - A document is known by its host's endpoint and its session together. Otherwise one host could take the place of another's document.
@@ -192,5 +202,5 @@ A browser joins with the code like anyone else, through the guest's half of `p2p
 
 - `cargo test --lib -- collab` in `src-tauri` covers the relay, the words, the lookups and the session's file on slow, full and failing disks.
 - `src-tauri/relay` is the standalone relay, built from the app's own files without Tauri. With `--p2p` it shares over the internet and lets everyone in.
-- `tests/stress/ui/collab-resume.mjs`, `collab-resume-file.mjs` and `collab-resume-copies.mjs` kill the host and start it again. The page in them does what the app's does, with a real relay and real files (`shareAsApp` in `harness.mjs`).
+- `tests/stress/ui/collab-resume.mjs`, `collab-resume-file.mjs` and `collab-resume-copies.mjs` kill the host and start it again. `collab-resume-guest.mjs` and `collab-resume-list.mjs` do that to a guest. The pages in them do what the app's do, with a real relay and real files (`shareAsApp` and `joinAsApp` in `harness.mjs`).
 - `tests/stress/ui/collab-reconnect.mjs`, `collab-stop.mjs`, `collab-remove.mjs`, `collab-guest-quit.mjs` and `shared-with-me.mjs` cover the page.

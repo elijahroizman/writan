@@ -659,9 +659,14 @@ export const collabHooks = {
   pause: (_tabId: string) => {},
   /** Goes on with a paused session in a tab of its own, without a file. The tab's id. */
   goOnApart: async (_session: string): Promise<string | null> => null,
-  /** The session a tab shares its document in, and whether its file on this computer has all of the
-   * document. Null when it shares with nobody. */
+  /** Opens the copy kept here of a document someone else shares, by its id in Shared with me, and
+   * follows theirs again with what they haven't got yet. The tab's id; null when that can't be. */
+  goOnKept: async (_id: string): Promise<string | null> => null,
+  /** The session a tab shares its document in, or for a guest's its document in Shared with me, and
+   * whether what's kept of that on this computer has all of the document. Null when nothing is. */
   session: (_tabId: string): { id: string; all: boolean } | null => null,
+  /** Such a guest's tab: has what the person sharing hasn't got yet on disk. */
+  keepUnsent: async (_tabId: string): Promise<void> => {},
   /** Settles once such a tab has every change there was when it went on. */
   caughtUp: async (_tabId: string): Promise<void> => {},
 }
@@ -696,7 +701,8 @@ export interface RecoveredDoc {
   ops?: (string | Uint8Array)[]
   /** What was still being typed (`openEntry`), encrypted like `ops`. */
   entry?: string | Uint8Array
-  /** The session it was shared in, when its file on this computer had all of this but `entry`. */
+  /** The session it was shared in, or a guest's document in Shared with me, when what's kept of that on
+   * this computer had all of this but `entry` (`collabHooks.session`). */
   session?: string
 }
 
@@ -898,6 +904,13 @@ export async function savedOrDiscarded(tabId: string): Promise<boolean> {
   const { tabs, save } = useWorkspace.getState()
   const title = tabs.find((t) => t.id === tabId)?.title ?? ''
   const host = collabHooks.keeper(tabId)
+  if (host !== null) {
+    await collabHooks.keepUnsent(tabId)
+    // Nothing is lost, only late.
+    if (collabHooks.session(tabId)?.all && !getEditor(tabId)?.refuses?.()) {
+      return platform.confirmDialog(`Writan keeps them. They go when you open “${title}” from Shared with me while ${host} has it open.`, { title: `Close before ${host} has your last changes?`, okLabel: 'Close' })
+    }
+  }
   const choice = await (host === null ? platform.askSaveChanges(title, collabHooks.hosting(tabId)) : platform.askSaveCopy(title, host, !!getEditor(tabId)?.refuses?.()))
   if (choice !== 'save') return choice === 'discard'
   if (host !== null) return save(tabId, { saveAs: true })
@@ -1978,7 +1991,7 @@ async function goOnSharing(docs: RecoveredDoc[]): Promise<RecoveredDoc[]> {
     const { session } = doc
     const at = () => useWorkspace.getState().tabs.find((t) => collabHooks.session(t.id)?.id === session)?.id
     // One without a file isn't found by it.
-    const tabId = session ? (at() ?? (doc.path ? undefined : await collabHooks.goOnApart(session))) : undefined
+    const tabId = session ? (at() ?? (doc.path ? undefined : await (doc.guest ? collabHooks.goOnKept(session) : collabHooks.goOnApart(session)))) : undefined
     if (!tabId) {
       left.push(doc)
       continue

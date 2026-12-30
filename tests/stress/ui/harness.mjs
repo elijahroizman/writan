@@ -6,10 +6,11 @@
 // window.__fake.failWrite = 'message' makes every write_file reject with that message.
 import { chromium, webkit } from 'playwright'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { engineId } from '../../../scripts/engine-id.mjs'
 
 export const BASE = process.env.WRITAN_URL ?? 'http://localhost:1420/'
 export const ENGINE = process.env.ENGINE ?? 'chromium'
@@ -216,7 +217,10 @@ export async function startRelay(args = [], { port: wanted = 0 } = {}) {
       child.once('exit', resolve)
       child.kill('SIGKILL')
     })
-  return { url, port, command, kill, mcp: `http://127.0.0.1:${port}/mcp/agents-test-token`, share: (page) => page.addInitScript((relay) => localStorage.setItem('workspace.collabRelay', relay), url) }
+  /** Stops it from hearing or saying anything until it thaws. Not on Windows. */
+  const freeze = () => child.kill('SIGSTOP')
+  const thaw = () => child.kill('SIGCONT')
+  return { url, port, command, kill, freeze, thaw, mcp: `http://127.0.0.1:${port}/mcp/agents-test-token`, share: (page) => page.addInitScript((relay) => localStorage.setItem('workspace.collabRelay', relay), url) }
 }
 
 /**
@@ -307,6 +311,231 @@ export async function shareAsApp(context, page, relay) {
     }
   })
   await context.exposeBinding('__relayUrl', () => relay().url)
+}
+
+/**
+ * Makes a page join as the app does, before it loads: with a code, and keeping its copy on disk, in
+ * the `--files` of `keep()`, a relay of its own with `--commands` that the test can kill with the
+ * page. `invite()` is the link to the host's, whom nobody has to ask, and `stopped(session)` says
+ * whether they've stopped sharing it. Shared with me is here in `list`, so it survives the page.
+ */
+export async function joinAsApp(context, page, { invite, keep, stopped }) {
+  const list = []
+  const session = (url) => JSON.parse(Buffer.from(url.replace('writan-p2p://', ''), 'base64url')).session
+  await context.exposeBinding('__guest', async (_, cmd, args) => {
+    if (cmd.startsWith('kept_')) return keep().command(cmd, args)
+    if (cmd === 'find') {
+      const entry = { addr: { id: 'host', addrs: [] }, session: /\/v1\/([^?]+)/.exec(await invite())[1], key: 'k', engine: engineId(fileURLToPath(new URL('../../..', import.meta.url))), version: '1.0.0' }
+      return { ok: `writan-p2p://${Buffer.from(JSON.stringify(entry)).toString('base64url')}` }
+    }
+    if (cmd === 'way') {
+      const link = await invite()
+      if (stopped(session(args.url))) return { error: { code: 'no-session', message: 'The host’s own words' } }
+      return { ok: { url: link.replace(/\/v1\/.*/, `/v1/${session(args.url)}`), token: /token=(.*)/.exec(link)[1] } }
+    }
+    const at = list.findIndex((d) => d.id === args?.id)
+    if (cmd === 'open') return at < 0 ? { error: 'It isn’t in the list any more.' } : { ok: { invite: list[at].invite, seat: list[at].seat } }
+    if (cmd === 'forget' && at >= 0) list.splice(at, 1)
+    if (cmd === 'keep') {
+      const id = `host/${session(args.invite)}`
+      list.splice(0, list.length, { ...args, id }, ...list.filter((d) => d.id !== id))
+    }
+    return { ok: list.map(({ id, title, kind, name }) => ({ id, title, kind, name })) }
+  })
+  await page.addInitScript(() => {
+    const real = window.__TAURI_INTERNALS__.invoke
+    const conns = new Map()
+    let last = 0
+    const ask = async (cmd, args) => {
+      const { ok, error } = await window.__guest(cmd, args)
+      if (error) throw error
+      return ok
+    }
+    const base64 = (bytes) => {
+      let text = ''
+      for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768))
+      return btoa(text)
+    }
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+      switch (cmd) {
+        case 'collab_find':
+          return ask('find')
+        case 'collab_connect_p2p': {
+          const { url, token } = await ask('way', args)
+          const ws = new WebSocket(url)
+          ws.binaryType = 'arraybuffer'
+          await new Promise((resolve, reject) => {
+            ws.onopen = resolve
+            ws.onerror = () => reject({ code: null, message: 'Couldn’t reach the person sharing.' })
+          })
+          const conn = ++last
+          conns.set(conn, ws)
+          ws.onmessage = ({ data }) => {
+            const text = typeof data === 'string'
+            if (args.keep) void window.__guest('kept_hear', { who: args.keep, ...(text ? { text: data } : { binary: base64(new Uint8Array(data)) }) })
+            args.events.onmessage(text ? new TextEncoder().encode(data).buffer : data)
+          }
+          ws.onclose = () => args.events.onmessage({ closed: 'closed' })
+          return { conn, token, seat: args.seat ?? 'their seat' }
+        }
+        case 'collab_send': {
+          const bytes = new Uint8Array(args)
+          conns.get(Number(opts.headers['x-conn']))?.send(bytes[0] === 1 ? bytes : new TextDecoder().decode(bytes))
+          return null
+        }
+        case 'collab_close':
+          conns.get(args.conn)?.close()
+          return null
+        case 'shared_with_me':
+          return ask('list')
+        case 'shared_with_me_open':
+          return ask('open', args)
+        case 'shared_with_me_keep':
+          await ask('keep', args)
+          return null
+        case 'shared_with_me_forget':
+          await ask('forget', args)
+          return null
+        case 'shared_kept_open': {
+          const kept = await ask('kept_open', { doc: args.id })
+          return kept ? Uint8Array.from(atob(kept), (c) => c.charCodeAt(0)).buffer : new ArrayBuffer(0)
+        }
+        case 'shared_kept_check':
+          return ask('kept_check', { days: Number(sessionStorage.getItem('days') ?? 0) })
+        case 'shared_kept_unsent':
+        case 'shared_kept_has_unsent':
+        case 'shared_kept_close':
+        case 'shared_kept_longer':
+          return ask(cmd.replace('shared_', ''), { ...args, doc: args.id })
+      }
+      return real(cmd, args, opts)
+    }
+  })
+  return { list }
+}
+
+/** How tests type into and read each kind of document, in the page. */
+const TYPING = {
+  docx: {
+    ready: () => !!window.__docxEditor,
+    type: (text) => window.__docxEditor.run({ cmd: 'insertText', text: `${text} ` }),
+    read: () => document.querySelector('.view[data-active="true"] .docx-pages')?.innerText ?? '',
+  },
+  // Each text in a row of its own, by its length.
+  xlsx: {
+    ready: () => !!window.__sheets,
+    type: (text) => window.__sheets.run({ cmd: 'input', sheet: 0, row: 40 + text.length, col: 0, text }),
+    read: () => Array.from({ length: 40 }, (_, i) => JSON.parse(window.__sheets.doc.cell(0, 40 + i, 0)).display).join(' '),
+  },
+}
+
+/**
+ * Ada shares and Bo joins, both in the app (`shareAsApp`, `joinAsApp`), with files in a folder that
+ * goes with the test. Build their relay first: cd src-tauri && cargo build -p collab-relay
+ */
+export async function appPair(name) {
+  const dir = mkdtempSync(join(tmpdir(), `writan-${name}-`))
+  process.once('exit', () => rmSync(dir, { recursive: true, force: true }))
+  const hostArgs = ['--files', join(dir, 'host'), '--commands']
+  const guestArgs = ['--files', join(dir, 'guest'), '--commands']
+  let [relay, files] = await Promise.all([startRelay(hostArgs), startRelay(guestArgs)])
+  const [a, b] = await Promise.all([launch(), launch()])
+  let link = ''
+  let kind = TYPING.docx
+  await shareAsApp(a.context, a.page, () => relay)
+  const { list } = await joinAsApp(b.context, b.page, { invite: () => link, keep: () => files, stopped: (session) => !existsSync(join(dir, 'host', `host-${session}`)) })
+  await Promise.all([start(a.page), start(b.page)])
+
+  const share = (page) => page.evaluate(() => window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId] ?? null)
+  const starts = (page) => page.waitForFunction(() => window.__workspace)
+  const isLive = (s) => s?.status === 'live' && !s.message
+  const live = async (page) => isLive(await settled(() => share(page), isLive))
+  const banner = (page) => page.locator('.collab-banner').innerText({ timeout: 1000 }).catch(() => '')
+  const says = async (page, words) => (await settled(() => banner(page), (t) => t.includes(words))).includes(words)
+  const text = (page) => page.evaluate(kind.read)
+  const type = (page, words) => page.evaluate(kind.type, words)
+  const has = async (page, words) => (await settled(() => text(page), (t) => t.includes(words))).includes(words)
+  const close = (page) => page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab())
+  /** Its name is asked only once. */
+  const named = (page, who) => page.getByRole('dialog', { name: 'What’s your name?' }).waitFor({ timeout: 1000 }).then(() => giveName(page, who), () => {})
+  const ready = (page) => page.waitForFunction(kind.ready)
+  const hostOpens = async (file) => {
+    await open(a.page, file)
+    await ready(a.page)
+    return live(a.page)
+  }
+  return {
+    a, b, list, share, live, says, banner, text, type, has, close, ready, hostOpens,
+    /** Opens a sample at the host's as a file of its own, shares it, and has Bo join. The file's path. */
+    async begin(ext, title = 'Plan') {
+      kind = TYPING[ext]
+      const file = join(dir, `${title}.${ext}`)
+      copyFileSync(fileURLToPath(new URL(`../samples/L1-layout-check.${ext}`, import.meta.url)), file)
+      await open(a.page, file)
+      await ready(a.page)
+      await a.page.getByRole('button', { name: 'Share', exact: true }).click()
+      await a.page.getByRole('dialog', { name: 'Share' }).getByRole('button', { name: /Share$/ }).last().click()
+      await named(a.page, 'Ada')
+      await live(a.page)
+      await a.page.keyboard.press('Escape')
+      link = (await share(a.page)).invite
+      await b.page.getByRole('tab', { name: 'Home' }).click()
+      await b.page.getByRole('button', { name: 'Join a shared document…' }).click()
+      const dialog = b.page.getByRole('dialog', { name: 'Join a shared document' })
+      await dialog.getByLabel('Code').fill('123456')
+      await dialog.getByRole('button', { name: 'Join' }).click()
+      await named(b.page, 'Bo')
+      await ready(b.page)
+      check(`${ext}: a guest joins with the code`, (await live(b.page)) && (await live(a.page)))
+      return file
+    },
+    async hostCloses() {
+      await a.page.evaluate(() => window.__workspace.useWorkspace.getState().save())
+      await close(a.page)
+      await says(b.page, 'closed the document')
+    },
+    /** Bo's Writan starts again. With `crash`, it stopped dead. */
+    async again({ crash = false } = {}) {
+      if (crash) await files.kill()
+      const went = b.page.reload()
+      if (crash) files = await startRelay(guestArgs)
+      await went
+      await starts(b.page)
+    },
+    /** Ada's Writan stops dead, and starts again. */
+    async hostCrashes() {
+      await a.page.evaluate(() => window.__writeRecovery())
+      await relay.kill()
+      const went = a.page.reload()
+      relay = await startRelay(hostArgs, { port: relay.port })
+      await went
+      await starts(a.page)
+      await ready(a.page)
+    },
+    /** What anyone sends Ada gets no further than the connection. */
+    freeze: () => relay.freeze(),
+    thaw: () => relay.thaw(),
+    /** Both have it, and only once. */
+    async once(words) {
+      const there = (await has(a.page, words)) && (await has(b.page, words))
+      return there && [await text(a.page), await text(b.page)].every((t) => t.split(words).length === 2)
+    },
+    async same() {
+      const theirs = await text(b.page)
+      return (await settled(() => text(a.page), (t) => t === theirs)) === theirs
+    },
+    /** The copies on Bo's disk. */
+    kept: () => readdirSync(join(dir, 'guest', 'guests')).filter((n) => n.startsWith('host-')),
+    /** Whether Bo's disk has changes to the first document in the list that Ada hasn't got. */
+    unsent: async () => (await files.command('kept_has_unsent', { doc: list[0].id })).ok,
+    dialog: (title) => b.page.locator('.dialog').filter({ hasText: title }),
+    pic: (name) => (process.env.SHOTS ? shot(b.page, join(process.env.SHOTS, `guest-${name}.png`)) : undefined),
+    async end() {
+      a.logs.push(...b.logs)
+      await b.browser.close()
+      await done(a.browser, a.logs.filter((l) => !/ERR_CONNECTION_REFUSED|WebSocket/.test(l)))
+    },
+  }
 }
 
 /** Runs in the page before the app: a stand-in for window.__TAURI_INTERNALS__. */

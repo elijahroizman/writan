@@ -41,7 +41,7 @@ import { noteAgentEdit } from './agentEdits'
 import { BINARY_MAGIC } from './connect'
 import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, removeClient, resume, resumeApart, rotateCode, unhost, type GoneOn, type Invite, type Back, type Published, type Transport, type TransportEvents } from './transport'
 import { forgetShared, keepShared, OVER, reasonFor, sharedId, wayBack } from './shared'
-import type { SharedDocument } from '../state/sharedWithMe'
+import { useSharedWithMe, type SharedDocument } from '../state/sharedWithMe'
 import { askForNetwork } from './network'
 import { rawItems } from './rawJson'
 import { BUILD } from './version'
@@ -190,6 +190,14 @@ interface Link {
   seat?: string
   /** For a guest: the document's id in Shared with me (shared.ts). */
   shared?: string
+  /** For a guest in the app, whose copy is kept on this computer (src-tauri/src/collab/guests.rs):
+   * whether its changes the host hasn't got are on disk, the timer that sees to it, and whether there
+   * are any there. */
+  unsentKept?: boolean
+  unsentTimer?: number
+  unsentThere?: boolean
+  /** Until its engine is there: what another run left unsent. */
+  unsent?: Unsent | null
   /** Its sharing ended for good, or this person was removed. */
   over?: boolean
   /** The relay's number of the last change applied here, and of the last one waiting to be. */
@@ -214,6 +222,17 @@ interface Link {
   /** Until the welcome: gives up joining, for `finish`. */
   abort?: (reason: string) => void
 }
+
+/** A guest's changes the host hasn't sent back, on top of change `seq`, named `h` (`Unsent` in guests.rs). */
+interface Unsent {
+  seq: number
+  h: string
+  /** The engine's JSON, as text. */
+  changes: string
+}
+
+/** Unsent changes are on disk this long after the last edit. */
+const KEEP_AFTER = 700
 
 /** Moving the caret sends where it is at most this often. */
 const PRESENCE_EVERY = 50
@@ -276,6 +295,7 @@ function fitted(link: Link, op: string): string {
 /** Sends what changed here, then where the caret is if that changed. */
 function flush(link: Link) {
   if (!link.engine || link.closed) return
+  keepSoon(link)
   if (!link.live) {
     // Offline edits are staged one edit at a time. Left in the engine's outbox, they would
     // become one change on reconnect, and one conflicting edit could take the rest down with it.
@@ -315,6 +335,47 @@ function flush(link: Link) {
     link.presenceMode = 'move'
     link.presenceTimer = window.setTimeout(() => sendPresence(link), PRESENCE_EVERY)
   }
+}
+
+/** Has a guest's unsent changes on disk soon, so that they still go after Writan quit or crashed. */
+function keepSoon(link: Link) {
+  if (link.role !== 'guest' || link.agent || !link.shared || !isTauri || link.unsentTimer !== undefined) return
+  if (!link.unsentThere && !link.engine!.doc.collabPending()) return
+  link.unsentKept = false
+  link.unsentTimer = window.setTimeout(() => void keepUnsent(link), KEEP_AFTER)
+}
+
+/** Has them there now. What fails here, crash recovery keeps, as a document of the person's own. */
+async function keepUnsent(link: Link) {
+  window.clearTimeout(link.unsentTimer)
+  link.unsentTimer = undefined
+  if (link.closed || !link.engine || !link.shared || !link.h || link.queue.length) return
+  const changes = link.engine.doc.collabUnsent()
+  const none = changes === '[]'
+  if (none && !link.unsentThere) return void (link.unsentKept = true)
+  try {
+    await (await import('@tauri-apps/api/core')).invoke('shared_kept_unsent', { id: link.shared, unsent: { seq: link.seq, h: link.h, changes } satisfies Unsent })
+    link.unsentThere = !none
+    // Unless more was typed meanwhile, which has a timer of its own.
+    link.unsentKept = link.unsentTimer === undefined
+  } catch (err) {
+    console.warn(String(err))
+  }
+}
+collabHooks.keepUnsent = async (tabId) => {
+  const link = links.get(tabId)
+  if (!link || !link.engine || link.role !== 'guest' || !isTauri) return
+  link.engine.doc.collabStage()
+  await keepUnsent(link)
+}
+
+/** A guest's document closed, or with `over`, the tab it's in, this person's part in its sharing did:
+ * then its kept copy goes, once crash recovery has the document. */
+async function letGoOfKept(id: string | undefined, over?: string) {
+  if (!id || !isTauri) return
+  const open = over && useWorkspace.getState().tabs.some((t) => t.id === over)
+  const missing = open ? await (await import('../lib/recoveryQuit')).keepUnsaved() : []
+  await (await import('@tauri-apps/api/core')).invoke('shared_kept_close', { id, forget: !!over && !missing.includes(over) }).catch(() => {})
 }
 
 /** Shows the person the changes of theirs that someone else's beat. An agent's copy hears of its
@@ -417,22 +478,28 @@ function start(link: Link) {
   if (link.saved !== undefined) void tellSaved(link, link.saved)
 }
 
+/** Settles once the tab's editor is there, which is right after its engine is attached: false when the
+ * link closed first. */
+async function registered(link: Link): Promise<boolean> {
+  while (!getEditor(link.tabId)) {
+    if (link.closed) return false
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  return true
+}
+
 /** A document whose sharing goes on opened as its people first had it, and then took every change:
  * its tab can't tell which of them are in its file. */
 async function tellSaved(link: Link, saved: number | null) {
   const { tabId, seq } = link
   link.saved = undefined
-  // The editor registers right after its engine is attached.
-  while (!getEditor(tabId)) {
-    if (link.closed) return
-    await new Promise((r) => setTimeout(r, 5))
-  }
+  if (!(await registered(link))) return
   if (saved === seq && link.seq === seq && !link.engine?.doc.collabPending()) getEditor(tabId)?.markSaved?.()
   useWorkspace.getState().markDirty(tabId, saved !== seq || link.seq !== seq || !!link.engine?.doc.collabPending())
 }
 
 /** Stops sharing on this copy: it goes on as an ordinary unsaved document. With `pause`, a host's
- * sharing goes on once the document is opened again. */
+ * sharing goes on once the document is opened again, and a guest's copy stays on this computer. */
 function finish(link: Link, status: Share['status'], message: string | null, pause = false) {
   if (link.closed) return
   link.closed = true
@@ -446,6 +513,8 @@ function finish(link: Link, status: Share['status'], message: string | null, pau
   link.transport = null
   // However the host's sharing ends, its code goes: it no longer runs out by itself.
   if (link.role === 'host' && !link.agent && link.session) void unhost(link.session, pause)
+  window.clearTimeout(link.unsentTimer)
+  if (link.role === 'guest' && !link.agent) void letGoOfKept(link.shared, pause ? undefined : link.tabId)
   if (link.presenceTimer !== null) window.clearTimeout(link.presenceTimer)
   if (link.reconnectTimer !== null) window.clearTimeout(link.reconnectTimer)
   link.presenceTimer = null
@@ -492,6 +561,19 @@ function removed(link: Link) {
   const refused = getEditor(link.tabId)?.refuses?.() ? ' What you’re typing in a cell didn’t reach the others, because the cell doesn’t allow it.' : ''
   over(link)
   finish(link, 'ended', `${keeperOf(link.tabId) ?? 'The person sharing'} removed you from this document${pending ? ', and your last changes didn’t reach the others' : ''}.${refused} This copy is yours now; ${isWeb ? 'download' : 'save'} a copy to keep it.`)
+}
+
+/** The host stopped sharing, now or while this copy was away. Theirs can have changes this one is `missing`. */
+function stopped(link: Link, missing = false) {
+  if (link.closed) return
+  finishTyping(link.tabId)
+  link.engine?.doc.collabStage()
+  const host = keeperOf(link.tabId) ?? 'the person sharing'
+  over(link)
+  const pending = link.engine?.doc.collabPending()
+  const refused = getEditor(link.tabId)?.refuses?.() ? ` What you’re typing in a cell didn’t reach ${host}, because the cell doesn’t allow it.` : ''
+  const without = missing ? ` The last changes ${host} made aren’t in this copy.` : ''
+  finish(link, 'ended', `Sharing has stopped${pending ? `, and your last changes didn’t reach ${host}` : ''}.${refused}${without} This copy is yours now; ${isWeb ? 'download' : 'save'} a copy to keep ${pending && !missing ? 'them' : 'it'}.`)
 }
 
 const ERRORS: Record<string, string> = {
@@ -663,16 +745,7 @@ function handleMessage(
       if (link.closed) return
       // The tab stays, with a bar that says so and offers to save it (App.tsx, web/WebApp.tsx).
       if (msg.reason === 'removed') return removed(link)
-      const keep = isWeb ? 'download' : 'save'
-      finishTyping(link.tabId)
-      link.engine?.doc.collabStage()
-      const host = keeperOf(link.tabId) ?? 'the person sharing'
-      over(link)
-      const pending = link.engine?.doc.collabPending()
-      const refused = getEditor(link.tabId)?.refuses?.() ? ` What you’re typing in a cell didn’t reach ${host}, because the cell doesn’t allow it.` : ''
-      const missing = msg.missing ? ` The last changes ${host} made aren’t in this copy.` : ''
-      finish(link, 'ended', `Sharing has stopped${pending ? `, and your last changes didn’t reach ${host}` : ''}.${refused}${missing} This copy is yours now; ${keep} a copy to keep ${pending && !missing ? 'them' : 'it'}.`)
-      return
+      return stopped(link, !!msg.missing)
     }
     case 'error': {
       const code = msg.code as string
@@ -681,6 +754,7 @@ function handleMessage(
       // It hangs up next, which has this copy try again.
       if (code === 'paused' && link.recovering) return waitForHost(link)
       if (code === 'resync-required' && link.recovering) return void apart(link)
+      if (code === 'no-session' && link.recovering) return stopped(link)
       if (OVER.includes(code)) over(link)
       return finish(link, 'disconnected', ERRORS[code] ?? (msg.message as string) ?? 'Something went wrong with sharing.')
     }
@@ -1104,13 +1178,17 @@ async function giveCode(link: Link) {
  * document (`collabHooks.session`). */
 collabHooks.session = (tabId) => {
   const link = links.get(tabId)
+  if (link?.role === 'guest' && !link.agent && !link.closed && link.shared && isTauri) {
+    return { id: link.shared, all: !!link.engine && link.unsent === undefined && (link.unsentKept ?? true) && (link.unsentThere === true || !link.engine.doc.collabPending()) }
+  }
   if (link?.role !== 'host' || link.closed || !link.session || useCollab.getState()[tabId]?.private) return null
   const all = link.live && link.saved === undefined && !useCollab.getState()[tabId]?.unkept && !!link.engine && !link.engine.doc.collabPending()
   return { id: link.session, all }
 }
 collabHooks.pause = closed
 collabHooks.caughtUp = async (tabId) => {
-  while (links.has(tabId) && (!links.get(tabId)!.live || !getEditor(tabId))) await new Promise((r) => setTimeout(r, 10))
+  const caughtUp = (link: Link) => link.live || (link.role === 'guest' && !!link.engine)
+  while (links.has(tabId) && (!caughtUp(links.get(tabId)!) || !getEditor(tabId))) await new Promise((r) => setTimeout(r, 10))
 }
 
 /**
@@ -1126,6 +1204,8 @@ export async function join(codeOrLink: string, name: string, cancelled: () => bo
   if (!invite) throw new Error('That isn’t a code or a link. A code is six digits.')
   const link = newLink(name)
   if (invite.p2p) link.shared = sharedId(invite.url)
+  // Someone who was let in before: with their own copy, so what they had unsent goes too.
+  if (link.shared && (await openKept(link.shared))) return onOpened?.()
   const tabId = await follow(invite, link, inTab(cancelled, onOpened, (doc) => void keep(link, doc)), {}, onWords)
   update(tabId, { invite: found.link })
 }
@@ -1135,10 +1215,7 @@ function inTab(cancelled: () => boolean, onOpened: (() => void) | undefined, ope
   return (doc: Opened) => {
     // Given up on (the dialog closed) while connecting: leave without opening anything.
     if (cancelled()) throw new Error('Cancelled.')
-    const { bytes, name, kind } = doc
-    const file = name.endsWith(`.${kind}`) ? name : `${stripExtension(name)}.${kind}`
-    const id = SHAREABLE.has(kind) ? useWorkspace.getState().openUnsaved(bytes, file) : null
-    if (!id) throw new Error('Writan can’t open this kind of document.')
+    const id = openDocument(doc)
     onOpened?.()
     // The share is there once this returns, with who the host is.
     queueMicrotask(() => opened(doc))
@@ -1185,7 +1262,51 @@ export async function openShared(document: SharedDocument, name: string, cancell
   }
 }
 
+/**
+ * Opens the copy this computer kept of a document from Shared with me: at once, also when its host is
+ * away. It then follows theirs like one whose connection dropped. The tab's id, or null when there's
+ * no such copy, or it can't be read.
+ */
+export async function openKept(id: string): Promise<string | null> {
+  if (!isTauri) return null
+  const here = [...links.values()].find((l) => l.shared === id && !l.closed)
+  if (here) return here.tabId
+  try {
+    const { invoke } = await import('@tauri-apps/api/core')
+    const kept = decodeBinaryEnvelope(new Uint8Array(await invoke<ArrayBuffer>('shared_kept_open', { id })))
+    if (!kept) return null
+    const msg = kept.msg as { session: { name: string; kind: string }; seq: number; h: string; invite: string; client: string; clientKey: string; unsent: Unsent | null }
+    const { seat } = await wayBack(id)
+    const link: Link = { ...newLink(personName()), client: msg.client, clientKey: msg.clientKey, shared: id, seat, invite: { url: msg.invite, token: '', p2p: true }, h: msg.h, queuedSeq: msg.seq, unsent: msg.unsent, recovering: true }
+    const ops = (kept.msg.ops as Record<string, unknown>[]).length ? rawItems(kept.text, 'ops') : []
+    link.queue = ops.map((data, i) => ({ data, client: null, seq: i + 1 }))
+    const host = useSharedWithMe.getState().documents.find((d) => d.id === id)?.name || 'The person sharing'
+    const tabId = openDocument({ bytes: kept.payload, name: msg.session.name, kind: msg.session.kind })
+    link.tabId = tabId
+    links.set(tabId, link)
+    const you: Peer = { client: link.client, name: link.name, color: colorFor(link.name || link.client) }
+    useCollab.setState({ [tabId]: { role: 'guest', status: 'connecting', you, invite: null, code: null, addresses: [], peers: [{ client: '', name: host, color: colorFor(host), host: true }], message: `Connecting to ${host}… Keep editing: your changes go once ${host} has it open.` } })
+    void keepShared({ invite: msg.invite, seat, title: stripExtension(msg.session.name), kind: msg.session.kind, name: host })
+    return tabId
+  } catch (err) {
+    // A string is Rust's, for the person: changes of theirs are lost (`Guests::open`).
+    if (typeof err === 'string') void showMessage(err, 'Something is missing')
+    else console.warn(err)
+    void letGoOfKept(id)
+    return null
+  }
+}
+
+/** Opens a shared document in a new tab. */
+function openDocument({ bytes, name, kind }: Opened): string {
+  const file = name.endsWith(`.${kind}`) ? name : `${stripExtension(name)}.${kind}`
+  const id = SHAREABLE.has(kind) ? useWorkspace.getState().openUnsaved(bytes, file) : null
+  if (!id) throw new Error('Writan can’t open this kind of document.')
+  return id
+}
+
 async function comeBack(id: string, name: string, cancelled: () => boolean): Promise<void> {
+  if (await openKept(id)) return
   const { invite, seat } = await wayBack(id)
   if (cancelled()) return
   const link = newLink(name)
@@ -1196,7 +1317,7 @@ async function comeBack(id: string, name: string, cancelled: () => boolean): Pro
 
 /** Whether this copy can pick the session back up itself. A person's can; an agent joins again. */
 function canReconnect(link: Link): boolean {
-  return link.role === 'guest' && !link.agent && !!link.invite && !!link.token && (!link.invite.p2p || !!link.seat)
+  return link.role === 'guest' && !link.agent && !!link.invite && (link.invite.p2p ? !!link.seat : !!link.token)
 }
 
 /** The connection dropped after the document opened. Keep the engine's collaboration state, so what was already out with the relay — and what is typed while offline — can go again after reconnecting. */
@@ -1248,6 +1369,9 @@ function scheduleReconnect(link: Link) {
   }, wait)
 }
 
+/** Which copy on this computer a connection is for, unless it isn't kept. */
+const keeping = (link: Link) => (link.shared && link.invite && !link.agent ? { id: link.shared, invite: link.invite.url, client: link.client, clientKey: link.clientKey, ...BUILD } : undefined)
+
 /** Whether another try can't help: the host answered that this copy or document is gone. */
 function reconnectFatal(message: string): boolean {
   return /know this copy|isn.t shared|not shared any more|didn.t let you in|removed you|expired|different version/i.test(message)
@@ -1279,7 +1403,7 @@ async function apart(link: Link) {
 
 /** One reconnect attempt. The same client id goes in the hello, so the relay takes the old connection's place and answers with the whole log; `start` applies only what this copy hasn't seen and replays what the relay never took. */
 async function reconnect(link: Link) {
-  if (link.closed || !link.recovering || !link.invite || !link.token) return
+  if (link.closed || !link.recovering || !link.invite) return
   const invite = link.invite
   const connection = ++link.connection
   // The attempt is current until another drop starts one after it. It stays current once it's
@@ -1301,7 +1425,7 @@ async function reconnect(link: Link) {
   }
   try {
     const as = invite.p2p && link.seat ? { seat: link.seat, resume: true } : undefined
-    const opened = invite.p2p ? await connectP2p(invite.url, link.name, events, as) : await connect(invite.url, events).then((transport) => ({ transport, token: invite.token, seat: '' }))
+    const opened = invite.p2p ? await connectP2p(invite.url, link.name, events, as, keeping(link)) : await connect(invite.url, events).then((transport) => ({ transport, token: invite.token, seat: '' }))
     if (!current()) {
       opened.transport.close()
       return
@@ -1315,12 +1439,15 @@ async function reconnect(link: Link) {
     const message = String((err as Error)?.message ?? err)
     const reason = reasonFor(err)
     if (reason === 'removed' || /removed you/.test(message)) return removed(link)
-    if (reason && OVER.includes(reason)) over(link)
+    if (reason === 'no-session') return stopped(link)
     if (reason === 'paused') waitForHost(link)
     if (reason === 'version' || /different version/i.test(message)) {
-      const again = isWeb ? 'ask for a new link' : 'update Writan if yours is older, then open the document from Shared with me'
-      finish(link, 'disconnected', `${hostName(link)} has another version of Writan now, so this copy can’t follow the document any more. ${isWeb ? 'Download' : 'Save'} a copy to keep your changes. To edit together again, ${again}.`)
-      return
+      // The app's copy is kept until the two match, also over its own update. A page only updates by loading anew.
+      if (isWeb || !link.shared) {
+        finish(link, 'disconnected', `${hostName(link)} has another version of Writan now, so this copy can’t follow the document any more. ${isWeb ? 'Download' : 'Save'} a copy to keep your changes. To edit together again, ask for a new ${isWeb ? 'link' : 'code'}.`)
+        return
+      }
+      update(link.tabId, { message: `${hostName(link)} has another version of Writan now. Keep editing: your changes go once you both have the same one.` })
     }
     if (reconnectFatal(message)) {
       finish(link, 'disconnected', 'Couldn’t reconnect to the person sharing. Your copy is still here; save a copy to keep your changes.')
@@ -1392,7 +1519,7 @@ async function follow(invite: Invite, link: Link, open: (doc: Opened) => string,
     // Through iroh, the token comes once the host has let this copy in. An agent asks with its
     // person's seat, and someone who was let in before comes `back` with their own.
     const as = link.agent && invite.seat ? { seat: invite.seat, agent: link.agent } : back
-    const opening = invite.p2p ? connectP2p(invite.url, link.name, events, as) : connect(invite.url, events).then((transport) => ({ transport, token: invite.token, seat: '' }))
+    const opening = invite.p2p ? connectP2p(invite.url, link.name, events, as, keeping(link)) : connect(invite.url, events).then((transport) => ({ transport, token: invite.token, seat: '' }))
     link.abort = (reason) => {
       if (first) reject(new Error(reason))
     }
@@ -1492,10 +1619,12 @@ export function stop(tabId: string) {
   leave(tabId, (link) => (link.role === 'host' ? { t: 'end', missing: !!link.engine?.doc.collabPending() } : { t: 'bye' }))
 }
 
-/** A shared tab closed. A guest leaves, and what's only shared with this computer's agents ends. A
- * document shared with people is only paused: it goes on when it's opened again. */
+/** A shared tab closed. A guest leaves, and their copy stays for the next time. What's only shared with
+ * this computer's agents ends. A document shared with people is only paused: it goes on when it's opened again. */
 function closed(tabId: string) {
-  if (links.get(tabId)?.role !== 'host' || useCollab.getState()[tabId]?.private) return stop(tabId)
+  const role = links.get(tabId)?.role
+  if (role === 'guest') return leave(tabId, () => ({ t: 'bye' }), true)
+  if (role !== 'host' || useCollab.getState()[tabId]?.private) return stop(tabId)
   leave(tabId, () => ({ t: 'pause' }), true)
 }
 
@@ -1511,6 +1640,37 @@ function leave(tabId: string, goodbye: (link: Link) => Record<string, unknown>, 
   }, true)
 }
 
+/** Brings a kept copy to where it was when it closed: every change it had heard, and then the person's
+ * own that the host hadn't got. Only then does it ask for the host, whose answer can be that the copy
+ * is the person's own now. */
+function catchUp(link: Link, unsent: Unsent | null) {
+  const { doc } = link.engine!
+  const changed = !!unsent || link.queue.length > 0
+  link.unsent = undefined
+  const receive = (ops: Link['queue']) => ops.forEach((op) => doc.collabReceive(op.data))
+  const at = unsent ? link.queue.findIndex((op) => op.seq > unsent.seq) : -1
+  receive(at < 0 ? link.queue : link.queue.slice(0, at))
+  if (unsent) {
+    const left = (JSON.parse(unsent.changes) as unknown[]).length - doc.collabPutBack(unsent.changes, Date.now())
+    if (left) void showMessage(`${left === 1 ? 'One change' : `${left} changes`} you made before you closed it couldn’t be put back.`, 'Something is missing')
+    link.unsentThere = true
+    link.unsentKept = !left
+  }
+  if (at >= 0) receive(link.queue.slice(at))
+  link.queue = []
+  link.seq = link.queuedSeq
+  // It goes again once the host is there, unless they have it.
+  const out = doc.collabOut()
+  const id = out && /"id":"([^"]+)"/.exec(out.slice(0, 200))?.[1]
+  if (id) link.sent.set(id, `{"t":"op",${out.slice(1)}`)
+  link.engine!.refresh()
+  void registered(link).then((there) => {
+    // The bytes it opened with don't have them, so they count as unsaved.
+    if (there && changed) useWorkspace.getState().markDirty(link.tabId, true)
+    void reconnect(link)
+  })
+}
+
 /** Connects a tab's engine, once it's open, to the tab's sharing. Returns the undo. */
 export function attach(tabId: string, engine: CollabEngine): () => void {
   const link = links.get(tabId)
@@ -1520,6 +1680,7 @@ export function attach(tabId: string, engine: CollabEngine): () => void {
   // From now on changes here are kept to send, even made before the relay's welcome.
   engine.doc.collabStart(link.client)
   engine.collab = { changed: () => flush(link) }
+  if (link.unsent !== undefined) catchUp(link, link.unsent)
   start(link)
   return () => {
     if (link.engine !== engine) return

@@ -34,8 +34,13 @@ export async function keepShared(document: { invite: string; seat: string; title
   }
 }
 
-/** Takes a document off the list for the person. Fails when that can't be written: what lets them back in is still there then. */
+/** Takes a document off the list for the person, and the copy that's kept of it here. Fails when that can't be written: what lets them back in is still there then. */
 export async function removeShared(id: string): Promise<void> {
+  await takeOff(id)
+  await call('shared_kept_close', { id, forget: true }).catch((err) => console.warn(said(err)))
+}
+
+async function takeOff(id: string): Promise<void> {
   try {
     await call('shared_with_me_forget', { id })
   } catch (err) {
@@ -44,9 +49,12 @@ export async function removeShared(id: string): Promise<void> {
   await loadSharedWithMe()
 }
 
-/** Takes a document off the list because its sharing is over. */
+/** Whether the person has changes to a document that the one sharing it hasn't got. */
+export const hasUnsent = (id: string): Promise<boolean> => call<boolean>('shared_kept_has_unsent', { id }).then((has) => has === true, () => false)
+
+/** Takes a document off the list because its sharing is over. Its tab lets go of the kept copy (session.ts, `finish`). */
 export async function forgetShared(id: string): Promise<void> {
-  if (isTauri) await removeShared(id).catch((err) => console.warn(said(err)))
+  if (isTauri) await takeOff(id).catch((err) => console.warn(said(err)))
 }
 
 /** What to come back to a document with. Fails with this computer's own reason, as an `Error`, before anyone is dialed. */

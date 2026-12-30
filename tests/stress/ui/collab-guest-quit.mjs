@@ -1,5 +1,6 @@
-// A guest whose connection is down when Writan quits, or crashes: what they typed is kept, and
-// comes back as an unsaved copy of their own that isn't shared, in Word, PowerPoint and Excel.
+// A guest whose connection is down when Writan quits, or crashes, and whose copy couldn't be kept as
+// the shared document (collab-resume-guest.mjs has those): what they typed is kept all the same, and
+// comes back as an unsaved copy of their own that isn't shared.
 //
 // Only what hasn't reached the person sharing is kept: not a document whose changes went while the
 // question was open, nor, for Install and restart, the others' documents next to it.

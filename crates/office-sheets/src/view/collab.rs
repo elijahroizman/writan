@@ -446,6 +446,11 @@ impl SheetsView {
         collab::unsent(self)
     }
 
+    /// The change that's out with the relay, to send it again.
+    pub fn collab_out(&mut self) -> Option<Value> {
+        collab::out(self)
+    }
+
     /// Makes another run's `collab_unsent` this copy's own changes. Returns how many of them it took.
     pub fn collab_put_back(&mut self, changes: &Value, count: u64) -> usize {
         let taken = collab::put_back(self, changes, count);

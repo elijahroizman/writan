@@ -4,7 +4,8 @@
 
 import { MoreHorizontal } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { OVER, reasonFor, removeShared } from '../collab/shared'
+import { hasUnsent, OVER, reasonFor, removeShared } from '../collab/shared'
+import { confirmDialog } from '../lib/platform'
 import { hasOpenModal } from '../lib/editorFocus'
 import { askName } from '../state/name'
 import { useSharedWithMe, type SharedDocument } from '../state/sharedWithMe'
@@ -15,8 +16,10 @@ import './sharedWithMe.css'
 /** How many show before Show all, so Recent stays in sight. */
 const FIRST = 5
 
-/** Takes a document off the list. Why it couldn't, or null once it's gone. */
-const removing = (d: SharedDocument) => removeShared(d.id).then(() => null, (err: Error) => `${d.title} is still in the list. ${err.message}`)
+/** Takes a document off the list, unless the person would rather keep what they changed in it. Why it
+ * couldn't, or null once it's settled. */
+const removing = async (d: SharedDocument) =>
+  (await hasUnsent(d.id)) && !(await confirmDialog(`${d.name} hasn’t got your last changes. If you remove it, they’re gone.`, { title: `Remove “${d.title}” from the list?`, okLabel: 'Remove', danger: true })) ? null : removeShared(d.id).then(() => null, (err: Error) => `${d.title} is still in the list. ${err.message}`)
 
 export function SharedWithMe() {
   const documents = useSharedWithMe((s) => s.documents)

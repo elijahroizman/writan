@@ -18,6 +18,12 @@ export interface CollabDoc {
   collabStop(): void
   collabTake(): string | undefined
   collabStage(): void
+  /** What changed here and hasn't come back from the relay, for `collabPutBack` in another run (JSON). */
+  collabUnsent(): string
+  /** Makes those changes this copy's own. Returns how many it took. `count` is where its ids go on from. */
+  collabPutBack(changes: string, count: number): number
+  /** The change that's out with the relay, as `collabTake` gave it. */
+  collabOut(): string | undefined
   collabReceive(op: string): boolean
   collabPending(): boolean
   /** Changes made here that someone else's change to the same thing beat, as JSON (`Lost[]`). */
@@ -358,6 +364,7 @@ if (isTauri) {
   }
   collabHooks.goOn = async (tabId, path, bytes) => (await import('./session')).goOn(tabId, path, bytes)
   collabHooks.goOnApart = async (session) => (await import('./session')).goOnApart(session)
+  collabHooks.goOnKept = async (id) => (await import('./session')).openKept(id)
 }
 
 /** For tabs that are about to stop sharing: whose last changes each waits for, once that has taken
