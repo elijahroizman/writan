@@ -2,7 +2,7 @@
 //!
 //! This is the guest's side of `src-tauri/src/collab/p2p.rs`, which the host's app runs: dial the
 //! host's iroh endpoint at the address the code directory keeps, send the code's key and a name,
-//! get the two words both people compare (`words.rs`, which the app compiles too), wait for the host to let this copy in, then carry the relay's messages, one per
+//! wait for the host to let this copy in, then carry the relay's messages, one per
 //! length-prefixed frame. In a browser iroh has no UDP, so it always goes through n0's relays,
 //! which the host's endpoint is reachable through anyway. The bytes on the stream are the same as
 //! the app's, so a host needs nothing new for a guest in a browser.
@@ -12,12 +12,12 @@ use std::time::Duration;
 use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr};
 use n0_future::time::{sleep, timeout};
+use refusals::{dial_error, refusal, HUNG_UP, UNEXPECTED};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use wasm_bindgen::prelude::*;
-use words::{dial_error, refusal, GuestSide, HUNG_UP, NO_WORDS, UNEXPECTED};
 
-mod words;
+mod refusals;
 
 /// Names Writan's stream to iroh (`ALPN` in p2p.rs).
 const ALPN: &[u8] = b"writan/collab/1";
@@ -72,17 +72,9 @@ fn is_false(v: &bool) -> bool {
 struct Answer {
     ok: bool,
     waiting: bool,
-    commit: Option<words::Value>,
-    value: Option<words::Value>,
     token: String,
     seat: String,
     error: String,
-}
-
-/// The guest's second frame, once it has the host's `commit` (`Reveal` in p2p.rs).
-#[derive(Serialize)]
-struct Reveal {
-    value: words::Value,
 }
 
 async fn write_frame(send: &mut SendStream, payload: &[u8]) -> Result<(), String> {
@@ -174,7 +166,7 @@ fn error(message: impl Into<String>) -> JsError {
 }
 
 /// Joins the session `entry` (the directory's `endpointAddr`, as JSON) as `name`, with
-/// this build's `engine` (scripts/engine-id.mjs). `waiting` is called with the two words once the
+/// this build's `engine` (scripts/engine-id.mjs). `waiting` is called once the
 /// host has been asked, unless this copy has a `seat` already; the promise resolves once they let this copy in. After
 /// that `on_message` gets each relay message (a string for JSON text, or a `Uint8Array` for a
 /// binary snapshot envelope), and `on_closed` why the connection ended, once.
@@ -277,7 +269,7 @@ async fn admit(
 ) -> Result<(Connection, SendStream, RecvStream, Answer), String> {
     let unreachable = |e: String| format!("Couldn’t reach the person sharing: {e}");
     let hung_up = |_| HUNG_UP.to_owned();
-    let (conn, mut send, mut recv) = timeout(HANDSHAKE, async {
+    let (conn, send, mut recv) = timeout(HANDSHAKE, async {
         let conn = endpoint.connect(entry.addr.clone(), ALPN).await.map_err(|e| unreachable(dial_error(&e.to_string()).to_owned()))?;
         let (mut send, recv) = conn.open_bi().await.map_err(|_| HUNG_UP.to_owned())?;
         let join = Join { session: &entry.session, key: &entry.key, name, seat, resume, engine };
@@ -287,18 +279,10 @@ async fn admit(
     .await
     .map_err(|_| unreachable("it took too long".into()))??;
     let mut a = next_answer(&mut recv, HANDSHAKE).await?;
-    if seat.is_none_or(str::is_empty) {
-        let commitment = a.commit.ok_or(NO_WORDS)?;
-        let (me, host) = (endpoint.id(), conn.remote_id());
-        let side = GuestSide::new(me.as_bytes(), host.as_bytes(), &entry.session, commitment)?;
-        let reveal = Reveal { value: side.value() };
-        write_frame(&mut send, serde_json::to_string(&reveal).unwrap_or_default().as_bytes()).await.map_err(hung_up)?;
-        a = next_answer(&mut recv, HANDSHAKE).await?;
-        let value = a.value.filter(|_| a.waiting).ok_or(UNEXPECTED)?;
-        let words = side.open(&value).ok_or(UNEXPECTED)?;
-        let _ = waiting.call1(&JsValue::NULL, &JsValue::from_str(&words));
-    }
     if a.waiting {
+        if seat.is_none_or(str::is_empty) {
+            let _ = waiting.call0(&JsValue::NULL);
+        }
         a = next_answer(&mut recv, APPROVAL).await?;
     }
     if !a.ok {

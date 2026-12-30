@@ -25,7 +25,7 @@ The process that runs the MCP server, `writan mcp`, serves files too. Sharing a 
 
 The computer with the files shows a code, which leads to its address and a key through the same directory as [sharing](collaboration-connections.md#over-the-internet). The entry is marked `pair`, so a document's Join never takes it. The steps are at the top of `src-tauri/src/remote/pair.rs`.
 
-The directory could name an attacker's computer, which would get at the files. So both computers show [two words](collaboration-connections.md#two-words), and since a pairing lasts, **a person confirms them at each computer, and neither keeps anything before both have**:
+The directory could name an attacker's computer, which would get at the files. So both computers show [two words](#two-words), and since a pairing lasts, **a person confirms them at each computer, and neither keeps anything before both have**:
 
 - The computer entering the code takes no answer from before its person said yes, since whoever is in between could say yes at once.
 - The first computer reports the other only after hearing that it's saved there, and takes it out again if it doesn't hear.
@@ -35,6 +35,14 @@ The directory could name an attacker's computer, which would get at the files. S
 - Each code shown and each attempt has an id. A late answer, or a dialog closed while its code was being made, can't touch the next one.
 
 Pairing with words is `writan/pair/2` in iroh. A computer that only knows `writan/pair/1` is told to update, and is never sent this one's name or ids, which it could allow without words.
+
+### Two words
+
+Someone in between could dial the first computer as the second and pass everything on. iroh wouldn't notice, since each side does talk to the endpoint it dialed. So both computers show two words made from both endpoints' ids, which differ when someone is in between. The exchange is at the top of `src-tauri/src/remote/words.rs`. What must stay true:
+
+- **The computer with the code commits to its random value before it sees the other's.** Words made from the ids alone would fall to someone trying keys. This way someone in between matches one time in 65,536, however much computing they have.
+- **Its person is asked before its value goes out.** The other way round, an attacker could compare first and hang up unseen.
+- **A change to the word list or to what's hashed needs a new number in the label** in `ends`. Otherwise the words of two versions would differ with nobody in between.
 
 ## Agents on the computer with the files
 
