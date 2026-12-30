@@ -6,8 +6,7 @@
 
 import { isServerPath } from '../remote'
 
-export interface Preview {
-  path: string
+export interface Picture {
   /** Digest of the saved file the picture shows. */
   stamp: string
   type: string
@@ -17,6 +16,9 @@ export interface Preview {
   /** When it was drawn: Home uses it to tell a new picture from the one it has. */
   at: number
 }
+
+/** A file's picture in its real colors, and the one drawn on a dark page (`dark`). Either can be missing. */
+export type Preview = { path: string; dark?: Picture & { /** The dark page's colors. */ colors: string } } & (Picture | { stamp?: undefined })
 
 const DB_NAME = 'writan-previews'
 const STORE = 'previews'
@@ -62,27 +64,34 @@ export async function getPreviews(paths: string[]): Promise<Map<string, Preview>
   await run('readonly', (s) => {
     for (const path of paths) {
       const req = s.get(path)
-      req.onsuccess = () => req.result?.stamp && out.set(path, req.result as Preview)
+      req.onsuccess = () => (req.result?.stamp || req.result?.dark) && out.set(path, req.result as Preview)
     }
   })
   return out
 }
 
-/** Just the stamp, without the picture: whether a preview still shows the file. */
-export async function previewStamp(path: string): Promise<string | undefined> {
-  return (await getPreviews([path])).get(path)?.stamp
+/** Whether the stored preview shows the file as stamped, in the colors of a dark page or (null) its real ones. */
+export async function hasPreview(path: string, stamp: string, colors: string | null): Promise<boolean> {
+  const p = (await getPreviews([path])).get(path)
+  return colors === null ? p?.stamp === stamp : p?.dark?.stamp === stamp && p.dark.colors === colors
 }
 
-export async function putPreview(p: Preview, keep: string[]): Promise<void> {
+export async function putPreview(path: string, picture: Picture, colors: string | null, keep: string[]): Promise<void> {
   // This is on disk, and a server's file has to stay there.
-  if (isServerPath(p.path)) return
+  if (isServerPath(path)) return
   const wanted = new Set(keep)
   await run('readwrite', (s) => {
-    s.put(p)
+    const had = s.get(path)
+    had.onsuccess = () => {
+      const was = had.result as Preview | undefined
+      // The one in the other colors stays while it shows the same file.
+      if (colors !== null) s.put({ ...(was?.stamp === picture.stamp ? was : {}), path, dark: { ...picture, colors } })
+      else s.put({ ...picture, path, ...(was?.dark?.stamp === picture.stamp ? { dark: was.dark } : {}) })
+    }
     // Anything else that isn't a recent file any more goes too, so the store never outgrows Recent.
     const keys = s.getAllKeys()
     keys.onsuccess = () => {
-      for (const key of keys.result) if (!wanted.has(key as string) && key !== p.path) s.delete(key)
+      for (const key of keys.result) if (!wanted.has(key as string) && key !== path) s.delete(key)
     }
   })
   changed()

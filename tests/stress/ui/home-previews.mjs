@@ -7,6 +7,7 @@ import { launch, start, open, check, done } from './harness.mjs'
 const SAMPLES = resolve(import.meta.dirname, '../samples')
 const md = resolve(SAMPLES, 'S1-markdown-latin1.md')
 const docx = resolve(SAMPLES, 'S2-docx-css-font-names.docx')
+const pptx = resolve(SAMPLES, 'L1-layout-check.pptx')
 const image = resolve(SAMPLES, '../../fixtures/ocr/letter-page.png')
 const encrypted = resolve(SAMPLES, '../corpus/files/irs-fw9-password.pdf')
 
@@ -54,7 +55,7 @@ try {
   await open(page, image)
   await page.locator('.img-picture').waitFor()
   await page.evaluate(() => window.__workspace.useWorkspace.getState().activate('home'))
-  check('Home shows the whole portrait image', await page.locator('.rt-shot-image img').evaluate(async (img) => {
+  check('Home shows the whole portrait image', await page.locator('.rt-picture img').evaluate(async (img) => {
     await img.decode()
     return img.naturalHeight > img.naturalWidth && img.height <= img.closest('.recent-thumb').clientHeight
   }))
@@ -65,6 +66,45 @@ try {
   await page.evaluate(() => window.__workspace.useWorkspace.getState().clearRecents())
   await until((s) => Object.keys(s).length === 0, 'the store to empty')
   check('clearing recent files removes every preview', Object.keys(await stored()).length === 0)
+
+  // Closed before the timer that draws a preview has run, on a dark page and then on a white one.
+  const look = async (theme) => {
+    await page.evaluate((theme) => window.__workspace.useWorkspace.setState({ theme, themeMode: theme }), theme)
+    await open(page, pptx)
+    await page.waitForFunction(() => {
+      const w = window.__workspace
+      return !!w.getEditor(w.useWorkspace.getState().activeId)?.preview
+    })
+    await page.evaluate(async () => {
+      const ws = window.__workspace.useWorkspace.getState()
+      await ws.closeTab()
+      ws.activate('home')
+    })
+    return corner(theme === 'dark')
+  }
+  /** Waits until the card's picture is as dark or light as asked, and says whether it got there. */
+  const corner = (dark) =>
+    page
+      .waitForFunction(
+        async (dark) => {
+          const img = document.querySelector('.rt-shot-slide img')
+          if (!img) return false
+          // One that's being replaced can't be decoded.
+          if (!(await img.decode().then(() => true, () => false))) return false
+          const canvas = document.createElement('canvas')
+          const ctx = canvas.getContext('2d')
+          ctx.drawImage(img, 0, 0)
+          return ctx.getImageData(10, 10, 1, 1).data[0] < 128 === dark
+        },
+        dark,
+        { timeout: 5000 },
+      )
+      .then(() => true, (err) => (console.log(err.message), false))
+  check('a file closed right after it opened has a preview, dark on dark pages', await look('dark'))
+  check('and a light one in light mode', await look('light'))
+  await page.evaluate(() => window.__workspace.useWorkspace.setState({ theme: 'dark', themeMode: 'dark' }))
+  check('Home goes back to the dark one without opening the file', await corner(true))
+  await page.evaluate(() => window.__workspace.useWorkspace.setState({ theme: 'light', themeMode: 'light' }))
 
   await open(page, encrypted)
   await page.getByPlaceholder('Password', { exact: true }).fill('corpus')

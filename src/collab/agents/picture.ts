@@ -24,8 +24,10 @@ export interface Drawing {
   width: number
   height: number
   items: PaintItem[]
-  styles: StyleSheet
+  styles: Styles
   media: MediaCache
+  /** What it's drawn on: white, unless it says. */
+  paper?: string
 }
 
 type Styles = Pick<StyleSheet, 'style'>
@@ -94,7 +96,7 @@ export async function draw(d: Drawing, scale: number, marks: Mark[] = [], view?:
     canvas.width = Math.max(1, Math.round(area.w * scale))
     canvas.height = Math.max(1, Math.round(area.h * scale))
     const ctx = canvas.getContext('2d')!
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = d.paper ?? '#ffffff'
     ctx.fillRect(0, 0, canvas.width, canvas.height)
     ctx.scale(scale, scale)
     ctx.translate(-area.x, -area.y)
@@ -124,7 +126,7 @@ export interface Box {
 }
 
 /** Where the items' text is, one box per run, level even when what holds it is turned. */
-export function textBoxes(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleSheet): Box[] {
+export function textBoxes(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles): Box[] {
   const out: Box[] = []
   const walk = (list: PaintItem[], at: DOMMatrix) => {
     for (const it of list) {
