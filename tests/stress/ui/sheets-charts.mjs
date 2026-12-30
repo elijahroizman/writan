@@ -1,6 +1,6 @@
 // Radar, stock, bubble, surface and combo charts, trendlines and error bars: made and changed in the
 // inspector, drawn, undone, there after a crash and after saving, and in a PDF. SHOTS=dir saves screenshots.
-import { launch, start, open, check, done, settled, crash } from './harness.mjs'
+import { check, crash, done, inspectorTab, launch, open, settled, start } from './harness.mjs'
 
 const shots = process.env.SHOTS
 const { browser, page, logs } = await launch()
@@ -22,11 +22,13 @@ try {
 
   // Made from the cells picked, and refused with what it takes.
   await run({ cmd: 'select', sheet: 0, anchor: [0, 0], focus: [4, 2] })
+  await inspectorTab(page, 'Insert')
   await press('Insert chart')
   await page.getByRole('menuitem', { name: 'Stock chart' }).click()
   await view.getByText('A stock chart needs columns for high, low and close').waitFor()
   check('a stock chart of two columns isn’t made', !(await chart()))
   await run({ cmd: 'select', sheet: 0, anchor: [0, 0], focus: [4, 5] })
+  await inspectorTab(page, 'Insert')
   await press('Insert chart')
   await page.getByRole('menuitem', { name: 'Stock chart' }).click()
   await becomes('five columns make one with volume and prices', chart, (c) => kinds(c) === 'column,stock 2,stock 2,stock 2,stock 2')

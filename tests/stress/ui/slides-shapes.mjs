@@ -1,6 +1,6 @@
 // Shapes: the gallery, the yellow handles that change one, making one into another, and action buttons
 // in a slideshow. SHOTS=folder saves pictures.
-import { check, done, launch, shot, start } from './harness.mjs'
+import { check, done, inspectorTab, launch, shot, start } from './harness.mjs'
 
 const shots = process.env.SHOTS
 const { browser, page, logs } = await launch({ viewport: { width: 1280, height: 860 } })
@@ -13,6 +13,7 @@ try {
   const last = () => page.evaluate(() => window.__slides.elements.at(-1))
   const insert = async (name) => {
     await run({ cmd: 'selectFrames', ids: [] })
+    await inspectorTab(page, 'Insert')
     await page.getByRole('button', { name: 'Shape', exact: true }).click()
     await page.getByRole('menuitem', { name, exact: true }).click()
     return last()
@@ -59,6 +60,7 @@ try {
   // An action button in a slideshow: anywhere else on the second slide, a click ends the show.
   await run({ cmd: 'setActive', index: 1 })
   await insert('Beginning')
+  await inspectorTab(page, 'Design')
   await page.getByRole('button', { name: 'Play from this slide' }).click()
   const place = page.locator('.present-hud')
   await place.filter({ hasText: '2 / 2' }).waitFor()
@@ -75,6 +77,7 @@ try {
   await insert('Blank')
   await page.locator('.field').filter({ hasText: 'On click' }).locator('select').selectOption({ label: 'Slide 3' })
   check('a click can go to a certain slide', /^slide:/.test((await last()).jump ?? ''), JSON.stringify((await last()).jump))
+  await inspectorTab(page, 'Design')
   await page.getByRole('button', { name: 'Play from this slide' }).click()
   await place.filter({ hasText: '1 / 3' }).waitFor()
   await page.mouse.click(stage.x + stage.width / 2, stage.y + stage.height / 2)

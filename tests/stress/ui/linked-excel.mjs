@@ -2,7 +2,7 @@
 // workbook changes, manifest persistence in saved .docx/.pptx packages, and unlink.
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { launch, open, settled, TMP } from './harness.mjs'
+import { inspectorTab, launch, open, settled, TMP } from './harness.mjs'
 
 const { browser, page, logs } = await launch()
 const errors = []
@@ -56,6 +56,7 @@ try {
       })
       observer.observe(document.body, { childList: true, subtree: true })
     })
+    await inspectorTab(page, 'Insert')
     await activeExcelBtn().click()
     await page.waitForFunction(() => window.__firstRange !== undefined, null, { timeout: 15000 })
     return page.evaluate(() => window.__firstRange)
@@ -69,6 +70,7 @@ try {
   await page.waitForFunction(() => window.__docxLinks.links.length === 1, null, { timeout: 15000 })
 
   // Insert linked chart via UI modal
+  await inspectorTab(page, 'Insert')
   await activeExcelBtn().click()
   await page.locator('[data-testid="excel-link-kind-chart"]').click()
   await page.locator('[data-testid="excel-link-insert-btn"]').click()
@@ -90,6 +92,7 @@ try {
   await page.locator('[data-testid="excel-link-insert-btn"]').click()
   await page.waitForFunction(() => window.__slidesLinks.links.length === 1, null, { timeout: 15000 })
 
+  await inspectorTab(page, 'Insert')
   await activeExcelBtn().click()
   await page.locator('[data-testid="excel-link-kind-chart"]').click()
   await page.locator('[data-testid="excel-link-insert-btn"]').click()

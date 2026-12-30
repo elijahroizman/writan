@@ -3,7 +3,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import JSZip from 'jszip'
-import { launch, open, TMP } from './harness.mjs'
+import { inspectorTab, launch, open, TMP } from './harness.mjs'
 
 const { browser, page, logs } = await launch()
 const errors = []
@@ -20,6 +20,7 @@ try {
   await page.getByRole('button', { name: 'New document', exact: true }).first().click()
   await page.waitForFunction(() => !!window.__docxEditor, null, { timeout: 30000 })
 
+  await inspectorTab(page, 'Insert')
   await page.locator('.view[data-active=true] button.act:has-text("Equation")').click()
   await page.waitForSelector('#writan-latex-input', { timeout: 10000 })
   await page.locator('#writan-latex-input').fill('\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}')
@@ -63,6 +64,7 @@ try {
   await page.getByRole('button', { name: 'New presentation', exact: true }).first().click()
   await page.waitForFunction(() => !!window.__slides, null, { timeout: 30000 })
 
+  await inspectorTab(page, 'Insert')
   await page.locator('.view[data-active=true] button.act:has-text("Equation")').click()
   await page.waitForSelector('#writan-latex-input', { timeout: 10000 })
   await page.locator('#writan-latex-input').fill('\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}')

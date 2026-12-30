@@ -85,7 +85,7 @@ export async function acquireBrowser({ engine = ENGINE, scrollbars = false } = {
 }
 
 // `scrollbars` shows classic scrollbars, which take room as on a Mac with a mouse or on Windows.
-// The inspector shows every block, so tests reach them all; `defaultBlocks` leaves it as people first see it.
+// The inspector shows every block of its tabs, so tests reach them all; `defaultBlocks` leaves it as people first see it.
 // `scale` is 2, as on a Retina Mac, so screenshots are sharp: at 1x a line of the document is 11
 // pixels tall and looks faint and blurred on the screen of whoever reads it. SCALE=1 overrides it.
 export async function launch({ scale = Number(process.env.SCALE) || 2, viewport = { width: 1400, height: 900 }, tauri = true, init, initArg, scrollbars = false, timezoneId, locale, defaultBlocks = false } = {}) {
@@ -330,6 +330,9 @@ export async function shot(page, path, target) {
 
 export const tabs = (page) =>
   page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.map((t) => ({ id: t.id, kind: t.kind, title: t.title, path: t.path, dirty: t.dirty })))
+
+/** Goes to one of the inspector's tabs, such as Insert or Page. */
+export const inspectorTab = (page, name) => page.locator('.view[data-active=true] .pane.right').getByRole('tab', { name, exact: true }).click()
 
 export const active = (page) => page.evaluate(() => window.__workspace.useWorkspace.getState().activeId)
 

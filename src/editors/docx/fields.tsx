@@ -17,6 +17,7 @@ export function IndentFields({ value, set, onEnter: back }: { value: ParaIndents
     return (
       <NumberField
         label={label}
+        suffix="in"
         value={at === null ? null : at / TWIPS_PER_INCH}
         precision={2}
         step={0.25}
@@ -33,6 +34,7 @@ export function IndentFields({ value, set, onEnter: back }: { value: ParaIndents
     return (
       <NumberField
         label={label}
+        suffix="pt"
         value={at === null ? null : at / TWIPS_PER_POINT}
         precision={1}
         step={2}
@@ -46,7 +48,6 @@ export function IndentFields({ value, set, onEnter: back }: { value: ParaIndents
   }
   return (
     <>
-      <span className="field-caption">Indents, inches</span>
       <div className="grid-2">
         {side('Left', 'left')}
         {side('Right', 'right')}
@@ -80,7 +81,6 @@ export function IndentFields({ value, set, onEnter: back }: { value: ParaIndents
           onEnter={back}
         />
       </div>
-      <span className="field-caption">Space around paragraphs, points</span>
       <div className="grid-2">
         {space('Before', 'before')}
         {space('After', 'after')}

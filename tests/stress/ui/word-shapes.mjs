@@ -4,7 +4,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
-import { BASE, TMP, check as report, done, launch, open } from './harness.mjs'
+import { BASE, check as report, done, inspectorTab, launch, open, TMP } from './harness.mjs'
 
 const check = (name, ok, detail) => report(name, ok, ok ? '' : JSON.stringify(detail))
 const shots = process.env.SHOTS
@@ -122,6 +122,7 @@ try {
 
   // A text box, typed in right away.
   await run({ cmd: 'select', anchor: [[1], 0], focus: [[1], 0] })
+  await inspectorTab(page, 'Insert')
   await page.getByRole('button', { name: 'Text box', exact: true }).click()
   await page.waitForFunction(() => window.__docxEditor.state.textBox)
   await page.keyboard.type('High tide is at noon')
@@ -134,6 +135,7 @@ try {
 
   // A shape from the gallery, made another one.
   await run({ cmd: 'select', anchor: [[1], 60], focus: [[1], 60] })
+  await inspectorTab(page, 'Insert')
   await page.getByRole('button', { name: 'Shape', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Oval', exact: true }).waitFor()
   await shot('gallery')

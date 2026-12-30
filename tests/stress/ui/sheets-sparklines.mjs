@@ -1,6 +1,6 @@
 // Sparklines: made in a dialog, changed and deleted in the inspector, filled down, undone, and there after a
 // crash and after saving. SHOTS=dir saves screenshots.
-import { launch, start, open, check, done, settled, shot, crash } from './harness.mjs'
+import { check, crash, done, inspectorTab, launch, open, settled, shot, start } from './harness.mjs'
 
 const shots = process.env.SHOTS
 const { browser, page, logs } = await launch()
@@ -19,8 +19,8 @@ try {
   const pick = (label, value) => view.locator('label.field', { hasText: label }).locator('select').selectOption(value)
 
   await select(0, 0, 3, 5)
-  await view.getByRole('button', { name: 'Insert chart' }).click()
-  await page.getByRole('menuitem', { name: 'Sparklines…' }).click()
+  await inspectorTab(page, 'Insert')
+  await view.getByRole('button', { name: 'Insert sparklines…' }).click()
   await dialog.getByRole('textbox', { name: 'Put them in' }).fill('H1:H3')
   await dialog.getByRole('button', { name: 'Insert' }).click()
   await dialog.getByRole('alert').waitFor()

@@ -1,7 +1,7 @@
 // A picture in a Word document can be edited in the Images editor from every place it can be, with and without text
 // around it: saving there puts the edited picture back in that place, in the document and in its file, as one step.
 import JSZip from 'jszip'
-import { check, done, launch, settled, start } from './harness.mjs'
+import { check, done, inspectorTab, launch, settled, start } from './harness.mjs'
 
 const { browser, page, logs } = await launch({ scale: 1 })
 page.setDefaultTimeout(8000)
@@ -38,6 +38,7 @@ const PLACES = {
   footnote: ['footnotes', () => run({ cmd: 'insertNote', kind: 'footnote' })],
   endnote: ['endnotes', () => run({ cmd: 'insertNote', kind: 'endnote' })],
   'text box': ['document', async () => {
+    await inspectorTab(page, 'Insert')
     await view.getByRole('button', { name: 'Text box', exact: true }).click()
     await page.waitForFunction(() => window.__docxEditor.state.textBox)
   }],

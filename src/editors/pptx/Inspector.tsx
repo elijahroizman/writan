@@ -49,7 +49,7 @@ import { useEngineSelector } from '../../engine/selector'
 import { LayerButtons } from '../shapes/LayerButtons'
 import { TextFields } from '../shapes/TextFields'
 import { confirmDialog, showError } from '../../lib/platform'
-import { Act, ActGrid, BlockRow, ColorDots, Count, FormatPainter, InspectorBlocks, LookGrid, NamedColors, Tools } from '../blocks'
+import { Act, ActGrid, BlockRow, ColorDots, Count, FormatPainter, TabbedBlocks, LookGrid, NamedColors, Tools } from '../blocks'
 import { UrlField } from '../UrlField'
 import { AltTextSection } from '../AltText'
 import { CheckSection } from '../../check/CheckSection'
@@ -189,27 +189,31 @@ export function Inspector({
 
   const nothing = count === 0 && !el
   const commented = !!comments.draft || !!slide?.comments?.length
+  const inserts = (all: boolean) => (
+    <InsertSection
+      engine={engine}
+      onInsertImage={onInsertImage}
+      onInsertTable={onInsertTable}
+      onInsertVideo={onInsertVideo}
+      onInsertClip={onInsertClip}
+      onNewSlide={onNewSlide}
+      onOpenExcelModal={onOpenExcelModal}
+      onOpenMathModal={onOpenMathModal}
+      onComment={comments.actions.add}
+      design={design}
+      all={all}
+    />
+  )
   return (
     <>
-      <InspectorBlocks
+      <TabbedBlocks
         kind="pptx"
+        selected={deck.selectedIds.join()}
+        asked={comments.draft}
         aside={commented ? NONE : NO_COMMENTS}
         blocks={{
-          insert: (
-            <InsertSection
-              engine={engine}
-              onInsertImage={onInsertImage}
-              onInsertTable={onInsertTable}
-              onInsertVideo={onInsertVideo}
-              onInsertClip={onInsertClip}
-              onNewSlide={onNewSlide}
-              onOpenExcelModal={onOpenExcelModal}
-              onOpenMathModal={onOpenMathModal}
-              onComment={comments.actions.add}
-              design={design}
-              icons={!nothing}
-            />
-          ),
+          insert: nothing ? inserts(false) : null,
+          'insert-all': inserts(true),
           equation: count === 1 && el ? <EquationSection engine={engine} el={el} onEdit={() => onEditMathModal(el.id)} /> : null,
           chart:
             el && chart ? (
@@ -314,9 +318,9 @@ export function Inspector({
               <FooterFields deck={deck} more />
             </Section>
           ),
-          design: nothing ? <DesignSection engine={engine} tabId={tabId} index={activeIndex} sized={!design} /> : null,
-          theme: nothing && <ThemeSection engine={engine} index={activeIndex} slides={selectedSlides} onEditLayouts={design ? null : onEditLayouts} />,
-          size: !nothing || design ? null : <SizeSection engine={engine} width={engine.width} height={engine.height} />,
+          design: <DesignSection engine={engine} tabId={tabId} index={activeIndex} />,
+          theme: <ThemeSection engine={engine} index={activeIndex} slides={selectedSlides} onEditLayouts={design ? null : onEditLayouts} />,
+          size: design ? null : <SizeSection engine={engine} width={engine.width} height={engine.height} />,
           'linked-excel': (excelLinks.links.length > 0 || !!el?.linkTag) && (
             <LinkedExcelInspectorSection
               excelLinks={excelLinks}
@@ -344,7 +348,7 @@ const InsertSection = memo(function InsertSection({
   onOpenMathModal,
   onComment,
   design,
-  icons,
+  all,
 }: {
   engine: SlidesEngine
   /** The layout or master shown, if it isn't a slide. */
@@ -357,8 +361,8 @@ const InsertSection = memo(function InsertSection({
   onOpenExcelModal: () => void
   onOpenMathModal: () => void
   onComment: () => void
-  /** Only the icons, to leave room for what's selected. */
-  icons: boolean
+  /** Everything there is, on the Insert tab, or what people put in most, on Main. */
+  all: boolean
 }) {
   const [shapeMenu, setShapeMenu] = useState<{ x: number; y: number } | null>(null)
   const [placeholderMenu, setPlaceholderMenu] = useState<{ x: number; y: number } | null>(null)
@@ -368,7 +372,7 @@ const InsertSection = memo(function InsertSection({
   return (
     <>
       <Section title="Insert">
-        <ActGrid icons={icons}>
+        <ActGrid>
           <Act icon={<Type size={15} />} label="Text box" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'insertTextBox' })} />
           <Act
             icon={<Shapes size={15} />}
@@ -400,10 +404,14 @@ const InsertSection = memo(function InsertSection({
               setChartMenu({ x: r.left, y: r.bottom + 4 })
             }}
           />
-          <Act icon={<FileSpreadsheet size={15} />} label="From Excel" title="Link a live range or chart from an open Excel workbook" onMouseDown={(e) => e.preventDefault()} onClick={onOpenExcelModal} />
-          <Act icon={<Video size={15} />} label="Media" title="A video or sound, from a file or online" active={videoOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setVideoOpen(!videoOpen)} />
-          <Act icon={<Sigma size={15} />} label="Equation" title={withKeys('Insert LaTeX math', 'pptx.math')} onMouseDown={(e) => e.preventDefault()} onClick={onOpenMathModal} />
-          {!design && <Act icon={<MessageSquarePlus size={15} />} label="Comment" aria-label="Insert comment" title={withKeys('Add comment', 'pptx.comment')} onMouseDown={(e) => e.preventDefault()} onClick={onComment} />}
+          {all && (
+            <>
+              <Act icon={<FileSpreadsheet size={15} />} label="From Excel" title="Link a live range or chart from an open Excel workbook" onMouseDown={(e) => e.preventDefault()} onClick={onOpenExcelModal} />
+              <Act icon={<Video size={15} />} label="Media" title="A video or sound, from a file or online" active={videoOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setVideoOpen(!videoOpen)} />
+              <Act icon={<Sigma size={15} />} label="Equation" title={withKeys('Insert LaTeX math', 'pptx.math')} onMouseDown={(e) => e.preventDefault()} onClick={onOpenMathModal} />
+              {!design && <Act icon={<MessageSquarePlus size={15} />} label="Comment" aria-label="Insert comment" title={withKeys('Add comment', 'pptx.comment')} onMouseDown={(e) => e.preventDefault()} onClick={onComment} />}
+            </>
+          )}
           {!design && (
             <Act
               icon={<Plus size={15} />}
@@ -626,10 +634,9 @@ const PLACEHOLDERS = [
   { kind: 'chart', label: 'Chart' },
 ]
 
-/** How the whole presentation looks: its theme, that theme's fonts, and the slides' size. */
-const DesignSection = memo(function DesignSection({ engine, tabId, index, sized }: { engine: SlidesEngine; tabId: string; index: number; sized: boolean }) {
+/** The whole presentation's theme, and that theme's fonts. */
+const DesignSection = memo(function DesignSection({ engine, tabId, index }: { engine: SlidesEngine; tabId: string; index: number }) {
   const theme = useTheme(engine, index)
-  const { width, height } = useEngineSelector(engine, (e) => ({ width: e.width, height: e.height }), { width: engine.width, height: engine.height })
   const [themeMenu, setThemeMenu] = useState<{ x: number; y: number; opener: HTMLButtonElement } | null>(null)
   const [themeError, setThemeError] = useState(false)
   const shared = useCollab((s) => Boolean(s[tabId]))
@@ -643,7 +650,7 @@ const DesignSection = memo(function DesignSection({ engine, tabId, index, sized 
       />
     )
   return (
-    <Section title="Design">
+    <Section title="Theme">
       <ActGrid columns={1}>
         <Act
           icon={<Palette size={15} />}
@@ -663,7 +670,6 @@ const DesignSection = memo(function DesignSection({ engine, tabId, index, sized 
       </ActGrid>
       {font('heading', 'Headings')}
       {font('body', 'Body')}
-      {sized && <SizeField engine={engine} width={width} height={height} />}
       {themeMenu && (
         <PopoverMenu
           anchor={{ ...themeMenu, align: 'end' }}
@@ -1140,6 +1146,14 @@ function FooterFields({ deck, more }: { deck: Deck; more?: boolean }) {
         <BlockRow end={<Switch label="Slide number" checked={numbered} onChange={(number) => show({ number })} />}>Slide number</BlockRow>
         <BlockRow end={<Switch label="Date" checked={dated} onChange={(on) => show({ date: on ? today('datetime1') : null })} />}>Date</BlockRow>
         <TextEntry label="Footer text" caption="Footer" value={picked.every((s) => s.footers.footer === footer) ? (footer ?? '') : ''} commit={(text) => show({ footer: text || null })} />
+        <ActGrid columns={1}>
+          <Act
+            icon={<Copy size={15} />}
+            label="Use on every slide"
+            disabled={slides.length < 2}
+            onClick={() => show(first.footers, slides.flatMap((s, i) => (s.title && !engine.footersOnTitles ? [] : [i])))}
+          />
+        </ActGrid>
       </>
     )
   return (
@@ -1155,14 +1169,6 @@ function FooterFields({ deck, more }: { deck: Deck; more?: boolean }) {
       )}
       {dated && date && format === 'fixed' && <TextEntry label="Date text" value={date.text} commit={(text) => show({ date: { format: null, text } })} />}
       <BlockRow end={<Switch label="On title slides" checked={engine.footersOnTitles} onChange={(on) => engine.run({ cmd: 'footersOnTitles', on })} />}>On title slides</BlockRow>
-      <ActGrid columns={1}>
-        <Act
-          icon={<Copy size={15} />}
-          label="Use on every slide"
-          disabled={slides.length < 2}
-          onClick={() => show(first.footers, slides.flatMap((s, i) => (s.title && !engine.footersOnTitles ? [] : [i])))}
-        />
-      </ActGrid>
     </>
   )
 }
@@ -1203,23 +1209,6 @@ async function resizeSlides(engine: SlidesEngine, width: number, height: number)
   await engine.loadCommands()
   if (engine.disposed) return
   engine.run({ cmd: 'slideSize', width: Math.round(width * EMU_PER_PIXEL), height: Math.round(height * EMU_PER_PIXEL), fill })
-}
-
-/** The slides' size in one list. Slide size has the rest. */
-function SizeField({ engine, width, height }: { engine: SlidesEngine; width: number; height: number }) {
-  const [long, short] = [Math.max(width, height), Math.min(width, height)]
-  return (
-    <SelectField
-      label="Slide size"
-      value={SLIDE_SIZES.find((s) => nearly(s.long, width) && nearly(s.short, height))?.value ?? null}
-      placeholder={SLIDE_SIZES.find((s) => nearly(s.long, long) && nearly(s.short, short))?.label ?? 'Custom'}
-      options={SLIDE_SIZES}
-      onChange={(v) => {
-        const size = SLIDE_SIZES.find((s) => s.value === v)
-        if (size) void resizeSlides(engine, size.long, size.short)
-      }}
-    />
-  )
 }
 
 const SizeSection = memo(function SizeSection({ engine, width, height }: { engine: SlidesEngine; width: number; height: number }) {

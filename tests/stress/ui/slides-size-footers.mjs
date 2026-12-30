@@ -1,6 +1,6 @@
 // The slide size, and slides' numbers, dates and footers: set in the inspector, undone, and there when
 // the saved file is opened again.
-import { check, done, launch, start } from './harness.mjs'
+import { check, done, inspectorTab, launch, start } from './harness.mjs'
 
 const { browser, page, logs } = await launch({ viewport: { width: 1400, height: 1000 }, locale: 'en-US' })
 try {
@@ -25,11 +25,12 @@ try {
   check('and only that slide', !(await footers())[0].number)
 
   await section('Footer options').getByRole('switch', { name: 'On title slides' }).click()
-  await section('Footer options').getByRole('button', { name: 'Use on every slide' }).click()
+  await panel.getByRole('button', { name: 'Use on every slide' }).click()
   check('title slides can go without', !(await footers())[0].number)
   await section('Footer options').getByRole('switch', { name: 'On title slides' }).click()
   check('and have them again', (await footers())[0].footer === 'Draft')
 
+  await inspectorTab(page, 'Design')
   await section('Slide size').locator('select').selectOption('standard')
   await page.getByRole('button', { name: 'Cancel' }).click()
   check('cancelling leaves the size', (await size()).join() === '1280,720')

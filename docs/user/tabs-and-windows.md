@@ -39,15 +39,21 @@ One folder is open at a time. For folders elsewhere, see [Files on servers](file
 
 Most documents have a sidebar on the left, with headings, slides, sheets or pages, and an inspector on the right, with formatting. ⌘\ and ⌥⌘\ hide and show them. Drag a sidebar's inner edge to resize it, or double-click the edge to undo that.
 
-The inspector is made of blocks, and starts with the ones people use most, all open. **Right-click the inspector** to turn any block on or off. **Reorder…** in the same menu opens **Settings › Sidebars**. These start hidden:
+In Word, PowerPoint and Excel, the inspector has three tabs:
+
+- **Main** has what people use most, and the settings of what you've selected.
+- **Insert** has everything you can add. Once you've added something, **Main** comes back with its settings.
+- **Page**, **Design** or **Sheet** is about the document itself.
+
+Each tab is made of blocks. **Right-click the inspector** to turn blocks of that tab on or off. **Reorder…** in the same menu opens **Settings › Sidebars**. These start hidden:
 
 | Document | Blocks to turn on |
 | --- | --- |
-| Word | **Superscript and caps**, **Indents and spacing**, **Breaks and forms**, **References**, **Page and columns**, **Editing restrictions**, **Check**, **File**. For a picture, shape or table: **Effects**, **Table options** |
-| PowerPoint | **Theme and layouts**, **Slide size**, **Footer options**, **Present**, **Check**. For what's selected: **Spacing and columns**, **Effects**, **Cells and borders**, **Link**, **Alt text** |
-| Excel | **Conditional formatting**, **Data validation**, **Page setup**, **Sheet**, **Check**, **File**. For a table or shape: **Table options**, **Effects** |
+| Word | **Main:** Superscript and caps, Indents and spacing, Effects, Table options. **Page:** File |
+| PowerPoint | **Main:** Footer options, Spacing and columns, Effects, Cells and borders, Link, Alt text. **Design:** Present |
+| Excel | **Main:** Table options, Effects. **Sheet:** Page setup, File |
 
-Blocks under **When selected**, such as **Table**, show only while you've selected something they apply to. Those about the whole document make room for them, and **Insert** shrinks to a row of icons.
+Blocks under **When selected**, such as **Table**, show only while you've selected something they apply to.
 
 ## See two documents side by side
 

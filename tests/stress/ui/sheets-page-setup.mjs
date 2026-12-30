@@ -1,7 +1,7 @@
 // Changing a sheet's page setup in the inspector: what's set is what prints, is in the saved file, and
 // goes away again.
 import JSZip from 'jszip'
-import { launch, start, check, done, settled } from './harness.mjs'
+import { check, done, inspectorTab, launch, settled, start } from './harness.mjs'
 
 const { browser, page, logs } = await launch({ viewport: { width: 1400, height: 1150 }, timezoneId: 'America/New_York' })
 try {
@@ -24,6 +24,7 @@ try {
   const selects = section.locator('select')
 
   // A sheet that says nothing prints on its side, shrunk to a page across. Changing the paper keeps that.
+  await inspectorTab(page, 'Sheet')
   await selects.first().waitFor()
   check('a new sheet shows how it prints', (await section.getByRole('radio', { name: 'Landscape' }).getAttribute('aria-checked')) === 'true' && (await selects.nth(1).inputValue()) === '1,0')
   await selects.first().selectOption({ label: 'A4' })

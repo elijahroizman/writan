@@ -57,7 +57,7 @@ import { CropOverlay } from '../../components/CropOverlay'
 import { CanvasBar, FindBar, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
 import { Button, IconButton, NumberField, PopoverMenu, Section, SelectField, TableSizePicker, ThemeColorsButton } from '../../components/ui'
 import { plainColor } from '../../lib/themeColors'
-import { Act, ActGrid, ColorDots, FormatPainter, InspectorBlocks, painterActions, TEXT_COLORS, Tools } from '../blocks'
+import { Act, ActGrid, ColorDots, FormatPainter, painterActions, TabbedBlocks, TEXT_COLORS, Tools } from '../blocks'
 import { AltTextSection, finishAltText } from '../AltText'
 import { CheckSection } from '../../check/CheckSection'
 import type { CommentEditor } from '../../engine/word/comments'
@@ -119,7 +119,7 @@ import { CONTROLS } from './controlKinds'
 import { changeLayout, useCommands, withCommands } from './useCommands'
 import { IndentFields, LetterSpacing } from './fields'
 import { ListMenu } from './ListMenu'
-import { BreakMenu, HeaderFooterSection, PageSection, PageShortSection } from './PageLayout'
+import { BreakMenu, HeaderFooterSection, PageSection } from './PageLayout'
 import { ParagraphFormat } from './ParagraphFormat'
 import type { ReferenceDialog } from './References'
 import { NewShape, NewTextBox } from './NewShapes'
@@ -973,19 +973,66 @@ function Inspector({
 
   const styleOptions = useMemo(() => sortStyles(style.options).map((o) => ({ value: o.styleId, label: o.name })), [style.options])
 
-  const restricted = useWordSelector((e) => !!e.state.restriction, false)
   const inTable = useWordSelector((e) => !!e.state.table, false)
   const onObject = useWordSelector((e) => !!(e.state.image || e.state.drawing), false)
   const selected = onObject ? 'object' : headerFooter?.editing ? 'margin' : drawn ? 'box' : inTable ? 'table' : ''
   useComments(comments)
   const tracked = useWordSelector((e) => e.state.tracking || e.revisions().length > 0, false)
   const commented = !!comments.draft || comments.threads.length > 0 || tracked
-  // What's about the whole document makes room for what's selected, and so does text for an object.
-  const aside = !selected ? [] : ['page-short', ...(commented ? [] : ['comments']), ...(onObject ? ['text'] : [])]
+  // Main's Insert makes room for what's selected, and so does text for an object.
+  const aside = !selected ? [] : ['insert', ...(commented ? [] : ['comments']), ...(onObject ? ['text'] : [])]
+  const inserts = (all: boolean) => (
+    <Section title="Insert">
+      <ActGrid>
+        <Act icon={<Table size={15} />} label="Table" active={tableOpen} onClick={() => setTableOpen(!tableOpen)} aria-expanded={tableOpen} />
+        <ImageInsertTrigger className="act" title="Image">
+          <ImageIcon size={15} />
+          <span className="act-label">Image</span>
+        </ImageInsertTrigger>
+        <NewShape editor={editor} />
+        {all && <NewTextBox editor={editor} />}
+        <LinkButton />
+        <Act
+          icon={<Sigma size={15} />}
+          label="Equation"
+          title={withKeys('Insert LaTeX math', 'docx.math')}
+          disabled={!editor}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onOpenMathModal}
+        />
+        <Act icon={<SeparatorHorizontal size={15} />} label="Page break" disabled={!pageBreak.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => pageBreak.execute()} />
+        {all && (
+          <>
+            <BreakMenu disabled={!pageBreak.isEnabled} />
+            <NewControl />
+            <Act
+              icon={<FileSpreadsheet size={15} />}
+              label="From Excel"
+              title="Link a live range or chart from an open Excel workbook"
+              disabled={!editor}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onOpenExcelModal}
+            />
+          </>
+        )}
+      </ActGrid>
+      {tableOpen && (
+        <TableSizePicker
+          onPick={(rows, cols) => {
+            setTableOpen(false)
+            editor?.run({ cmd: 'insertTable', rows, cols })
+            editor?.focus()
+          }}
+        />
+      )}
+    </Section>
+  )
 
   return (
-    <InspectorBlocks
+    <TabbedBlocks
       kind="docx"
+      selected={[selected, mathTag, inControl && 'control', excelLinks.links.length].filter(Boolean).join()}
+      asked={comments.draft ?? headerFooter?.editing}
       aside={aside}
       blocks={{
         text: (
@@ -1129,61 +1176,18 @@ function Inspector({
         spacing: (
           <Section title="Indents and spacing">
             <IndentFields value={editor ? indents.value : null} set={indents.set} onEnter={backToDocument} />
-            <ParagraphFormat />
-            <ActGrid>
-              <CommandAct slot="direction.ltr" label="Left to right" title="Left-to-right paragraph" icon={<PilcrowRight size={15} />} />
-              <CommandAct slot="direction.rtl" label="Right to left" title="Right-to-left paragraph" icon={<PilcrowLeft size={15} />} />
-            </ActGrid>
+            <ParagraphFormat>
+              <CommandButton slot="direction.ltr" label="Left-to-right paragraph">
+                <PilcrowRight size={15} />
+              </CommandButton>
+              <CommandButton slot="direction.rtl" label="Right-to-left paragraph">
+                <PilcrowLeft size={15} />
+              </CommandButton>
+            </ParagraphFormat>
           </Section>
         ),
-        insert: (
-          <Section title="Insert">
-            <ActGrid icons={!!selected}>
-              <Act icon={<Table size={15} />} label="Table" active={tableOpen} onClick={() => setTableOpen(!tableOpen)} aria-expanded={tableOpen} />
-              <ImageInsertTrigger className="act" title="Image">
-                <ImageIcon size={15} />
-                <span className="act-label">Image</span>
-              </ImageInsertTrigger>
-              <NewShape editor={editor} />
-              <LinkButton />
-              <Act
-                icon={<Sigma size={15} />}
-                label="Equation"
-                title={withKeys('Insert LaTeX math', 'docx.math')}
-                disabled={!editor}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={onOpenMathModal}
-              />
-              <Act icon={<SeparatorHorizontal size={15} />} label="Page break" disabled={!pageBreak.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => pageBreak.execute()} />
-            </ActGrid>
-            {tableOpen && (
-              <TableSizePicker
-                onPick={(rows, cols) => {
-                  setTableOpen(false)
-                  editor?.run({ cmd: 'insertTable', rows, cols })
-                  editor?.focus()
-                }}
-              />
-            )}
-          </Section>
-        ),
-        'insert-more': (
-          <Section title="Breaks and forms">
-            <ActGrid>
-              <NewTextBox editor={editor} />
-              <NewControl />
-              <BreakMenu disabled={!pageBreak.isEnabled} />
-              <Act
-                icon={<FileSpreadsheet size={15} />}
-                label="From Excel"
-                title="Link a live range or chart from an open Excel workbook"
-                disabled={!editor}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={onOpenExcelModal}
-              />
-            </ActGrid>
-          </Section>
-        ),
+        insert: inserts(false),
+        'insert-all': inserts(true),
         references: (
           <Section title="References">
             <ReferenceActions canInsert={pageBreak.isEnabled} onReference={onReference} />
@@ -1233,10 +1237,8 @@ function Inspector({
             />
           </Section>
         ),
-        'page-short': <PageShortSection onHeaderFooter={onHeaderFooter} />,
         page: <PageSection onWatermark={onWatermark} onHeaderFooter={onHeaderFooter} />,
-        // While it's restricted, Comments has it.
-        restriction: editor && !restricted && (
+        restriction: editor && (
           <Section title="Editing restrictions">
             <Restriction />
           </Section>

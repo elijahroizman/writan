@@ -1,7 +1,7 @@
 // New shapes and text boxes on a sheet: added, written in, restyled, reshaped, grouped, copied and pasted, with undo,
 // after a crash and after saving. SHOTS=dir saves screenshots.
 import JSZip from 'jszip'
-import { launch, start, open, check, done, settled, shot } from './harness.mjs'
+import { check, done, inspectorTab, launch, open, settled, shot, start } from './harness.mjs'
 
 const shots = process.env.SHOTS
 const { browser, page, logs } = await launch()
@@ -22,6 +22,7 @@ try {
 
   // A text box, ready to type in.
   await run({ cmd: 'select', sheet: 0, anchor: [1, 1], focus: [1, 1] })
+  await inspectorTab(page, 'Insert')
   await press('Insert text box')
   await input.waitFor({ state: 'attached' })
   await page.keyboard.type('Sales are up')
@@ -42,6 +43,7 @@ try {
   // A shape from the gallery.
   const cells = await view.locator('.sg-cells').boundingBox()
   await page.mouse.click(cells.x + 100, cells.y + 170)
+  await inspectorTab(page, 'Insert')
   await press('Insert shape')
   await page.getByRole('menuitem', { name: 'Rounded rectangle', exact: true }).click()
   await becomes('a shape is added at the cell, in the theme’s color', (all) => all.length === 2 && all[1].is === 'shape' && all[1].preset === 'roundRect' && all[1].textLook.fontSize === 11)

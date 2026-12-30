@@ -1,6 +1,6 @@
 # References in Word
 
-**References** in the inspector has footnotes, tables of contents, captions, cross-references and citations. It's hidden at first: right-click the inspector to show it. Writan uses Word's own kinds, so either app can update what the other made.
+**References**, on the inspector's **Insert** tab, has footnotes, tables of contents, captions, cross-references and citations. Writan uses Word's own kinds, so either app can update what the other made.
 
 ## Update everything
 
