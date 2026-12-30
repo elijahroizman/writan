@@ -1,5 +1,5 @@
 // Which releases this copy updates to. Stable is the tested releases; nightly is a build of
-// main, made whenever something new lands. Both share the app ID and signing, so switching
+// main, made whenever something new lands, and gets only those, never a stable release. Both share the app ID and signing, so switching
 // happens in place. Moving from nightly to stable never installs an older version: the copy
 // stays on its nightly until a stable release newer than it comes out. src/lib/updater.ts
 // checks again when the channel changes.

@@ -10,8 +10,8 @@ use std::cmp::Ordering;
 const RELEASES: &str = "https://api.github.com/repos/elijahroizman/writan/releases?per_page=50";
 
 /// The nightly update feed, in the assets of the pre-release tagged `nightly`
-/// (.github/workflows/nightly.yml). The stable feed is `plugins.updater.endpoints` in
-/// tauri.conf.json. The Release workflow writes a new stable release to both.
+/// (.github/workflows/nightly.yml). Only nightlies go in it. The stable feed is
+/// `plugins.updater.endpoints` in tauri.conf.json.
 const NIGHTLY_FEED: &str =
     "https://github.com/elijahroizman/writan/releases/download/nightly/latest.json";
 
@@ -136,8 +136,8 @@ pub(crate) fn version_from_tag(tag: &str) -> String {
 
 /// The release's version, for the releases `channel` follows. Drafts never reach the API. The
 /// other pre-releases are the APT, dnf and pacman repositories, the nightly feed, LaTeX from when
-/// it was a plugin, and old dev builds, whose tags aren't versions, and the nightlies, which only the nightly channel
-/// lists. A nightly counts once its latest.json is uploaded, which the Nightly workflow does after
+/// it was a plugin, and old dev builds, whose tags aren't versions, and the nightlies. The nightly
+/// channel lists only those, and stable only the others. A nightly counts once its latest.json is uploaded, which the Nightly workflow does after
 /// checking every platform's files are there. One without it is unfinished: v1.2.0-nightly-
 /// 2026-12-16-0138 went public with no Linux packages, and the Update button offered it on Linux.
 fn real_version(release: &GithubRelease, channel: Channel) -> Option<String> {
@@ -148,17 +148,16 @@ fn real_version(release: &GithubRelease, channel: Channel) -> Option<String> {
     if !version.starts_with(|c: char| c.is_ascii_digit()) {
         return None;
     }
-    let nightly = nightly_stamp(&version).is_some();
     let finished = || {
         release
             .assets
             .iter()
             .any(|a| a.name == "latest.json" && a.state == "uploaded" && a.size > 0)
     };
-    let listed = if release.prerelease {
-        nightly && channel == Channel::Nightly && finished()
-    } else {
-        !nightly
+    let nightly = nightly_stamp(&version).is_some();
+    let listed = match channel {
+        Channel::Nightly => nightly && release.prerelease && finished(),
+        Channel::Stable => !nightly && !release.prerelease,
     };
     listed.then_some(version)
 }
@@ -261,7 +260,7 @@ fn strip_trailer(body: &str) -> String {
 /// The GitHub releases' notes: the latest release's own notes plus `releases`, every release
 /// newer than this copy, which the update panel lists under per-version headings. This is the
 /// changelog the panel shows, including when this copy is already current (the updater feed
-/// then returns nothing). On the nightly channel the nightlies count as releases. Off the main
+/// then returns nothing). On the nightly channel the releases are the nightlies. Off the main
 /// thread, which a slow network would freeze.
 #[tauri::command]
 pub async fn release_notes(
@@ -1125,6 +1124,16 @@ mod tests {
         .unwrap();
         assert_eq!(back.version, "1.0.1");
         assert!(back.releases.is_empty());
+
+        // 1.1.0 is newer than its nightlies. Stable moves to it, and nightly waits for the next one.
+        let last = "1.1.0-nightly.202611291015";
+        let mut released = releases;
+        released.push(release("v1.1.0", "Writan v1.1.0", "- Stable", false));
+        let moved = notes_from_list(last, &released, false, Channel::Stable).unwrap();
+        assert_eq!(moved.version, "1.1.0");
+        let waiting = notes_from_list(last, &released, false, Channel::Nightly).unwrap();
+        assert_eq!(waiting.version, last);
+        assert!(waiting.releases.is_empty());
     }
 
     #[test]

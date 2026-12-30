@@ -9,7 +9,7 @@ The update button (↑) at the top right checks for a new version, shows what ch
 Pick a channel in **Settings › Updates**. Settings and files are the same on both.
 
 - **Stable** gets tested releases. Every copy starts here, unless you installed a nightly.
-- **Nightly** gets new features as soon as they land, and may break things.
+- **Nightly** gets new features as soon as they land, and may break things. It only gets nightlies, not stable releases.
 
 Switching to nightly checks for one right away. Switching back to stable never installs an older version: you keep your nightly until a newer stable release comes out. A nightly of 1.2.0 waits for 1.2.0, and a 1.1.1 fix release is older than it.
 
@@ -36,7 +36,7 @@ Installing the package adds Writan's repository and its signing key. After that,
 
 The update button does it too: it asks for your password, updates only Writan and reopens it. On Omarchy it doesn't ask for a password while you're at the computer.
 
-The repositories have stable releases only. Nightlies install through the update button.
+The repositories have stable releases only. Nightlies install through the update button. Your system's own updates still replace a nightly with a newer stable release, unless you [stop them](#stop-updates).
 
 ### Stop updates
 
