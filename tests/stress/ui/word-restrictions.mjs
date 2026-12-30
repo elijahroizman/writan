@@ -20,7 +20,8 @@ const type = async (n, at, t) => {
   await page.evaluate(() => window.__docxEditor.focus())
   await page.keyboard.type(t)
 }
-const section = page.locator('section.section:visible', { has: page.locator('.section-title', { hasText: /^Comments$/ }) })
+// In a block of its own, or in Comments once there are restrictions.
+const section = page.locator('.pane.right:visible')
 const editing = section.locator('label.field', { has: page.locator('.field-label', { hasText: /^Editing$/ }) }).locator('select')
 const dialog = page.locator('.style-dialog')
 const field = (name) => dialog.locator('label.field', { has: page.locator('.field-label', { hasText: name }) }).locator('input')

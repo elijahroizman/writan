@@ -28,9 +28,11 @@ try {
     theme: window.__slides.theme, layoutCount: window.__slides.layouts.length, title: window.__slides.elements[0],
   }))
 
-  const theme = page.getByRole('button', { name: 'Theme', exact: true })
+  const theme = page.getByRole('button', { name: 'Change theme', exact: true })
   const themeItems = page.getByRole('menu').getByRole('menuitem')
   const applyTheme = async (name) => {
+    // Themes are there with nothing selected.
+    await run({ cmd: 'selectFrames', ids: [] })
     await theme.click()
     await themeItems.getByText(name, { exact: true }).click()
     await page.waitForFunction((expected) => window.__slides.theme.name === expected, name === 'Default' ? plain.theme.name : name)

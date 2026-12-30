@@ -19,7 +19,8 @@ try {
   const pick = (label, value) => view.locator('label.field', { hasText: label }).locator('select').selectOption(value)
 
   await select(0, 0, 3, 5)
-  await view.getByRole('button', { name: 'Insert sparklines…' }).click()
+  await view.getByRole('button', { name: 'Insert chart' }).click()
+  await page.getByRole('menuitem', { name: 'Sparklines…' }).click()
   await dialog.getByRole('textbox', { name: 'Put them in' }).fill('H1:H3')
   await dialog.getByRole('button', { name: 'Insert' }).click()
   await dialog.getByRole('alert').waitFor()

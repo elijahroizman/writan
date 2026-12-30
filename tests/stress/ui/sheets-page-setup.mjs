@@ -15,7 +15,6 @@ try {
   })
   const view = page.locator('.view[data-active="true"]')
   const section = view.locator('.section', { has: page.locator('.section-title', { hasText: 'Page setup' }) })
-  await section.locator('.section-title').click()
   const setup = () => page.evaluate(() => window.__sheets.pageSetup(0))
   const type = async (label, text) => {
     const field = section.getByLabel(label, { exact: true }).or(section.locator('.field', { has: page.getByText(label, { exact: true }) }).locator('input')).first()
@@ -34,7 +33,7 @@ try {
   await section.getByRole('radio', { name: 'Portrait' }).click()
   await selects.nth(1).selectOption('percent')
   await type('Scale', '90')
-  await type('L', '0.5')
+  await type('Left', '0.5')
   await type('Print area', 'a1:h50')
   await type('Rows to repeat', '1')
   await type('Columns to repeat', 'A')

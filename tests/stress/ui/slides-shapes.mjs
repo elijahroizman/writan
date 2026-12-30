@@ -73,7 +73,6 @@ try {
   await run({ cmd: 'addSlide', after: 1 })
   await run({ cmd: 'setActive', index: 0 })
   await insert('Blank')
-  await page.getByRole('button', { name: 'Link', exact: true }).click()
   await page.locator('.field').filter({ hasText: 'On click' }).locator('select').selectOption({ label: 'Slide 3' })
   check('a click can go to a certain slide', /^slide:/.test((await last()).jump ?? ''), JSON.stringify((await last()).jump))
   await page.getByRole('button', { name: 'Play from this slide' }).click()

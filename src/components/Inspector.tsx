@@ -33,20 +33,22 @@ function BlocksMenu({ kind, anchor, onClose }: { kind: SidebarKind; anchor: { x:
   // A shortcut can go to another tab while it's open.
   useEffect(() => useWorkspace.subscribe((now, before) => now.activeId !== before.activeId && onClose()), [onClose])
   const { showBlock, resetSidebar, setOpen } = useSettings.getState()
+  const about = (id: string) => INSPECTOR_BLOCKS[kind].find((b) => b.id === id)
   return (
     <PopoverMenu
       anchor={anchor}
       onClose={onClose}
       items={[
-        ...config.order.map((id, i) => {
+        // Those that are always there first, then those that come with what's selected.
+        ...[config.order.filter((id) => !about(id)?.when), config.order.filter((id) => about(id)?.when)].flatMap((ids, group) => ids.map((id, i) => {
           const checked = !config.hidden.includes(id)
           return {
-            label: INSPECTOR_BLOCKS[kind].find((b) => b.id === id)?.label ?? id,
-            heading: i ? undefined : 'Show in inspector',
+            label: about(id)?.label ?? id,
+            heading: i ? undefined : group ? 'When selected' : 'Show in inspector',
             checked,
             onSelect: () => showBlock(kind, id, !checked),
           }
-        }),
+        })),
         { label: 'Reset to default', separatorBefore: true, disabled: isDefaultSidebar(kind, config), onSelect: () => resetSidebar(kind) },
         { label: 'Reorder…', onSelect: () => setOpen(true, 'sidebars') },
       ]}

@@ -72,7 +72,7 @@ try {
 
   // A PivotTable's, with a timeline and a chart.
   await view.locator('.sheet-grid').click({ position: { x: 90, y: 100 } })
-  await press('Make PivotTable…')
+  await press('PivotTable…')
   await dialog.getByRole('button', { name: 'Make', exact: true }).click()
   await view.locator('.pivot-field').first().waitFor()
   await view.getByRole('checkbox', { name: 'Region' }).check()

@@ -3,7 +3,7 @@
 import { Copy, Crop, FlipHorizontal2, FlipVertical2, Group, Shapes, Trash2, Ungroup } from 'lucide-react'
 import { useState } from 'react'
 import { AltTextSection } from '../AltText'
-import { Act, ActGrid } from '../blocks'
+import { Act, ActGrid, InspectorBlocks } from '../blocks'
 import { IconButton, NumberField, Section, SelectField } from '../../components/ui'
 import type { ShapeMoves, ShapeOp, ShapesView, ShapeTextLook } from '../../engine/sheets/shapes'
 import type { LooksPatch } from '../../engine/looks'
@@ -57,7 +57,7 @@ export default function ShapePanel({ view, theme, onChange, onCrop, onDelete, on
   const changeable = lines || shapes.every((s) => s.is === 'shape' || s.is === 'textBox' || s.is === 'picture')
   const written = shapes.filter((s) => s.textLook && (s.is !== 'group' || s.text)).map((s) => s.id)
   const text = shapes.find((s) => s.id === written[0])?.textLook ?? ({} as Partial<ShapeTextLook>)
-  return (
+  const shown = (
     <>
       <Section
         title={one ? NAMES[one.is] : `${shapes.length} objects`}
@@ -121,12 +121,13 @@ export default function ShapePanel({ view, theme, onChange, onCrop, onDelete, on
           <LineFields look={line} ends={shapes.some((s) => s.ends)} accent={accent} theme={theme} onChange={(line) => set({ line })} />
         </Section>
       )}
-      {effects && (
-        <Section title="Effects" collapsible defaultOpen={Object.values(effects).some(Boolean)}>
-          <EffectFields look={effects} accent={accent} theme={theme} onChange={(effects) => set({ effects })} />
-        </Section>
-      )}
       {one && <AltTextSection key={one.id} alt={one.alt} onChange={(alt) => onChange({ shape: 'set', ids, patch: { alt } })} />}
     </>
   )
+  const effectFields = effects && (
+    <Section title="Effects">
+      <EffectFields look={effects} accent={accent} theme={theme} onChange={(effects) => set({ effects })} />
+    </Section>
+  )
+  return <InspectorBlocks kind="xlsx" blocks={{ shape: shown, effects: effectFields }} />
 }

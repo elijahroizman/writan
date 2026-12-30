@@ -141,7 +141,7 @@ function showEveryBlock() {
   const saved = JSON.parse(localStorage.getItem('workspace.settings') ?? '{}')
   if (saved.sidebars) return
   const all = { hidden: [] }
-  localStorage.setItem('workspace.settings', JSON.stringify({ ...saved, version: 4, sidebars: { docx: all, pptx: all, xlsx: all, pdf: all, md: all } }))
+  localStorage.setItem('workspace.settings', JSON.stringify({ ...saved, version: 5, sidebars: { docx: all, pptx: all, xlsx: all, pdf: all, md: all } }))
 }
 
 /** Types an emoji into the focused field as WebKitGTK does: a composition that ends without having started. */

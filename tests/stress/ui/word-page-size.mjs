@@ -32,7 +32,7 @@ async function savedSize(page) {
 const { browser, page, logs } = await launch({ timezoneId: 'America/New_York', locale: 'en-US' })
 try {
   await newDocument(page)
-  const section = page.locator('section.section', { has: page.getByRole('button', { name: 'Page', exact: true }) })
+  const section = page.locator('section.section', { has: page.locator('.section-title', { hasText: /^Page$/ }) })
   const paper = section.locator('select')
   check('the paper list is on', await paper.isEnabled())
   check('the paper list shows US Letter', (await paper.locator('option:checked').textContent()) === 'US Letter')

@@ -74,7 +74,7 @@ try {
   await border('Diagonal up')
   await border('Diagonal down')
   await becomes('a cell can be crossed out', (c) => c.diagonalUp && c.diagonalDown)
-  await theme(block('Alignment'), 'Accent 6')
+  await theme(block('Cells'), 'Accent 6')
   await becomes('its borders take a color', (c) => c.borderColor.endsWith('@accent6'))
   await border('Remove diagonal up')
   await becomes('one diagonal goes by itself', (c) => !c.diagonalUp && c.diagonalDown)

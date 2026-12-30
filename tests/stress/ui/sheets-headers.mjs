@@ -19,7 +19,6 @@ try {
     await tool('Done').click()
     await dialog.waitFor({ state: 'detached' })
   }
-  await view.getByRole('button', { name: 'Page setup' }).click()
 
   await page.evaluate(async () => {
     await window.__sheets.loadCommands()
