@@ -456,6 +456,8 @@ struct FileIn {
     #[serde(default)]
     sha: Option<String>,
     #[serde(default)]
+    unsaved: bool,
+    #[serde(default)]
     engine: String,
     #[serde(default)]
     version: String,
@@ -840,6 +842,7 @@ impl Relay {
             file: FileIn {
                 path: head.path,
                 sha: head.sha,
+                unsaved: head.unsaved,
                 engine: head.engine,
                 version: head.version,
             },
@@ -875,6 +878,7 @@ impl Relay {
             host_key: s.host_key.clone(),
             path: snapshot.file.path.clone(),
             sha: snapshot.file.sha.clone(),
+            unsaved: snapshot.file.unsaved,
             guest: None,
         };
         Some((head, snapshot.bytes.as_raw()?))

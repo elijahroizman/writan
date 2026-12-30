@@ -647,6 +647,8 @@ export const collabHooks = {
   saving: (_tabId: string): NoteSave | null => null,
   /** Whether this tab shares its document with others, who'd lose it if the tab loaded other bytes. */
   hosting: (_tabId: string): boolean => false,
+  /** Whether that only pauses when the tab closes, with everyone's changes kept on this computer. */
+  pauses: (_tabId: string): boolean => false,
   /** Whether its document is in a session at all, also one for this computer's agents only. */
   inSession: (_tabId: string): boolean => false,
   /** Whether the document at `path` was shared from here, and its sharing is paused. */
@@ -712,6 +714,8 @@ export const recoveryHooks = {
   edited: (_tabId: string) => {},
   /** A recovered tab's document is back to the bytes it was recovered with. */
   unchanged: (_tabId: string) => {},
+  /** A tab's document is in a session from now on, which a copy stored before that doesn't say. */
+  shared: (_tabId: string) => {},
   /** Unsaved documents the last run left behind. */
   load: async (): Promise<RecoveredDoc[]> => [],
   /** Those documents are open again: [their old tab id, the tab now showing them]. */
@@ -911,7 +915,7 @@ export async function savedOrDiscarded(tabId: string): Promise<boolean> {
       return platform.confirmDialog(`Writan keeps them. They go when you open “${title}” from Shared with me while ${host} has it open.`, { title: `Close before ${host} has your last changes?`, okLabel: 'Close' })
     }
   }
-  const choice = await (host === null ? platform.askSaveChanges(title, collabHooks.hosting(tabId)) : platform.askSaveCopy(title, host, !!getEditor(tabId)?.refuses?.()))
+  const choice = await (host === null ? platform.askSaveChanges(title, !collabHooks.pauses(tabId) ? undefined : tabs.find((t) => t.id === tabId)?.path ? 'file' : 'no file') : platform.askSaveCopy(title, host, !!getEditor(tabId)?.refuses?.()))
   if (choice !== 'save') return choice === 'discard'
   if (host !== null) return save(tabId, { saveAs: true })
   return (await save(tabId)) && !useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty

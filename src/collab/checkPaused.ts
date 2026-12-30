@@ -13,7 +13,7 @@ interface Trouble {
   /** Null when the session can't be read. */
   name: string | null
   kind: string | null
-  what: 'moved' | 'unreadable' | 'old'
+  what: 'moved' | 'unsaved' | 'unreadable' | 'old'
 }
 
 const call = async <T>(cmd: string, args?: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
@@ -74,6 +74,23 @@ async function say({ session, name, what }: Trouble) {
       cancelValue: 'no',
     })
     if (open === 'open') await collabHooks.goOnApart(session)
+    return
+  }
+  if (what === 'unsaved') {
+    const answer = await showDialog({
+      kind: 'info',
+      unasked: true,
+      title: `Go on sharing ${title}?`,
+      message: 'It was never saved. Writan still has it, with everyone’s changes. If you delete it, it’s gone.',
+      buttons: [
+        { label: 'Delete', value: 'delete', danger: true },
+        { label: 'Not Now', value: 'no' },
+        { label: 'Open', value: 'open', primary: true },
+      ],
+      cancelValue: 'no',
+    })
+    if (answer === 'open') await collabHooks.goOnApart(session)
+    if (answer === 'delete') await call('collab_answer_paused', { session, delete: true }).catch((err) => showError(String(err)))
     return
   }
   const answer = await showDialog({
