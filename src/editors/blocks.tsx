@@ -76,8 +76,10 @@ export function Act({
   className = '',
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & { icon: ReactNode; label: ReactNode; active?: boolean; end?: ReactNode }) {
+  // Its label can be cut off, or hidden in a row of icons.
+  const tabbed = useTabbedSidebars()
   return (
-    <button type="button" className={`act ${active ? 'on' : ''} ${className}`} aria-pressed={active} title={typeof label === 'string' ? label : undefined} {...rest}>
+    <button type="button" className={`act ${active ? 'on' : ''} ${className}`} aria-pressed={active} title={tabbed && typeof label === 'string' ? label : undefined} {...rest}>
       {icon}
       <span className="act-label">{label}</span>
       {end}

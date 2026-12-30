@@ -104,6 +104,9 @@ test('with tabs, an order someone chose stays, with each tab’s blocks together
 test('in version 3 a hidden block was always a choice, and one split from it is hidden too', () => {
   const { sidebars, tabs } = upgraded({ version: 3, sidebars: { ...shownIn3, docx: { ...shownIn3.docx, hidden: ['image', 'paragraph'] }, xlsx: { order: V4.xlsx.order.filter((id) => id !== 'encoding'), hidden: ['sheet', 'validation'] } } })
   assert.ok(sidebars.docx.hidden.includes('spacing') && sidebars.xlsx.hidden.includes('encoding'))
+  // Only then: the rest of what was in Paragraph still shows for someone who hid something else.
+  const other = upgraded({ version: 3, sidebars: { docx: { order: V4.docx.order.filter((id) => id !== 'spacing'), hidden: ['file'] } } })
+  assert.deepEqual(other.sidebars.docx.hidden, ['file'])
   assert.ok(!tabs.docx.edit.includes('image') && !tabs.docx.edit.includes('alt-text'))
   assert.ok(!tabs.xlsx.edit.includes('encoding'))
 })
