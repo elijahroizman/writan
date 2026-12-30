@@ -5,7 +5,7 @@ Alt text describes a picture or chart for people who can't see it. Screen reader
 ## Add or change it
 
 1. Select a picture, shape, chart or group. For a table in Word or Excel, click in one of its cells.
-2. Find **Alt text** in the inspector. For PowerPoint and tables, right-click the inspector to show it: **Alt text**, or **Table options** for a table.
+2. Find **Alt text** in the inspector. It's there for a picture, and for a chart in Excel. For anything else, right-click the inspector to show it.
 3. Type a short description of what it shows and why it's there.
 
 Clear the box to remove it.

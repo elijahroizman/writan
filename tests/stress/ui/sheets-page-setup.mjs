@@ -24,7 +24,7 @@ try {
   const selects = section.locator('select')
 
   // A sheet that says nothing prints on its side, shrunk to a page across. Changing the paper keeps that.
-  await inspectorTab(page, 'Sheet')
+  await inspectorTab(page, 'Document')
   await selects.first().waitFor()
   check('a new sheet shows how it prints', (await section.getByRole('radio', { name: 'Landscape' }).getAttribute('aria-checked')) === 'true' && (await selects.nth(1).inputValue()) === '1,0')
   await selects.first().selectOption({ label: 'A4' })

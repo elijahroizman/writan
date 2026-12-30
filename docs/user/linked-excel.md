@@ -5,7 +5,7 @@ Show cells or a chart from a workbook in a Word document or PowerPoint presentat
 ## Add a link
 
 1. Open the workbook in Writan, and save it if it's new.
-2. Go to the document or presentation, and click **From Excel** on the inspector's **Insert** tab.
+2. Go to the document or presentation, and click **From Excel** under **Insert** in the inspector.
 3. Choose the workbook and sheet.
 4. Choose **Cell range** and type the cells, or choose **Chart** and pick one.
 5. Click **Insert Linked Range** or **Insert Linked Chart**.

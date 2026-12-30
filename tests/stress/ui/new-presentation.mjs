@@ -31,13 +31,13 @@ try {
   const theme = page.getByRole('button', { name: 'Change theme', exact: true })
   const themeItems = page.getByRole('menu').getByRole('menuitem')
   const applyTheme = async (name) => {
-    await page.getByRole('tab', { name: 'Design', exact: true }).click()
+    await page.getByRole('tab', { name: 'Document', exact: true }).click()
     await theme.click()
     await themeItems.getByText(name, { exact: true }).click()
     await page.waitForFunction((expected) => window.__slides.theme.name === expected, name === 'Default' ? plain.theme.name : name)
   }
   const addSlide = async (name) => {
-    await page.getByRole('tab', { name: 'Insert', exact: true }).click()
+    await page.getByRole('tab', { name: 'Edit', exact: true }).click()
     await page.getByRole('button', { name: 'Slide', exact: true }).click()
     await page.getByRole('menuitem', { name, exact: true }).click()
   }

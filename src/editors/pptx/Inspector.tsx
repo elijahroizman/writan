@@ -49,7 +49,7 @@ import { useEngineSelector } from '../../engine/selector'
 import { LayerButtons } from '../shapes/LayerButtons'
 import { TextFields } from '../shapes/TextFields'
 import { confirmDialog, showError } from '../../lib/platform'
-import { Act, ActGrid, BlockRow, ColorDots, Count, FormatPainter, TabbedBlocks, LookGrid, NamedColors, Tools } from '../blocks'
+import { Act, ActGrid, BlockRow, ColorDots, Count, FormatPainter, InsertBlock, TabbedBlocks, LookGrid, NamedColors, Tools } from '../blocks'
 import { UrlField } from '../UrlField'
 import { AltTextSection } from '../AltText'
 import { CheckSection } from '../../check/CheckSection'
@@ -188,8 +188,12 @@ export function Inspector({
   const update = (patch: Partial<Element>) => el && engine.run({ cmd: 'setBox', id: Number(el.id), x: patch.x ?? el.x, y: patch.y ?? el.y, w: patch.width ?? el.width, h: patch.height ?? el.height, rot: patch.rotation ?? el.rotation })
 
   const nothing = count === 0 && !el
+  // An equation of Writan's, or one in text as PowerPoint makes them.
+  const inText = useEngineSelector(engine, (e) => e.doc.selectedEquation(), '')
+  const mathTag = el?.mathTag ?? inText
+  const hasText = useEngineSelector(engine, (e) => e.selectedTextJson() !== 'null', false)
   const commented = !!comments.draft || !!slide?.comments?.length
-  const inserts = (all: boolean) => (
+  const inserts = (
     <InsertSection
       engine={engine}
       onInsertImage={onInsertImage}
@@ -201,20 +205,19 @@ export function Inspector({
       onOpenMathModal={onOpenMathModal}
       onComment={comments.actions.add}
       design={design}
-      all={all}
+      icons={!nothing}
     />
   )
   return (
     <>
       <TabbedBlocks
         kind="pptx"
-        selected={deck.selectedIds.join()}
-        asked={comments.draft}
+        asked={[comments.draft]}
+        names={el ? { object: objectName(el) } : count > 1 ? { object: 'Objects' } : undefined}
         aside={commented ? NONE : NO_COMMENTS}
         blocks={{
-          insert: nothing ? inserts(false) : null,
-          'insert-all': inserts(true),
-          equation: count === 1 && el ? <EquationSection engine={engine} el={el} onEdit={() => onEditMathModal(el.id)} /> : null,
+          insert: inserts,
+          equation: count === 1 && el && mathTag ? <MathInspectorSection mathTag={mathTag} onEdit={() => onEditMathModal(el.id)} /> : null,
           chart:
             el && chart ? (
               <Suspense fallback={null}>
@@ -232,8 +235,8 @@ export function Inspector({
                 </Suspense>
               </Section>
             ) : null,
-          text: count > 0 || !!engine.state.editing ? <TextSection engine={engine} count={textCount} /> : null,
-          'text-more': count > 0 || !!engine.state.editing ? <TextMoreSection engine={engine} /> : null,
+          text: hasText ? <TextSection engine={engine} count={textCount} /> : null,
+          'text-more': hasText ? <TextMoreSection engine={engine} /> : null,
           fill:
             dressed.length > 0 ? (
               <Suspense fallback={null}>
@@ -252,7 +255,7 @@ export function Inspector({
             ) : el ? (
               <ArrangeSection deck={deck} el={el} update={update} onArrange={onArrange} canArrange={canArrange} onCrop={onCrop} onEdit={onEditImage} />
             ) : null,
-          'alt-text': count === 1 && el?.alt ? <AltTextSection key={`${activeIndex}:${el.id}`} alt={el.alt} onChange={(alt) => engine.run({ cmd: 'altText', id: Number(el.id), alt })} /> : null,
+          [el?.type === 'image' ? 'alt-text' : 'alt-shape']: count === 1 && el?.alt ? <AltTextSection key={`${activeIndex}:${el.id}`} alt={el.alt} onChange={(alt) => engine.run({ cmd: 'altText', id: Number(el.id), alt })} /> : null,
           link: count === 1 && el && !el.clip ? <LinkSection key={`${activeIndex}:${el.id}`} engine={engine} el={el} onPlayVideo={onPlayVideo} /> : null,
           comments: design ? null : (
             <Suspense fallback={null}>
@@ -288,15 +291,29 @@ export function Inspector({
                 </Section>
               ) : slide ? (
                 <Section title="Slide" actions={<span className="block-count">{`${activeIndex + 1} of ${slides.length}`}</span>}>
-                  <SelectField
-                    label="Layout"
-                    value={slide.layout ?? null}
-                    options={engine.layouts.map((l) => ({ value: l.path, label: l.name }))}
-                    onChange={(path) => engine.run({ cmd: 'applyLayout', layout: path })}
-                  />
+                  {engine.layouts.length > 1 && (
+                    <SelectField
+                      label="Layout"
+                      value={slide.layout ?? null}
+                      options={engine.layouts.map((l) => ({ value: l.path, label: l.name }))}
+                      onChange={(path) => engine.run({ cmd: 'applyLayout', layout: path })}
+                    />
+                  )}
                   <Suspense fallback={null}>
                     <BackgroundFields key={activeIndex} engine={engine} indexes={selectedSlides} />
                   </Suspense>
+                  <BlockRow end={<Switch label="Layout graphics" checked={engine.background(activeIndex).master} onChange={(show) => engine.run({ cmd: 'masterShapes', indexes: [activeIndex], show })} />}>Layout graphics</BlockRow>
+                  <Tools>
+                    <IconButton label="Duplicate slide" onClick={() => engine.run({ cmd: 'duplicateSlides', indexes: [activeIndex] })}>
+                      <Copy size={15} />
+                    </IconButton>
+                    <IconButton label={slide.hidden ? 'Show slide in slideshow' : 'Hide slide in slideshow'} active={!!slide.hidden} onClick={() => engine.run({ cmd: 'toggleHidden', indexes: [activeIndex] })}>
+                      <EyeOff size={15} />
+                    </IconButton>
+                    <IconButton label="Delete slide" onClick={() => onDeleteSlides([activeIndex])}>
+                      <Trash2 size={15} />
+                    </IconButton>
+                  </Tools>
                 </Section>
               ) : null
             ) : null,
@@ -319,7 +336,7 @@ export function Inspector({
             </Section>
           ),
           design: <DesignSection engine={engine} tabId={tabId} index={activeIndex} />,
-          theme: <ThemeSection engine={engine} index={activeIndex} slides={selectedSlides} onEditLayouts={design ? null : onEditLayouts} />,
+          theme: <ThemeSection engine={engine} index={activeIndex} onEditLayouts={design ? null : onEditLayouts} />,
           size: design ? null : <SizeSection engine={engine} width={engine.width} height={engine.height} />,
           'linked-excel': (excelLinks.links.length > 0 || !!el?.linkTag) && (
             <LinkedExcelInspectorSection
@@ -348,7 +365,7 @@ const InsertSection = memo(function InsertSection({
   onOpenMathModal,
   onComment,
   design,
-  all,
+  icons,
 }: {
   engine: SlidesEngine
   /** The layout or master shown, if it isn't a slide. */
@@ -361,18 +378,23 @@ const InsertSection = memo(function InsertSection({
   onOpenExcelModal: () => void
   onOpenMathModal: () => void
   onComment: () => void
-  /** Everything there is, on the Insert tab, or what people put in most, on Main. */
-  all: boolean
+  /** Only icons, to leave room for what's selected. */
+  icons: boolean
 }) {
   const [shapeMenu, setShapeMenu] = useState<{ x: number; y: number } | null>(null)
   const [placeholderMenu, setPlaceholderMenu] = useState<{ x: number; y: number } | null>(null)
   const [chartMenu, setChartMenu] = useState<{ x: number; y: number } | null>(null)
   const [videoOpen, setVideoOpen] = useState(false)
   const [tableOpen, setTableOpen] = useState(false)
+  // What was being put in makes way for what's selected.
+  useEffect(() => {
+    setTableOpen(false)
+    setVideoOpen(false)
+  }, [icons])
   return (
     <>
-      <Section title="Insert">
-        <ActGrid>
+      <InsertBlock icons={icons}>
+        <ActGrid icons={icons}>
           <Act icon={<Type size={15} />} label="Text box" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'insertTextBox' })} />
           <Act
             icon={<Shapes size={15} />}
@@ -404,14 +426,10 @@ const InsertSection = memo(function InsertSection({
               setChartMenu({ x: r.left, y: r.bottom + 4 })
             }}
           />
-          {all && (
-            <>
-              <Act icon={<FileSpreadsheet size={15} />} label="From Excel" title="Link a live range or chart from an open Excel workbook" onMouseDown={(e) => e.preventDefault()} onClick={onOpenExcelModal} />
-              <Act icon={<Video size={15} />} label="Media" title="A video or sound, from a file or online" active={videoOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setVideoOpen(!videoOpen)} />
-              <Act icon={<Sigma size={15} />} label="Equation" title={withKeys('Insert LaTeX math', 'pptx.math')} onMouseDown={(e) => e.preventDefault()} onClick={onOpenMathModal} />
-              {!design && <Act icon={<MessageSquarePlus size={15} />} label="Comment" aria-label="Insert comment" title={withKeys('Add comment', 'pptx.comment')} onMouseDown={(e) => e.preventDefault()} onClick={onComment} />}
-            </>
-          )}
+          <Act icon={<FileSpreadsheet size={15} />} label="From Excel" title="Link a live range or chart from an open Excel workbook" onMouseDown={(e) => e.preventDefault()} onClick={onOpenExcelModal} />
+          <Act icon={<Video size={15} />} label="Media" title="A video or sound, from a file or online" active={videoOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setVideoOpen(!videoOpen)} />
+          <Act icon={<Sigma size={15} />} label="Equation" title={withKeys('Insert LaTeX math', 'pptx.math')} onMouseDown={(e) => e.preventDefault()} onClick={onOpenMathModal} />
+          {!design && <Act icon={<MessageSquarePlus size={15} />} label="Comment" aria-label="Insert comment" title={withKeys('Add comment', 'pptx.comment')} onMouseDown={(e) => e.preventDefault()} onClick={onComment} />}
           {!design && (
             <Act
               icon={<Plus size={15} />}
@@ -462,7 +480,7 @@ const InsertSection = memo(function InsertSection({
             />
           </>
         )}
-      </Section>
+      </InsertBlock>
       {placeholderMenu && design && (
         <PopoverMenu
           anchor={placeholderMenu}
@@ -557,7 +575,7 @@ function useTheme(engine: SlidesEngine, index: number) {
 }
 
 /** The theme's colors, and the way to the layouts. */
-const ThemeSection = memo(function ThemeSection({ engine, index, slides, onEditLayouts }: { engine: SlidesEngine; index: number; slides: number[]; onEditLayouts: (() => void) | null }) {
+const ThemeSection = memo(function ThemeSection({ engine, index, onEditLayouts }: { engine: SlidesEngine; index: number; onEditLayouts: (() => void) | null }) {
   const theme = useTheme(engine, index)
   if (!theme) return null
   return (
@@ -567,7 +585,6 @@ const ThemeSection = memo(function ThemeSection({ engine, index, slides, onEditL
       </Section>
       {onEditLayouts && (
         <Section title="Slide layouts">
-          <BlockRow end={<Switch label="Show the layout’s graphics" checked={engine.background(index).master} onChange={(show) => engine.run({ cmd: 'masterShapes', indexes: slides, show })} />}>Show the layout’s graphics</BlockRow>
           <ActGrid columns={1}>
             <Act icon={<LayoutTemplate size={15} />} label="Edit slide master and layouts" onClick={onEditLayouts} />
           </ActGrid>
@@ -806,12 +823,6 @@ function Stepper({ label, value, min, max, onChange }: { label: string; value: n
   )
 }
 
-/** The equation that's selected, one of Writan's or in text as PowerPoint makes them. */
-const EquationSection = memo(function EquationSection({ engine, el, onEdit }: { engine: SlidesEngine; el: Element; onEdit: () => void }) {
-  const inText = useEngineSelector(engine, (e) => e.doc.selectedEquation(), '')
-  return <MathInspectorSection mathTag={el.mathTag ?? inText} onEdit={onEdit} />
-})
-
 /** Highlighter pens' colors. */
 const HIGHLIGHTS = [
   { hex: 'FFFF00', name: 'Yellow' },
@@ -852,6 +863,12 @@ const TextSection = memo(function TextSection({ engine, count }: { engine: Slide
           before={<FormatPainter engine={engine} />}
           after={
             <>
+              <IconButton label="Superscript" active={style.script === 'super'} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ script: style.script === 'super' ? 'none' : 'super' })}>
+                <Superscript size={15} />
+              </IconButton>
+              <IconButton label="Subscript" active={style.script === 'sub'} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ script: style.script === 'sub' ? 'none' : 'sub' })}>
+                <Subscript size={15} />
+              </IconButton>
               <IconButton label="Bulleted list" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'bullet' })}>
                 <List size={15} />
               </IconButton>
@@ -879,23 +896,16 @@ const TextSection = memo(function TextSection({ engine, count }: { engine: Slide
   )
 })
 
-/** The rest of a text's settings: raised and lowered text, spacing, and a box's columns. */
+/** The rest of a text's settings: spacing, and a box's columns. */
 const TextMoreSection = memo(function TextMoreSection({ engine }: { engine: SlidesEngine }) {
   const json = useEngineSelector(engine, (e) => e.selectedTextJson(), 'null')
   const style = useMemo(() => JSON.parse(json) as SelectedText | null, [json])
   if (!style) return null
   const set = (patch: TextPatch) => engine.run({ cmd: 'textStyle', patch })
-  const script = (to: 'super' | 'sub', label: string, icon: ReactNode) => (
-    <Act icon={icon} label={label} active={style.script === to} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ script: style.script === to ? 'none' : to })} />
-  )
   const spacing = style.lineSpacing === null ? null : String(style.lineSpacing)
   const points = (label: string, key: 'spaceBefore' | 'spaceAfter') => <NumberField label={label} suffix="pt" value={style[key]} min={0} max={1584} precision={1} onCommit={(v) => set({ [key]: v })} />
   return (
     <Section title="Spacing and columns">
-      <ActGrid>
-        {script('super', 'Superscript', <Superscript size={15} />)}
-        {script('sub', 'Subscript', <Subscript size={15} />)}
-      </ActGrid>
       <SelectField
         label="Line spacing"
         value={spacing}
@@ -917,6 +927,12 @@ const TextMoreSection = memo(function TextMoreSection({ engine }: { engine: Slid
   )
 })
 
+/** What the block with an object's place is called. */
+function objectName(el: Element) {
+  if (el.clip || el.type === 'chart' || el.type === 'table') return 'Position and size'
+  return el.type === 'text' ? 'Text box' : el.type[0].toUpperCase() + el.type.slice(1)
+}
+
 function ArrangeSection({
   deck,
   el,
@@ -937,24 +953,28 @@ function ArrangeSection({
   const { engine } = deck
   // A picture keeps its proportions, as dragging its handles does.
   const picture = el.type === 'image' && el.width > 0 && el.height > 0
-  const kind = el.clip ? 'Position and size' : el.type === 'text' ? 'Text box' : el.type === 'image' ? 'Image' : el.type[0].toUpperCase() + el.type.slice(1)
   return (
-    <Section title={el.type === 'chart' || el.type === 'table' ? 'Position and size' : kind}>
+    <Section title={objectName(el)}>
       <div className="grid-2">
         <NumberField label="X" value={el.x} onCommit={(x) => update({ x })} />
         <NumberField label="Y" value={el.y} onCommit={(y) => update({ y })} />
         <NumberField label="W" value={el.width} min={1} onCommit={(width) => update(picture ? { width, height: Math.max(1, (el.height * width) / el.width) } : { width })} />
         <NumberField label="H" value={el.height} min={1} onCommit={(height) => update(picture ? { height, width: Math.max(1, (el.width * height) / el.height) } : { height })} />
-        <NumberField label="∠" value={el.rotation ?? 0} suffix="°" onCommit={(r) => update({ rotation: ((r % 360) + 360) % 360 })} />
-        <div className="block-tools">
-          {(el.type === 'image' || el.type === 'connector') && <FormatPainter engine={engine} />}
-          <IconButton label="Flip horizontally" onClick={() => engine.run({ cmd: 'flip', horizontal: true })}>
-            <FlipHorizontal2 size={15} />
-          </IconButton>
-          <IconButton label="Flip vertically" onClick={() => engine.run({ cmd: 'flip', horizontal: false })}>
-            <FlipVertical2 size={15} />
-          </IconButton>
-        </div>
+        {/* PowerPoint doesn't turn these. */}
+        {el.type !== 'chart' && el.type !== 'table' && (
+          <>
+            <NumberField label="∠" value={el.rotation ?? 0} suffix="°" onCommit={(r) => update({ rotation: ((r % 360) + 360) % 360 })} />
+            <div className="block-tools">
+              {(el.type === 'image' || el.type === 'connector') && <FormatPainter engine={engine} />}
+              <IconButton label="Flip horizontally" onClick={() => engine.run({ cmd: 'flip', horizontal: true })}>
+                <FlipHorizontal2 size={15} />
+              </IconButton>
+              <IconButton label="Flip vertically" onClick={() => engine.run({ cmd: 'flip', horizontal: false })}>
+                <FlipVertical2 size={15} />
+              </IconButton>
+            </div>
+          </>
+        )}
       </div>
       <AlignButtons engine={engine} toSlide />
       <LayerButtons onArrange={onArrange} canArrange={canArrange} keys={layerKeys}>
@@ -963,7 +983,7 @@ function ArrangeSection({
       {(el.type === 'image' || el.type === 'group') && (
         <ActGrid fit>
           {el.type === 'image' && <Act icon={<Crop size={15} />} label="Crop" disabled={!onCrop} title={onCrop ? 'Crop' : 'A rotated or flipped picture can’t be cropped here'} onClick={() => onCrop?.()} />}
-          {el.type === 'image' && el.media && !el.clip && !el.linkTag && !el.mathTag && <Act icon={<Pencil size={15} />} label="Edit" title="Edit in the Images editor" onClick={() => onEdit(el.id)} />}
+          {el.type === 'image' && el.media && !el.clip && !el.linkTag && !el.mathTag && <Act icon={<Pencil size={15} />} label="Edit image" title="Edit in the Images editor" onClick={() => onEdit(el.id)} />}
           {el.type === 'image' && !el.mathTag && <ChangeShape engine={engine} picture />}
           {el.type === 'group' && <Act icon={<Ungroup size={15} />} label="Ungroup" onClick={() => engine.run({ cmd: 'ungroup' })} title={withKeys('Ungroup', 'pptx.ungroup')} />}
         </ActGrid>
@@ -1117,12 +1137,9 @@ function MultiObjectsSection({ deck, count, onArrange, canArrange }: { deck: Dec
           Space down
         </Button>
       </div>
-      <LayerButtons onArrange={onArrange} canArrange={canArrange} keys={layerKeys} />
-      {pickedShapes(deck.elements, new Set(deck.selectedIds)).some((el) => el.type !== 'connector') && (
-        <ActGrid>
-          <ChangeShape engine={engine} />
-        </ActGrid>
-      )}
+      <LayerButtons onArrange={onArrange} canArrange={canArrange} keys={layerKeys}>
+        {pickedShapes(deck.elements, new Set(deck.selectedIds)).some((el) => el.type !== 'connector') && <ChangeShape engine={engine} />}
+      </LayerButtons>
     </Section>
   )
 }

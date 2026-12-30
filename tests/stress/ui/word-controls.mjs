@@ -26,7 +26,7 @@ const bytes = async () =>
 const section = (name) => page.locator('section.section:visible', { has: page.locator('.section-title', { hasText: new RegExp(`^${name}$`) }) })
 const field = (of, name) => section(of).locator('label.field', { has: page.locator('.field-label', { hasText: new RegExp(`^${name}$`) }) }).locator('select, input')
 const insert = async (kind) => {
-  await inspectorTab(page, 'Insert')
+  await inspectorTab(page, 'Edit')
   await section('Insert').getByRole('button', { name: 'Form control', exact: true }).click()
   await page.getByRole('menuitem', { name: kind, exact: true }).click()
   // Its settings, in Main.

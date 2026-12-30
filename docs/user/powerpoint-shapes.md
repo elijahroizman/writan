@@ -32,7 +32,7 @@ Use **Insert › Image**, or paste a picture. In the inspector:
 
 - **Crop** cuts off its edges.
 - **Crop to shape** gives it the outline of a shape.
-- **Edit** opens it in the [Images editor](images.md). Double-clicking the picture does the same. Saving there changes the picture on every slide that shows it.
+- **Edit image** opens it in the [Images editor](images.md). Double-clicking the picture does the same. Saving there changes the picture on every slide that shows it.
 
 Add [alt text](alt-text.md) to describe a picture to people who use a screen reader.
 

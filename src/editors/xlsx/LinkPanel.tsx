@@ -6,7 +6,7 @@ import type { CellLink, SheetsEngine } from '../../engine/sheets/engine'
 import { UrlField } from '../UrlField'
 
 /** The inspector's Link section: where the picked cell goes. `asked` goes up when someone asks to add or change it. */
-export const LinkSection = memo(function LinkSection({ engine, asked, onOpen, onSet }: { engine: SheetsEngine; asked: number; onOpen: (link: CellLink) => void; onSet: (address: string | null) => void }) {
+export const LinkSection = memo(function LinkSection({ engine, asked, onCancel, onOpen, onSet }: { engine: SheetsEngine; asked: number; /** Puts away the field for a link that was asked for. */ onCancel: () => void; onOpen: (link: CellLink) => void; onSet: (address: string | null) => void }) {
   const { link, at } = useEngineSelector(
     engine,
     (e) => ({ link: e.cell?.link ?? null, at: `${e.state.sheet}:${e.state.focus.join()}` }),
@@ -17,7 +17,7 @@ export const LinkSection = memo(function LinkSection({ engine, asked, onOpen, on
     if (asked) box.current?.querySelector('input')?.focus()
   }, [asked])
   return (
-    <div ref={box}>
+    <div ref={box} onKeyDown={(e) => e.key === 'Escape' && asked && onCancel()}>
     <Section key={`${!!link}:${asked}`} title="Link">
       {link && (
         <Button onClick={() => onOpen(link)}>
@@ -34,6 +34,7 @@ export const LinkSection = memo(function LinkSection({ engine, asked, onOpen, on
           submitLabel={link ? 'Update' : 'Add link'}
           onSubmit={(value) => onSet(value)}
           onClear={() => onSet(null)}
+          onCancel={link ? undefined : onCancel}
         />
       )}
       {link && !link.formula && (

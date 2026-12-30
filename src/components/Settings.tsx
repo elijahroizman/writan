@@ -898,7 +898,9 @@ function SidebarsPage() {
   const move = (id: string, to: number) => {
     const cur = orderRef.current
     const from = cur.indexOf(id)
-    const clamped = Math.max(0, Math.min(cur.length - 1, to))
+    // Within its tab.
+    const others = cur.map((other, i) => (byId.get(other)?.tab === byId.get(id)?.tab ? i : -1)).filter((i) => i >= 0)
+    const clamped = Math.max(others[0], Math.min(others[others.length - 1], to))
     if (from === -1 || from === clamped) return
     const next = [...cur]
     next.splice(from, 1)
@@ -998,7 +1000,7 @@ function SidebarsPage() {
             const def = byId.get(id)
             if (!def) return null
             const shown = !hidden.has(id)
-            const tab = def.tab && INSPECTOR_TABS[kind]?.find((t) => t.value === def.tab)?.label
+            const tab = def.tab && INSPECTOR_TABS.find((t) => t.value === def.tab)?.label
             return (
               <div
                 key={id}

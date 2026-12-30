@@ -1,6 +1,6 @@
 # Tables in Word
 
-Add a table with **Insert › Table** in the inspector: point at the size you want and click. The **Table** block shows while the caret is in a table. For the parts of its style, column widths, repeating headers and alt text, right-click the inspector and pick **Table options**.
+Add a table with **Insert › Table** in the inspector: point at the size you want and click. The **Table** block shows while the caret is in a table. For more parts of its style, column widths and repeating headers, right-click the inspector and pick **Table options**.
 
 ## Move around and select
 
@@ -33,7 +33,7 @@ Check **Repeat header row on each page** in **Table options**. To repeat more th
 
 The button at the top of the block names the table's style. Click it to choose another: the document's own styles, and Word's Plain, Grid and List tables in the document's colors.
 
-The checkboxes in **Table options** turn parts of the style on or off for this table, such as **Header row**, **Total row** and **Row bands**.
+**Header row** and **Total row** turn those parts of the style on or off for this table. **Row bands** and the rest are in **Table options**.
 
 Picking a style removes borders and shading you set by hand, so choose the style first.
 

@@ -79,7 +79,7 @@ try {
   await view.getByRole('checkbox', { name: 'Sales' }).check()
   const sheet = await page.evaluate(() => window.__sheets.state.sheet)
   const total = () => page.evaluate((s) => { const e = window.__sheets; return e.copy(s, { r0: 0, c0: 0, r1: 20, c1: 1 }).text.split('\n').find((r) => r.startsWith('Grand Total'))?.split('\t')[1] }, sheet)
-  await inspectorTab(page, 'Insert')
+  await inspectorTab(page, 'Edit')
   await press('Insert chart')
   await page.getByRole('menuitem', { name: 'Column chart' }).click()
   const series = () => page.evaluate((s) => window.__sheets.chartsOf(s)[0]?.series.length, sheet)

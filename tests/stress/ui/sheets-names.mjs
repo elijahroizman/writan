@@ -17,7 +17,7 @@ try {
   for (const [row, col, text] of [[0, 0, '2'], [1, 0, '3']]) await run({ cmd: 'input', sheet: 0, row, col, text })
   await run({ cmd: 'select', sheet: 0, anchor: [0, 0], focus: [1, 0] })
 
-  await inspectorTab(page, 'Sheet')
+  await inspectorTab(page, 'Document')
   await view.getByRole('button', { name: 'Names…' }).click()
   const dialog = page.getByRole('dialog', { name: 'Names' })
   await dialog.getByRole('button', { name: 'Add name' }).click()
@@ -62,7 +62,7 @@ try {
 
   // A border's line.
   await run({ cmd: 'select', sheet: 0, anchor: [3, 1], focus: [3, 1] })
-  await inspectorTab(page, 'Main')
+  await inspectorTab(page, 'Edit')
   await view.getByRole('button', { name: 'Borders' }).click()
   await page.getByRole('menuitem', { name: 'Bottom border' }).click()
   await view.locator('select').filter({ has: page.locator('option', { hasText: 'Double' }) }).selectOption('double')

@@ -109,7 +109,7 @@ try {
     await page.keyboard.type(title)
   }
   await run({ cmd: 'select', anchor: [[0], 0], focus: [[0], 0] })
-  await inspectorTab(page, 'Insert')
+  await inspectorTab(page, 'Document')
   await act('Contents').click()
   // (Its code loads with the first use.)
   await page.locator('.view[data-active="true"] .ln[data-link^="#_Toc"]').first().waitFor()

@@ -122,7 +122,7 @@ try {
 
   // A text box, typed in right away.
   await run({ cmd: 'select', anchor: [[1], 0], focus: [[1], 0] })
-  await inspectorTab(page, 'Insert')
+  await inspectorTab(page, 'Edit')
   await page.getByRole('button', { name: 'Text box', exact: true }).click()
   await page.waitForFunction(() => window.__docxEditor.state.textBox)
   await page.keyboard.type('High tide is at noon')
@@ -135,7 +135,7 @@ try {
 
   // A shape from the gallery, made another one.
   await run({ cmd: 'select', anchor: [[1], 60], focus: [[1], 60] })
-  await inspectorTab(page, 'Insert')
+  await inspectorTab(page, 'Edit')
   await page.getByRole('button', { name: 'Shape', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Oval', exact: true }).waitFor()
   await shot('gallery')

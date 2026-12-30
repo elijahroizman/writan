@@ -1,6 +1,6 @@
 # Pictures and shapes in Word
 
-Add pictures, shapes and text boxes from the inspector's **Insert** tab. You can also paste a picture.
+Add pictures, shapes and text boxes from **Insert** in the inspector. You can also paste a picture.
 
 ## Change a picture
 
