@@ -1107,6 +1107,7 @@ collabHooks.session = (tabId) => {
   const all = link.live && link.saved === undefined && !useCollab.getState()[tabId]?.unkept && !!link.engine && !link.engine.doc.collabPending()
   return { id: link.session, all }
 }
+collabHooks.pause = closed
 collabHooks.caughtUp = async (tabId) => {
   while (links.has(tabId) && (!links.get(tabId)!.live || !getEditor(tabId))) await new Promise((r) => setTimeout(r, 10))
 }

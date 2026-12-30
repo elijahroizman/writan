@@ -332,7 +332,11 @@ export function ensureTabLoaded(tabId: string): Promise<void> {
       }
       if (overtaken()) return
       const shared = fromTemplate || !OFFICE.has(initial.kind) ? null : await collabHooks.goOn(tabId, path, file)
-      if (overtaken()) return
+      if (overtaken()) {
+        // The tab has another document's bytes now, and its people would wait for changes from nobody.
+        if (shared) collabHooks.pause(tabId)
+        return
+      }
       const bytes = shared ?? file
       if (!fromTemplate) await remember(tabId, file, false)
       openRead(tabId, path, initial.kind, bytes.length, started, { source: 'restore', background: false, engineCold: cold })
@@ -651,6 +655,8 @@ export const collabHooks = {
    * that's paused. Returns the bytes everyone started from, for the tab to open instead of the file's:
    * the changes since follow once its editor is there. Null when it isn't shared. */
   goOn: async (_tabId: string, _path: string, _bytes: Uint8Array): Promise<Uint8Array | null> => null,
+  /** Pauses the sharing `goOn` just went on with, when the tab can't have its document after all. */
+  pause: (_tabId: string) => {},
   /** Goes on with a paused session in a tab of its own, without a file. The tab's id. */
   goOnApart: async (_session: string): Promise<string | null> => null,
   /** The session a tab shares its document in, and whether its file on this computer has all of the
@@ -1960,9 +1966,11 @@ async function recover(session: Session): Promise<Map<string, string>> {
 async function goOnSharing(docs: RecoveredDoc[]): Promise<RecoveredDoc[]> {
   await Promise.all(
     useWorkspace.getState().tabs.map(async (tab) => {
-      if (!tab.deferred || !tab.path || !OFFICE.has(tab.kind) || !(await collabHooks.paused(tab.path))) return
-      wakeTab(tab.id)
-      await ensureTabLoaded(tab.id)
+      if (!tab.deferred || !tab.path || !OFFICE.has(tab.kind)) return
+      const paused = await collabHooks.paused(tab.path)
+      if (paused) wakeTab(tab.id)
+      // The one in front is loading already, and by now its session may be going on instead of paused.
+      await (paused ? ensureTabLoaded(tab.id) : pendingDeferredLoads.get(tab.id))
     }),
   )
   const left: RecoveredDoc[] = []
