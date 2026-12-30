@@ -452,6 +452,8 @@ struct Inner {
     registering: usize,
     /// Guests waiting to be let in, by request id.
     approvals: HashMap<String, Asking>,
+    /// Someone connected to it, whatever for.
+    came: bool,
     closed: bool,
 }
 
@@ -657,6 +659,7 @@ impl P2pHost {
                     continue;
                 };
                 let (inner, bridge, events) = (shared.clone(), theirs.clone(), events.clone());
+                inner.lock().unwrap().came = true;
                 tokio::spawn(peer(incoming, permit, inner, bridge, events));
             }
         });
@@ -861,8 +864,12 @@ impl P2pHost {
     /// `shutdown`, waiting until it's done, for quitting.
     pub async fn shutdown_and_wait(&self) {
         let deletes = self.close();
-        tokio::time::sleep(DRAIN).await;
-        let _ = tokio::time::timeout(DRAIN, self.endpoint.close()).await;
+        // A guest's is there in case they get the document, and mostly nobody ever comes.
+        let came = self.inner.lock().unwrap().came;
+        if came {
+            tokio::time::sleep(DRAIN).await;
+            let _ = tokio::time::timeout(DRAIN, self.endpoint.close()).await;
+        }
         let joined =
             tokio::task::spawn_blocking(move || deletes.into_iter().for_each(|d| drop(d.join())));
         let _ = tokio::time::timeout(DRAIN, joined).await;

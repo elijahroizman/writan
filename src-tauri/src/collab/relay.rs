@@ -22,7 +22,7 @@ pub use tungstenite::{Bytes, Utf8Bytes};
 
 use super::store::{self, AsGuest, Contents, Head, History, Note};
 use super::turns::{Place, Step};
-pub use handover::{owners_seat, Offer, Passed, Signs};
+pub use handover::{Offer, Passed, Signs};
 
 #[path = "handover.rs"]
 mod handover;
@@ -140,6 +140,15 @@ impl SnapshotBytes {
 pub struct Ways {
     pub internet: bool,
     pub nearby: bool,
+}
+
+/// Whether someone may come in with a seat, by its hash, once a session with these notes in its file is open.
+pub fn lets_in(notes: &[Note], seat: &str) -> bool {
+    let mut session = Session::new(String::new(), String::new());
+    for note in notes {
+        session.take_note(note.clone());
+    }
+    session.seats.get(seat).is_some_and(|who| !who.removed)
 }
 
 struct Snapshot {
