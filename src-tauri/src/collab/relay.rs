@@ -331,6 +331,13 @@ impl Session {
         }
     }
 
+    /// Whether the host removed whoever `client` was.
+    fn is_removed(&self, client: &str) -> bool {
+        let claim = self.claimed_clients.get(client);
+        let seat = claim.and_then(|c| self.seats.get(c.seat.as_ref()?));
+        seat.is_some_and(|s| s.removed)
+    }
+
     /// Lists someone among those who left, as the last.
     fn was_here(&mut self, who: GoneMember) {
         self.gone.retain(|g| g.client != who.client);
@@ -548,6 +555,9 @@ struct GonePeer<'a> {
     agent: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     owner: Option<&'a str>,
+    /// The host removed them, so they don't come back.
+    #[serde(skip_serializing_if = "is_false")]
+    removed: bool,
 }
 
 #[derive(Serialize)]
@@ -1548,6 +1558,7 @@ impl Relay {
                     host: g.host,
                     agent: g.agent.as_deref(),
                     owner: g.owner.as_deref(),
+                    removed: session.is_removed(&g.client),
                 })
                 .collect(),
         });

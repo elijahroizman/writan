@@ -1928,7 +1928,7 @@ async function recover(session: Session): Promise<Map<string, string>> {
     const taken = new Set(pairs.map(([, id]) => id))
     // One that's shared again has everything its session's file has, and what recovery has instead
     // (`goOnSharing`) opens beside it.
-    const shared = tabs.some((t) => t.path === doc.path && collabHooks.session(t.id))
+    const shared = !!doc.path && tabs.some((t) => t.path === doc.path && collabHooks.session(t.id))
     const open = doc.path && !shared ? tabs.find((t) => t.path === doc.path && t.kind === doc.kind && !taken.has(t.id)) : undefined
     let tab: DocTab
     if (doc.server) {

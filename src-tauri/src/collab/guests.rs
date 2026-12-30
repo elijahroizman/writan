@@ -38,7 +38,6 @@ const UNSENT: &str = "unsent.json";
 pub struct Who {
     /// The document's id in Shared with me (`shared.rs`).
     pub id: String,
-    pub invite: String,
     pub client: String,
     pub client_key: String,
     #[serde(default)]
@@ -101,7 +100,6 @@ struct KeptOut<'a> {
     session: Session,
     seq: u64,
     h: &'a str,
-    invite: &'a str,
     client: &'a str,
     client_key: &'a str,
     ops: Vec<Box<RawValue>>,
@@ -256,6 +254,8 @@ impl Copies {
 
     fn hear(&mut self, who: &Who, heard: &Heard) {
         let kept = match heard {
+            // Its tab closed, and the connection does next.
+            Heard::Text(_) if !self.open.contains_key(&who.id) => return,
             Heard::Text(text) => match text.strip_prefix(OP) {
                 Some(rest) => op(rest).map_or(Err(GONE.to_owned()), |(h, entry)| {
                     self.add(&who.id, h, &entry)
@@ -300,7 +300,6 @@ impl Copies {
                 sha: None,
                 guest: Some(AsGuest {
                     id: who.id.clone(),
-                    invite: who.invite.clone(),
                     client: who.client.clone(),
                     client_key: who.client_key.clone(),
                 }),
@@ -428,7 +427,6 @@ impl Copies {
             },
             seq: history.last(),
             h: &history.name(history.last()).expect("the last change's"),
-            invite: &guest.invite,
             client: &guest.client,
             client_key: &guest.client_key,
             ops,
@@ -522,7 +520,6 @@ mod tests {
     fn who() -> Who {
         Who {
             id: DOC.into(),
-            invite: "writan-p2p://x".into(),
             client: "g1".into(),
             client_key: "gk".into(),
             engine: "e".into(),
@@ -669,6 +666,18 @@ mod tests {
         room.guests.hear(&who(), Heard::Text(op.clone()));
         room.guests.hear(&who(), Heard::Text(op));
         let text = room.welcome(0);
+        room.guests.hear(&who(), Heard::Text(text));
+        assert_eq!(room.open(), Ok(Some((1, None))));
+    }
+
+    #[test]
+    fn what_comes_after_it_closed_changes_nothing() {
+        let mut room = Room::new();
+        room.join();
+        room.heard();
+        room.guests.close(DOC);
+        room.heard();
+        let text = room.welcome(1);
         room.guests.hear(&who(), Heard::Text(text));
         assert_eq!(room.open(), Ok(Some((1, None))));
     }

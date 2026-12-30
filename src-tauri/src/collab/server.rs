@@ -309,6 +309,11 @@ pub struct RelayBridge {
 }
 
 impl RelayBridge {
+    /// Whether this is the same relay's.
+    pub fn is(&self, other: &RelayBridge) -> bool {
+        Arc::ptr_eq(&self.state, &other.state)
+    }
+
     pub fn connect_async(&self, session: &str) -> (ConnId, mpsc::UnboundedReceiver<Cmd>) {
         self.connect_guest(session, None)
     }

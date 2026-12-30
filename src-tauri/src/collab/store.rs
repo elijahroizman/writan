@@ -115,7 +115,6 @@ pub struct Head {
 #[serde(rename_all = "camelCase")]
 pub struct AsGuest {
     pub id: String,
-    pub invite: String,
     pub client: String,
     pub client_key: String,
 }

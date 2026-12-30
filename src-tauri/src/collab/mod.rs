@@ -490,7 +490,15 @@ pub async fn collab_publish<R: Runtime>(
     token: String,
     build: Build,
 ) -> Result<Published, String> {
-    publish(&app, &session, &token, true, build).await
+    let published = publish(&app, &session, &token, true, build).await;
+    if published.is_err() {
+        // It was closed meanwhile, which can't take back what was still on its way.
+        let gone = with_session(&session, |_| ()).is_err();
+        if gone {
+            leave_endpoints(&session).await;
+        }
+    }
+    published
 }
 
 /// Gives `session` its code. Unless `internet` is false, the code goes in the directory, for
@@ -579,8 +587,9 @@ async fn share_online<R: Runtime>(
 ) -> Result<String, String> {
     let host = {
         let mut slot = P2P_HOST.lock().await;
+        let bridge = with_session(session, Server::bridge)?;
+        drop_orphan(&mut slot, &bridge);
         if slot.is_none() {
-            let bridge = with_session(session, Server::bridge)?;
             let events = Arc::new(AppHostEvents { app: app.clone() });
             let key = identity(app).await.0;
             *slot = Some(Arc::new(P2pHost::start(bridge, events, build, key).await?));
@@ -606,12 +615,35 @@ async fn share_online<R: Runtime>(
     registered
 }
 
+/// Lets go of an endpoint that lets people into an earlier relay. It can still be there when that
+/// relay's last document closed while its code was on its way.
+fn drop_orphan(slot: &mut Option<Arc<P2pHost>>, now: &server::RelayBridge) {
+    if let Some(orphan) = slot.take_if(|host| !host.is_for(now)) {
+        orphan.shutdown();
+    }
+}
+
+/// Nobody can come into `session` any more, over the internet or the network. An endpoint with
+/// nothing else to share closes.
+async fn leave_endpoints(session: &str) {
+    for host in [&*P2P_HOST, &*LAN_HOST] {
+        let mut slot = host.lock().await;
+        if let Some(host) = slot.as_ref() {
+            host.unregister(session);
+            if host.is_empty() {
+                slot.take().expect("checked").shutdown();
+            }
+        }
+    }
+}
+
 /// The local network's endpoint, started if it isn't running.
 async fn nearby<R: Runtime>(app: &AppHandle<R>, build: Build) -> Result<Arc<P2pHost>, String> {
     let mut slot = LAN_HOST.lock().await;
+    let server = SERVER.lock().unwrap().as_ref().map(Server::bridge);
+    let bridge = server.ok_or("Sharing stopped before it started.")?;
+    drop_orphan(&mut slot, &bridge);
     if slot.is_none() {
-        let server = SERVER.lock().unwrap().as_ref().map(Server::bridge);
-        let bridge = server.ok_or("Sharing stopped before it started.")?;
         let events = Arc::new(AppHostEvents { app: app.clone() });
         let key = identity(app).await.1;
         *slot = Some(Arc::new(P2pHost::local(bridge, events, build, key).await?));
@@ -872,15 +904,7 @@ pub async fn collab_unshare(session: String, pause: Option<bool>) {
             }
         }
     }
-    for host in [&*P2P_HOST, &*LAN_HOST] {
-        let mut slot = host.lock().await;
-        if let Some(host) = slot.as_ref() {
-            host.unregister(&session);
-            if host.is_empty() {
-                slot.take().expect("checked").shutdown();
-            }
-        }
-    }
+    leave_endpoints(&session).await;
 }
 
 #[derive(Serialize)]
@@ -965,6 +989,10 @@ pub async fn collab_reset() {
         if let Some(host) = host.lock().await.take() {
             host.shutdown();
         }
+    }
+    // The page opens the copies it wants again.
+    if let Some(guests) = GUESTS.get().cloned() {
+        let _ = blocking(move || guests.settle()).await;
     }
 }
 

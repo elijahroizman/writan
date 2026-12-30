@@ -1927,6 +1927,25 @@ mod tests {
         assert_eq!(room.views[1].sel.active, 2);
     }
 
+    /// Not connected, a copy adds a picture and quits, twice.
+    #[test]
+    fn a_picture_that_waited_over_a_restart_shows_up_on_the_other() {
+        let b = deck(&[&["One"]]);
+        let mut room = Room::new(&[&["One"]], 2);
+        let frame = room.views[0].insert_image(PNG.to_vec(), "image/png", 10.0, 10.0, "Picture");
+        for _ in 0..2 {
+            room.restart(0, SlidesView::open(&b).unwrap());
+        }
+        let media = match &room.views[0].slides()[0].frames.iter().find(|f| f.id == frame).unwrap().content {
+            FrameContent::Picture { image } => image.media.clone(),
+            _ => unreachable!(),
+        };
+        room.sync();
+        for v in &mut room.views {
+            assert_eq!(&*v.media(&media).unwrap(), PNG);
+        }
+    }
+
     #[test]
     fn a_picture_inserted_on_one_copy_shows_up_on_the_other() {
         let mut room = Room::new(&[&["One"]], 2);
