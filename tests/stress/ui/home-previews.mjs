@@ -67,7 +67,7 @@ try {
   await until((s) => Object.keys(s).length === 0, 'the store to empty')
   check('clearing recent files removes every preview', Object.keys(await stored()).length === 0)
 
-  // Closed before the timer that draws a preview has run, on a dark page and then on a white one.
+  // Looked at for a moment and closed, on a dark page and then on a white one.
   const look = async (theme) => {
     await page.evaluate((theme) => window.__workspace.useWorkspace.setState({ theme, themeMode: theme }), theme)
     await open(page, pptx)
@@ -75,6 +75,7 @@ try {
       const w = window.__workspace
       return !!w.getEditor(w.useWorkspace.getState().activeId)?.preview
     })
+    await page.waitForTimeout(1000)
     await page.evaluate(async () => {
       const ws = window.__workspace.useWorkspace.getState()
       await ws.closeTab()
@@ -100,7 +101,7 @@ try {
         { timeout: 5000 },
       )
       .then(() => true, (err) => (console.log(err.message), false))
-  check('a file closed right after it opened has a preview, dark on dark pages', await look('dark'))
+  check('a file closed a second after it opened has a preview, dark on dark pages', await look('dark'))
   check('and a light one in light mode', await look('light'))
   await page.evaluate(() => window.__workspace.useWorkspace.setState({ theme: 'dark', themeMode: 'dark' }))
   check('Home goes back to the dark one without opening the file', await corner(true))

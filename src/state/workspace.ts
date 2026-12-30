@@ -275,11 +275,9 @@ export function onEdited(listener: (tabId: string) => void): () => void {
 }
 
 const handles = new Map<string, EditorHandle>()
-/** Settles once the last editor's preview is looked after. The code for that loads with the first editor. */
-let watching: Promise<void> | undefined
 export const registerEditor = (tabId: string, handle: EditorHandle) => {
   handles.set(tabId, handle)
-  if (handle.preview) watching = import('../lib/previews/capture').then((m) => { if (handles.get(tabId) === handle) m.watch(tabId) }).catch(() => {})
+  if (handle.preview) void import('../lib/previews/capture').then((m) => { if (handles.get(tabId) === handle) m.watch(tabId) }).catch(() => {})
   return () => {
     if (handles.get(tabId) === handle) handles.delete(tabId)
   }
@@ -618,25 +616,8 @@ export const previewHooks = {
   saved: (_tabId: string) => {},
   /** What a tab's preview shows changed without a save (a LaTeX compile finished). */
   redraw: (_tabId: string) => {},
-  /** Whether a tab's preview is still to be drawn. Until the code that knows is here, it is. */
-  due: (_tabId: string) => true,
-  /** A tab is closing. Draws the preview that's due, for a second at most; `disk` is what `diskDigest` gave. */
-  closing: async (_tabId: string, _disk: Promise<string | null>): Promise<void> => {},
-}
-
-/** Closed tabs whose editors stay a moment, out of sight, to draw the preview that was due (App.tsx `EditorViews`). */
-export const useLeaving = create<{ tabs: DocTab[] }>(() => ({ tabs: [] }))
-
-/** Called as a tab closes, while what's known of its file is still here. */
-function leave(tabId: string) {
-  const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
-  const draws = !!tab?.path && !isServerPath(tab.path) && !tab.dirty && !!getEditor(tabId)?.preview && previewHooks.due(tabId)
-  if (draws) useLeaving.setState((s) => ({ tabs: [...s.tabs, tab] }))
-  const disk = draws ? diskDigest(tabId) : Promise.resolve(null)
-  void Promise.resolve(watching)
-    .then(() => previewHooks.closing(tabId, disk))
-    .catch((err) => console.warn('Preview:', err))
-    .finally(() => draws && useLeaving.setState((s) => ({ tabs: s.tabs.filter((t) => t.id !== tabId) })))
+  /** A tab is closing. Cancel any preview that still depends on the open editor. */
+  closing: (_tabId: string) => {},
 }
 
 /** Files left Recent, so their previews go (`null`: all of them). */
@@ -1629,9 +1610,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           return false
         }
       }
-      // Closed twice in a row.
-      if (!get().tabs.some((t) => t.id === tabId)) return true
-      leave(tabId)
+      previewHooks.closing(tabId)
       const { tabs, activeId, split } = get()
       const index = tabs.findIndex((t) => t.id === tabId)
       const remaining = tabs.filter((t) => t.id !== tabId)
