@@ -209,7 +209,7 @@ interface Link {
   seq: number
   queuedSeq: number
   /** The name of the last change that came (`History` in src-tauri/src/collab/store.rs), to come back
-   * with. Not from a relay before Writan 1.2. */
+   * with. Not from Writan 1.2 and earlier. */
   h?: string
   /** For a host whose sharing goes on: how many of the changes there were the document's file has. */
   saved?: number | null
