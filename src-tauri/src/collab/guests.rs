@@ -298,6 +298,7 @@ impl Copies {
                 host_key: String::new(),
                 path: None,
                 sha: None,
+                unsaved: false,
                 guest: Some(AsGuest {
                     id: who.id.clone(),
                     client: who.client.clone(),

@@ -18,7 +18,6 @@ import { confirmDialog, isDevCopy, isMac, isTauri, isWeb, openExternal } from '.
 import { askName, useName } from '../state/name'
 import { useSharePanel } from '../state/modals'
 import { openUpdatePanel } from '../state/update'
-import { useWorkspace } from '../state/workspace'
 import { Button, IconButton, Modal, Spinner, TextField } from './ui'
 
 /** What to say while macOS hasn't let Writan reach the network: waiting for an answer to its
@@ -43,7 +42,6 @@ const whenClosed = (unkept: Share['unkept']) => (unkept ? `${unkept === 'full' ?
 
 export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.RefObject<HTMLButtonElement | null> }) {
   const state = useCollab((s) => s[tabId])
-  const tab = useWorkspace((s) => s.tabs.find((t) => t.id === tabId))
   const panel = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState({ x: 0, y: 0 })
   const name = useName((s) => s.name)
@@ -54,9 +52,6 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
   const [webShown, setWebShown] = useState(false)
   const [renewing, setRenewing] = useState(false)
   const close = () => useSharePanel.setState({ tabId: null })
-  // Others edit the file on disk with you, so it needs to be one, and what they start from is
-  // what's saved.
-  const unsaved = !tab?.path || !!tab?.dirty
 
   useLayoutEffect(() => {
     const place = () => {
@@ -101,12 +96,6 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
     try {
       // On a Mac, macOS asks now whether Writan may reach the network, if it hasn't asked before.
       await askForNetwork()
-      const ws = useWorkspace.getState()
-      const current = ws.tabs.find((t) => t.id === tabId)
-      if (current && (!current.path || current.dirty)) {
-        const saved = (await ws.save(tabId)) && !useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty
-        if (!saved) return setError('Save the document to share it. Everyone edits the saved file with you.')
-      }
       await share(tabId, who)
     } catch (err) {
       setError(String((err as Error)?.message ?? err))
@@ -190,7 +179,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
             <Button onClick={() => stop(tabId)}>Close</Button>
           ) : (
             <Button variant="primary" disabled={busy} onClick={() => void start()}>
-              {busy ? <Spinner size={14} /> : null} {unsaved ? 'Save and Share' : 'Share'}
+              {busy ? <Spinner size={14} /> : null} Share
             </Button>
           )}
         </footer>

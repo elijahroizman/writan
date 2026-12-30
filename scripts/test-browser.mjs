@@ -209,6 +209,7 @@ const sharing = [
   ['tests/stress/ui/collab-slide-list.mjs', 8],
   ['tests/stress/ui/collab-comments.mjs', 7],
   ['tests/stress/ui/agents-unshared.mjs', 6],
+  ['tests/stress/ui/collab-unsaved.mjs', 6],
   ['tests/stress/ui/collab-caret.mjs', 6],
   ['tests/stress/ui/collab-file.mjs', 4],
   ['tests/stress/ui/agents-batch.mjs', 3],

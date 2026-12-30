@@ -978,6 +978,7 @@ useName.subscribe(({ name }) => {
 
 /** A session's document is kept in a log on this computer (src-tauri/src/collab/store.rs), which has no password. */
 const HAS_PASSWORD = 'It has a password. Documents with one can’t be shared or opened to AI agents.'
+const OLD_FORMAT = 'Save this older file in a newer format to share it.'
 
 /** How long agents wait for a document to open to them. */
 const OPENING = 15_000
@@ -1034,19 +1035,16 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
       if (link.closed || !editor) throw new Error('The tab closed before sharing started.')
       if (tries === 5) throw new Error('The document kept changing. Try sharing again.')
       const now = useWorkspace.getState().tabs.find((t) => t.id === tabId)
-      // What the others start from is what's saved: anything done since the panel saved it
-      // (while the relay started) is saved first. Agents alone start from what's there, saved
-      // or not, and it stays unsaved.
-      if (isPrivate) unsaved = !!now?.dirty
-      // One converted from an older format has no file of its own until it's saved.
-      else if (now?.path && (now.dirty || convertedFrom(now)) && !((await useWorkspace.getState().save(tabId)) && !useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty)) {
-        throw new Error('Save the document to share it. Everyone edits the saved file with you.')
-      }
+      // One converted from an older format has no file of its own until it's saved. Agents alone can
+      // do without.
+      if (!isPrivate && now?.path && convertedFrom(now) && !(await useWorkspace.getState().save(tabId))) throw new Error(OLD_FORMAT)
+      // Everyone starts from what's there, saved or not, and it stays unsaved.
+      const { path, dirty } = useWorkspace.getState().tabs.find((t) => t.id === tabId) ?? {}
+      unsaved = !!dirty
       // For the session's file (src-tauri/src/collab/store.rs): where the document is saved, and
-      // what's there, unless this copy has more than that.
-      const path = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.path
+      // what's there.
       link.path = path ?? null
-      if (path) file = { path, sha: unsaved ? null : await diskDigest(tabId) }
+      file = path ? { path, sha: await diskDigest(tabId), unsaved } : {}
       editor.prepareSave?.()
       const revision = editor.getRevision?.()
       const written = await editor.getBytes()
@@ -1124,7 +1122,9 @@ export async function goOnApart(session: string): Promise<string | null> {
     const on = await resumeApart(session)
     if (on.state !== 'shared') return null
     let tabId: string | null = null
-    await hostAgain(on, null, ({ bytes, name, kind }) => (tabId = useWorkspace.getState().openUnsaved(bytes, `${stripExtension(name)} (shared version).${kind}`)))
+    // One that never had a file has nothing to be told apart from.
+    const which = on.hasFile ? ' (shared version)' : ''
+    await hostAgain(on, null, ({ bytes, name, kind }) => (tabId = useWorkspace.getState().openUnsaved(bytes, `${stripExtension(name)}${which}.${kind}`)))
     for (const [id, offered] of Object.entries(usePausedOffers.getState())) if (offered === session) forgetOffer(id)
     if (tabId) wakeTab(tabId)
     return tabId

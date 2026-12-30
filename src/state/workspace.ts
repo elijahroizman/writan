@@ -911,7 +911,7 @@ export async function savedOrDiscarded(tabId: string): Promise<boolean> {
       return platform.confirmDialog(`Writan keeps them. They go when you open “${title}” from Shared with me while ${host} has it open.`, { title: `Close before ${host} has your last changes?`, okLabel: 'Close' })
     }
   }
-  const choice = await (host === null ? platform.askSaveChanges(title, collabHooks.hosting(tabId)) : platform.askSaveCopy(title, host, !!getEditor(tabId)?.refuses?.()))
+  const choice = await (host === null ? platform.askSaveChanges(title, !collabHooks.hosting(tabId) ? undefined : tabs.find((t) => t.id === tabId)?.path ? 'file' : 'no file') : platform.askSaveCopy(title, host, !!getEditor(tabId)?.refuses?.()))
   if (choice !== 'save') return choice === 'discard'
   if (host !== null) return save(tabId, { saveAs: true })
   return (await save(tabId)) && !useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty
