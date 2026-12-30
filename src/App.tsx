@@ -29,6 +29,7 @@ import { NameDialog } from './components/NameDialog'
 import { FloatingMenuHost } from './components/FloatingMenu'
 import { TitleBar } from './components/TitleBar'
 import { EditorSlot, loadEditor, OFFICE_KINDS } from './components/EditorSlot'
+import { FileDrops } from './components/FileDrops'
 import type { DocKind } from './lib/kinds'
 import { kindFromPath } from './lib/kinds'
 import { engineKindOf, type EngineKind } from './engine/kind'
@@ -330,6 +331,12 @@ function SharedVersion() {
       </Button>
     </div>
   )
+}
+
+/** Opens files dropped on the window. */
+const openDropped = {
+  paths: (paths: string[]) => void useWorkspace.getState().openPaths(paths),
+  files: (files: File[]) => void Promise.all(files.map(platform.fileToOpened)).then((opened) => useWorkspace.getState().openFiles(opened)),
 }
 
 const EditorViews = memo(function EditorViews() {
@@ -961,7 +968,6 @@ export function editorHandles(command: string) {
 }
 
 export default function App() {
-  const dropHover = useWorkspace((s) => s.dropHover)
   const settingsOpen = useSettings((s) => s.open)
   const serversOn = useServersOn((s) => s.on)
   const openingFrom = useServersOn((s) => s.from)
@@ -1053,12 +1059,6 @@ export default function App() {
     }
     unlisteners.push(platform.listen<string>('menu', (id) => void runCommand(id)))
     unlisteners.push(platform.listen('open-requested', openRequested))
-    unlisteners.push(
-      platform.onFileDrop(
-        (paths) => void useWorkspace.getState().openPaths(paths),
-        (on) => useWorkspace.getState().setDropHover(on),
-      ),
-    )
     unlisteners.push(
       platform.onCloseRequested(async (close) => {
         try {
@@ -1166,35 +1166,6 @@ export default function App() {
     }
   }, [])
 
-  // Browser-only drag & drop (inside the app, Tauri delivers dropped paths natively).
-  useEffect(() => {
-    if (platform.isTauri) return
-    const over = (e: DragEvent) => {
-      if (e.dataTransfer?.types.includes('Files')) {
-        e.preventDefault()
-        useWorkspace.getState().setDropHover(true)
-      }
-    }
-    const leave = (e: DragEvent) => {
-      if (!e.relatedTarget) useWorkspace.getState().setDropHover(false)
-    }
-    const drop = async (e: DragEvent) => {
-      if (!e.dataTransfer?.files.length) return
-      e.preventDefault()
-      useWorkspace.getState().setDropHover(false)
-      const files = await Promise.all(Array.from(e.dataTransfer.files).map(platform.fileToOpened))
-      useWorkspace.getState().openFiles(files)
-    }
-    window.addEventListener('dragover', over)
-    window.addEventListener('dragleave', leave)
-    window.addEventListener('drop', drop)
-    return () => {
-      window.removeEventListener('dragover', over)
-      window.removeEventListener('dragleave', leave)
-      window.removeEventListener('drop', drop)
-    }
-  }, [])
-
   return (
     <div className="app" data-focus={focus || undefined} data-focus-dim={dim || undefined} data-typewriter={typewriter || undefined}>
       <TitleBar />
@@ -1293,11 +1264,7 @@ export default function App() {
         </Suspense>
       )}
       <Dialogs />
-      {dropHover && (
-        <div className="drop-overlay">
-          <div className="pill">Drop to open</div>
-        </div>
-      )}
+      <FileDrops open={openDropped} />
       <LinuxResizeHandles />
     </div>
   )

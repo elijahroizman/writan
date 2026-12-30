@@ -60,6 +60,7 @@ try {
   // A table's, from anywhere in it.
   await word({ cmd: 'select', anchor: [[0], 0], focus: [[0], 0] })
   await word({ cmd: 'insertTable', rows: 2, cols: 2 })
+  await view.getByRole('button', { name: 'Alt text' }).click()
   check('Word: a table can’t be decorative', (await decorative.count()) === 0)
   await box.fill('Who does what')
   check('Word: a table has alt text', (await settled(() => page.evaluate(() => window.__docxEditor.state.alt?.text), (t) => !!t)) === 'Who does what')
@@ -68,6 +69,7 @@ try {
   await page.waitForFunction(() => window.__slides?.slides?.length)
   const deck = (cmd) => page.evaluate((c) => window.__slides.run(c), cmd)
   const id = Number(await deck({ cmd: 'insertShape', preset: 'rect' }))
+  await view.getByRole('button', { name: 'Alt text' }).click()
   const el = () => page.evaluate((id) => window.__slides.elements.find((x) => x.id === String(id))?.alt, id)
   await tries('PowerPoint', el, () => deck({ cmd: 'undo' }))
   // The text is kept when something else is clicked before the pause that keeps it.
@@ -99,6 +101,7 @@ try {
     s.run({ cmd: 'createTable', sheet: 0, range: { r0: 0, c0: 0, r1: 2, c1: 1 } })
     s.run({ cmd: 'select', sheet: 0, anchor: [1, 0], focus: [1, 0] })
   })
+  await view.getByRole('button', { name: 'Alt text' }).click()
   await box.fill('Spending by month')
   check('Excel: a table has alt text', (await settled(() => page.evaluate(() => JSON.parse(window.__sheets.doc.tables(0))[0].alt.text), (t) => !!t)) === 'Spending by month' && (await decorative.count()) === 0)
   await view.locator('.sg-chart').first().click()

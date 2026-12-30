@@ -1,6 +1,6 @@
 // Slicers and timelines: adding them to a table and a PivotTable, picking with the pointer and the
 // keyboard, moving and changing them, PivotCharts that follow, and all of it after saving.
-import { check, crash, done, inspectorTab, launch, open, settled, start } from './harness.mjs'
+import { launch, start, open, check, done, settled, crash } from './harness.mjs'
 
 const { browser, page, logs } = await launch()
 try {
@@ -72,14 +72,13 @@ try {
 
   // A PivotTable's, with a timeline and a chart.
   await view.locator('.sheet-grid').click({ position: { x: 90, y: 100 } })
-  await press('PivotTable…')
+  await press('Make PivotTable…')
   await dialog.getByRole('button', { name: 'Make', exact: true }).click()
   await view.locator('.pivot-field').first().waitFor()
   await view.getByRole('checkbox', { name: 'Region' }).check()
   await view.getByRole('checkbox', { name: 'Sales' }).check()
   const sheet = await page.evaluate(() => window.__sheets.state.sheet)
   const total = () => page.evaluate((s) => { const e = window.__sheets; return e.copy(s, { r0: 0, c0: 0, r1: 20, c1: 1 }).text.split('\n').find((r) => r.startsWith('Grand Total'))?.split('\t')[1] }, sheet)
-  await inspectorTab(page, 'Edit')
   await press('Insert chart')
   await page.getByRole('menuitem', { name: 'Column chart' }).click()
   const series = () => page.evaluate((s) => window.__sheets.chartsOf(s)[0]?.series.length, sheet)

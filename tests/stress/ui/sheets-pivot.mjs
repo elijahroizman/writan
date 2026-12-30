@@ -23,7 +23,7 @@ try {
   const shown = () => page.evaluate(() => { const e = window.__sheets; return e.copy(e.state.sheet, { r0: 0, c0: 0, r1: 39, c1: 7 }).text.split('\n').map((r) => r.replace(/\t+$/, '').replaceAll('\t', '|')).filter(Boolean) })
   const becomes = async (what, ok) => { const now = await settled(shown, ok); check(what, ok(now), now.slice(0, 12).join(' / ')) }
 
-  await press('PivotTable…')
+  await press('Make PivotTable…')
   check('it finds the list the cell is in', (await dialog.getByRole('textbox', { name: 'Data' }).inputValue()) === 'Sheet1!A1:D61')
   await dialog.getByRole('button', { name: 'Make', exact: true }).click()
   await view.locator('.pivot-field').first().waitFor()

@@ -35,7 +35,7 @@ try {
     await page.keyboard.press('Enter')
   }
   await type('Chart title', 'Visitors')
-  await type('Y axis title', 'Thousands')
+  await type('Value axis title', 'Thousands')
   await type('Value 2', '6.25')
   await type('Category 1', 'Spring')
   await until('its title, axes and data can be typed', chart, (c) => c.title === 'Visitors' && c.axes[1] === 'Thousands' && c.series[0].values[1] === 6.25 && c.series[2].categories[0] === 'Spring')

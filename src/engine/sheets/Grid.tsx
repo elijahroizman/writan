@@ -12,6 +12,7 @@ import { useEngineSelector } from '../selector'
 import { plainColor } from '../../lib/themeColors'
 import { darkHtml, pageColor, useDarkPage } from '../pageColors'
 import { preloadable } from '../../lib/preloadable'
+import { usePictureDrops } from '../../lib/pictureDrops'
 import type { PivotMark } from './pivot'
 import { SLIDES_CLIPBOARD } from '../shapeClipboard'
 import { lookCss, type TextLook, type TextRun } from './runs'
@@ -100,6 +101,8 @@ interface Props {
   writing?: ShapeWriting | null
   onWrite?: (writing: ShapeWriting | null) => void
   onPasteShapes?: (shapes: string) => void
+  /** Puts in pictures dropped at a point, in unzoomed grid pixels. Without it they open instead. */
+  onDropPictures?: (files: Promise<File[]>, x: number, y: number) => void
   workbookSource?: { tabId: string; name: string; path: string | null }
 }
 
@@ -363,6 +366,7 @@ export const Grid = memo(function Grid({
   writing = null,
   onWrite,
   onPasteShapes,
+  onDropPictures,
   workbookSource,
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
@@ -551,6 +555,14 @@ export const Grid = memo(function Grid({
     }
     return [x / z, y / z]
   }
+  usePictureDrops(
+    () => scroller.current,
+    (read, clientX, clientY) => {
+      const [x, y] = pointAt({ clientX, clientY })
+      onDropPictures?.(read(), Math.max(0, x), Math.max(0, y))
+    },
+    !!onDropPictures,
+  )
   const cellAt = (e: { clientX: number; clientY: number }, from?: [number, number]): [number, number] => {
     const [x, y] = pointAt(e, from)
     return [g.rowAt(y), g.colAt(x)]

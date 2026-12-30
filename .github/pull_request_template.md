@@ -25,4 +25,4 @@ Write for a person skimming this in a minute. CONTRIBUTING.md explains each sect
 
 -
 
-<!-- If a model made the change, end with: Created with <model> in <harness>. Use the full name your harness reports, for example: Created with Claude Opus 5.5 in Claude Code. -->
+<!-- If a model made the change, end with: Written by <model> in <harness>. Reviewed by <model> in <harness>. Leave out the second sentence if no model reviewed it. Use the full names the harnesses report, for example: Written by Claude Opus 5.6 in Claude Code. Reviewed by GPT-6.2 Sol in Codex. -->

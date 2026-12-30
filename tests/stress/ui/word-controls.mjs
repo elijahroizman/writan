@@ -3,7 +3,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
-import { BASE, check as report, done, inspectorTab, launch, open, TMP } from './harness.mjs'
+import { BASE, TMP, check as report, done, launch, open } from './harness.mjs'
 
 const check = (name, ok, detail) => report(name, ok, ok ? '' : JSON.stringify(detail))
 const shots = process.env.SHOTS
@@ -26,10 +26,8 @@ const bytes = async () =>
 const section = (name) => page.locator('section.section:visible', { has: page.locator('.section-title', { hasText: new RegExp(`^${name}$`) }) })
 const field = (of, name) => section(of).locator('label.field', { has: page.locator('.field-label', { hasText: new RegExp(`^${name}$`) }) }).locator('select, input')
 const insert = async (kind) => {
-  await inspectorTab(page, 'Edit')
   await section('Insert').getByRole('button', { name: 'Form control', exact: true }).click()
   await page.getByRole('menuitem', { name: kind, exact: true }).click()
-  // Its settings, in Main.
   await section(kind).waitFor()
 }
 const type = (t) => page.keyboard.type(t)

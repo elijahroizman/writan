@@ -6,7 +6,7 @@ Put pictures, shapes and text boxes on a sheet, over the cells.
 
 Select the cell where it should go. Then click one of these under **Insert** in the inspector:
 
-- **Picture** adds one or more pictures from your computer. You can also paste one.
+- **Picture** adds one or more pictures from your computer. You can also paste one, or drop picture files on the sheet where you want them.
 - **Shape** opens a gallery of lines, arrows, flowchart shapes, callouts and more.
 - **Text box** adds a box you can type in right away.
 
@@ -28,7 +28,7 @@ Double-click a shape or text box, or select it and start typing. **Text** in the
 
 ## Change the look
 
-**Fill & line** and **Effects**, which you show by right-clicking the inspector, have colors, gradients, patterns, picture fills, outlines, shadows, reflections, glow and soft edges. Colors you pick from the theme stay tied to it.
+**Fill & line** and **Effects** in the inspector have colors, gradients, patterns, picture fills, outlines, shadows, reflections, glow and soft edges. Colors you pick from the theme stay tied to it.
 
 To crop a picture, select it and click **Crop**. To describe a picture or shape for people who can't see it, use [**Alt text**](alt-text.md).
 

@@ -1472,6 +1472,8 @@ mod file_tests {
     use std::time::Instant as Clock;
 
     const SOON: Duration = Duration::from_secs(5);
+    /// A limit for a disk that's stuck. With one that works, a busy computer can take longer than this.
+    const SHORT: Duration = Duration::from_millis(300);
 
     struct Room {
         server: Server,
@@ -1510,6 +1512,17 @@ mod file_tests {
 
         fn plan(&self, f: impl FnOnce(&mut Plan)) {
             f(&mut self.disk.0.lock().unwrap());
+        }
+
+        /// How long anything waits for the disk from now on.
+        fn limit(&self, limit: Duration) {
+            let mut s = self.server.state.lock().unwrap();
+            let keep = s.keep.as_mut().unwrap();
+            keep.limit = limit;
+            // Whoever looks already goes by the old one.
+            for keeper in keep.sessions.values_mut() {
+                keeper.watched = false;
+            }
         }
 
         /// Someone says hello, the host with the document. Doesn't wait for the welcome.
@@ -1648,18 +1661,17 @@ mod file_tests {
 
     #[test]
     fn sharing_goes_on_when_the_disk_doesnt() {
-        // Sharing has to start within this, on a busy computer too.
-        let short = Duration::from_secs(2);
         type Trouble = fn(&mut Plan);
         let cases: [(&str, Duration, Trouble); 3] = [
-            ("slow", short, |p| p.stuck = true),
+            ("slow", SHORT, |p| p.stuck = true),
             ("full", SOON * 4, |p| p.room = Some(p.bytes.len() + 200)),
             ("failed", SOON * 4, |p| p.bad_sync = Some(p.syncs + 1)),
         ];
         for (why, limit, trouble) in cases {
-            let room = room(limit, Plan::default());
+            let room = room(SOON * 4, Plan::default());
             let (mut host, mut guest) = room.share("doc");
             room.plan(trouble);
+            room.limit(limit);
             for _ in 0..20 {
                 guest.change();
                 host.change();
@@ -1705,10 +1717,9 @@ mod file_tests {
         let room = room(SOON, Plan::default());
         let (asks, root) = (Arc::new(AtomicBool::new(true)), room.root());
         let asking = asks.clone();
-        let short = Duration::from_millis(300);
         let paused = Paused::new(root.clone());
         room.server
-            .keep_with(short, keep::MOST, paused, move |head, opening| {
+            .keep_with(SHORT, keep::MOST, paused, move |head, opening| {
                 while asking.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(5));
                 }
@@ -1716,6 +1727,7 @@ mod file_tests {
             });
         // (Which takes until sharing goes on without a file.)
         let (mut host, mut guest) = room.share("doc");
+        room.limit(SOON * 4);
         guest.change();
         let save = |host: &Person, t: &str, seq: u64, sha: &str, path: Option<&str>| {
             host.send(json!({ "t": t, "seq": seq, "sha": sha, "path": path }));
@@ -1743,13 +1755,15 @@ mod file_tests {
     /// The same later on.
     #[test]
     fn a_session_is_kept_again_once_a_slow_disk_answers() {
-        let room = room(Duration::from_millis(300), Plan::default());
+        let room = room(SOON * 4, Plan::default());
         let (mut host, mut guest) = room.share("doc");
         guest.change();
         guest.until_change(1);
         room.plan(|p| p.stuck = true);
+        room.limit(SHORT);
         host.change();
         host.until("unkept");
+        room.limit(SOON * 4);
         guest.change();
         guest.until_change(3);
         room.plan(|p| p.stuck = false);

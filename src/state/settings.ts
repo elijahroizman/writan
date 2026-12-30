@@ -37,9 +37,14 @@ export interface SidebarConfig {
 export interface LabsSettings {
   /** Converting a PDF to Word finds tables with the network in `lib/tableModel.bin`. */
   pdfTables: boolean
+  /** The Office inspectors have an Edit and a Document tab, and other blocks. */
+  tabbedSidebars: boolean
 }
 
 export type SidebarsSettings = Record<SidebarKind, SidebarConfig>
+/** The inspectors that Labs can give tabs. */
+export type TabbedSidebarKind = 'docx' | 'pptx' | 'xlsx'
+export type TabbedSidebarsSettings = Record<TabbedSidebarKind, SidebarConfig>
 
 export const SIDEBAR_KINDS: readonly SidebarKind[] = ['docx', 'pptx', 'xlsx', 'pdf', 'md']
 
@@ -52,6 +57,80 @@ export const INSPECTOR_TABS: readonly { value: InspectorTabId; label: string }[]
 ]
 
 export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]> = {
+  docx: [
+    { id: 'text', label: 'Text' },
+    { id: 'paragraph', label: 'Paragraph' },
+    { id: 'spacing', label: 'Indents and spacing', extra: true },
+    { id: 'insert', label: 'Insert' },
+    { id: 'references', label: 'References' },
+    { id: 'header-footer', label: 'Header & footer', when: 'In a header or footer' },
+    { id: 'equation', label: 'Equation', when: 'With an equation selected' },
+    { id: 'image', label: 'Image and shape', when: 'With an image or shape selected' },
+    { id: 'table', label: 'Table', when: 'In a table' },
+    { id: 'comments', label: 'Comments' },
+    { id: 'linked-excel', label: 'Linked Excel', when: 'With a link to a workbook' },
+    { id: 'page', label: 'Page', extra: true },
+    { id: 'check', label: 'Check', extra: true },
+    { id: 'file', label: 'File', extra: true },
+  ],
+  pptx: [
+    { id: 'insert', label: 'Insert' },
+    { id: 'equation', label: 'Equation', when: 'With an equation selected' },
+    { id: 'chart', label: 'Chart', when: 'With a chart selected' },
+    { id: 'table', label: 'Table', when: 'With a table selected' },
+    { id: 'text', label: 'Text', when: 'With text selected' },
+    { id: 'fill', label: 'Fill & line', when: 'With a shape or text box selected' },
+    { id: 'object', label: 'Object', when: 'With an object selected' },
+    { id: 'link', label: 'Link', when: 'With one object selected' },
+    { id: 'comments', label: 'Comments' },
+    { id: 'animations', label: 'Animations', when: 'With an object selected, or on an animated slide' },
+    { id: 'slide', label: 'Slide', when: 'With nothing selected' },
+    { id: 'transition', label: 'Transition', when: 'With nothing selected' },
+    { id: 'footers', label: 'Footers', when: 'With nothing selected', extra: true },
+    { id: 'design', label: 'Design' },
+    { id: 'size', label: 'Slide size', when: 'With nothing selected', extra: true },
+    { id: 'linked-excel', label: 'Linked Excel', when: 'With a link to a workbook' },
+    { id: 'present', label: 'Present', extra: true },
+    { id: 'check', label: 'Check', extra: true },
+  ],
+  xlsx: [
+    { id: 'pivot', label: 'PivotTable', when: 'With a PivotTable selected' },
+    { id: 'sparklines', label: 'Sparklines', when: 'With a sparkline selected' },
+    { id: 'cells', label: 'Cells' },
+    { id: 'alignment', label: 'Alignment' },
+    { id: 'comments', label: 'Comments' },
+    { id: 'link', label: 'Link' },
+    { id: 'sort-filter', label: 'Sort and filter' },
+    { id: 'chart', label: 'Insert' },
+    { id: 'chart-axes', label: 'Axis titles', when: 'With a chart selected' },
+    { id: 'chart-series', label: 'Series', when: 'With a chart selected' },
+    { id: 'table', label: 'Table' },
+    { id: 'conditional', label: 'Conditional formatting', extra: true },
+    { id: 'validation', label: 'Data validation', extra: true },
+    { id: 'rows-columns', label: 'Rows and columns', extra: true },
+    { id: 'page-setup', label: 'Page setup', extra: true },
+    { id: 'sheet', label: 'Sheet', extra: true },
+    { id: 'encoding', label: 'Text encoding', when: 'In a CSV file' },
+    { id: 'check', label: 'Check', extra: true },
+    { id: 'file', label: 'File', extra: true },
+  ],
+  pdf: [
+    { id: 'annotate', label: 'Annotate' },
+    { id: 'sign', label: 'Sign' },
+    { id: 'form', label: 'Form', when: 'When a PDF has a form' },
+    { id: 'attachments', label: 'Attached files', when: 'When a PDF has attached files' },
+    { id: 'layers', label: 'Layers', when: 'When a PDF has layers' },
+    { id: 'page', label: 'Page' },
+    { id: 'edit', label: 'Edit' },
+    { id: 'document', label: 'Document' },
+  ],
+  md: [
+    { id: 'export', label: 'Export' },
+  ],
+}
+
+/** The blocks they have with tabs. */
+export const TABBED_BLOCKS: Record<TabbedSidebarKind, readonly InspectorBlockDef[]> = {
   docx: [
     { id: 'text', label: 'Text' },
     { id: 'text-more', label: 'Caps and letter spacing', extra: true },
@@ -130,19 +209,6 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'check', label: 'Check', tab: 'document' },
     { id: 'file', label: 'File', tab: 'document', extra: true },
   ],
-  pdf: [
-    { id: 'annotate', label: 'Annotate' },
-    { id: 'sign', label: 'Sign' },
-    { id: 'form', label: 'Form', when: 'When a PDF has a form' },
-    { id: 'attachments', label: 'Attached files', when: 'When a PDF has attached files' },
-    { id: 'layers', label: 'Layers', when: 'When a PDF has layers' },
-    { id: 'page', label: 'Page' },
-    { id: 'edit', label: 'Edit' },
-    { id: 'document', label: 'Document' },
-  ],
-  md: [
-    { id: 'export', label: 'Export' },
-  ],
 }
 
 /** The type whose sidebar settings a document uses, or null for one with no inspector to change. */
@@ -151,27 +217,29 @@ export function sidebarKind(docKind: string | undefined): SidebarKind | null {
   return SIDEBAR_KINDS.find((k) => k === docKind) ?? null
 }
 
-export function isDefaultSidebar(kind: SidebarKind, config: SidebarConfig): boolean {
-  return INSPECTOR_BLOCKS[kind].every((b, i) => b.id === config.order[i] && !!b.extra === config.hidden.includes(b.id))
+/** The blocks a type's inspector has, which are others once Labs gives it tabs. */
+export function inspectorBlocks(kind: SidebarKind, tabbed: boolean): readonly InspectorBlockDef[] {
+  return hasTabs(kind, tabbed) ? TABBED_BLOCKS[kind] : INSPECTOR_BLOCKS[kind]
 }
 
-export function defaultSidebar(kind: SidebarKind): SidebarConfig {
-  return { order: INSPECTOR_BLOCKS[kind].map((b) => b.id), hidden: INSPECTOR_BLOCKS[kind].filter((b) => b.extra).map((b) => b.id) }
+const hasTabs = (kind: SidebarKind, tabbed: boolean): kind is TabbedSidebarKind => tabbed && kind in TABBED_BLOCKS
+
+/** What someone chose for the inspector a type has now, with tabs or without. */
+export function sidebarOf({ labs, sidebars, tabbedSidebars }: Settings, kind: SidebarKind): SidebarConfig {
+  return (hasTabs(kind, labs.tabbedSidebars) && tabbedSidebars?.[kind]) || sidebars[kind]
 }
 
-export function defaultSidebars(): SidebarsSettings {
-  return {
-    docx: defaultSidebar('docx'),
-    pptx: defaultSidebar('pptx'),
-    xlsx: defaultSidebar('xlsx'),
-    pdf: defaultSidebar('pdf'),
-    md: defaultSidebar('md'),
-  }
+export function isDefaultSidebar(blocks: readonly InspectorBlockDef[], config: SidebarConfig): boolean {
+  return blocks.every((b, i) => b.id === config.order[i] && !!b.extra === config.hidden.includes(b.id))
 }
 
-export function validateSidebar(kind: SidebarKind, raw: unknown): SidebarConfig {
-  const defaults = INSPECTOR_BLOCKS[kind].map((b) => b.id)
-  if (!isRecord(raw)) return defaultSidebar(kind)
+export function defaultSidebar(blocks: readonly InspectorBlockDef[]): SidebarConfig {
+  return { order: blocks.map((b) => b.id), hidden: blocks.filter((b) => b.extra).map((b) => b.id) }
+}
+
+function validateSidebar(blocks: readonly InspectorBlockDef[], raw: unknown): SidebarConfig {
+  const defaults = blocks.map((b) => b.id)
+  if (!isRecord(raw)) return defaultSidebar(blocks)
   const known = new Set(defaults)
   const seen = new Set<string>()
   const order: string[] = []
@@ -183,13 +251,13 @@ export function validateSidebar(kind: SidebarKind, raw: unknown): SidebarConfig 
       }
     }
   }
-  const added = Array.isArray(raw.order) ? INSPECTOR_BLOCKS[kind].filter((b) => b.extra && !seen.has(b.id)).map((b) => b.id) : []
+  const added = Array.isArray(raw.order) ? blocks.filter((b) => b.extra && !seen.has(b.id)).map((b) => b.id) : []
   // One that's new since goes after the one it's after by default.
   defaults.forEach((id, i) => {
     if (!seen.has(id)) order.splice(i ? order.indexOf(defaults[i - 1]) + 1 : 0, 0, id)
   })
   // Each tab's blocks stay together, since they can't change places with the other's.
-  const late = (id: string) => INSPECTOR_BLOCKS[kind].some((b) => b.id === id && b.tab)
+  const late = (id: string) => blocks.some((b) => b.id === id && b.tab)
   order.sort((a, b) => Number(late(a)) - Number(late(b)))
   const hiddenSeen = new Set<string>()
   const hidden: string[] = []
@@ -204,50 +272,60 @@ export function validateSidebar(kind: SidebarKind, raw: unknown): SidebarConfig 
   return { order, hidden: [...hidden, ...added.filter((id) => !hiddenSeen.has(id))] }
 }
 
-export function validateSidebars(raw: unknown): SidebarsSettings {
-  const out = defaultSidebars()
-  if (!isRecord(raw)) return out
-  for (const kind of SIDEBAR_KINDS) {
-    if (kind in raw) out[kind] = validateSidebar(kind, raw[kind])
-  }
-  return out
+function validateSidebars<K extends SidebarKind>(all: Record<K, readonly InspectorBlockDef[]>, raw?: unknown): Record<K, SidebarConfig> {
+  const stored = isRecord(raw) ? raw : {}
+  return Object.fromEntries((Object.keys(all) as K[]).map((kind) => [kind, validateSidebar(all[kind], stored[kind])])) as Record<K, SidebarConfig>
 }
-
-/** The Office inspectors' blocks before version 5, in order, and those that were hidden by default in version 4. Before it, none was. */
-const BLOCKS_BEFORE_5: Partial<Record<SidebarKind, { order: string; hidden: string }>> = {
-  docx: { order: 'text paragraph spacing insert references header-footer equation image table comments linked-excel page check file', hidden: 'spacing page check file' },
-  pptx: { order: 'insert equation chart table text fill object link comments animations slide transition footers design size linked-excel present check', hidden: 'footers size present check' },
-  // 1.2.0 hid the encoding on a new install by mistake.
-  xlsx: { order: 'pivot sparklines cells alignment comments link sort-filter chart chart-axes chart-series table conditional validation rows-columns page-setup sheet encoding check file', hidden: 'conditional validation rows-columns page-setup sheet encoding check file' },
-}
-
-/** Blocks that were part of another one, by the one they came from. */
-const SPLIT_FROM: Record<string, string> = { encoding: 'sheet', 'alt-text': 'image' }
 
 /**
- * Settings are stored whole, so they say what someone chose only where they differ from the default they had. Those
- * choices are kept, and everything else takes the new default. A block split from one they hid is hidden too.
+ * Every block showed by default before version 4, and settings were stored whole, so a sidebar with
+ * nothing hidden or moved was almost always that default and takes the new one. A block split
+ * from one that was hidden is hidden too.
  */
-function upgradeSidebars(stored: SidebarsSettings, raw: unknown, version: number): SidebarsSettings {
-  const out = { ...stored }
-  for (const kind of SIDEBAR_KINDS) {
-    const before = BLOCKS_BEFORE_5[kind]
-    const was = isRecord(raw) ? raw[kind] : undefined
-    if (!before || !isRecord(was) || !Array.isArray(was.order) || !Array.isArray(was.hidden)) continue
-    const { hidden } = was
-    const blocks = before.order.split(' ')
-    const order = was.order.filter((id) => blocks.includes(id))
-    const hiddenBefore = version < 4 ? [] : before.hidden.split(' ')
-    const hid = (id: string) => hidden.includes(id) && !hiddenBefore.includes(id)
-    const showed = (id: string) => blocks.includes(id) && !hidden.includes(id) && hiddenBefore.includes(id)
-    const moved = blocks.filter((id) => order.includes(id)).join() !== order.join()
-    const defaults = defaultSidebar(kind)
-    out[kind] = {
-      order: moved ? stored[kind].order : defaults.order,
-      hidden: defaults.order.filter((id) => hid(id) || (!order.includes(id) && hid(SPLIT_FROM[id])) || (defaults.hidden.includes(id) && !showed(id))),
+function upgradeSidebars(sidebars: SidebarsSettings, raw: unknown, version: number): SidebarsSettings {
+  const out = { ...sidebars }
+  if (!isRecord(raw)) return out
+  // Version 5 had the tabs without the switch for them.
+  if (version === 5) return { ...validateSidebars(INSPECTOR_BLOCKS), pdf: out.pdf, md: out.md }
+  const { xlsx } = out
+  if (version < 4) {
+    for (const kind of SIDEBAR_KINDS) {
+      const { order } = out[kind]
+      const was = raw[kind]
+      if (!isRecord(was) || !Array.isArray(was.hidden)) continue
+      const chosen = [...was.hidden]
+      if (chosen.includes('paragraph')) chosen.push('spacing')
+      if (chosen.includes('sheet')) chosen.push('encoding')
+      if (!chosen.length && INSPECTOR_BLOCKS[kind].every((b, i) => b.id === order[i])) out[kind] = defaultSidebar(INSPECTOR_BLOCKS[kind])
+      // One that's new since shows, as what's in it did.
+      else out[kind] = { order, hidden: order.filter((id) => chosen.includes(id)) }
     }
+  } else {
+    // 1.2.0 hid the encoding on a new install by mistake.
+    const meant = { order: xlsx.order, hidden: xlsx.hidden.filter((id) => id !== 'encoding') }
+    if (isDefaultSidebar(INSPECTOR_BLOCKS.xlsx, meant)) out.xlsx = meant
   }
   return out
+}
+
+/**
+ * The sidebars with tabs, the first time they're on. What someone chose is where theirs differ from the default. Those
+ * choices are kept, and everything else is the default with tabs.
+ */
+function addTabs(sidebars: SidebarsSettings): TabbedSidebarsSettings {
+  const from = (kind: TabbedSidebarKind): SidebarConfig => {
+    const { order, hidden } = sidebars[kind]
+    const before = defaultSidebar(INSPECTOR_BLOCKS[kind])
+    const defaults = defaultSidebar(TABBED_BLOCKS[kind])
+    const hid = (id: string) => hidden.includes(id) && !before.hidden.includes(id)
+    const showed = (id: string) => before.hidden.includes(id) && !hidden.includes(id)
+    return {
+      order: order.join() === before.order.join() ? defaults.order : validateSidebar(TABBED_BLOCKS[kind], { order }).order,
+      // Word's alt text for pictures was part of the image's block.
+      hidden: defaults.order.filter((id) => hid(id) || (id === 'alt-text' && hid('image')) || (defaults.hidden.includes(id) && !showed(id))),
+    }
+  }
+  return { docx: from('docx'), pptx: from('pptx'), xlsx: from('xlsx') }
 }
 
 export interface Settings {
@@ -261,6 +339,8 @@ export interface Settings {
   recentDays: number
   /** Per document kind: inspector block order and hidden block ids. */
   sidebars: SidebarsSettings
+  /** The same for the inspectors with tabs. Null until those were first turned on, as they start from `sidebars`. */
+  tabbedSidebars: TabbedSidebarsSettings | null
   labs: LabsSettings
 }
 
@@ -274,8 +354,9 @@ export const DEFAULT_SETTINGS: Settings = {
   previewDelay: 3,
   history: true,
   recentDays: 30,
-  sidebars: defaultSidebars(),
-  labs: { pdfTables: false },
+  sidebars: validateSidebars(INSPECTOR_BLOCKS),
+  tabbedSidebars: null,
+  labs: { pdfTables: false, tabbedSidebars: false },
 }
 
 const KEY = 'workspace.settings'
@@ -283,9 +364,9 @@ const KEY = 'workspace.settings'
  * Stored with the settings. Before 2, PDFs started with autosave off, so a stored `pdf: false`
  * was almost always that default rather than a choice; version 1 settings drop it. Before 3, recent
  * files were kept for 3 days by default, so version 2 settings drop a stored 3 the same way.
- * Before 4, sidebars showed every block, and before 5 they had other blocks (upgradeSidebars).
+ * Before 4, sidebars showed every block, and in 5 they had tabs (upgradeSidebars).
  */
-const VERSION = 5
+const VERSION = 6
 
 /** The delays Settings offers. Anything else in storage is ignored. */
 const DELAYS = [1, 3, 10, 30]
@@ -306,10 +387,13 @@ function load(): Settings {
     const version = typeof parsed.version === 'number' ? parsed.version : 1
     const oldDefault = version < 3 && parsed.recentDays === 3
     const recentDays = typeof parsed.recentDays === 'number' && RECENT_DAYS.includes(parsed.recentDays) && !oldDefault ? parsed.recentDays : DEFAULT_SETTINGS.recentDays
-    const stored = validateSidebars(parsed.sidebars)
+    const stored = validateSidebars(INSPECTOR_BLOCKS, parsed.sidebars)
     const sidebars = version < VERSION ? upgradeSidebars(stored, parsed.sidebars, version) : stored
-    const labs = { pdfTables: isRecord(parsed.labs) && parsed.labs.pdfTables === true }
-    if (!isRecord(parsed.autosave)) return { ...DEFAULT_SETTINGS, appIcon, previewDelay, history, recentDays, sidebars, labs }
+    const on = (lab: keyof LabsSettings) => isRecord(parsed.labs) && parsed.labs[lab] === true
+    const labs = { pdfTables: on('pdfTables'), tabbedSidebars: on('tabbedSidebars') }
+    const tabbed = version === 5 ? parsed.sidebars : parsed.tabbedSidebars
+    const tabbedSidebars = isRecord(tabbed) ? validateSidebars(TABBED_BLOCKS, tabbed) : labs.tabbedSidebars ? addTabs(sidebars) : null
+    if (!isRecord(parsed.autosave)) return { ...DEFAULT_SETTINGS, appIcon, previewDelay, history, recentDays, sidebars, tabbedSidebars, labs }
     const old = parsed.autosave
     const defaults = DEFAULT_SETTINGS.autosave
     const kinds = { ...defaults.kinds }
@@ -324,7 +408,7 @@ function load(): Settings {
     let enabled = defaults.enabled
     if (typeof old.enabled === 'boolean') enabled = old.enabled
     else if ('root' in old) enabled = typeof old.root === 'string' && old.root.length > 0
-    return { autosave: { enabled, delay, kinds }, appIcon, previewDelay, history, recentDays, sidebars, labs }
+    return { autosave: { enabled, delay, kinds }, appIcon, previewDelay, history, recentDays, sidebars, tabbedSidebars, labs }
   } catch {
     return DEFAULT_SETTINGS
   }
@@ -352,8 +436,8 @@ interface SettingsState extends Settings {
 }
 
 const persist = () => {
-  const { autosave, appIcon, previewDelay, history, recentDays, sidebars, labs } = useSettings.getState()
-  localStorage.setItem(KEY, JSON.stringify({ version: VERSION, autosave, appIcon, previewDelay, history, recentDays, sidebars, labs } satisfies Settings & { version: number }))
+  const { autosave, appIcon, previewDelay, history, recentDays, sidebars, tabbedSidebars, labs } = useSettings.getState()
+  localStorage.setItem(KEY, JSON.stringify({ version: VERSION, autosave, appIcon, previewDelay, history, recentDays, sidebars, tabbedSidebars, labs } satisfies Settings & { version: number }))
 }
 
 export const useSettings = create<SettingsState>((set, get) => ({
@@ -384,24 +468,25 @@ export const useSettings = create<SettingsState>((set, get) => ({
     persist()
   },
   setSidebar: (kind, config) => {
-    set({ sidebars: { ...get().sidebars, [kind]: validateSidebar(kind, config) } })
+    const { labs, sidebars, tabbedSidebars } = get()
+    const valid = validateSidebar(inspectorBlocks(kind, labs.tabbedSidebars), config)
+    if (tabbedSidebars && hasTabs(kind, labs.tabbedSidebars)) set({ tabbedSidebars: { ...tabbedSidebars, [kind]: valid } })
+    else set({ sidebars: { ...sidebars, [kind]: valid } })
     persist()
   },
   showBlock: (kind, id, shown) => {
-    const { order, hidden } = get().sidebars[kind]
+    const { order, hidden } = sidebarOf(get(), kind)
     const others = hidden.filter((h) => h !== id)
     get().setSidebar(kind, { order, hidden: shown ? others : [...others, id] })
   },
-  resetSidebar: (kind) => {
-    set({ sidebars: { ...get().sidebars, [kind]: defaultSidebar(kind) } })
-    persist()
-  },
-  resetSidebars: () => {
-    set({ sidebars: defaultSidebars() })
-    persist()
-  },
+  resetSidebar: (kind) => get().setSidebar(kind, defaultSidebar(inspectorBlocks(kind, get().labs.tabbedSidebars))),
+  resetSidebars: () => SIDEBAR_KINDS.forEach(get().resetSidebar),
   setLabs: (patch) => {
-    set({ labs: { ...get().labs, ...patch } })
+    const { sidebars, tabbedSidebars } = get()
+    const labs = { ...get().labs, ...patch }
+    set({ labs, tabbedSidebars: tabbedSidebars ?? (labs.tabbedSidebars ? addTabs(sidebars) : null) })
     persist()
   },
 }))
+
+export const useTabbedSidebars = () => useSettings((s) => s.labs.tabbedSidebars)
