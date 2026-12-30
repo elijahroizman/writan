@@ -47,7 +47,7 @@ Writan is a [Tauri](https://tauri.app) app: a Rust process that owns files and c
 
 ## Where to look
 
-- **Controls:** `src/components/ui.tsx` is the design system. `src/state/settings.ts` says which inspector blocks each editor has, which tab they're on, and which start hidden.
+- **Controls:** `src/components/ui.tsx` is the design system. `src/state/settings.ts` says which inspector blocks each editor has, and which start hidden. With the tabs from **Settings › Labs**, the Office editors have the blocks in `TABBED_BLOCKS`, drawn by each one's `TabbedInspector.tsx`.
 - **Commands and keys:** `src/state/shortcuts.ts` lists every one. On a Mac, an app-wide shortcut also needs its item in the native menu (`src-tauri/src/menu.rs`), or it does nothing.
 - **What agents can do:** the tools are in `src/collab/agents/`, and the instructions they get are `INSTRUCTIONS` in `src-tauri/server/src/mcp.rs`.
 - **Names the system knows Writan by**, for the app and for Writan Dev: `src-tauri/src/identity.rs`.

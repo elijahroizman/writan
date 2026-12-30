@@ -1,7 +1,7 @@
 import type { MouseEvent, ReactNode } from 'react'
 import { createContext, useEffect, useMemo, useRef, useState } from 'react'
 import { menuTaken } from '../lib/webMenu'
-import { isDefaultSidebar, sidebarKind, useSettings, type InspectorTabId, type SidebarKind } from '../state/settings'
+import { inspectorBlocks, isDefaultSidebar, sidebarKind, sidebarOf, useSettings, useTabbedSidebars, type InspectorTabId, type SidebarKind } from '../state/settings'
 import { useWorkspace } from '../state/workspace'
 import { PopoverMenu } from './ui'
 
@@ -55,34 +55,45 @@ export function Inspector({ docKind, children }: { docKind: string; children: Re
   )
 }
 
-/** The blocks there are for what's selected: those that show, then those that are hidden. */
+/** The inspector's blocks: those that are always there, then those that depend on what's selected. With tabs, only those there are now: the ones that show, then the ones that are hidden. */
 function BlocksMenu({ kind, offered, anchor, onClose }: { kind: SidebarKind; offered: readonly Offered[]; anchor: { x: number; y: number }; onClose: () => void }) {
-  const config = useSettings((s) => s.sidebars[kind])
+  const config = useSettings((s) => sidebarOf(s, kind))
+  const defs = inspectorBlocks(kind, useTabbedSidebars())
+  const tabbed = defs.some((b) => b.tab)
   // A shortcut can go to another tab while it's open.
   useEffect(() => useWorkspace.subscribe((now, before) => now.activeId !== before.activeId && onClose()), [onClose])
   const { showBlock, resetSidebar, setOpen } = useSettings.getState()
+  const inOrder = config.order.flatMap((id) => defs.filter((b) => b.id === id).map(({ label, when }) => ({ id, name: label, when })))
   // As they were when it opened, so none moves from under the pointer.
-  const [groups] = useState(() => [
-    { heading: 'Shown', blocks: offered.filter(({ id }) => !config.hidden.includes(id)) },
-    { heading: 'Hidden', blocks: offered.filter(({ id }) => config.hidden.includes(id)) },
-  ])
+  const [groups] = useState(() =>
+    tabbed
+      ? [
+          { heading: 'Shown', blocks: offered.filter(({ id }) => !config.hidden.includes(id)) },
+          { heading: 'Hidden', blocks: offered.filter(({ id }) => config.hidden.includes(id)) },
+        ]
+      : [
+          { heading: 'Show always', blocks: inOrder.filter((b) => !b.when) },
+          { heading: 'Show when it applies', blocks: inOrder.filter((b) => b.when) },
+        ],
+  )
   return (
     <PopoverMenu
       anchor={anchor}
       onClose={onClose}
       items={[
-        ...groups.flatMap(({ heading, blocks }) =>
+        ...groups.flatMap(({ heading, blocks }, group) =>
           blocks.map(({ id, name }, i) => {
             const checked = !config.hidden.includes(id)
             return {
               label: name,
               heading: i ? undefined : heading,
+              separatorBefore: !tabbed && !i && group > 0,
               checked,
               onSelect: () => showBlock(kind, id, !checked),
             }
           }),
         ),
-        { label: 'Reset to default', separatorBefore: true, disabled: isDefaultSidebar(kind, config), onSelect: () => resetSidebar(kind) },
+        { label: 'Reset to default', separatorBefore: true, disabled: isDefaultSidebar(defs, config), onSelect: () => resetSidebar(kind) },
         { label: 'Reorder…', onSelect: () => setOpen(true, 'sidebars') },
       ]}
     />

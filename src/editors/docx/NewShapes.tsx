@@ -14,20 +14,14 @@ const below = (e: React.MouseEvent) => {
   return { x: left, y: bottom + 4 }
 }
 
-const insertInto = (editor: WordEngine | null) => (draft: { preset?: string; square?: boolean; ends?: [boolean, boolean] }) => {
-  editor?.runAndReveal({ cmd: 'shape', draft: { do: 'insert', ...draft } })
-  editor?.focus()
-}
-
-export function NewTextBox({ editor }: { editor: WordEngine | null }) {
-  const ready = useCommands('Writan couldn’t add the text box')
-  return <Act icon={<Type size={15} />} label="Text box" disabled={!editor} onMouseDown={(e) => e.preventDefault()} onClick={() => ready(() => insertInto(editor)({}))} />
-}
-
-export function NewShape({ editor }: { editor: WordEngine | null }) {
+/** The buttons for a new shape and a new text box. */
+export function NewShapes({ editor }: { editor: WordEngine | null }) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   const ready = useCommands('Writan couldn’t add the shape')
-  const insert = insertInto(editor)
+  const insert = (draft: { preset?: string; square?: boolean; ends?: [boolean, boolean] }) => {
+    editor?.runAndReveal({ cmd: 'shape', draft: { do: 'insert', ...draft } })
+    editor?.focus()
+  }
   return (
     <>
       <Act
@@ -40,6 +34,7 @@ export function NewShape({ editor }: { editor: WordEngine | null }) {
           ready(() => setMenu(at))
         }}
       />
+      <Act icon={<Type size={15} />} label="Text box" disabled={!editor} onMouseDown={(e) => e.preventDefault()} onClick={() => ready(() => insert({}))} />
       {menu && editor && (
         <Suspense fallback={null}>
           <InsertShapeMenu anchor={menu} editor={editor} onPick={insert} onClose={() => setMenu(null)} />

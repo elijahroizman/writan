@@ -6,19 +6,23 @@ import type { CellLink, SheetsEngine } from '../../engine/sheets/engine'
 import { UrlField } from '../UrlField'
 
 /** The inspector's Link section: where the picked cell goes. `asked` goes up when someone asks to add or change it. */
-export const LinkSection = memo(function LinkSection({ engine, asked, onCancel, onOpen, onSet }: { engine: SheetsEngine; asked: number; /** Puts away the field for a link that was asked for. */ onCancel: () => void; onOpen: (link: CellLink) => void; onSet: (address: string | null) => void }) {
+export const LinkSection = memo(function LinkSection({ engine, asked, onCancel, onOpen, onSet }: { engine: SheetsEngine; asked: number; /** With tabs, puts away the field for a link that was asked for. */ onCancel?: () => void; onOpen: (link: CellLink) => void; onSet: (address: string | null) => void }) {
   const { link, at } = useEngineSelector(
     engine,
     (e) => ({ link: e.cell?.link ?? null, at: `${e.state.sheet}:${e.state.focus.join()}` }),
     { link: null as CellLink | null, at: '' },
   )
   const box = useRef<HTMLDivElement>(null)
+  // The cell one was last asked for on.
+  const last = useRef({ asked: 0, at: '' })
+  if (last.current.asked !== asked) last.current = { asked, at }
   useEffect(() => {
     if (asked) box.current?.querySelector('input')?.focus()
   }, [asked])
   return (
-    <div ref={box} onKeyDown={(e) => e.key === 'Escape' && asked && onCancel()}>
-    <Section key={`${!!link}:${asked}`} title="Link">
+    <div ref={box} onKeyDown={(e) => e.key === 'Escape' && asked && onCancel?.()}>
+    {/* Open for a cell with a link, and when one is asked for. */}
+    <Section key={`${!!link}:${asked}`} title="Link" collapsible={!onCancel} defaultOpen={!!onCancel || !!link || last.current.at === at}>
       {link && (
         <Button onClick={() => onOpen(link)}>
           <ExternalLink size={14} /> Open link

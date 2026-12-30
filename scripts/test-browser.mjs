@@ -66,6 +66,7 @@ const all = [
   ['tests/stress/ui/shared-with-me.mjs', 5],
   ['tests/stress/ui/omarchy-theme.mjs', 5],
   ['tests/stress/ui/ux-regressions.mjs', 5],
+  ['tests/stress/ui/tabbed-sidebars.mjs', 6],
   ['tests/stress/ui/linked-excel.mjs', 5],
   ['tests/stress/ui/linked-excel-changes.mjs', 6],
   ['tests/stress/ui/linked-excel-undo.mjs', 3],

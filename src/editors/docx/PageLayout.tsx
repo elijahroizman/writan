@@ -1,18 +1,17 @@
 // The inspector's Page and Header sections.
 
-import { Droplet, FoldVertical, Hash, PanelBottom, PanelTop, Trash2 } from 'lucide-react'
+import { Droplet, FoldVertical, Hash, Trash2 } from 'lucide-react'
 import { Fragment, type ReactNode, useState } from 'react'
 import { Button, Checkbox, NumberField, Section, Segmented, SelectField } from '../../components/ui'
 import { type PageSetup, useDocxEditor, usePageSetup, useWordSelector } from '../../engine/word/react'
 import { withKeys } from '../../state/shortcuts'
-import { Act, ActGrid } from '../blocks'
 import { BreakMenu, SECTION_STARTS as STARTS } from './BreakMenu'
 import { TWIPS_PER_INCH } from './fields'
 import { changeLayout } from './useCommands'
 
 export { BreakMenu }
 
-const PAPER: Record<string, [number, number]> = {
+export const PAPER: Record<string, [number, number]> = {
   letter: [12240, 15840],
   a4: [11906, 16838],
   legal: [12240, 20160],
@@ -69,54 +68,8 @@ export function HeaderFooterSection({ position }: { position: 'header' | 'footer
   )
 }
 
-const PAPERS = [
-  { value: 'letter', label: 'US Letter' },
-  { value: 'a4', label: 'A4' },
-  { value: 'legal', label: 'US Legal' },
-  { value: 'a5', label: 'A5' },
-]
-const ORIENTATIONS = [
-  { value: 'portrait' as const, label: 'Portrait' },
-  { value: 'landscape' as const, label: 'Landscape' },
-]
-
-/** The paper, its direction and the margins, which `apply` changes. */
-function PaperFields({ setup, disabled, apply }: { setup: PageSetup; disabled: boolean; apply: (page: Record<string, number | boolean>) => void }) {
-  const editor = useDocxEditor()
-  const [short, long] = [Math.min(setup.pageWidthTwips, setup.pageHeightTwips), Math.max(setup.pageWidthTwips, setup.pageHeightTwips)]
-  const paper = Object.entries(PAPER).find(([, [w, h]]) => Math.abs(w - short) < 40 && Math.abs(h - long) < 40)?.[0] ?? null
-  const margin = (label: string, side: 'top' | 'bottom' | 'left' | 'right') => (
-    <NumberField label={label} suffix="in" value={setup.marginsTwips[side] / TWIPS_PER_INCH} precision={2} step={0.25} min={0} disabled={disabled} onCommit={(v) => apply({ [side]: Math.round(v * TWIPS_PER_INCH) })} />
-  )
-  return (
-    <>
-      <div className="grid-1">
-        {/* Each section keeps its orientation (crates/office-word/src/sections.rs set_paper). */}
-        <SelectField label="Paper" value={paper} placeholder="Custom" disabled={disabled} options={PAPERS} onChange={(v) => apply({ widthTwips: PAPER[v][0], heightTwips: PAPER[v][1] })} onPicked={() => editor?.focus()} />
-        <Segmented value={setup.orientation} disabled={disabled} onChange={(o) => o !== setup.orientation && apply({ landscape: o === 'landscape' })} options={ORIENTATIONS} />
-      </div>
-      <div className="grid-2" role="group" aria-label="Margins">
-        {margin('Top', 'top')}
-        {margin('Bottom', 'bottom')}
-        {margin('Left', 'left')}
-        {margin('Right', 'right')}
-      </div>
-    </>
-  )
-}
-
-function HeaderFooterActs({ onHeaderFooter }: { onHeaderFooter: (position: 'header' | 'footer') => void }) {
-  const editor = useDocxEditor()
-  return (
-    <ActGrid>
-      <Act icon={<PanelTop size={15} />} label="Header" title={withKeys('Header on this page', 'docx.header')} disabled={!editor} onMouseDown={(e) => e.preventDefault()} onClick={() => onHeaderFooter('header')} />
-      <Act icon={<PanelBottom size={15} />} label="Footer" title={withKeys('Footer on this page', 'docx.footer')} disabled={!editor} onMouseDown={(e) => e.preventDefault()} onClick={() => onHeaderFooter('footer')} />
-    </ActGrid>
-  )
-}
-
 /** The paper, margins, columns and watermark, for a section, the selected text or the whole document. */
-export function PageSection({ onWatermark, onHeaderFooter }: { onWatermark: () => void; onHeaderFooter: (position: 'header' | 'footer') => void }) {
+export function PageSection({ onWatermark }: { onWatermark: () => void }) {
   const editor = useDocxEditor()
   const { pageSetup, isEnabled } = usePageSetup()
   const selected = useWordSelector((e) => e.state.hasSelection && !e.state.headerFooter, false)
@@ -130,12 +83,48 @@ export function PageSection({ onWatermark, onHeaderFooter }: { onWatermark: () =
   ]
   const to = scopes.some((s) => s.value === picked) ? picked! : several ? 'section' : 'all'
   const apply = (page: Record<string, number | boolean>) => changeLayout(editor, { change: 'page', to, page })
+  const [short, long] = [Math.min(pageSetup.pageWidthTwips, pageSetup.pageHeightTwips), Math.max(pageSetup.pageWidthTwips, pageSetup.pageHeightTwips)]
+  const paper = Object.entries(PAPER).find(([, [w, h]]) => Math.abs(w - short) < 40 && Math.abs(h - long) < 40)?.[0] ?? null
+  const m = pageSetup.marginsTwips
+  const margin = (label: string, side: 'top' | 'bottom' | 'left' | 'right') => (
+    <NumberField label={label} value={m[side] / TWIPS_PER_INCH} precision={2} step={0.25} min={0} onCommit={(v) => apply({ [side]: Math.round(v * TWIPS_PER_INCH) })} />
+  )
 
   return (
-    <Section title="Page" actions={several && <span className="block-count">{`Section ${pageSetup.section + 1} of ${pageSetup.sections}`}</span>}>
+    <Section title="Page" collapsible actions={several && <span className="block-count">{`Section ${pageSetup.section + 1} of ${pageSetup.sections}`}</span>}>
       {scopes.length > 1 && <SelectField label="Apply to" value={to} disabled={!isEnabled} options={scopes} onChange={setPicked} />}
-      <PaperFields setup={pageSetup} disabled={!isEnabled} apply={apply} />
-      <HeaderFooterActs onHeaderFooter={onHeaderFooter} />
+      <div className="grid-1">
+        <SelectField
+          value={paper}
+          placeholder="Custom"
+          disabled={!isEnabled}
+          options={[
+            { value: 'letter', label: 'US Letter' },
+            { value: 'a4', label: 'A4' },
+            { value: 'legal', label: 'US Legal' },
+            { value: 'a5', label: 'A5' },
+          ]}
+          // Each section keeps its orientation (crates/office-word/src/sections.rs set_paper).
+          onChange={(v) => apply({ widthTwips: PAPER[v][0], heightTwips: PAPER[v][1] })}
+          onPicked={() => editor?.focus()}
+        />
+        <Segmented
+          value={pageSetup.orientation}
+          disabled={!isEnabled}
+          onChange={(o) => o !== pageSetup.orientation && apply({ landscape: o === 'landscape' })}
+          options={[
+            { value: 'portrait', label: 'Portrait' },
+            { value: 'landscape', label: 'Landscape' },
+          ]}
+        />
+      </div>
+      <span className="field-caption">Margins, inches</span>
+      <div className="grid-2">
+        {margin('T', 'top')}
+        {margin('B', 'bottom')}
+        {margin('L', 'left')}
+        {margin('R', 'right')}
+      </div>
       <Columns setup={pageSetup} disabled={!isEnabled} set={(columns) => changeLayout(editor, { change: 'columns', to, ...columns })} />
       {pageSetup.section > 0 && (
         <>
@@ -168,7 +157,7 @@ interface ColumnsChange {
   widths?: [number, number][]
 }
 
-function Columns({ setup, disabled, set }: { setup: PageSetup; disabled: boolean; set: (columns: ColumnsChange) => void }) {
+export function Columns({ setup, disabled, set }: { setup: PageSetup; disabled: boolean; set: (columns: ColumnsChange) => void }) {
   const { count, spaceTwips: space, line, widthsTwips: widths } = setup.columns
   // (A file can have widths for other than its columns.)
   const own = count > 1 && widths.length === count
