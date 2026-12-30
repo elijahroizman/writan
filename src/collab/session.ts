@@ -1781,10 +1781,11 @@ function putIn(tabId: string): boolean {
 /** For a tab following someone else's shared document: waits up to a few seconds for every
  * change made here to reach the relay, which sends it on to them. True once none is left, and
  * nothing is typed that can't go. */
-async function settled(tabId: string, within = 3000): Promise<boolean> {
+async function settled(tabId: string, within?: number): Promise<boolean> {
   const link = links.get(tabId)
   if (!link || link.role !== 'guest' || keeperOf(tabId) === null) return false
-  const until = Date.now() + within
+  // Without a connection nothing arrives, and what's kept on this computer goes later all the same.
+  const until = Date.now() + (within ?? (link.recovering && collabHooks.session(tabId) ? 0 : 3000))
   finishTyping(tabId)
   for (;;) {
     const all = putIn(tabId)
