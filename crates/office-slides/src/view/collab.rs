@@ -2222,6 +2222,7 @@ mod tests {
             let mut room = Room(collab::TestRoom::from_views((0..3).map(|_| SlidesView::open(&b).unwrap()).collect()));
             let delays = [0.1, 10.0 + next(100) as f64, 100.0 + next(400) as f64];
             let mut net = TestNet::new(&delays);
+            let mut noted = (0, json!([]));
             for _ in 0..40 {
                 net.until(&mut room, net.now + next(120) as f64);
                 let i = next(3) as usize;
@@ -2230,6 +2231,18 @@ mod tests {
                     let was = state(&room.views[i]);
                     net.restart(&mut room, i, SlidesView::open(&b).unwrap());
                     assert_eq!(state(&room.views[i]), was, "round {round}");
+                }
+                // In the others one crashes, with what it had unsent a while before.
+                if round % 4 == 0 {
+                    match next(8) {
+                        0 => noted = net.note(&mut room, 1),
+                        1 => {
+                            net.crash(&mut room, 1, SlidesView::open(&b).unwrap(), &noted);
+                            noted = net.note(&mut room, 1);
+                            net.back(&mut room, 1);
+                        }
+                        _ => {}
+                    }
                 }
                 let v = &mut room.views[i];
                 let n = v.slides().len() as u64;
