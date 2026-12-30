@@ -13,7 +13,7 @@
 //! document closes, since there's nothing to go on from. The disk isn't tried again.
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -248,7 +248,7 @@ pub fn why(e: &StoreError) -> &'static str {
 }
 
 /// Threads making or removing a file. Few: each ends with that.
-static BUSY: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+static BUSY: Mutex<Vec<Arc<JoinHandle<()>>>> = Mutex::new(Vec::new());
 
 /// Does what waits for the disk on a thread of its own, which a disk that's stuck may keep.
 pub fn spawn(job: impl FnOnce() + Send + 'static) {
@@ -256,7 +256,7 @@ pub fn spawn(job: impl FnOnce() + Send + 'static) {
     let mut busy = BUSY.lock().unwrap();
     busy.retain(|t| !t.is_finished());
     // Without a thread a file is never made, which counts as slow, or stays until the next launch.
-    busy.extend(thread.spawn(job));
+    busy.extend(thread.spawn(job).map(Arc::new));
 }
 
 /// Takes a session's file away, if it had one.
@@ -289,8 +289,9 @@ pub fn put_away(closing: Closing, after: impl FnOnce() + Send + 'static) {
 /// next launch (`paused.rs`).
 pub fn settle(within: Duration) {
     let until = Instant::now() + within;
-    let busy = std::mem::take(&mut *BUSY.lock().unwrap());
-    while !busy.iter().all(JoinHandle::is_finished) && Instant::now() < until {
+    // (They stay in the list: tests that run side by side each wait for their own.)
+    let busy = BUSY.lock().unwrap().clone();
+    while !busy.iter().all(|t| t.is_finished()) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(5));
     }
 }

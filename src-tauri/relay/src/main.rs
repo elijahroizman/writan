@@ -39,7 +39,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use collab::directory;
 use collab::guests::{Guests, Heard, Who};
-use collab::p2p::{Build, HostEvents, P2pHost};
+use collab::p2p::{self, Build, HostEvents, P2pHost};
 use collab::paused::{Found, Paused};
 use collab::relay::Policy;
 use collab::server::Server;
@@ -52,6 +52,7 @@ mod collab {
     pub mod client;
     pub mod codes;
     pub mod directory;
+    pub mod errands;
     pub mod guests;
     mod keep;
     pub mod mcp;
@@ -63,6 +64,7 @@ mod collab {
     pub mod socket;
     pub mod store;
     pub mod tailnet;
+    pub mod turns;
 
     pub(crate) use random::random_text;
 }
@@ -102,8 +104,14 @@ fn main() {
         .as_ref()
         .map(|files: &String| Guests::new(std::path::Path::new(files).join("guests")));
     let paused = files.map(|files| Paused::new(files.into()));
+    let me = paused.as_ref().and_then(|p| p2p::identity(p.root()).ok());
     if let Some(paused) = &paused {
         server.keep_files(paused.clone());
+    }
+    if let Some(keys) = me {
+        // Nothing is shared over the internet here, so that's the key it signs with (`p2p::address`).
+        println!("id {}", keys.1.public());
+        server.sign_with(p2p::signs_with(keys));
     }
     println!(
         "Relay listening on ws://0.0.0.0:{}/v1/<session>",
@@ -121,6 +129,9 @@ fn main() {
             let command: Value = serde_json::from_str(&line).unwrap_or_default();
             let answered = match command["cmd"].as_str() {
                 Some(cmd) if cmd.starts_with("kept_") => answer_guest(&guests, cmd, &command),
+                Some(cmd) if cmd.starts_with("turn_") => {
+                    answer_turns(&server, &paused, &guests, cmd, &command)
+                }
                 _ => answer(&server, &paused, &command),
             };
             let said = match answered {
@@ -148,9 +159,8 @@ fn main() {
 fn answer(server: &Server, paused: &Arc<Paused>, command: &Value) -> Result<Value, String> {
     let text = |name: &str| command[name].as_str().unwrap_or_default();
     let go_on = |session: &str, file| {
-        let on = server
-            .resume(session, file)
-            .map_err(|e| format!("What Writan kept of it can't be read: {e:?}"))?;
+        let on = server.resume(session, file);
+        let on = on.map_err(|e| format!("What Writan kept of it can't be read: {e:?}"))?;
         Ok(json!({
             "state": "shared", "session": session, "token": on.token, "hostKey": on.host_key,
             "localUrl": format!("ws://127.0.0.1:{}/v1/{session}", server.port()),
@@ -169,8 +179,33 @@ fn answer(server: &Server, paused: &Arc<Paused>, command: &Value) -> Result<Valu
             None => Ok(Value::Null),
             Some(Found::Changed(session)) => Ok(json!({ "state": "changed", "session": session })),
             Some(Found::Same(session)) => go_on(&session, Some((text("path"), text("sha")))),
+            Some(Found::Moved(session, at)) => {
+                Ok(json!({ "state": "moved", "session": session, "at": at }))
+            }
         },
-        "resume_apart" => go_on(text("session"), None),
+        "resume_apart" => match paused.at(text("session")) {
+            Some(at) => Ok(json!({ "state": "moved", "session": text("session"), "at": at })),
+            None => go_on(text("session"), None),
+        },
+        // What `p2p.rs` says to someone who comes with a seat.
+        "way" => {
+            let (session, seat) = (text("session"), collab::relay::hashed(text("seat")));
+            let bridge = server.bridge();
+            let news = match command["at"].is_object() {
+                true => bridge.hear(session, &from_value(&command["at"])?, false).1,
+                false => false,
+            };
+            if command["canHost"] == true {
+                bridge.wake(session, &seat);
+            }
+            let mut said = match (bridge.moved_to(session, &seat), server.local(session)) {
+                (Some(at), _) => json!({ "at": at }),
+                (_, Some((token, _))) => json!({ "token": token }),
+                _ => json!({ "code": bridge.why_not(session) }),
+            };
+            said["news"] = news.into();
+            Ok(said)
+        }
         "check" => serde_json::to_value(paused.check(in_days(command))).map_err(|e| e.to_string()),
         "answer" => {
             paused.answer(text("session"), command["delete"] == true)?;
@@ -183,6 +218,83 @@ fn answer(server: &Server, paused: &Arc<Paused>, command: &Value) -> Result<Valu
         }
         other => Err(format!("unknown command {other}")),
     }
+}
+
+/// The same for a session that goes from one computer to another (`turns.rs`). The tests carry what the
+/// errands say from one relay to another themselves.
+fn answer_turns(
+    server: &Server,
+    paused: &Arc<Paused>,
+    guests: &Guests,
+    cmd: &str,
+    command: &Value,
+) -> Result<Value, String> {
+    let text = |name: &str| command[name].as_str().unwrap_or_default();
+    let hold = |session: &str, file: Option<(&str, &str)>| {
+        let on = server.hold(session, file).map_err(|e| format!("{e:?}"))?;
+        Ok::<_, String>(json!({
+            "session": session, "token": on.token, "hostKey": on.host_key, "saved": on.saved,
+            "localUrl": format!("ws://127.0.0.1:{}/v1/{session}", server.port()),
+        }))
+    };
+    let bridge = server.bridge();
+    match cmd {
+        "turn_ready" => {
+            let offer: collab::relay::Offer =
+                serde_json::from_str(text("offer")).map_err(|e| e.to_string())?;
+            let me = p2p::identity(paused.root()).map_err(|e| e.to_string())?;
+            let me = p2p::address(&me, offer.ways(), &offer.session);
+            let copy = guests.contents(text("doc"))?;
+            let home = match command["home"].is_object() {
+                true => Some(from_value(&command["home"])?),
+                false => None,
+            };
+            let ready = paused.ready(offer, copy, me, home);
+            ready.map_err(|e| format!("{e:?}"))?;
+        }
+        "turn_forget" => paused.forget(text("session"), text("lock")),
+        "turn_known" => {
+            let (session, file) = (text("session"), &command["file"]);
+            let own = command["own"] == true;
+            if command["at"].is_object() {
+                bridge.hear(session, &from_value(&command["at"])?, false);
+            }
+            let is_open = server.has_session(session) && server.is_own(session) == own;
+            if paused.holds(session, own) || is_open {
+                let here = hold(session, file[0].as_str().zip(file[1].as_str()))?;
+                return Ok(json!({ "here": here }));
+            }
+            let there = paused.at(session);
+            return Ok(there.map_or(Value::Null, |at| json!({ "there": at })));
+        }
+        "turn_held" => {
+            if let Some(session) = paused.standing_in(text("doc")) {
+                return hold(&session, None);
+            }
+        }
+        "turn_follow" => {
+            let session = paused.read(text("session"));
+            let session = session.map_err(|e| format!("{e:?}"))?;
+            guests.follow(from_value(&command["who"])?, session)?;
+        }
+        "turn_errands" => return serde_json::to_value(bridge.errands()).map_err(|e| e.to_string()),
+        "turn_tell" => {
+            let by_holder = command["what"] == "has";
+            let (known, news) =
+                bridge.hear(text("session"), &from_value(&command["place"])?, by_holder);
+            return Ok(json!({ "known": known, "news": news }));
+        }
+        "turn_told" => bridge.told(
+            &from_value(&command["errand"])?,
+            &from_value(&command["known"])?,
+        ),
+        other => return Err(format!("unknown command {other}")),
+    }
+    Ok(Value::Null)
+}
+
+fn from_value<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, String> {
+    serde_json::from_value(value.clone()).map_err(|e| e.to_string())
 }
 
 /// The same for a guest's kept copies, where `doc` is the document. What the page would hear comes with

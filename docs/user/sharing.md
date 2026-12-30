@@ -29,8 +29,11 @@ The file stays with the person sharing, and Writan saves everyone's changes ther
 
 ## Close a document you share
 
-Closing the tab or quitting Writan only pauses sharing. Open the same file again and it goes on, also after a crash or an update. The people you let in come back by themselves, and there's a new code for anyone else.
+When you close the tab or quit Writan, the others can go on editing without you. Open the same file again and you get everything they did, and share it again yourself. The people you let in come along, and there's a new code for anyone else.
 
+- The document goes to whoever joined first and has the app. They can't let anyone in, remove people or stop sharing: that stays yours.
+- When nobody has the app, or after a crash, sharing pauses instead until you open the file again.
+- If whoever has it can't be reached when you're back, you see your last version. You can edit it, and the changes go together once their Writan is running again. They don't have to open the document.
 - Writan first waits a few seconds for the others' last changes.
 - If you choose **Don't Save**, the file stays as it is. The shared version keeps the changes, so they're back when you open it.
 - If something else changed the file meanwhile, it opens as it is now and isn't shared. **Open Shared Version** opens what the others have, in its own tab.

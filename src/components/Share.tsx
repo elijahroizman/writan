@@ -38,7 +38,8 @@ function NetworkNote({ state }: { state: Network }) {
 const Avatar = PeerAvatar
 
 /** What closing the document does to its sharing. */
-const whenClosed = (unkept: Share['unkept']) => (unkept ? `${unkept === 'full' ? 'The disk is full' : 'Writan can’t keep it on this disk'}, so sharing ends when you close the document.` : 'Closing the document pauses sharing until you open it again.')
+const noFile = (unkept: Share['unkept']) => (unkept === 'full' ? 'The disk is full' : 'Writan can’t keep it on this disk')
+const whenClosed = (unkept: Share['unkept'], others: boolean) => (unkept ? `${noFile(unkept)}, so sharing ends when you close the document.` : others ? 'If you close the document, the others can go on until you open it again.' : 'Closing the document pauses sharing until you open it again.')
 
 export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.RefObject<HTMLButtonElement | null> }) {
   const state = useCollab((s) => s[tabId])
@@ -200,7 +201,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
       <>
         <header className="share-head">
           <h2 id="share-title">{host ? (state.internet ? 'Shared' : 'Shared on your network') : 'Editing a shared document'}</h2>
-          <p>{state.status === 'connecting' ? 'Connecting…' : host ? whenClosed(state.unkept) : 'The person sharing keeps the file.'}</p>
+          <p>{state.status === 'connecting' ? 'Connecting…' : host ? whenClosed(state.unkept, state.peers.some((p) => !p.agent)) : !state.keeper ? 'The person sharing keeps the file.' : state.unkept ? `${noFile(state.unkept)}, so the others can’t go on when you close the document.` : `You have it for ${state.keeper} until they open it again.`}</p>
         </header>
         <div className="share-body">
           {host && (state.code || state.invite || state.internetError) && (

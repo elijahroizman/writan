@@ -23,7 +23,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
@@ -38,20 +38,32 @@ use tungstenite::http::StatusCode;
 use tungstenite::protocol::WebSocketConfig;
 
 use super::codes::{self, Found, SharedCodes};
+use super::errands::{Errand, What, Whereabouts, NEWS};
 use super::keep::{self, Done, Keeper};
 use super::mcp::{self, Mcp, SharedMcp};
 use super::paused::Paused;
-use super::relay::{Bytes, ConnId, Outgoing, Policy, Relay, Seat, Ways, MAX_FRAME};
+use super::relay::{Bytes, ConnId, Outgoing, Policy, Relay, Seat, Signs, Ways, MAX_FRAME};
 use super::socket::{pump, runtime, Cmd, Incoming};
 use super::store::{Head, Note, OnDisk, OpenError, Record, Store, StoreError};
+use super::turns::Place;
 
 /// A connection must finish its handshake and send its hello within this long.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// One session at a time goes on from its file, as its page and someone who comes for it can both want it to.
+static OPENING: Mutex<()> = Mutex::new(());
+
 /// How many more files a session gets when the disk was too slow for the one before.
 const TRIES: u32 = 5;
 
+/// How long a session that went on for whoever came to it waits for this person's own page.
+const OPENS: Duration = Duration::from_secs(if cfg!(test) { 3600 } else { 10 });
+
+/// How long someone has to answer whether they can have a session.
+const ANSWERS: Duration = Duration::from_secs(if cfg!(test) { 3600 } else { 8 });
+
 struct State {
+    me: Weak<Mutex<State>>,
     relay: Relay,
     queues: HashMap<ConnId, mpsc::UnboundedSender<Cmd>>,
     next: ConnId,
@@ -118,7 +130,7 @@ impl State {
     /// Hands the relay something from `conn`, and sends what it answers, or keeps that back until
     /// the session's file has what it rests on.
     fn run(&mut self, conn: ConnId, f: impl FnOnce(&mut Relay) -> Vec<Outgoing>) {
-        let session = self.keep.as_ref().and(self.relay.session_of(conn));
+        let session = self.relay.session_of(conn);
         let session = session.map(str::to_owned);
         let out = f(&mut self.relay);
         match session {
@@ -136,9 +148,33 @@ impl State {
         self.run(conn, |relay| relay.disconnect(conn));
     }
 
+    /// Has something happen in a session after a while, if there's reason to by then.
+    fn after(
+        &self,
+        wait: Duration,
+        session: &str,
+        f: impl FnOnce(&mut Relay, &str) -> Vec<Outgoing> + Send + 'static,
+    ) {
+        let (state, session) = (self.me.clone(), session.to_owned());
+        runtime().spawn(async move {
+            tokio::time::sleep(wait).await;
+            if let Some(state) = state.upgrade() {
+                let mut state = state.lock().unwrap();
+                let out = f(&mut state.relay, &session);
+                state.pass(&session, out);
+            }
+        });
+    }
+
     fn pass(&mut self, session: &str, out: Vec<Outgoing>) {
+        if let Some(lock) = self.relay.asks_since(session) {
+            self.after(ANSWERS, session, move |relay, id| {
+                relay.took_too_long(id, &lock)
+            });
+        }
         let Some(keep) = &mut self.keep else {
-            return self.dispatch(out);
+            self.dispatch(out);
+            return self.leave(session);
         };
         if !self.relay.has_session(session) {
             if let Some(mut keeper) = keep.sessions.remove(session) {
@@ -184,6 +220,17 @@ impl State {
         self.dispatch(ready);
         if let Err(e) = added {
             self.unkept(session, &e);
+        }
+        self.leave(session);
+    }
+
+    /// Lets go of a session that someone else has now, once its file says so and everyone has heard.
+    fn leave(&mut self, session: &str) {
+        let keeper = self.keep.as_ref().and_then(|k| k.sessions.get(session));
+        if self.relay.is_leaving(session) && keeper.is_none_or(|k| k.waited().is_none()) {
+            self.relay.has_left(session);
+            self.pass(session, Vec::new());
+            NEWS.notify_one();
         }
     }
 
@@ -254,6 +301,7 @@ impl State {
         if let Some(keeper) = keep.and_then(|k| k.sessions.get_mut(session)) {
             let ready = keeper.kept(n);
             self.dispatch(ready);
+            self.leave(session);
         }
     }
 
@@ -306,7 +354,19 @@ impl State {
         let Some(keeper) = keep.sessions.get_mut(session).filter(|k| !k.is_off()) else {
             return;
         };
+        let leaves = self.relay.is_leaving(session);
+        if leaves && *e == StoreError::Slow {
+            // Nothing else is on its way, and until it's there nobody hears that it's somewhere else.
+            return;
+        }
         let (store, mut out) = keeper.give_up();
+        if leaves {
+            keep::remove(store);
+            self.relay.set_kept(session, false);
+            let out = self.relay.cannot_leave(session);
+            keep.sessions.remove(session);
+            return self.dispatch(out);
+        }
         let after = Self::again(&keep.state, session, e);
         keep::remove_and(store, after);
         self.relay.set_kept(session, false);
@@ -315,6 +375,7 @@ impl State {
             out.push(Outgoing::Send(host, text.to_string().into()));
         }
         self.dispatch(out);
+        self.leave(session);
     }
 }
 
@@ -413,9 +474,103 @@ impl RelayBridge {
         }
     }
 
-    /// See `Relay::is_paused`.
+    /// See `Relay::moved_to`.
+    pub fn moved_to(&self, session: &str, seat: &str) -> Option<Place> {
+        self.state.lock().unwrap().relay.moved_to(session, seat)
+    }
+
+    fn paused(&self) -> Option<Arc<Paused>> {
+        let state = self.state.lock().unwrap();
+        state.keep.as_ref().map(|k| k.paused.clone())
+    }
+
+    /// Someone says where a session is, which can mean that it's here from now on ([`Paused::hear`]). What this
+    /// computer knows of it then, and whether that's news. Waits for the disk.
+    pub fn hear(&self, session: &str, place: &Place, by_holder: bool) -> (Whereabouts, bool) {
+        if let Some(at) = self.state.lock().unwrap().relay.at(session) {
+            return (Whereabouts::Here(at.turn), false);
+        }
+        let Some(paused) = self.paused() else {
+            return (Whereabouts::Unclear, false);
+        };
+        let (known, news) = paused.hear(session, place, by_holder);
+        if news {
+            let mut state = self.state.lock().unwrap();
+            if matches!(known, Whereabouts::Here(_)) && !state.relay.has_session(session) {
+                state.relay.is_back(session);
+            }
+            NEWS.notify_one();
+        }
+        (known, news)
+    }
+
+    /// Someone who could have a session, and has a seat there (its hash), comes for one that's on this computer, but not
+    /// open. It goes on for them then, and is handed on unless this person opens it soon. Its token, or `None` when
+    /// it isn't open. Waits for the disk.
+    pub fn wake(&self, session: &str, seat: &str) -> Option<String> {
+        let _one = OPENING.lock().unwrap();
+        let waits = self.paused().is_some_and(|p| p.is_for(session, seat));
+        if waits && self.open_paused(session, None, true).is_ok() {
+            let state = self.state.lock().unwrap();
+            state.after(OPENS, session, |relay, id| relay.nobody_opened(id));
+        }
+        let state = self.state.lock().unwrap();
+        state.relay.local(session).map(|(token, _)| token)
+    }
+
+    /// Whom this computer has to tell something about a session (`errands.rs`). Waits for the disk.
+    pub fn errands(&self) -> Vec<Errand> {
+        let mut all = self.paused().map(|p| p.errands()).unwrap_or_default();
+        let open = self.state.lock().unwrap().relay.others();
+        all.extend(open.into_iter().map(|(session, home, place)| Errand {
+            session,
+            to: home.invite,
+            place,
+            what: What::Has,
+        }));
+        all
+    }
+
+    /// Whoever an errand was to knows this of the session. Waits for the disk.
+    pub fn told(&self, errand: &Errand, known: &Whereabouts) {
+        match (errand.what, known) {
+            (What::Passed, Whereabouts::Here(turn) | Whereabouts::There(turn))
+                if *turn >= errand.place.turn =>
+            {
+                if let Some(paused) = self.paused() {
+                    paused.is_known(&errand.session, errand.place.turn);
+                }
+            }
+            // Its owner ended it.
+            (What::Has, Whereabouts::Unknown) => self.end_session(&errand.session),
+            _ => {}
+        }
+    }
+
+    /// See `Relay::end_session`. One that isn't open goes too.
+    fn end_session(&self, session: &str) {
+        let paused = {
+            let mut state = self.state.lock().unwrap();
+            let is_open = state.relay.has_session(session);
+            let out = state.relay.end_session(session);
+            state.pass(session, out);
+            state
+                .keep
+                .as_ref()
+                .map(|k| k.paused.clone())
+                .filter(|_| !is_open)
+        };
+        if let Some(paused) = paused {
+            let _ = paused.answer(session, true);
+        }
+    }
+
     pub fn is_paused(&self, session: &str) -> bool {
         self.state.lock().unwrap().relay.is_paused(session)
+    }
+
+    pub fn has_session(&self, session: &str) -> bool {
+        self.state.lock().unwrap().relay.has_session(session)
     }
 
     pub fn handle(&self, conn: ConnId, text: &str) {
@@ -431,6 +586,139 @@ impl RelayBridge {
     pub fn disconnect(&self, conn: ConnId) {
         let mut s = self.state.lock().unwrap();
         s.gone(conn);
+    }
+
+    /// As when the computer stops: nothing that happens from now on is written.
+    #[cfg(test)]
+    pub fn stop(&self) {
+        self.settle();
+        let mut state = self.state.lock().unwrap();
+        for (_, mut keeper) in state.keep.iter_mut().flat_map(|k| k.sessions.drain()) {
+            if let Some(store) = keeper.give_up().0 {
+                let _ = store.close().wait();
+            }
+        }
+        state.keep = None;
+        state.queues.clear();
+        drop(state);
+        // And nothing here has a file open any more.
+        keep::settle(keep::LIMIT);
+    }
+
+    /// What was asked for so far is on disk, and everyone heard what waited for that.
+    #[cfg(test)]
+    pub fn settle(&self) {
+        let waits = |k: &Keeper| k.is_opening() || k.waited().is_some();
+        for _ in 0..100_000 {
+            let state = self.state.lock().unwrap();
+            let keep = state.keep.as_ref();
+            if !keep.is_some_and(|k| k.sessions.values().any(waits)) {
+                return;
+            }
+            drop(state);
+            std::thread::sleep(Duration::from_micros(20));
+        }
+        panic!("the disk takes too long");
+    }
+
+    /// As if everything a session waits for took too long.
+    #[cfg(test)]
+    pub fn time_out(&self, session: &str) {
+        let mut state = self.state.lock().unwrap();
+        let out = match state.relay.asks(session) {
+            Some(lock) => state.relay.took_too_long(session, &lock),
+            None => state.relay.nobody_opened(session),
+        };
+        state.pass(session, out);
+    }
+
+    /// See `Relay::at`, `Relay::changes` and whether anything is held back.
+    #[cfg(test)]
+    pub fn serves(&self, session: &str) -> Option<(u64, Vec<String>, bool)> {
+        let state = self.state.lock().unwrap();
+        let at = state.relay.at(session)?.turn;
+        let changes = state.relay.changes(session, 0);
+        let changes = changes.map(|(_, entry)| entry.get().to_owned()).collect();
+        Some((at, changes, state.relay.holds_back(session)))
+    }
+
+    /// See [`Server::resume`].
+    fn go_on(&self, session: &str, file: Option<(&str, &str)>) -> Result<Resumed, OpenError> {
+        let _one = OPENING.lock().unwrap();
+        // It may have gone on already, for others who came (`wake`).
+        if self.paused().is_some_and(|p| p.is_opened(session)) {
+            if let Some(resumed) = self.is_open(session) {
+                return Ok(resumed);
+            }
+        }
+        self.open_paused(session, file, false)
+    }
+
+    /// What a session that's open here is joined with.
+    fn is_open(&self, session: &str) -> Option<Resumed> {
+        let state = self.state.lock().unwrap();
+        let (head, _) = state.relay.head(session)?;
+        Some(Resumed {
+            token: head.token,
+            host_key: head.host_key,
+            name: head.name,
+            kind: head.kind,
+            saved: None,
+            has_file: head.path.is_some(),
+            ways: state.relay.ways(session),
+        })
+    }
+
+    /// Goes on with a session from its file. `alone`: this person didn't ask for it.
+    fn open_paused(
+        &self,
+        session: &str,
+        file: Option<(&str, &str)>,
+        alone: bool,
+    ) -> Result<Resumed, OpenError> {
+        // Reads the file, so not with the relay's lock held.
+        let paused = self.paused().ok_or(OpenError::None)?;
+        let (store, mut contents) = paused.take(session, alone)?;
+        let outline = contents.outline();
+        contents.head.name = outline.name();
+        if let Some(offer) = outline.offer() {
+            contents.head.token.clone_from(&offer.token);
+            contents.head.host_key.clone_from(&offer.host_key);
+        }
+        let on_disk = file.map_or(OnDisk::Changed, |(path, sha)| {
+            let is = |p: &str| super::paused::same_file(p.as_ref(), path.as_ref());
+            outline.on_disk(is, Some(sha))
+        });
+        let mut resumed = Resumed {
+            token: contents.head.token.clone(),
+            host_key: contents.head.host_key.clone(),
+            name: contents.head.name.clone(),
+            kind: contents.head.kind.clone(),
+            saved: None,
+            has_file: outline.path().is_some(),
+            ways: Ways::default(),
+        };
+        let mut state = self.state.lock().unwrap();
+        state.relay.resume(contents);
+        resumed.ways = state.relay.ways(session);
+        let entries = state.relay.changes(session, 0).count();
+        let keep = state.keep.as_mut().expect("checked above");
+        let mut keeper = Keeper::resumed(store, entries);
+        let mut noted = Ok(());
+        resumed.saved = match on_disk {
+            OnDisk::Holds(seq) => Some(seq),
+            OnDisk::Unnoted(seq, note) => {
+                let done = Keep::done(&keep.state, session);
+                noted = keeper.add(Record::Note(note), done);
+                Some(seq)
+            }
+            OnDisk::Before | OnDisk::Changed => None,
+        };
+        keep.sessions.insert(session.to_owned(), keeper);
+        if let Err(e) = noted {
+            state.unkept(session, &e);
+        }
+        Ok(resumed)
     }
 }
 
@@ -456,29 +744,80 @@ pub struct Server {
     mcp: SharedMcp,
     codes: SharedCodes,
     port: u16,
+    /// The port other computers find it at, while it's open to them.
+    network: Option<u16>,
     stop: Arc<AtomicBool>,
     stop_tx: watch::Sender<bool>,
-    accept_done: Option<std::sync::mpsc::Receiver<()>>,
+    accept_done: Vec<std::sync::mpsc::Receiver<()>>,
     discovering: Option<JoinHandle<()>>,
 }
 
 impl Server {
     /// Listens on every interface, on the first of `ports` that's free (0 lets the system pick).
     pub fn start(policy: Policy, ports: &[u16]) -> io::Result<Server> {
-        Self::start_with(policy, ports, true)
+        let mut server = Self::new(policy);
+        server.port = server.listen(Ipv4Addr::UNSPECIFIED, ports, true)?;
+        server.network = Some(server.port);
+        server.discover();
+        Ok(server)
     }
 
     /// The app's server: `start` with `Policy::Registered`, whose relay takes WebSockets only
     /// from this computer. Join codes are still looked up from the network.
     pub fn start_app(ports: &[u16]) -> io::Result<Server> {
-        Self::start_with(Policy::Registered, ports, false)
+        let mut server = Self::new(Policy::Registered);
+        server.port = server.listen(Ipv4Addr::UNSPECIFIED, ports, false)?;
+        server.network = Some(server.port);
+        server.discover();
+        Ok(server)
     }
 
-    fn start_with(policy: Policy, ports: &[u16], remote: bool) -> io::Result<Server> {
+    /// The app's server while this person shares nothing themselves, but has a session for someone else or may get
+    /// one: only this computer reaches it. Windows asks about its firewall otherwise, out of nowhere.
+    pub fn start_here() -> io::Result<Server> {
+        let mut server = Self::new(Policy::Registered);
+        server.port = server.listen(Ipv4Addr::LOCALHOST, &[0], false)?;
+        Ok(server)
+    }
+
+    /// Has other computers find it too, for its codes, as [`Server::start_app`].
+    pub fn open_to_network(&mut self, ports: &[u16]) -> io::Result<()> {
+        if self.network.is_none() {
+            self.network = Some(self.listen(Ipv4Addr::UNSPECIFIED, ports, false)?);
+            self.discover();
+        }
+        Ok(())
+    }
+
+    fn new(policy: Policy) -> Server {
+        let state = Arc::new_cyclic(|me| {
+            Mutex::new(State {
+                me: me.clone(),
+                relay: Relay::new(policy),
+                queues: HashMap::new(),
+                next: 1,
+                keep: None,
+            })
+        });
+        Server {
+            state,
+            mcp: Arc::new(Mutex::new(None)),
+            codes: Arc::default(),
+            port: 0,
+            network: None,
+            stop: Arc::new(AtomicBool::new(false)),
+            stop_tx: watch::channel(false).0,
+            accept_done: Vec::new(),
+            discovering: None,
+        }
+    }
+
+    /// Listens on the first of `ports` that's free, and says which.
+    fn listen(&mut self, ip: Ipv4Addr, ports: &[u16], remote: bool) -> io::Result<u16> {
         let mut last = io::Error::new(io::ErrorKind::InvalidInput, "no port to try");
         let listener = ports
             .iter()
-            .find_map(|&port| match TcpListener::bind(("0.0.0.0", port)) {
+            .find_map(|&port| match TcpListener::bind((ip, port)) {
                 Ok(l) => Some(l),
                 Err(e) => {
                     last = e;
@@ -493,49 +832,36 @@ impl Server {
             let _enter = rt.enter();
             AsyncTcpListener::from_std(listener)?
         };
-        let state = Arc::new(Mutex::new(State {
-            relay: Relay::new(policy),
-            queues: HashMap::new(),
-            next: 1,
-            keep: None,
-        }));
-        let stop = Arc::new(AtomicBool::new(false));
-        let (stop_tx, stop_rx) = watch::channel(false);
         let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
-        let mcp: SharedMcp = Arc::new(Mutex::new(None));
-        let codes: SharedCodes = Arc::default();
-        {
-            let (state, mcp, codes) = (state.clone(), mcp.clone(), codes.clone());
-            rt.spawn(accept(
-                async_listener,
-                state,
-                mcp,
-                codes,
-                remote,
-                stop_rx,
-                done_tx,
-            ));
-        }
-        // Without the UDP port (something else has it), codes are still found over TCP.
-        let discovering = UdpSocket::bind(("0.0.0.0", codes::DISCOVERY_PORT))
-            .ok()
-            .and_then(|socket| {
-                let (codes, stop) = (codes.clone(), stop.clone());
-                std::thread::Builder::new()
-                    .name("collab-discovery".into())
-                    .spawn(move || codes::serve_udp(socket, codes, stop))
-                    .ok()
-            });
-        Ok(Server {
-            state,
-            mcp,
-            codes,
-            port,
-            stop,
-            stop_tx,
-            accept_done: Some(done_rx),
-            discovering,
-        })
+        rt.spawn(accept(
+            async_listener,
+            self.state.clone(),
+            self.mcp.clone(),
+            self.codes.clone(),
+            remote,
+            self.stop_tx.subscribe(),
+            done_tx,
+        ));
+        self.accept_done.push(done_rx);
+        Ok(port)
+    }
+
+    /// Answers lookups of its codes over UDP too. Without the port (something else has it), they're still found over
+    /// TCP.
+    fn discover(&mut self) {
+        let socket = UdpSocket::bind(("0.0.0.0", codes::DISCOVERY_PORT)).ok();
+        self.discovering = socket.and_then(|socket| {
+            let (codes, stop) = (self.codes.clone(), self.stop.clone());
+            std::thread::Builder::new()
+                .name("collab-discovery".into())
+                .spawn(move || codes::serve_udp(socket, codes, stop))
+                .ok()
+        });
+    }
+
+    /// The port other computers find it at, or this one's while they don't.
+    pub fn network_port(&self) -> u16 {
+        self.network.unwrap_or(self.port)
     }
 
     pub fn port(&self) -> u16 {
@@ -546,11 +872,13 @@ impl Server {
     /// `paused`. Whoever asks for one of these hears so.
     pub fn keep_files(&self, paused: Arc<Paused>) {
         let root = paused.root().to_owned();
-        let before = paused.ids();
+        let (before, passed) = (paused.ids(), paused.passed());
         self.keep_with(keep::LIMIT, keep::MOST, paused, move |head, opening| {
             Store::create(&root, head, opening)
         });
-        self.state.lock().unwrap().relay.were_paused(before);
+        let mut state = self.state.lock().unwrap();
+        state.relay.were_paused(before);
+        state.relay.were_passed(passed);
     }
 
     fn keep_with(
@@ -574,49 +902,17 @@ impl Server {
     /// Goes on with a paused session. `file` is the document's, as the path its person opened and
     /// the SHA-256 of what's there. The host's page then connects as for a new one, and gets the
     /// document from the relay's welcome.
+    ///
+    /// Not with one that someone else has: that would be a second one.
     pub fn resume(&self, session: &str, file: Option<(&str, &str)>) -> Result<Resumed, OpenError> {
-        let paused = {
-            let state = self.state.lock().unwrap();
-            let keep = state.keep.as_ref().ok_or(OpenError::None)?;
-            keep.paused.clone()
-        };
-        // Reads the file, so not with the relay's lock held.
-        let (store, mut contents) = paused.take(session)?;
-        contents.head.name = contents.outline().name();
-        let on_disk = file.map_or(OnDisk::Changed, |(path, sha)| {
-            let is = |p: &str| super::paused::same_file(p.as_ref(), path.as_ref());
-            contents.outline().on_disk(is, Some(sha))
-        });
-        let mut resumed = Resumed {
-            token: contents.head.token.clone(),
-            host_key: contents.head.host_key.clone(),
-            name: contents.head.name.clone(),
-            kind: contents.head.kind.clone(),
-            saved: None,
-            has_file: contents.outline().path().is_some(),
-            ways: Ways::default(),
-        };
-        let mut state = self.state.lock().unwrap();
-        state.relay.resume(contents);
-        resumed.ways = state.relay.ways(session);
-        let entries = state.relay.changes(session, 0).count();
-        let keep = state.keep.as_mut().expect("checked above");
-        let mut keeper = Keeper::resumed(store, entries);
-        let mut noted = Ok(());
-        resumed.saved = match on_disk {
-            OnDisk::Holds(seq) => Some(seq),
-            OnDisk::Unnoted(seq, note) => {
-                let done = Keep::done(&keep.state, session);
-                noted = keeper.add(Record::Note(note), done);
-                Some(seq)
-            }
-            OnDisk::Before | OnDisk::Changed => None,
-        };
-        keep.sessions.insert(session.to_owned(), keeper);
-        if let Err(e) = noted {
-            state.unkept(session, &e);
-        }
-        Ok(resumed)
+        self.bridge().go_on(session, file)
+    }
+
+    /// [`Server::resume`] for a session that came here from someone else, which its page can ask for more than once.
+    pub fn hold(&self, session: &str, file: Option<(&str, &str)>) -> Result<Resumed, OpenError> {
+        let bridge = self.bridge();
+        let resumed = bridge.go_on(session, file);
+        resumed.or_else(|e| bridge.is_open(session).ok_or(e))
     }
 
     /// See `Relay::register`.
@@ -675,8 +971,39 @@ impl Server {
         }
     }
 
-    /// Ends a session for everyone in it, as the host's `end` would.
+    /// Has a session count as one that's in a file.
+    #[cfg(test)]
+    pub fn keep_for_tests(&self, session: &str) {
+        self.state.lock().unwrap().relay.set_kept(session, true);
+    }
+
+    /// See `Relay::is_leaving`.
+    pub fn is_leaving(&self, session: &str) -> bool {
+        self.state.lock().unwrap().relay.is_leaving(session)
+    }
+
+    /// Whether a session that's open here is this person's own.
+    pub fn is_own(&self, session: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        state.relay.has_session(session) && !state.relay.is_others(session)
+    }
+
+    /// What the host's own page connects to a session with: its token, and the host's key.
+    pub fn local(&self, session: &str) -> Option<(String, String)> {
+        self.state.lock().unwrap().relay.local(session)
+    }
+
+    /// See `Relay::sign_with`.
+    pub fn sign_with(&self, signs: Signs) {
+        self.state.lock().unwrap().relay.sign_with(signs);
+    }
+
+    /// Ends a session for everyone in it, as the host's `end` would. One that this person only has for its owner is
+    /// paused: it's theirs to end.
     pub fn end_session(&self, session: &str) {
+        if self.state.lock().unwrap().relay.is_others(session) {
+            return self.pause_session(session);
+        }
         self.codes.lock().unwrap().remove_session(session);
         let mut state = self.state.lock().unwrap();
         let out = state.relay.end_session(session);
@@ -728,7 +1055,7 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         let _ = self.stop_tx.send(true);
-        if let Some(done) = self.accept_done.take() {
+        for done in self.accept_done.drain(..) {
             let _ = done.recv_timeout(Duration::from_millis(500));
         }
         if let Some(t) = self.discovering.take() {
@@ -1068,6 +1395,30 @@ mod tests {
         let code = server.add_code(codes::test_found("doc")).unwrap();
         let (status, _, _) = http_at(ip, server.port(), &format!("/join/{code}"));
         assert!(status.contains("200"), "{status}");
+    }
+
+    /// Someone who only has a session for its owner didn't ask to be found on the network.
+    #[test]
+    fn nobody_else_reaches_the_relay_before_this_person_shares() {
+        let mut server = Server::start_here().unwrap();
+        server.register("doc", "tok", "hk");
+        open(server.port(), "doc");
+        let Some(ip) = super::super::lan_addresses().into_iter().next() else {
+            eprintln!("no network address; skipped");
+            return;
+        };
+        assert!(TcpStream::connect((ip, server.network_port())).is_err());
+        let code = server.add_code(codes::test_found("doc")).unwrap();
+        server.open_to_network(&[0]).unwrap();
+        let port = server.network_port();
+        let (status, _, _) = http_at(ip, port, &format!("/join/{code}"));
+        assert!(status.contains("200"), "{status}");
+        // It's the same one, and what this computer knew it by still works.
+        open(server.port(), "doc");
+        server.open_to_network(&[0]).unwrap();
+        assert_eq!(server.network_port(), port);
+        drop(server);
+        assert!(TcpStream::connect((ip, port)).is_err());
     }
 
     /// One HTTP request; returns the status line, headers and body.
@@ -1464,8 +1815,10 @@ mod tests {
 /// Sessions kept in files, on disks that behave and ones that don't.
 #[cfg(test)]
 mod file_tests {
+    use super::super::p2p::{self, invite_for_tests};
+    use super::super::relay::Offer;
     use super::super::store::tests::{create_on, Fake, Plan};
-    use super::super::store::{Contents, Left, Note, OnDisk};
+    use super::super::store::{Contents, Left, Note, OnDisk, Way};
     use super::*;
     use serde_json::{json, Value};
     use std::path::{Path, PathBuf};
@@ -1580,6 +1933,12 @@ mod file_tests {
                 });
             }
             all
+        }
+
+        /// The first message of a kind.
+        fn one(&mut self, t: &str) -> Value {
+            let all = self.until(t);
+            all.into_iter().find(|m| m["t"] == t).unwrap()
         }
 
         /// Everything up to the first message of a kind.
@@ -1711,6 +2070,52 @@ mod file_tests {
         }
     }
 
+    /// Someone else only has the session once the file here says so.
+    #[test]
+    fn nobody_hears_that_its_somewhere_else_before_its_on_disk() {
+        for fails in [false, true] {
+            let room = room(SOON / 10, Plan::default());
+            let mut host = room.share("doc").0;
+            room.server.has_way("doc", true);
+            let bridge = room.server.bridge();
+            assert!(bridge.let_in("doc", "tom's", "Tom"));
+            let (conn, rx) = bridge.connect_guest("doc", Some("tom's".into()));
+            let hello = json!({ "t": "hello", "v": 1, "token": "t", "client": "tom", "clientKey": "k", "name": "Tom", "canHost": true });
+            bridge.handle(conn, &hello.to_string());
+            let (name, made) = ("tom".into(), 0);
+            let mut tom = Person {
+                bridge,
+                conn,
+                rx,
+                name,
+                made,
+            };
+            tom.until("welcome");
+            host.send(json!({ "t": "hand-over" }));
+            let lock = tom.one("offer")["lock"].clone();
+            host.heard();
+            room.plan(|p| match fails {
+                true => p.bad_sync = Some(p.syncs + 1),
+                false => p.stuck = true,
+            });
+            tom.send(json!({ "t": "ready", "lock": lock, "to": "x" }));
+            if fails {
+                // It ends instead: nothing here would know where it is.
+                for person in [&mut host, &mut tom] {
+                    assert_eq!(kinds(&person.until("end"))[0], "end");
+                }
+                wait_for("the file to go", || !room.folder("doc").exists());
+                continue;
+            }
+            // However long that takes.
+            std::thread::sleep(SOON / 4);
+            assert!(host.heard().is_empty() && tom.heard().is_empty());
+            room.plan(|p| p.stuck = false);
+            assert_eq!(kinds(&tom.until("moved"))[0], "moved");
+            assert_eq!(kinds(&host.until("moved"))[0], "moved");
+        }
+    }
+
     /// A slow moment as sharing starts, when much else happens.
     #[test]
     fn a_session_whose_file_took_long_to_make_is_kept_all_the_same() {
@@ -1776,6 +2181,192 @@ mod file_tests {
             let last = &all[all.rfind(r#""r":"claim""#).unwrap()..];
             assert_eq!(last.matches(r#""r":"op""#).count(), 4);
         });
+    }
+
+    /// The document's owner closes it, someone else has it, and the owner gets it back, each with their
+    /// own files.
+    #[test]
+    fn a_session_goes_to_someone_else_and_back_on_disk() {
+        let [owners, mias] = [0, 1].map(|_| {
+            let room = room(SOON, Plan::default());
+            room.server.keep_files(Paused::new(room.root()));
+            room
+        });
+        owners.server.register("doc", "t", "h");
+        owners.server.has_way("doc", true);
+        let mut host = owners.hello("doc", "host");
+        host.until("welcome");
+        let bridge = owners.server.bridge();
+        assert!(bridge.let_in("doc", "mia's", "Mia"));
+        let (conn, rx) = bridge.connect_guest("doc", Some("mia's".into()));
+        let hello = json!({ "t": "hello", "v": 1, "token": "t", "client": "mia", "clientKey": "k", "name": "Mia", "canHost": true });
+        bridge.handle(conn, &hello.to_string());
+        let mut mia = Person {
+            bridge,
+            conn,
+            rx,
+            name: "mia".into(),
+            made: 0,
+        };
+        mia.until("welcome");
+        mia.change();
+        host.change();
+        host.until_change(2);
+        host.send(json!({ "t": "save", "seq": 2, "sha": "s2" }));
+        host.send(json!({ "t": "saved", "seq": 2, "sha": "s2" }));
+
+        // Mia's Writan writes it down from her copy, and says so. The owner's file says it before anyone hears.
+        host.send(json!({ "t": "hand-over" }));
+        let offer: Offer = serde_json::from_value(mia.one("offer")).unwrap();
+        let mut copy = read(&owners.root(), "doc");
+        copy.head.guest = Some(crate::collab::store::AsGuest {
+            id: "hers".into(),
+            client: "mia".into(),
+            client_key: "k".into(),
+            home: None,
+        });
+        let keys = [1, 2].map(|n| iroh::SecretKey::from_bytes(&[n; 32]));
+        let [at_home, at_hers] = [&keys[0], &keys[1]].map(|k| invite_for_tests(k, "doc"));
+        let home = Way {
+            invite: at_home.clone(),
+            seat: "mia's".into(),
+        };
+        let sign_with = keys[1].clone();
+        mias.server
+            .sign_with(p2p::signs_with((sign_with.clone(), sign_with)));
+        let hers = Paused::new(mias.root());
+        hers.ready(offer.clone(), copy, at_hers.clone(), Some(home))
+            .unwrap();
+        // It isn't hers before she hears the pass, whatever happens to her Writan.
+        let hers = Paused::new(mias.root());
+        assert!(hers.standing_in("hers").is_none() && hers.take("doc", false).is_err());
+        assert!(hers.listens().internet, "someone may bring it");
+        mia.send(json!({ "t": "ready", "lock": offer.lock, "to": at_hers }));
+        let moved: Place = serde_json::from_value(host.one("moved")).unwrap();
+        assert_eq!((moved.turn, &*moved.name), (1, "Mia"));
+        wait_for("the owner's to be put away", || {
+            !owners.server.has_session("doc")
+        });
+        // The owner's Writan knows from its file, also after a restart.
+        wait_for("the owner's file to be let go of", || {
+            Paused::new(owners.root()).at("doc").is_some()
+        });
+        let theirs = Paused::new(owners.root());
+        // Something else changed the file: that opens as it is, with an offer of the shared version.
+        assert!(matches!(
+            theirs.find("/a.docx", "other"),
+            Some(crate::collab::paused::Found::Changed(_))
+        ));
+        let went = crate::collab::paused::Found::Moved("doc".into(), moved.clone());
+        assert_eq!(theirs.find("/a.docx", "s2"), Some(went));
+        assert!(theirs.take("doc", false).is_err() && theirs.listens().internet);
+
+        // The owner's Writan brings hers the pass, in case nobody else could.
+        mias.server.keep_files(hers.clone());
+        let (owners_bridge, bridge) = (owners.server.bridge(), mias.server.bridge());
+        let [bring] = &owners_bridge.errands()[..] else {
+            panic!("it's known already");
+        };
+        assert_eq!((bring.what, &bring.to), (What::Passed, &at_hers));
+        assert!(!serde_json::to_string(bring).unwrap().contains(&moved.seat));
+        let wrong = Place {
+            pass: "other".into(),
+            ..bring.place.clone()
+        };
+        assert_eq!(
+            bridge.hear("doc", &wrong, false),
+            (Whereabouts::Unclear, false)
+        );
+        assert_eq!(
+            bridge.hear("doc", &bring.place, false),
+            (Whereabouts::Here(1), true)
+        );
+        assert_eq!(
+            bridge.hear("doc", &bring.place, false),
+            (Whereabouts::Here(1), false)
+        );
+        owners_bridge.told(bring, &Whereabouts::Here(1));
+        assert!(owners_bridge.errands().is_empty());
+        // Hers tells the owner's.
+        let [has] = &bridge.errands()[..] else {
+            panic!("they don't know");
+        };
+        assert_eq!((has.what, &has.to), (What::Has, &at_home));
+        assert_eq!(
+            owners_bridge.hear("doc", &has.place, true).0,
+            Whereabouts::There(1)
+        );
+        // Hers is in Shared with me, so there's nothing to say about it at launch, and it never goes by itself.
+        let years = std::time::SystemTime::now() + Duration::from_secs(1 << 27);
+        assert!(hers.check(years).is_empty());
+        assert_eq!(hers.standing_in("hers").as_deref(), Some("doc"));
+        let at_hers = mias.server.resume("doc", None).unwrap();
+        // It's still hers to tell the owner about while it's open.
+        assert_eq!(bridge.errands(), std::slice::from_ref(has));
+
+        // Mia goes on with it, and the owner comes back.
+        let (conn, rx) = bridge.connect_async("doc");
+        let mut hello = json!({ "t": "hello", "v": 1, "token": at_hers.token, "client": "mia", "clientKey": "k", "hostKey": at_hers.host_key });
+        bridge.handle(conn, &hello.to_string());
+        let mut mia = Person {
+            bridge: bridge.clone(),
+            conn,
+            rx,
+            name: "mia".into(),
+            made: 1,
+        };
+        assert_eq!(mia.until("welcome")[0]["ops"].as_array().unwrap().len(), 2);
+        mia.change();
+        mia.until_change(3);
+        let seat = crate::collab::relay::hashed(&moved.seat);
+        let (conn, rx) = bridge.connect_guest("doc", Some(seat));
+        hello = json!({ "t": "hello", "v": 1, "token": at_hers.token, "client": "host2", "clientKey": "k2", "canHost": true });
+        bridge.handle(conn, &hello.to_string());
+        let mut host = Person {
+            bridge,
+            conn,
+            rx,
+            name: "host2".into(),
+            made: 0,
+        };
+        host.until("welcome");
+        host.send(json!({ "t": "hand-over" }));
+        let offer: Offer = serde_json::from_value(host.one("offer")).unwrap();
+        let mut copy = read(&mias.root(), "doc");
+        copy.head.guest = None;
+        let lock = offer.lock.clone();
+        theirs.ready(offer, copy, at_home.clone(), None).unwrap();
+        // Until they hear the pass, the owner's file still says that she has it.
+        assert_eq!(theirs.at("doc").as_ref(), Some(&moved));
+        host.send(json!({ "t": "ready", "lock": lock, "to": at_home }));
+        let back: Place = serde_json::from_value(host.one("moved")).unwrap();
+        wait_for("Mia's to go", || !mias.server.has_session("doc"));
+        assert_eq!(
+            theirs.hear("doc", &back, false),
+            (Whereabouts::Here(2), true)
+        );
+        let theirs = Paused::new(owners.root());
+        // It's an ordinary session of the document again, with what the file has and what it doesn't.
+        assert_eq!(
+            theirs.find("/a.docx", "s2"),
+            Some(crate::collab::paused::Found::Same("doc".into()))
+        );
+        let (store, contents) = theirs.take("doc", false).unwrap();
+        assert_eq!(contents.ops().count(), 3);
+        assert_eq!(
+            contents.outline().on_disk(|p| p == "/a.docx", Some("s2")),
+            OnDisk::Holds(2)
+        );
+        drop(store);
+        // Hers knows where it went, for whoever comes there for it. After a while nobody does.
+        let hers = || Paused::new(mias.root());
+        wait_for("Mia's file to be let go of", || hers().at("doc").is_some());
+        let hers = hers();
+        assert_eq!(hers.at("doc").unwrap().turn, 2);
+        let after =
+            |days: u64| std::time::SystemTime::now() + Duration::from_secs(days * 24 * 60 * 60);
+        assert!(hers.check(after(59)).is_empty() && hers.ids() == ["doc"]);
+        assert!(hers.check(after(61)).is_empty() && hers.ids().is_empty());
     }
 
     #[test]
@@ -1987,6 +2578,7 @@ mod file_tests {
                 seat: seat.clone(),
                 name: "Lee".into(),
                 removed,
+                first: None,
             })
         };
         let claim = |client: &str, key: &str, seat: &str| {

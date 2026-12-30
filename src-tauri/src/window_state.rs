@@ -550,7 +550,10 @@ pub fn save_on_exit<R: Runtime>(app: &AppHandle<R>) {
         app.get_webview_window("main"),
         app.try_state::<Arc<Tracker>>(),
     ) {
-        settle(&window, &tracker);
+        // One that's out of sight already (`hideWindow` in platform.ts) was looked at before.
+        if window.is_visible().unwrap_or(true) {
+            settle(&window, &tracker);
+        }
     }
 }
 

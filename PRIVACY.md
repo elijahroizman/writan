@@ -119,7 +119,9 @@ Sharing sends the document, its name, every change and everyone's cursor to the 
 
 **Over the internet,** the computers connect directly when they can. When they can't, and always for someone in a browser, the traffic goes through relay servers run by n0, the company behind the networking library Writan uses. The relays can't read it. While a session is open, Writan also publishes a key and the address of its relay to n0's directory, so the other computers can find it.
 
-**That key stays the same** from the first time you share, so people you let in can come back after you restart Writan. It's random and says nothing about you, but n0 could tell that two sessions came from the same computer. Opening a document whose sharing is paused connects to these services again, as sharing it did.
+**That key stays the same** from the first time you share or join a document, so people you let in can come back after you restart Writan. It's random and says nothing about you, but n0 could tell that two sessions came from the same computer. Opening a document whose sharing is paused connects to these services again, as sharing it did.
+
+**If the person sharing closes the document, someone else in it can carry it on.** So that nobody waits long for this, the Writan of everyone in it can be reached through these services meanwhile. The others' computers then connect to theirs in the same way, so they learn each other's IP addresses. Writan doesn't show these. While someone has a document for someone else, or may have, both computers' Writan connects to these services as soon as it starts, even if you don't open the document. That's how the owner gets everyone's changes back.
 
 **Documents others share with you stay on your computer too,** so you can open them while the other person is away. Writan deletes that copy when sharing ends, when you take the document off **Shared with me**, or 14 days after you last opened it, unless it has changes that never reached them. Then it asks you.
 

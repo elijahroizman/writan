@@ -175,6 +175,8 @@ export type GoneOn =
     }
   /** Something else changed the file, so its session stays paused. */
   | { state: 'changed'; session: string }
+  /** Someone else has it for this person. */
+  | { state: 'moved'; session: string; at: Where }
 
 /** Goes on sharing the document at `path`, which now has the bytes `sha` is the digest of. Null when
  * its sharing isn't paused. */
@@ -183,6 +185,67 @@ export async function resume(path: string, sha: string): Promise<GoneOn | null> 
   await listenOnce()
   const { invoke } = await import('@tauri-apps/api/core')
   return invoke<GoneOn | null>('collab_resume', { path, sha })
+}
+
+/** Where a session is that went from one computer to another (src-tauri/src/collab/turns.rs). */
+export interface Where {
+  turn: number
+  /** An invite, whose key lets nobody in. */
+  to: string
+  /** Whose computer it is. */
+  name?: string
+  /** This person's seat there. */
+  seat: string
+  /** For whoever has it there, who may not know yet. */
+  pass?: string
+  /** It's its owner's. Only this page's. */
+  home?: boolean
+}
+
+/** How to get into a session that's on this computer (`Held` in src-tauri/src/collab/mod.rs). */
+export interface Held {
+  session: string
+  token: string
+  hostKey: string
+  localUrl: string
+  saved: number | null
+}
+
+/** Has this computer ready to have a session it's offered, as the relay said it, from its copy `id`. `home`: the way to
+ * its owner, when that's someone else. Resolves to where this computer can be reached for it. */
+export async function readyFor(id: string, offer: string, home: { invite: string; seat: string } | null): Promise<string> {
+  await listenOnce()
+  const { invoke } = await import('@tauri-apps/api/core')
+  return invoke<string>('collab_ready', { id, offer, home, build: BUILD })
+}
+
+/** An offer that never counted. */
+export async function dropOffer(session: string, lock: string): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  await invoke('collab_forget', { session, lock }).catch((err) => console.warn(err))
+}
+
+/** What this computer's Writan knows of where a session is, once it heard that it's `at`. When it's here, it's open.
+ * `own`: it's of this person's own document, whose `file` is `[path, digest]`. */
+export async function known(session: string, at: Where | null, own: boolean, file: [string, string] | null): Promise<{ here: Held } | { there: Where } | null> {
+  await resetNative()
+  await listenOnce()
+  const { invoke } = await import('@tauri-apps/api/core')
+  return invoke('collab_known', { session, at, own, file })
+}
+
+/** The session of a document in Shared with me when it's on this computer, or null. */
+export async function held(id: string): Promise<Held | null> {
+  await resetNative()
+  await listenOnce()
+  const { invoke } = await import('@tauri-apps/api/core')
+  return invoke('collab_held', { id })
+}
+
+/** Keeps a copy of this person's own session, which someone else has now, to follow it there with. */
+export async function followOwn(session: string, who: Record<string, string>): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  await invoke('collab_follow', { session, who })
 }
 
 /** Goes on sharing a paused session's document, whatever its file is now. */
@@ -215,6 +278,8 @@ export async function approveJoin(request: string, allow: boolean): Promise<void
 /** What the sharer's app says about guests asking to join. */
 export interface HostEvents {
   joinRequest(request: JoinRequest): void
+  /** There's news of where this session is (`collab-heard`). */
+  heardOf(session: string): void
 }
 
 let hostEvents: HostEvents | null = null
@@ -229,6 +294,7 @@ function listenOnce() {
   listening ??= (async () => {
     const { listen } = await import('@tauri-apps/api/event')
     await listen<JoinRequest>('collab-join-request', (e) => hostEvents?.joinRequest(e.payload))
+    await listen<string>('collab-heard', (e) => hostEvents?.heardOf(e.payload))
   })()
   return listening
 }
@@ -247,16 +313,16 @@ export interface Back {
  * with. An agent joins with its person's seat (`as`), and closing the Join dialog doesn't give it
  * up. In the app, `keep` has what it hears kept on this computer (`Who` in src-tauri/src/collab/guests.rs).
  */
-export async function connectP2p(url: string, name: string, events: TransportEvents, as?: Back, keep?: Record<string, string>): Promise<{ transport: Transport; token: string; seat: string }> {
+export async function connectP2p(url: string, name: string, events: TransportEvents, as?: Back, keep?: Record<string, string>, at?: Where): Promise<{ transport: Transport; token: string; seat: string }> {
   // Numbered before anything waits, so `cancelJoins` covers it from the start, even when Rust
   // hears the cancel first.
   const attempt = as && !as.attended ? null : ++joinAttempts
-  if (isWeb) return (await import('./webJoin')).connectWeb(url, name, events, as)
+  if (isWeb) return (await import('./webJoin')).connectWeb(url, name, events, as, at)
   await resetNative()
   const { invoke } = await import('@tauri-apps/api/core')
   let joined: { token: string; seat: string } | undefined
   const { transport } = await native(async (channel) => {
-    const info = await invoke<{ conn: number; token: string; seat: string }>('collab_connect_p2p', { url, name, attempt, seat: as?.seat ?? null, agent: as?.agent ?? null, resume: as?.resume ?? false, engine: BUILD.engine, keep: keep ?? null, events: channel })
+    const info = await invoke<{ conn: number; token: string; seat: string }>('collab_connect_p2p', { url, name, attempt, seat: as?.seat ?? null, agent: as?.agent ?? null, resume: as?.resume ?? false, engine: BUILD.engine, at: at ?? null, keep: keep ?? null, events: channel })
     joined = info
     return info.conn
   }, events)

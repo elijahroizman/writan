@@ -572,6 +572,8 @@ function AutosaveChip() {
   const status = useAutosaveStatus((s) => s[activeId])
   // Following someone else's shared document: the file is theirs.
   const keeper = useCollab(() => keeperOf(activeId))
+  // On this computer until its owner is back.
+  const standing = useCollab((s) => !!s[activeId]?.keeper)
   // A picture opened out of a document saves back into it.
   const owner = useWorkspace((s) => {
     const cur = s.tabs.find((t) => t.id === s.activeId)
@@ -594,9 +596,9 @@ function AutosaveChip() {
   }
   if (keeper !== null) {
     return (
-      <span className="autosave-chip" role="status" title={`${keeper} has this document’s file and saves it. Your changes go to them as you make them.`}>
+      <span className="autosave-chip" role="status" title={standing ? `${keeper} gets everyone’s changes when they open it again. Until then this computer has them.` : `Your changes go to ${keeper} as you make them.`}>
         <Users size={14} />
-        <span>On {keeper}’s computer</span>
+        <span>{standing ? `${keeper}’s document` : `On ${keeper}’s computer`}</span>
       </span>
     )
   }
