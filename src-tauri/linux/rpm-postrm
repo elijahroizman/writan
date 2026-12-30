@@ -2,10 +2,16 @@
 # Removing Writan also removes the dnf repository its install added. rpm runs this with 0
 # when the package is erased, and with 1 after an upgrade, which keeps the file.
 # workspace.repo is the name used before the rename.
+#
+# A stable package from before nightlies were held back leaves excludepkgs=writan in the file. So the
+# nightly it replaces takes the line out here, once its own files are gone. After a newer nightly
+# /usr/share/writan/nightly is still there, and so the line stays.
 set -e
 
 if [ "$1" = 0 ]; then
   rm -f /etc/yum.repos.d/writan.repo /etc/yum.repos.d/workspace.repo
+elif [ ! -e /usr/share/writan/nightly ] && [ -f /etc/yum.repos.d/writan.repo ]; then
+  sed -i '/^excludepkgs=writan$/d' /etc/yum.repos.d/writan.repo
 fi
 
 exit 0

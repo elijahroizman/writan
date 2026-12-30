@@ -49,6 +49,7 @@ import { showDialog } from '../../lib/dialogs'
 import * as platform from '../../lib/platform'
 import { pastesPlain } from '../../lib/richText'
 import { keysFor, withKeys } from '../../state/shortcuts'
+import { useTabbedSidebars } from '../../state/settings'
 import { SHORT_WINDOW, useTileFit } from '../../state/tileFit'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
@@ -71,6 +72,8 @@ import { NOT_ANIMATING, type Animating } from './animations/rows'
 import type { CommentActions, DraftComment } from './CommentsPanel'
 import type { DesignStrip as DesignStripType } from './DesignStrip'
 import { addMaster, canGroup, Inspector, masterCount, placeOfLayout, placeOfMaster } from './Inspector'
+
+const TabbedInspector = lazy(() => import('./TabbedInspector').then((m) => ({ default: m.Inspector })))
 import { loadImage } from './loadImage'
 import { NotesPane } from './Notes'
 import type { Audience } from './audience'
@@ -1425,32 +1428,38 @@ const DeckInspector = memo(function DeckInspector({
     selectedIds: snap.selectedIds,
     selectedElement,
   }
+  const tabbed = useTabbedSidebars()
   const canArrange = (how: Restack) => snap.restack.includes(how)
-  return (
-    <Inspector
-      deck={deck}
-      tabId={tabId}
-      onInsertImage={callbacks.onInsertImage}
-      onInsertTable={callbacks.onInsertTable}
-      onInsertVideo={callbacks.onInsertVideo}
-      onInsertClip={callbacks.onInsertClip}
-      onNewSlide={callbacks.onNewSlide}
-      onPresent={callbacks.onPresent}
-      onDeleteSlides={callbacks.onDeleteSlides}
-      onArrange={callbacks.onArrange}
-      canArrange={canArrange}
-      onCrop={croppable(selectedElement, snap.selectedIds.length) ? callbacks.onCrop : null}
-      onEditImage={callbacks.onEditImage}
-      onPlayVideo={callbacks.onPlayVideo}
-      excelLinks={excelLinks}
-      onOpenExcelModal={callbacks.onOpenExcelModal}
-      onOpenExcelSource={callbacks.onOpenExcelSource}
-      onOpenMathModal={callbacks.onOpenMathModal}
-      onEditMathModal={callbacks.onEditMathModal}
-      onEditLayouts={callbacks.onEditLayouts}
-      comments={comments}
-      animating={animating}
-    />
+  const inspecting = {
+    deck,
+    tabId,
+    onInsertImage: callbacks.onInsertImage,
+    onInsertTable: callbacks.onInsertTable,
+    onInsertVideo: callbacks.onInsertVideo,
+    onInsertClip: callbacks.onInsertClip,
+    onNewSlide: callbacks.onNewSlide,
+    onPresent: callbacks.onPresent,
+    onDeleteSlides: callbacks.onDeleteSlides,
+    onArrange: callbacks.onArrange,
+    canArrange,
+    onCrop: croppable(selectedElement, snap.selectedIds.length) ? callbacks.onCrop : null,
+    onEditImage: callbacks.onEditImage,
+    onPlayVideo: callbacks.onPlayVideo,
+    excelLinks,
+    onOpenExcelModal: callbacks.onOpenExcelModal,
+    onOpenExcelSource: callbacks.onOpenExcelSource,
+    onOpenMathModal: callbacks.onOpenMathModal,
+    onEditMathModal: callbacks.onEditMathModal,
+    onEditLayouts: callbacks.onEditLayouts,
+    comments,
+    animating,
+  }
+  return tabbed ? (
+    <Suspense fallback={null}>
+      <TabbedInspector {...inspecting} />
+    </Suspense>
+  ) : (
+    <Inspector {...inspecting} />
   )
 })
 

@@ -44,6 +44,7 @@ try {
   check('and dragging it moves it', now.fill.stops[1][0] === 75, JSON.stringify(now.fill.stops))
   await type(fill, '∠', 45)
   await choose('Effects', 'Shadow', 'Bottom right').catch(async () => {
+    await page.getByRole('button', { name: 'Effects' }).click()
     await choose('Effects', 'Shadow', 'Bottom right')
   })
   await choose('Effects', 'Reflection', 'Half, touching')

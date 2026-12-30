@@ -137,7 +137,8 @@ try {
   await box.fill('All of it')
   await card.getByRole('button', { name: 'Comment', exact: true }).click()
   await said(['All of it'])
-  const all = await allMarks()
+  // The card shows once the first page has its mark. The other pages get theirs after it, one by one.
+  const all = await settled(allMarks, (now) => now.every((m) => m.length))
   assert.deepEqual(all.map((m) => m.map((x) => [x.Subtype, x.Contents ?? null])), [[['/Highlight', 'All of it'], ['/Popup', null]], ...[1, 2, 3].map(() => [['/Highlight', '']])])
   await press(/^Undo/)
   await settled(async () => (await allMarks()).flat().length, (n) => n === 0)

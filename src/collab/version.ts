@@ -57,8 +57,8 @@ export async function checkVersion(payload: string, code: string): Promise<void>
   const newerThere = newer(version, BUILD.version)
   const older = newer(BUILD.version, version)
   const theirs = newerThere ? 'a newer version' : older ? 'an older version' : 'a different build'
-  // A copy that follows stable releases doesn't get a nightly by updating.
-  const update = !isWeb && newerThere && (!isNightlyVersion(version) || getUpdateChannel() === 'nightly')
+  // Updating gets only the channel's own releases: nightlies on nightly, stable ones on stable.
+  const update = !isWeb && newerThere && isNightlyVersion(version) === (getUpdateChannel() === 'nightly')
   const ways: string[] = []
   if (update) ways.push('update yours')
   else if (!isWeb && older) ways.push('ask them to update theirs')

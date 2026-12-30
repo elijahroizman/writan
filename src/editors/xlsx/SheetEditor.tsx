@@ -9,6 +9,7 @@ import {
   ArrowDownAZ,
   ArrowDownZA,
   ArrowUpDown,
+  Baseline,
   Funnel,
   Grid2x2,
   RotateCw,
@@ -69,12 +70,12 @@ import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls,
 import { CropOverlay, type Rect } from '../../components/CropOverlay'
 import { finishAltText } from '../AltText'
 import { loadImage } from '../pptx/loadImage'
-import { Act, ActGrid, BlockRow, ColorDots, Count, FormatPainter, InsertBlock, painterActions, TabbedBlocks, TEXT_COLORS, Tools } from '../blocks'
+import { Act, ActGrid, BlockRow, ColorButton, Count, FormatPainter, InspectorBlocks, painterActions, Tools } from '../blocks'
 import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
-import { Button, CenterState, Checkbox, ColorField, IconButton, NumberField, PopoverMenu, Section, SelectField, Switch, TextField } from '../../components/ui'
+import { Button, CenterState, Checkbox, ColorField, IconButton, NumberField, PopoverMenu, Section, SelectField, Switch, TextField, ThemeColorsButton } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
-import type { CellComment, SelectionStats, SortPlan } from '../../engine/sheets/engine'
+import type { CellComment, SelectionStats, SortPlan, TableView } from '../../engine/sheets/engine'
 import { forgetCopy, readClipboard } from '../../engine/sheets/clipboard'
 import { cellFill, columnName, fillPatch, PROTECTED, SheetsEngine } from '../../engine/sheets/engine'
 import { formatCode } from '../../engine/sheets/formatCode'
@@ -111,6 +112,7 @@ import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { registerOpenWorkbook, updateOpenWorkbookMeta } from '../../links/excelLinks'
 import './sheets.css'
 import { showPartHistory } from '../../state/partHistory'
+import { useTabbedSidebars } from '../../state/settings'
 import { useShared } from '../../collab/useShared'
 import { PeerDots } from '../../collab/cursors'
 import { keyLabel } from '../../lib/keys'
@@ -127,6 +129,8 @@ import { kindsFor, needsOf } from './chartKinds'
 const ChartPanel = preloadable(() => import('./ChartPanel'))
 const SparkPanel = preloadable(() => import('./SparkPanel'))
 const ShapePanel = preloadable(() => import('./ShapePanel'))
+const TabbedShapePanel = preloadable(() => import('./TabbedShapePanel'))
+const TabbedInspector = preloadable(() => import('./TabbedInspector').then((m) => ({ default: m.SheetInspector })))
 const SparkDialog = preloadable(() => import('./SparkDialog'))
 const PivotPanel = preloadable(() => import('./PivotPanel'))
 const PivotDialogs = preloadable(() => import('./PivotDialogs'))
@@ -139,9 +143,7 @@ const FormulaHelp = preloadable(() => import('./FormulaHelp').then((m) => ({ def
 const HeaderDialog = preloadable(() => import('./PageSetup').then((m) => ({ default: m.HeaderDialog })))
 const PageEndsWatch = preloadable(() => import('./PageSetup').then((m) => ({ default: m.PageEndsWatch })))
 const LazyPageFields = preloadable(() => import('./PageSetup').then((m) => ({ default: m.PageFields })))
-const LazyTableStyle = preloadable(() => import('./RulesPanel').then((m) => ({ default: m.TableStyle })))
-const LazyTableOptions = preloadable(() => import('./RulesPanel').then((m) => ({ default: m.TableOptions })))
-const LazyTableAltText = preloadable(() => import('./RulesPanel').then((m) => ({ default: m.TableAltText })))
+const LazyTableSection = preloadable(() => import('./RulesPanel').then((m) => ({ default: m.TableSection })))
 const LazyConditionalRules = preloadable(() => import('./RulesPanel').then((m) => ({ default: m.ConditionalRules })))
 const LazyValidationRule = preloadable(() => import('./RulesPanel').then((m) => ({ default: m.ValidationRule })))
 const FilterMenu = preloadable(() => import('./SortFilter').then((m) => ({ default: m.FilterMenu })))
@@ -296,6 +298,7 @@ export default function SheetEditor({ tab, active }: EditorProps) {
 }
 
 function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
+  const tabbed = useTabbedSidebars()
   // Parent shell subscribes ONLY to sheet switches and content revisions, NOT cell caret/selection
   // ticks — moving across cells with arrow keys skips reconciling Book, Workbench, sidebar, and bars.
   const { sheet } = useEngineSelector(
@@ -1023,7 +1026,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     preloadChartSvg()
     if (!engine.commandsHere) void engine.loadCommands().catch(() => {})
     const items: MenuEntry[] = kindsFor(!!engine.pivotAt()).map((k) => ({ label: `${k.label} chart`, icon: k.icon, onSelect: () => insertChart(k.kind) }))
-    setMenu({ x, y, items: [...items, { label: 'Sparklines…', icon: <Activity size={14} />, separatorBefore: true, onSelect: openSparks }] })
+    if (tabbed) items.push({ label: 'Sparklines…', icon: <Activity size={14} />, separatorBefore: true, onSelect: openSparks })
+    setMenu({ x, y, items })
   }
   const chartMenu = (index: number, x: number, y: number) =>
     setMenu({
@@ -2058,6 +2062,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         })
       },
       onChartChange: (patch: Record<string, unknown>) => actionsRef.current.setChart(patch),
+      onOpenSparks: () => actionsRef.current.openSparks(),
       onAskLink: () => actionsRef.current.askLink(),
       onCancelLink: () => actionsRef.current.cancelLink(),
       onPickPictures: () => actionsRef.current.pickPictures(),
@@ -2130,6 +2135,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     />
   )
 
+  const Shapes = tabbed ? TabbedShapePanel : ShapePanel
   const object = chart ? (
     <ChartPanel
       key={`${sheet}-${chartSel}`}
@@ -2141,10 +2147,37 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       }}
     />
   ) : shapes ? (
-    <ShapePanel key={picked.join()} view={shapes} theme={engine.theme} onChange={changeShapes} onCrop={() => startCrop()} onDelete={() => deleteShapes()} onDuplicate={() => duplicateShapes()} onGroup={groupShapes} draw={(w, h) => engine.doc.shapeOutlines(w, h) ?? '{}'} pickPicture={pickFill} />
+    <Shapes key={picked.join()} view={shapes} theme={engine.theme} onChange={changeShapes} onCrop={() => startCrop()} onDelete={() => deleteShapes()} onDuplicate={() => duplicateShapes()} onGroup={groupShapes} draw={(w, h) => engine.doc.shapeOutlines(w, h) ?? '{}'} pickPicture={pickFill} />
   ) : slicer ? (
     <SlicerPanel key={slicer.name} engine={engine} view={slicer} onChange={(op) => changeSlicer(slicer.name, op)} />
   ) : null
+  const inspecting = {
+    engine,
+    path: tab.path,
+    chartNote,
+    onPickPictures: stableInspector.onPickPictures,
+    onOpenShapeMenu: stableInspector.onOpenShapeMenu,
+    onTextBox: stableInspector.onTextBox,
+    onSparks: stableInspector.onSparks,
+    onFormat: stableInspector.onFormat,
+    onRun: stableInspector.onRun,
+    onOpenChartTypeMenu: stableInspector.onOpenChartTypeMenu,
+    onOpenFreezeMenu: stableInspector.onOpenFreezeMenu,
+    setPage: stableInspector.setPage,
+    onBreaksMenu: stableInspector.onBreaksMenu,
+    onGroupMenu: stableInspector.onGroupMenu,
+    onHeaders: stableInspector.onHeaders,
+    sortFilter: stableInspector.sortFilter,
+    pivots: stablePivots,
+    onMerge: stableInspector.onMerge,
+    onOpenBordersMenu: stableInspector.onOpenBordersMenu,
+    letterLook,
+    draftComment,
+    noteAsked,
+    comments: stableComments,
+    linkAsked,
+    links: stableLinks,
+  }
 
   return (
     <Workbench
@@ -2152,39 +2185,18 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       left={left}
       leftFooter={<SheetFooterCount engine={engine} />}
       right={
-        // A button leaves the keyboard with the cells when they have it, so typing and undo go on there.
-        <div className="sheet-blocks" onMouseDown={object ? undefined : keepKeysInCells}>
-          <SheetInspector
-            object={object}
-            engine={engine}
-            path={tab.path}
-            chartNote={chartNote}
-            onPickPictures={stableInspector.onPickPictures}
-            onOpenShapeMenu={stableInspector.onOpenShapeMenu}
-            onTextBox={stableInspector.onTextBox}
-            onSparks={stableInspector.onSparks}
-            onFormat={stableInspector.onFormat}
-            onRun={stableInspector.onRun}
-            onOpenChartTypeMenu={stableInspector.onOpenChartTypeMenu}
-            onOpenFreezeMenu={stableInspector.onOpenFreezeMenu}
-            setPage={stableInspector.setPage}
-            onBreaksMenu={stableInspector.onBreaksMenu}
-            onGroupMenu={stableInspector.onGroupMenu}
-            onHeaders={stableInspector.onHeaders}
-            sortFilter={stableInspector.sortFilter}
-            pivots={stablePivots}
-            onMerge={stableInspector.onMerge}
-            onOpenBordersMenu={stableInspector.onOpenBordersMenu}
-            letterLook={letterLook}
-            draftComment={draftComment}
-            noteAsked={noteAsked}
-            comments={stableComments}
-            linkAsked={linkAsked}
-            onAskLink={stableInspector.onAskLink}
-            onCancelLink={stableInspector.onCancelLink}
-            links={stableLinks}
-          />
-        </div>
+        tabbed ? (
+          <div className="sheet-blocks" onMouseDown={object ? undefined : keepKeysInCells}>
+            <TabbedInspector {...inspecting} object={object} onAskLink={stableInspector.onAskLink} onCancelLink={stableInspector.onCancelLink} />
+          </div>
+        ) : (
+          object ?? (
+            // A button leaves the keyboard with the cells when they have it, so typing and undo go on there.
+            <div className="sheet-blocks" onMouseDown={keepKeysInCells}>
+              <SheetInspector {...inspecting} onOpenSparks={stableInspector.onOpenSparks} />
+            </div>
+          )
+        )
       }
     >
       <div className="sheet-stage">
@@ -2643,8 +2655,8 @@ const keepKeysInCells = (e: React.MouseEvent) => {
 const SheetInspector = memo(function SheetInspector({
   engine,
   path,
-  object,
   chartNote,
+  onOpenSparks,
   onPickPictures,
   onOpenShapeMenu,
   onTextBox,
@@ -2666,15 +2678,12 @@ const SheetInspector = memo(function SheetInspector({
   noteAsked,
   comments,
   linkAsked,
-  onAskLink,
-  onCancelLink,
   links,
 }: {
   engine: SheetsEngine
   path: string | null
-  /** The controls of the chart, shapes or slicer selected on the sheet. */
-  object: React.ReactNode
   chartNote: string | null
+  onOpenSparks: () => void
   onPickPictures: () => void
   onOpenShapeMenu: (x: number, y: number) => void
   onTextBox: () => void
@@ -2697,91 +2706,64 @@ const SheetInspector = memo(function SheetInspector({
   noteAsked: { id: string } | null
   comments: CommentActions
   linkAsked: number
-  onAskLink: () => void
-  onCancelLink: () => void
   links: { open: (link: { address: string }) => void; set: (typed: string | null) => void }
 }) {
   const csv = useEngineSelector(engine, (e) => e.state.csv, false)
   const inPivot = useEngineSelector(engine, (e) => !!e.pivotAt(), false)
   const sparked = useEngineSelector(engine, (e) => !!e.cell?.spark, false)
-  const tabled = useEngineSelector(engine, (e) => !!e.cell?.table, false)
-  const commented = useEngineSelector(engine, (e) => e.commentsOf(e.state.sheet).length > 0, false)
-  const link = useEngineSelector(engine, (e) => ({ is: !!e.cell?.link, at: `${e.state.sheet}:${e.state.focus.join()}` }), { is: false, at: '' })
-  // The cell a link was asked for on, until another is picked: its field shows, and only then takes the keyboard.
-  const asked = useRef({ times: 0, at: '' })
-  if (asked.current.times !== linkAsked) asked.current = { times: linkAsked, at: linkAsked ? link.at : '' }
-  else if (asked.current.at !== link.at) asked.current.at = ''
-  const asking = asked.current.at ? linkAsked : 0
-  const linking = link.is || !!asking
-  const inserts = (icons: boolean) => (
-    <InsertBlock icons={icons}>
-      <ActGrid icons={icons}>
-        <Act
-          icon={<ChartColumn size={15} />}
-          label="Chart"
-          aria-label="Insert chart"
-          onClick={(e) => {
-            const r = e.currentTarget.getBoundingClientRect()
-            onOpenChartTypeMenu(r.left, r.bottom + 4)
-          }}
-        />
-        <Act icon={<ImageIcon size={15} />} label="Picture" aria-label="Insert picture…" onClick={onPickPictures} />
-        <Act
-          icon={<ShapesIcon size={15} />}
-          label="Shape"
-          aria-label="Insert shape"
-          onClick={(e) => {
-            const r = e.currentTarget.getBoundingClientRect()
-            onOpenShapeMenu(r.left, r.bottom + 4)
-          }}
-        />
-        <Act icon={<Type size={15} />} label="Text box" aria-label="Insert text box" onClick={onTextBox} />
-        <Act icon={<Link size={15} />} label="Link" active={link.is} title={withKeys('Add or edit link', 'xlsx.link')} onClick={onAskLink} />
-        <Act icon={<MessageSquarePlus size={15} />} label="Comment" aria-label="Insert comment" title={withKeys('Add comment', 'xlsx.comment')} onClick={() => comments.add(false)} />
-      </ActGrid>
-      {chartNote && <p className="ed-empty">{chartNote}</p>}
-    </InsertBlock>
-  )
-  // Their blocks need the room.
-  const compact = inPivot || sparked || tabled || linking
   return (
-    <TabbedBlocks
+    <InspectorBlocks
       kind="xlsx"
-      names={tabled ? { 'sort-filter': 'Table' } : undefined}
-      asked={[draftComment, noteAsked, linkAsked]}
-      edit={
-        object && (
-          <>
-            {object}
-            {inserts(true)}
-          </>
-        )
-      }
-      aside={[...(inPivot ? ['rows-columns'] : []), ...(commented || draftComment ? [] : ['comments'])]}
       blocks={{
         pivot: inPivot && <PivotPanel engine={engine} actions={pivots} />,
         sparklines: sparked && <SparkPanel engine={engine} onChange={onSparks} />,
         cells: (
           <CellNumberFormatSection engine={engine} onFormat={onFormat}>
-            <CellTextSection engine={engine} letters={letterLook} onFormat={onFormat} onOpenBordersMenu={onOpenBordersMenu} />
-            <CellAlignFields engine={engine} onFormat={onFormat} onMerge={onMerge} />
+            <CellTextSection engine={engine} letters={letterLook} onFormat={onFormat} />
           </CellNumberFormatSection>
         ),
+        alignment: <CellAlignSection engine={engine} onFormat={onFormat} onMerge={onMerge} onOpenBordersMenu={onOpenBordersMenu} />,
         comments: !csv && <CommentsSectionShell engine={engine} draft={draftComment} editing={noteAsked} actions={comments} />,
-        link: !csv && linking && <LinkSection engine={engine} asked={asking} onCancel={onCancelLink} onOpen={links.open} onSet={links.set} />,
-        'sort-filter': <DataSection engine={engine} actions={sortFilter} onRun={onRun} onPivot={() => pivots.open({ kind: 'create' })} onSlicers={pivots.slicers} />,
-        chart: !csv && inserts(compact),
-        'table-more': !csv && tabled && <LazyTableOptions engine={engine} onRun={onRun} />,
-        'alt-table': !csv && tabled && <LazyTableAltText engine={engine} onRun={onRun} />,
+        link: !csv && <LinkSection engine={engine} asked={linkAsked} onOpen={links.open} onSet={links.set} />,
+        'sort-filter': <SortFilterSection engine={engine} actions={sortFilter} />,
+        chart: !csv && (
+          <Section title="Insert">
+            <ActGrid>
+              <Act
+                icon={<ChartColumn size={15} />}
+                label="Chart"
+                aria-label="Insert chart"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect()
+                  onOpenChartTypeMenu(r.left, r.bottom + 4)
+                }}
+              />
+              <Act icon={<Activity size={15} />} label="Sparklines" aria-label="Insert sparklines…" title="Small charts in cells" onClick={onOpenSparks} />
+              <Act icon={<ImageIcon size={15} />} label="Picture" aria-label="Insert picture…" onClick={onPickPictures} />
+              <Act
+                icon={<ShapesIcon size={15} />}
+                label="Shape"
+                aria-label="Insert shape"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect()
+                  onOpenShapeMenu(r.left, r.bottom + 4)
+                }}
+              />
+              <Act icon={<Type size={15} />} label="Text box" aria-label="Insert text box" onClick={onTextBox} />
+            </ActGrid>
+            {chartNote && <p className="ed-empty">{chartNote}</p>}
+          </Section>
+        ),
+        table: !csv && <TableSectionShell engine={engine} onRun={onRun} onPivot={() => pivots.open({ kind: 'create' })} onSlicers={pivots.slicers} />,
         conditional: !csv && <ConditionalSectionShell engine={engine} onRun={onRun} />,
         validation: !csv && <ValidationSectionShell engine={engine} onRun={onRun} />,
-        'rows-columns': <RowsColumnsSection engine={engine} onRun={onRun} onOpenFreezeMenu={onOpenFreezeMenu} onGroupMenu={onGroupMenu} />,
+        'rows-columns': <SheetGridSizeSection engine={engine} onRun={onRun} onOpenFreezeMenu={onOpenFreezeMenu} onGroupMenu={onGroupMenu} />,
         'page-setup': !csv && <PageSetupSectionShell engine={engine} setPage={setPage} onBreaksMenu={onBreaksMenu} onHeaders={onHeaders} />,
         sheet: !csv && <SheetMetaSection engine={engine} onRun={onRun} />,
         encoding: csv && <EncodingSection engine={engine} onRun={onRun} />,
         check: <CheckSection doc={{ kind: 'xlsx', engine }} />,
         file: (
-          <Section title="File">
+          <Section title="File" collapsible defaultOpen={false}>
             <p className="ed-empty">{path ? path.replace(/^\/Users\/[^/]+/, '~') : 'Not saved yet'}</p>
           </Section>
         ),
@@ -2794,7 +2776,7 @@ const SheetInspector = memo(function SheetInspector({
 const TYPED = '\0'
 
 /** The Cells block: its head names the selected cells, then the number format; the text tools come in as children. */
-const CellNumberFormatSection = memo(function CellNumberFormatSection({
+export const CellNumberFormatSection = memo(function CellNumberFormatSection({
   engine,
   onFormat,
   children,
@@ -2863,12 +2845,10 @@ const CellTextSection = memo(function CellTextSection({
   engine,
   letters,
   onFormat,
-  onOpenBordersMenu,
 }: {
   engine: SheetsEngine
   letters: TextLook | null
   onFormat: (patch: Record<string, unknown>) => void
-  onOpenBordersMenu: (x: number, y: number) => void
 }) {
   const cell = useEngineSelector(
     engine,
@@ -2921,25 +2901,16 @@ const CellTextSection = memo(function CellTextSection({
             </IconButton>
           </>
         )}
+        <ColorButton value={t.color} label="Text color" icon={<Baseline size={15} />} onChange={(hex) => onFormat({ color: hex })} />
+        {!t.csv && <ThemeColorsButton theme={engine.theme} value={t.color} onPick={(color) => onFormat({ color })} />}
       </Tools>
-      <ColorDots value={t.color} colors={TEXT_COLORS} label="Text color" theme={t.csv ? undefined : engine.theme} onChange={(color) => onFormat({ color })} />
-      <CellFillFields look={fill} accent={engine.theme.find((c) => c[0] === 'accent1')?.[1] ?? '#4472C4'} theme={t.csv ? undefined : engine.theme} onChange={(look) => onFormat(fillPatch(look))}>
-        <Act
-          icon={<Grid2x2 size={15} />}
-          label="Borders"
-          aria-haspopup="menu"
-          onClick={(e) => {
-            const r = e.currentTarget.getBoundingClientRect()
-            onOpenBordersMenu(r.left, r.bottom + 4)
-          }}
-        />
-      </CellFillFields>
+      <CellFillFields look={fill} accent={engine.theme.find((c) => c[0] === 'accent1')?.[1] ?? '#4472C4'} theme={t.csv ? undefined : engine.theme} onChange={(look) => onFormat(fillPatch(look))} />
     </>
   )
 })
 
 /** The lines people reach for, by Excel's names. It has seven more, which stay in a file that has them. */
-const BORDER_LINES = [
+export const BORDER_LINES = [
   { value: 'thin', label: 'Thin' },
   { value: 'medium', label: 'Medium' },
   { value: 'thick', label: 'Thick' },
@@ -2948,14 +2919,16 @@ const BORDER_LINES = [
   { value: 'double', label: 'Double' },
 ]
 
-const CellAlignFields = memo(function CellAlignFields({
+const CellAlignSection = memo(function CellAlignSection({
   engine,
   onFormat,
   onMerge,
+  onOpenBordersMenu,
 }: {
   engine: SheetsEngine
   onFormat: (patch: Record<string, unknown>) => void
   onMerge: () => void
+  onOpenBordersMenu: (x: number, y: number) => void
 }) {
   const { align, valign, wrap, shrink, merged, borderColor, borderStyle, csv } = useEngineSelector(
     engine,
@@ -2972,7 +2945,7 @@ const CellAlignFields = memo(function CellAlignFields({
     { align: null as 'left' | 'center' | 'right' | null, valign: 'bottom' as 'top' | 'center' | 'bottom', wrap: false, shrink: false, merged: false, borderColor: null as string | null, borderStyle: null as string | null, csv: false },
   )
   return (
-    <>
+    <Section title="Alignment">
       <Tools>
         {(
           [
@@ -2996,27 +2969,32 @@ const CellAlignFields = memo(function CellAlignFields({
             {icon}
           </IconButton>
         ))}
-        <IconButton label={merged ? 'Unmerge' : 'Merge'} title={merged ? 'Unmerge cells' : 'Merge cells'} active={merged} onClick={onMerge}>
-          <Merge size={15} />
-        </IconButton>
-        <IconButton label="Wrap" title="Wrap text" active={wrap} onClick={() => onFormat({ wrap: !wrap })}>
-          <WrapText size={15} />
-        </IconButton>
-        <IconButton label="Shrink" title="Shrink text to fit its cell" active={shrink} onClick={() => onFormat({ shrink: !shrink })}>
-          <Shrink size={15} />
-        </IconButton>
       </Tools>
+      <ActGrid>
+        <Act icon={<Merge size={15} />} label={merged ? 'Unmerge' : 'Merge'} title={merged ? 'Unmerge cells' : 'Merge cells'} onClick={onMerge} />
+        <Act icon={<WrapText size={15} />} label="Wrap" title="Wrap text" active={wrap} onClick={() => onFormat({ wrap: !wrap })} />
+        <Act icon={<Shrink size={15} />} label="Shrink" title="Shrink text to fit its cell" active={shrink} onClick={() => onFormat({ shrink: !shrink })} />
+        <Act
+          icon={<Grid2x2 size={15} />}
+          label="Borders"
+          aria-haspopup="menu"
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect()
+            onOpenBordersMenu(r.left, r.bottom + 4)
+          }}
+        />
+      </ActGrid>
       {borderColor && (
         <div className="ed-pair">
           <SelectField value={BORDER_LINES.some((l) => l.value === borderStyle) ? borderStyle : null} placeholder="Other" options={BORDER_LINES} onChange={(style) => onFormat({ borderStyle: style })} />
           <ColorField value={borderColor} label="Border color" theme={csv ? undefined : engine.theme} onChange={(hex) => onFormat({ borderColor: hex })} />
         </div>
       )}
-    </>
+    </Section>
   )
 })
 
-const RowsColumnsSection = memo(function RowsColumnsSection({
+const SheetGridSizeSection = memo(function SheetGridSizeSection({
   engine,
   onRun,
   onOpenFreezeMenu,
@@ -3027,9 +3005,16 @@ const RowsColumnsSection = memo(function RowsColumnsSection({
   onOpenFreezeMenu: (x: number, y: number) => void
   onGroupMenu: (x: number, y: number) => void
 }) {
-  const { frozen, csv } = useEngineSelector(engine, (e) => ({ frozen: e.geometryOf(e.state.sheet).info.frozen.some(Boolean), csv: e.state.csv }), { frozen: false, csv: false })
+  const { rows, cols, frozen, csv } = useEngineSelector(
+    engine,
+    (e) => {
+      const info = e.geometryOf(e.state.sheet).info
+      return { rows: info.rows, cols: info.cols, frozen: info.frozen.some(Boolean), csv: e.state.csv }
+    },
+    { rows: 0, cols: 0, frozen: false, csv: false },
+  )
   return (
-    <Section title="Rows and columns">
+    <Section title="Rows and columns" collapsible defaultOpen={csv}>
       <ActGrid fit>
         <Act icon={<ArrowUpToLine size={15} />} label="Row above" title="Insert row above" onClick={() => onRun({ cmd: 'shiftRows', sheet: engine.state.sheet, at: engine.range.r0, n: 1 })} />
         <Act icon={<ArrowDownToLine size={15} />} label="Row below" title="Insert row below" onClick={() => onRun({ cmd: 'shiftRows', sheet: engine.state.sheet, at: engine.range.r1 + 1, n: 1 })} />
@@ -3037,56 +3022,41 @@ const RowsColumnsSection = memo(function RowsColumnsSection({
         <Act icon={<ArrowRightToLine size={15} />} label="Column right" title="Insert column right" onClick={() => onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: engine.range.c1 + 1, n: 1 })} />
         <DeleteLinesActs engine={engine} onRun={onRun} />
         {!csv && <HideLinesActs engine={engine} onRun={onRun} />}
-        {!csv && (
-          <>
-            <Act
-              icon={<ListTree size={15} />}
-              label="Group"
-              title="Group rows or columns"
-              aria-haspopup="menu"
-              onClick={(e) => {
-                const r = e.currentTarget.getBoundingClientRect()
-                onGroupMenu(r.left, r.bottom + 4)
-              }}
-            />
-            <Act
-              icon={<Snowflake size={15} />}
-              label="Freeze panes"
-              active={frozen}
-              title="Keep rows or columns visible while scrolling"
-              onClick={(e) => {
-                const r = e.currentTarget.getBoundingClientRect()
-                onOpenFreezeMenu(r.left, r.bottom + 4)
-              }}
-            />
-          </>
-        )}
       </ActGrid>
-      {csv && <SheetSizeFields engine={engine} onRun={onRun} />}
+      {!csv && (
+        <ActGrid fit>
+          <Act
+            icon={<Snowflake size={15} />}
+            label="Freeze panes"
+            active={frozen}
+            title="Keep rows or columns visible while scrolling"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect()
+              onOpenFreezeMenu(r.left, r.bottom + 4)
+            }}
+          />
+          <Act
+            icon={<ListTree size={15} />}
+            label="Group"
+            title="Group rows or columns"
+            aria-haspopup="menu"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect()
+              onGroupMenu(r.left, r.bottom + 4)
+            }}
+          />
+        </ActGrid>
+      )}
+      <div className="grid-2">
+        <NumberField label="Rows" value={rows} min={1} max={1048576} onCommit={(nextRows) => onRun({ cmd: 'sheetSize', sheet: engine.state.sheet, rows: nextRows, cols: engine.geometryOf(engine.state.sheet).info.cols })} />
+        <NumberField label="Columns" value={cols} min={1} max={16384} onCommit={(nextCols) => onRun({ cmd: 'sheetSize', sheet: engine.state.sheet, rows: engine.geometryOf(engine.state.sheet).info.rows, cols: nextCols })} />
+      </div>
     </Section>
   )
 })
 
-/** How many rows and columns the sheet has. */
-function SheetSizeFields({ engine, onRun }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown }) {
-  const { rows, cols } = useEngineSelector(
-    engine,
-    (e) => {
-      const { rows, cols } = e.geometryOf(e.state.sheet).info
-      return { rows, cols }
-    },
-    { rows: 0, cols: 0 },
-  )
-  return (
-    <div className="grid-2">
-      <NumberField label="Rows" value={rows} min={1} max={1048576} onCommit={(nextRows) => onRun({ cmd: 'sheetSize', sheet: engine.state.sheet, rows: nextRows, cols: engine.geometryOf(engine.state.sheet).info.cols })} />
-      <NumberField label="Columns" value={cols} min={1} max={16384} onCommit={(nextCols) => onRun({ cmd: 'sheetSize', sheet: engine.state.sheet, rows: engine.geometryOf(engine.state.sheet).info.rows, cols: nextCols })} />
-    </div>
-  )
-}
-
 /** The delete-rows and delete-columns actions, named for one line or several, so only they follow the selection's size. */
-const DeleteLinesActs = memo(function DeleteLinesActs({ engine, onRun }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown }) {
+export const DeleteLinesActs = memo(function DeleteLinesActs({ engine, onRun }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown }) {
   const { manyRows, manyCols } = useEngineSelector(
     engine,
     (e) => ({ manyRows: e.range.r1 > e.range.r0, manyCols: e.range.c1 > e.range.c0 }),
@@ -3101,7 +3071,7 @@ const DeleteLinesActs = memo(function DeleteLinesActs({ engine, onRun }: { engin
 })
 
 /** Hiding the selection's rows or columns, and showing those hidden in it or right beside it. */
-const HideLinesActs = memo(function HideLinesActs({ engine, onRun }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown }) {
+export const HideLinesActs = memo(function HideLinesActs({ engine, onRun }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown }) {
   const { manyRows, manyCols, allRows, allCols, rows, cols } = useEngineSelector(
     engine,
     (e) => {
@@ -3139,11 +3109,14 @@ const HideLinesActs = memo(function HideLinesActs({ engine, onRun }: { engine: S
   )
 })
 
-const SheetMetaSection = memo(function SheetMetaSection({
+export const SheetMetaSection = memo(function SheetMetaSection({
   engine,
   onRun,
+  children,
 }: {
   engine: SheetsEngine
+  /** What else the tabs have about the sheet. */
+  children?: React.ReactNode
   onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
 }) {
   const [protecting, setProtecting] = useState<number | null>(null)
@@ -3157,7 +3130,7 @@ const SheetMetaSection = memo(function SheetMetaSection({
     { sheet: 0, name: '', count: 1, isProtected: false, password: false, locked: true, hidden: false, rtl: false },
   )
   return (
-    <Section title="Sheet">
+    <Section title="Sheet" collapsible={!children} defaultOpen={!!children}>
       <TextField
         key={`${sheet}-${name}`}
         defaultValue={name}
@@ -3168,7 +3141,7 @@ const SheetMetaSection = memo(function SheetMetaSection({
         onBlur={(e) => onRun({ cmd: 'renameSheet', sheet, name: e.currentTarget.value })}
       />
       <BlockRow end={<Switch label="Right to left" checked={rtl} onChange={(on) => onRun({ cmd: 'rightToLeft', sheet, on })} />}>Right to left</BlockRow>
-      <SheetSizeFields engine={engine} onRun={onRun} />
+      {children}
       {!isProtected && (
         <>
           <Checkbox label="Lock the selected cells" checked={locked} onChange={(to) => onRun({ cmd: 'format', sheet, range: engine.range, patch: { locked: to } })} />
@@ -3210,14 +3183,15 @@ const ENCODINGS: Record<string, string> = {
   shift_jis: 'Japanese (Shift-JIS)',
 }
 
-/** The encoding a CSV file is read in. For one that isn't Unicode, it's a guess. */
-const EncodingSection = memo(function EncodingSection({
+/** The encoding a CSV file is read in. Open from the start for one that isn't Unicode, whose encoding is a guess. */
+export const EncodingSection = memo(function EncodingSection({
   engine,
   onRun,
 }: {
   engine: SheetsEngine
   onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
 }) {
+  const tabbed = useTabbedSidebars()
   const { encoding, encodings } = useEngineSelector(
     engine,
     (e) => ({ encoding: e.state.encoding, encodings: e.state.encodings.join() }),
@@ -3225,7 +3199,7 @@ const EncodingSection = memo(function EncodingSection({
   )
   if (!encodings) return null
   return (
-    <Section title="Text encoding">
+    <Section title="Text encoding" collapsible={!tabbed} defaultOpen={tabbed || encoding !== 'utf-8'}>
       <SelectField
         value={encoding}
         options={encodings.split(',').map((value) => ({ value, label: ENCODINGS[value] ?? value }))}
@@ -3245,7 +3219,7 @@ function circularName(engine: SheetsEngine, c: { sheet: number; row: number; col
   return c.sheet === engine.state.sheet ? cell : `${quoteSheet(engine.sheets[c.sheet]?.name ?? '')}!${cell}`
 }
 
-const CELL_FILL_KINDS = [
+export const CELL_FILL_KINDS = [
   { value: 'none', label: 'None' },
   { value: 'color', label: 'Color' },
   { value: 'gradient', label: 'Gradient' },
@@ -3253,14 +3227,9 @@ const CELL_FILL_KINDS = [
 ]
 
 /** Plain cell fill (none/color) rendered inline; gradient/pattern lazy-loads `LookFields.tsx`. */
-function CellFillFields({ look, accent, theme, onChange, children }: { look: FillLook | null; accent: string; theme?: ThemeColors; onChange: (look: FillLook) => void; /** Goes beside it. */ children: React.ReactNode }) {
+function CellFillFields({ look, accent, theme, onChange }: { look: FillLook | null; accent: string; theme?: ThemeColors; onChange: (look: FillLook) => void }) {
   if (look?.kind === 'gradient' || look?.kind === 'pattern') {
-    return (
-      <>
-        {children}
-        <LazyFillFields cell label="Fill" look={look} kinds={['none', 'color', 'gradient', 'pattern']} accent={accent} theme={theme} onChange={onChange} />
-      </>
-    )
+    return <LazyFillFields cell label="Fill" look={look} kinds={['none', 'color', 'gradient', 'pattern']} accent={accent} theme={theme} onChange={onChange} />
   }
   const change = (to: string) => {
     const main = look?.kind === 'color' ? look.hex : accent
@@ -3272,9 +3241,8 @@ function CellFillFields({ look, accent, theme, onChange, children }: { look: Fil
   }
   return (
     <>
-      <div className="ed-pair">
+      <div>
         <SelectField label="Fill" value={look?.kind ?? null} placeholder="Mixed" options={CELL_FILL_KINDS} onChange={change} />
-        {children}
       </div>
       {look?.kind === 'color' && <ColorField value={look.hex} label="Fill color" theme={theme} onChange={(to) => onChange({ kind: 'color', hex: `#${to}` })} />}
       {!look && <ColorField value={null} label="Fill color" theme={theme} onChange={(hex) => onChange({ kind: 'color', hex: `#${hex}` })} />}
@@ -3282,7 +3250,7 @@ function CellFillFields({ look, accent, theme, onChange, children }: { look: Fil
   )
 }
 
-const CommentsSectionShell = memo(function CommentsSectionShell({ engine, draft, editing, actions }: { engine: SheetsEngine; draft: DraftComment | null; editing: { id: string } | null; actions: CommentActions }) {
+export const CommentsSectionShell = memo(function CommentsSectionShell({ engine, draft, editing, actions }: { engine: SheetsEngine; draft: DraftComment | null; editing: { id: string } | null; actions: CommentActions }) {
   const hasAny = useEngineSelector(engine, (e) => e.commentsOf(e.state.sheet).length > 0, false)
   if (hasAny || draft) return <LazyCommentsSection engine={engine} draft={draft} editing={editing} actions={actions} />
   return (
@@ -3305,8 +3273,7 @@ const CommentsSectionShell = memo(function CommentsSectionShell({ engine, draft,
   )
 })
 
-const DataSection = memo(function DataSection({ engine, actions, onRun, onPivot, onSlicers }: { engine: SheetsEngine; actions: SortFilterActions; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown; onPivot: () => void; onSlicers: () => void }) {
-  const table = useEngineSelector(engine, (e) => e.cell?.table?.range ?? '', '')
+const SortFilterSection = memo(function SortFilterSection({ engine, actions }: { engine: SheetsEngine; actions: SortFilterActions }) {
   const { on, active, at, csv } = useEngineSelector(
     engine,
     (e) => {
@@ -3323,8 +3290,7 @@ const DataSection = memo(function DataSection({ engine, actions, onRun, onPivot,
     if (!engine.commandsHere) void engine.loadCommands().catch(() => {})
   }
   return (
-    <Section title={table ? 'Table' : 'Data'} actions={table && <span className="block-count">{table}</span>}>
-      {table && <LazyTableStyle engine={engine} />}
+    <Section title={csv ? 'Sort' : 'Sort and filter'}>
       <div onPointerEnter={preload} onFocus={preload}>
       <ActGrid fit>
         <Act icon={<ArrowDownAZ size={15} />} label="Sort A to Z" title="Sort rows by this column, lowest first" onClick={() => quick(false)} />
@@ -3341,62 +3307,71 @@ const DataSection = memo(function DataSection({ engine, actions, onRun, onPivot,
         )}
         {active && <Act icon={<FunnelX size={15} />} label="Show all" title="Clear every column’s filter" onClick={() => actions.clearFilter(row, col)} />}
         {active && <Act icon={<RotateCw size={15} />} label="Reapply" title="Filter again after changing cells" onClick={() => actions.reapplyFilter(row, col)} />}
-        {!csv && <MakeTableActs engine={engine} onRun={onRun} onPivot={onPivot} onSlicers={onSlicers} />}
       </ActGrid>
       </div>
     </Section>
   )
 })
 
-/** Makes a table or PivotTable of the picked cells, or slicers for the table they're in. */
-const MakeTableActs = memo(function MakeTableActs({ engine, onRun, onPivot, onSlicers }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown; onPivot: () => void; onSlicers: () => void }) {
-  const tabled = useEngineSelector(engine, (e) => !!e.cell?.table, false)
-  const failed = (message: string) => void showDialog({ kind: 'info', title: 'Can’t make a table', message, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
-  const make = () => {
-    const { sheet } = engine.state
-    const range = engine.range
-    const editRevision = engine.editRevision
-    engine.afterCommands(
-      () => {
-        if (engine.editRevision !== editRevision) return
-        const out = onRun({ cmd: 'createTable', sheet, range }) as { error?: string } | null
-        if (out?.error) failed(out.error)
-      },
-      () => failed('Check your internet connection and try again.'),
-    )
-  }
+const TableSectionShell = memo(function TableSectionShell({ engine, onRun, onPivot, onSlicers }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown; onPivot: () => void; onSlicers: () => void }) {
+  const { table, sheet } = useEngineSelector(
+    engine,
+    (e) => ({ table: e.cell?.table ?? null, sheet: e.state.sheet }),
+    { table: null as TableView | null, sheet: 0 },
+  )
+  const [note, setNote] = useState<string | null>(null)
+  if (table) return <LazyTableSection engine={engine} onRun={onRun} onPivot={onPivot} onSlicers={onSlicers} />
   return (
-    <>
-      {tabled ? (
-        <Act icon={<Funnel size={15} />} label="Slicers…" aria-label="Insert slicers…" title="Filter the table with buttons" onClick={onSlicers} />
-      ) : (
-        <Act icon={<Table2 size={15} />} label="Make table" title="Use the first row as headers" onClick={make} />
-      )}
-      <Act icon={<Sheet size={15} />} label="PivotTable…" title="Summarize data by category" onClick={onPivot} />
-    </>
+    <Section title="Table">
+      <ActGrid columns={1}>
+        <Act
+          icon={<Table2 size={15} />}
+          label="Make table"
+          title="Use the first row as headers"
+          onClick={() => {
+            const targetSheet = sheet
+            const targetRange = engine.range
+            const editRevision = engine.editRevision
+            engine.afterCommands(
+              () => {
+                if (engine.editRevision !== editRevision) return
+                const out = onRun({ cmd: 'createTable', sheet: targetSheet, range: targetRange })
+                setNote(out && typeof out === 'object' && 'error' in out ? String((out as { error: unknown }).error) : null)
+              },
+              () => setNote('Check your internet connection and try again.'),
+            )
+          }}
+        />
+        <Act icon={<Sheet size={15} />} label="Make PivotTable…" title="Summarize data by category" onClick={onPivot} />
+      </ActGrid>
+      {note && <p className="ed-empty">{note}</p>}
+    </Section>
   )
 })
 
-const ConditionalSectionShell = memo(function ConditionalSectionShell({ engine, onRun }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown }) {
+export const ConditionalSectionShell = memo(function ConditionalSectionShell({ engine, onRun }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown }) {
+  const tabbed = useTabbedSidebars()
   const sheet = useEngineSelector(engine, (e) => e.state.sheet, 0)
   return (
-    <Section title="Conditional formatting">
+    <Section title="Conditional formatting" collapsible={!tabbed} defaultOpen={tabbed}>
       <LazyConditionalRules key={sheet} engine={engine} onRun={onRun} />
     </Section>
   )
 })
 
-const ValidationSectionShell = memo(function ValidationSectionShell({ engine, onRun }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown }) {
+export const ValidationSectionShell = memo(function ValidationSectionShell({ engine, onRun }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown }) {
+  const tabbed = useTabbedSidebars()
   return (
-    <Section title="Data validation">
+    <Section title="Data validation" collapsible={!tabbed} defaultOpen={tabbed}>
       <LazyValidationRule engine={engine} onRun={onRun} />
     </Section>
   )
 })
 
-const PageSetupSectionShell = memo(function PageSetupSectionShell(props: { engine: SheetsEngine; setPage: SetPage; onBreaksMenu: (x: number, y: number) => void; onHeaders: () => void }) {
+export const PageSetupSectionShell = memo(function PageSetupSectionShell(props: { engine: SheetsEngine; setPage: SetPage; onBreaksMenu: (x: number, y: number) => void; onHeaders: () => void }) {
+  const tabbed = useTabbedSidebars()
   return (
-    <Section title="Page setup">
+    <Section title="Page setup" collapsible={!tabbed} defaultOpen={tabbed}>
       <LazyPageFields {...props} />
     </Section>
   )

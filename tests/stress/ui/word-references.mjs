@@ -3,7 +3,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
-import { BASE, check as report, done, inspectorTab, launch, open, TMP } from './harness.mjs'
+import { BASE, TMP, check as report, done, launch, open } from './harness.mjs'
 
 const check = (name, ok, detail) => report(name, ok, ok ? '' : JSON.stringify(detail))
 const shots = process.env.SHOTS
@@ -26,10 +26,7 @@ const bytes = async () =>
     }),
   )
 const xml = async (name = 'word/document.xml') => (await JSZip.loadAsync(await bytes())).file(name).async('string')
-const act = async (name) => {
-  await inspectorTab(page, 'Document')
-  await page.locator('section.section:visible', { has: page.locator('.section-title', { hasText: /^References$/ }) }).getByRole('button', { name, exact: true }).click()
-}
+const act = (name) => page.locator('section.section:visible', { has: page.locator('.section-title', { hasText: /^References$/ }) }).getByRole('button', { name, exact: true }).click()
 const dialog = page.locator('.style-dialog')
 const field = (name) => dialog.locator('label.field', { has: page.locator('.field-label', { hasText: new RegExp(`^${name}$`) }) }).locator('select, input')
 const side = (name) => dialog.getByRole('radio', { name })
@@ -72,9 +69,11 @@ try {
   await run({ cmd: 'select', anchor: [picture, 0], focus: [picture, 1] })
 
   // Captions: for the picture, below it, and for the table, above it.
+  const references = page.getByRole('button', { name: 'References', exact: true, expanded: false })
+  await references.click()
   const clipped = await page.locator('.view[data-active="true"] .pane.right').evaluate((pane) => {
     pane.style.setProperty('--right-w', '200px')
-    const labels = [...pane.querySelectorAll('.act-grid:not(.icons) .act-label')].filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent)
+    const labels = [...pane.querySelectorAll('.act-label')].filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent)
     pane.style.removeProperty('--right-w')
     return labels
   })

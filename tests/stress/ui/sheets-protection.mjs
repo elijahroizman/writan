@@ -1,7 +1,7 @@
 // A protected sheet: locked cells and hidden formulas, what Excel's list still allows, its password, and the same for
 // someone it's shared with a file for, from the file, and for commands. SHOTS=dir saves screenshots.
 import JSZip from 'jszip'
-import { check, crash, done, inspectorTab, launch, settled, shot, start } from './harness.mjs'
+import { launch, start, check, done, settled, shot, crash } from './harness.mjs'
 
 const shots = process.env.SHOTS
 const { browser, page, logs } = await launch({ viewport: { width: 1400, height: 1200 } })
@@ -19,8 +19,8 @@ try {
   for (const [row, col, text] of [[0, 0, 'Hours'], [0, 1, '8'], [1, 0, 'Pay'], [1, 1, '=B1*20']]) await run({ cmd: 'input', sheet: 0, row, col, text })
 
   // Which cells are locked, and the rest of the dialog.
+  await view.getByRole('button', { name: 'Sheet', exact: true }).click()
   await select(0, 1)
-  await inspectorTab(page, 'Document')
   await view.getByText('Lock the selected cells').click()
   await select(1, 1)
   await view.getByText('Hide their formulas').click()
@@ -55,7 +55,6 @@ try {
   check('an unlocked one can, and formulas go on', (await cell(0, 1)).input === '9' && (await cell(1, 1)).display === '180')
   await select(1, 1)
   check('a hidden formula doesn’t show', (await view.getByLabel('Cell contents').inputValue()) === '')
-  await inspectorTab(page, 'Edit')
   await view.getByRole('button', { name: /^Bold/ }).click()
   await ok()
   check('formatting is refused', !(await cell(1, 1)).bold)
@@ -76,7 +75,7 @@ try {
   await page.waitForFunction(() => window.__sheets?.sheets.length)
   check('a crash leaves it on', !!(await page.evaluate(() => window.__sheets.protectionOf(0)))?.password)
   const off = page.getByRole('dialog', { name: 'Unprotect sheet' })
-  await inspectorTab(page, 'Document')
+  if (!(await view.getByRole('button', { name: 'Unprotect sheet' }).count())) await view.getByRole('button', { name: 'Sheet', exact: true }).click()
   await view.getByRole('button', { name: 'Unprotect sheet' }).click()
   await off.getByLabel('Password').fill('example')
   await off.getByRole('button', { name: 'Unprotect', exact: true }).click()

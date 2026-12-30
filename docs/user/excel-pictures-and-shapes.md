@@ -28,7 +28,7 @@ Double-click a shape or text box, or select it and start typing. **Text** in the
 
 ## Change the look
 
-**Fill & line** and **Effects**, which you show by right-clicking the inspector, have colors, gradients, patterns, picture fills, outlines, shadows, reflections, glow and soft edges. Colors you pick from the theme stay tied to it.
+**Fill & line** and **Effects** in the inspector have colors, gradients, patterns, picture fills, outlines, shadows, reflections, glow and soft edges. Colors you pick from the theme stay tied to it.
 
 To crop a picture, select it and click **Crop**. To describe a picture or shape for people who can't see it, use [**Alt text**](alt-text.md).
 

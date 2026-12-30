@@ -9,7 +9,7 @@
 | Mac and Windows feed | `latest.json` on GitHub's latest release | `latest.json` on the pre-release tagged `nightly` |
 | Linux | Writan's APT, dnf and pacman repositories | Packages on the nightly's own pre-release |
 
-Both use `.github/workflows/build.yml`, the same app ID and the same signing keys, so a copy switches channel in place. The updater only installs a version newer than the running one. Someone who goes from nightly to stable stays on their nightly until a newer stable release is out.
+Both use `.github/workflows/build.yml`, the same app ID and the same signing keys, so a copy switches channel in place. The updater only installs a version newer than the running one. Someone who goes from nightly to stable stays on their nightly until a newer stable release is out. The nightly channel only offers nightlies: after 1.2.0 it waits for the first 1.3.0 nightly.
 
 ## Cut a stable release
 
@@ -37,7 +37,7 @@ Both use `.github/workflows/build.yml`, the same app ID and the same signing key
    ```
 
    The tag has to match the version in `src-tauri/tauri.conf.json`. The workflow releases that version, whatever the tag says.
-9. Follow the run with `gh run list --workflow release.yml` and `gh run watch <id>`. It makes a draft release, builds every platform and the web build, uploads `latest.json`, makes the release public, and then updates the nightly feed and the Linux repositories.
+9. Follow the run with `gh run list --workflow release.yml` and `gh run watch <id>`. It makes a draft release, builds every platform and the web build, uploads `latest.json`, makes the release public, and then updates the Linux repositories.
 10. Check that the feed has the new version:
 
     ```sh
@@ -141,7 +141,7 @@ People see `v1.1.0-nightly-2026-11-28-0930` in tags and file names. `scripts/nig
 
 - `scripts/update-feed.sh` writes `latest.json` once, after all builds. The build jobs don't, because two that finish together would overwrite each other's entries.
 - It lists Apple silicon and Intel Macs separately. The universal app of 0.11 to 0.15 finds its own build that way.
-- `scripts/promote-feed.sh` points the nightly feed at a release only when it's newer. Both workflows run it in the `writan-update-feed` concurrency group, so a slow nightly can't replace a newer stable release.
+- `scripts/promote-feed.sh` points the nightly feed at a nightly only when it's newer, so rerunning an old run can't take it back. It refuses stable releases.
 - The updater plugin's own `check()` reads only the stable feed. The app uses `check_update` in `src-tauri/src/update.rs`.
 
 ## Build caches
@@ -168,11 +168,12 @@ The repositories are assets of pre-releases tagged `apt`, `rpm/packages`, `rpm/r
 
 - Packages go up first, then the index, then its signature. The version before stays, for people whose index is a step behind.
 - Installing a package adds the repository. A repository someone commented out or turned off has to stay off after an upgrade.
+- A nightly sorts before its stable release, so system updates would replace it. Its package holds those back: an APT preferences file, `excludepkgs` in the dnf repository file, or a `Usage` without `Upgrade` in `pacman.conf`. A stable package lifts it.
 - Tauri makes no Arch package, so `scripts/arch-package.sh` repacks the .deb.
 - The Update button on Arch runs `src-tauri/linux/pacman-update` as root, without a password on Omarchy. It has to stay safe for any arguments: it takes a version, never a URL, and checks the file against Writan's key alone.
 - It installs with `pacman -U`, because `pacman -Sy` without `-u` causes partial upgrades.
 
-`scripts/check-linux-packages.sh` tests installing and upgrading in an Arch container.
+`scripts/check-linux-packages.sh` tests installing and upgrading in an Arch container, and `scripts/check-linux-nightly.sh` that system updates leave a nightly alone on Debian, Fedora and Arch.
 
 ## Names that can't change
 

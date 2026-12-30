@@ -5,7 +5,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
-import { BASE, check as report, dialogText, done, inspectorTab, launch, open, TMP, typeEmojiInWebKitGTK } from './harness.mjs'
+import { BASE, TMP, check as report, dialogText, done, launch, open, typeEmojiInWebKitGTK } from './harness.mjs'
 
 // Details (often the saved XML) are only worth reading when a check fails.
 const check = (name, ok, detail) => report(name, ok, ok ? '' : detail)
@@ -109,7 +109,7 @@ try {
     await page.keyboard.type(title)
   }
   await run({ cmd: 'select', anchor: [[0], 0], focus: [[0], 0] })
-  await inspectorTab(page, 'Document')
+  await page.getByRole('button', { name: 'References', exact: true }).click()
   await act('Contents').click()
   // (Its code loads with the first use.)
   await page.locator('.view[data-active="true"] .ln[data-link^="#_Toc"]').first().waitFor()

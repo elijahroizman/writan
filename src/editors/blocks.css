@@ -157,6 +157,15 @@
   padding: 0 4px 0 6px;
 }
 
+/* A theme's twelve colors, in two rows. */
+.color-dots.named {
+  height: auto;
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  justify-items: center;
+  padding: 8px 4px;
+}
+
 .color-dots .grow {
   flex: 1;
 }
@@ -341,7 +350,7 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .color-dots {
+  .color-dots:not(.named) {
     gap: 4px;
     padding-inline: 3px;
   }

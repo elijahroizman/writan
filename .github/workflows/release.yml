@@ -7,11 +7,11 @@ name: Release
 # Actions tab only builds (and signs and notarizes), unless "publish" is ticked. The builds are
 # build.yml, which the Nightly workflow (nightly.yml) calls too.
 # Once the builds are done the updater-feed job publishes latest.json, which installed copies
-# check for updates (see plugins.updater in src-tauri/tauri.conf.json), and the nightly-feed job
-# writes it to the nightly feed too when it's newer. Linux packages have no update bundle (Tauri's updater can't
-# replace a package-managed install), so latest.json doesn't list them. Once both have built, the
-# linux-repos job publishes an APT, a dnf and a pacman repository holding both architectures,
-# which the packages add to the system. Nightlies never go into those repositories.
+# check for updates (see plugins.updater in src-tauri/tauri.conf.json). The nightly feed is left
+# alone: copies on the nightly channel only get nightlies. Linux packages have no update bundle
+# (Tauri's updater can't replace a package-managed install), so latest.json doesn't list them. Once
+# both have built, the linux-repos job publishes an APT, a dnf and a pacman repository holding both
+# architectures, which the packages add to the system. Nightlies never go into those repositories.
 # The release notes are the version's section of CHANGELOG.md.
 on:
   workflow_dispatch:
@@ -89,15 +89,12 @@ jobs:
     # latest.json, the feed installed Mac and Windows copies check (plugins.updater.endpoints in
     # src-tauri/tauri.conf.json), written once from the update bundles and signatures the build
     # jobs uploaded (scripts/update-feed.sh). A failed build leaves the draft private and the
-    # previous feed live. Once the release is public a rerun leaves it alone, so the nightly-feed
-    # job after it can be rerun on its own.
+    # previous feed live. Once the release is public a rerun leaves it alone.
     name: Update feed
     # After the web build is up too, so the links this release gives open.
     needs: [build, web]
     if: github.event_name == 'push' || inputs.publish
     runs-on: ubuntu-24.04
-    outputs:
-      tag: ${{ steps.publish.outputs.tag }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
@@ -105,12 +102,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Upload the complete feed, then publish the release
-        id: publish
         run: |
           set -euo pipefail
           version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
           tag="v$version"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           if [ "$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" != true ]; then
             echo "$tag is public already; leaving its feed as it is."
             exit 0
@@ -131,30 +126,6 @@ jobs:
     with:
       production: true
     secrets: inherit
-
-  nightly-feed:
-    # The release's latest.json goes to the nightly feed too when this release is newer than the
-    # version there, so copies on the nightly channel move onto it (scripts/promote-feed.sh). Only
-    # when it's newer: a maintenance release for an older version would otherwise take nightly
-    # copies off their newer build, though the updater wouldn't install it. The Nightly workflow's
-    # feed job shares the concurrency group, so a nightly that finishes after this can't put an
-    # older version back. Each workflow runs one at a time, so the group holds one job from each at
-    # most, and a waiting one is never replaced by a newer one. Rerunning it is safe.
-    name: Nightly feed
-    needs: updater-feed
-    runs-on: ubuntu-24.04
-    concurrency:
-      group: writan-update-feed
-      cancel-in-progress: false
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      TAG: ${{ needs.updater-feed.outputs.tag }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Point the nightly feed at this release
-        run: scripts/promote-feed.sh "$TAG"
 
   linux-repos:
     # Publishes the APT, dnf and pacman repositories once both Linux jobs have built. It runs when

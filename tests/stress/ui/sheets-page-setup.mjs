@@ -1,7 +1,7 @@
 // Changing a sheet's page setup in the inspector: what's set is what prints, is in the saved file, and
 // goes away again.
 import JSZip from 'jszip'
-import { check, done, inspectorTab, launch, settled, start } from './harness.mjs'
+import { launch, start, check, done, settled } from './harness.mjs'
 
 const { browser, page, logs } = await launch({ viewport: { width: 1400, height: 1150 }, timezoneId: 'America/New_York' })
 try {
@@ -15,6 +15,7 @@ try {
   })
   const view = page.locator('.view[data-active="true"]')
   const section = view.locator('.section', { has: page.locator('.section-title', { hasText: 'Page setup' }) })
+  await section.locator('.section-title').click()
   const setup = () => page.evaluate(() => window.__sheets.pageSetup(0))
   const type = async (label, text) => {
     const field = section.getByLabel(label, { exact: true }).or(section.locator('.field', { has: page.getByText(label, { exact: true }) }).locator('input')).first()
@@ -24,7 +25,6 @@ try {
   const selects = section.locator('select')
 
   // A sheet that says nothing prints on its side, shrunk to a page across. Changing the paper keeps that.
-  await inspectorTab(page, 'Document')
   await selects.first().waitFor()
   check('a new sheet shows how it prints', (await section.getByRole('radio', { name: 'Landscape' }).getAttribute('aria-checked')) === 'true' && (await selects.nth(1).inputValue()) === '1,0')
   await selects.first().selectOption({ label: 'A4' })
@@ -34,7 +34,7 @@ try {
   await section.getByRole('radio', { name: 'Portrait' }).click()
   await selects.nth(1).selectOption('percent')
   await type('Scale', '90')
-  await type('Left', '0.5')
+  await type('L', '0.5')
   await type('Print area', 'a1:h50')
   await type('Rows to repeat', '1')
   await type('Columns to repeat', 'A')

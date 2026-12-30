@@ -2,7 +2,7 @@
 
 Writan opens and edits PowerPoint presentations (`.pptx`), and saves them in the same format. The slide list is on the left, the slide in the middle with its speaker notes below, and the inspector on the right. See [File types](file-types.md) for older files, templates and files with macros.
 
-The inspector changes with what's selected. Click an empty part of the slide to see the settings of the slide itself on **Edit**. **Document** is about the whole presentation. Less common blocks, such as **Effects**, **Link** and **Alt text**, are hidden at first: right-click the inspector to show them.
+The inspector changes with what's selected. Click an empty part of the slide to see the settings of the slide itself. **Footers**, **Slide size**, **Present** and **Check** are hidden at first: right-click the inspector to show them.
 
 ## Add and arrange slides
 
@@ -36,7 +36,7 @@ Text you paste on a slide gets a text box of its own. If a shape or text box is 
 
 It keeps its formatting, from another slide, a Word document, a web page or another app: bold, italic, underline, color, size, font, lists and links. Between slides, whatever wasn't set on the text itself follows the box you paste in. Press ⇧⌘V (Ctrl+Shift+V) to paste only the words.
 
-**Text** in the inspector formats the selected words, or all the text of the selected objects. **Spacing and columns**, a hidden block, has line spacing, space between paragraphs, and columns for a text box.
+**Text** in the inspector formats the selected words, or all the text of the selected objects. **Spacing and columns** below it has line spacing, space between paragraphs, and columns for a text box.
 
 You can also use the [format painter](format-painter.md), [insert equations](equations.md), and [find and replace](find-and-replace.md) text on all slides and in their notes.
 
@@ -58,7 +58,7 @@ Each comment has a mark with its author's initials on the slide. Click it to ope
 
 ## Link an object
 
-Select a shape, text box, line or picture, and use **Link** in the inspector, which you show by right-clicking it. **On click** says what a click on it does in the slideshow: open a web address, go to another slide, or end the show. A link to a slide follows that slide when you move it.
+Select a shape, text box, line or picture, and open **Link** in the inspector. **On click** says what a click on it does in the slideshow: open a web address, go to another slide, or end the show. A link to a slide follows that slide when you move it.
 
 Tables, charts and groups can only open a web address. For ready-made buttons, use the **Action buttons** in **Insert › Shape**.
 
