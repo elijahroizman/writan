@@ -748,6 +748,9 @@ function handleMessage(
     case 'unkept':
       update(link.tabId, { unkept: msg.why as Share['unkept'] })
       return
+    case 'kept':
+      update(link.tabId, { unkept: undefined })
+      return
     case 'paused':
       // An agent's copy doesn't come back by itself.
       if (link.agent) return finish(link, 'ended', 'The person sharing closed the document.')

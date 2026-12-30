@@ -48,6 +48,9 @@ use super::store::{Head, Note, OnDisk, OpenError, Record, Store, StoreError};
 /// A connection must finish its handshake and send its hello within this long.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How many more files a session gets when the disk was too slow for the one before.
+const TRIES: u32 = 5;
+
 struct State {
     relay: Relay,
     queues: HashMap<ConnId, mpsc::UnboundedSender<Cmd>>,
@@ -232,8 +235,13 @@ impl State {
             return Some(store);
         };
         let opened = keeper.opened(store, done);
+        let again = keeper.before > 0;
         self.relay.set_kept(session, true);
+        let host = self.relay.host_conn(session).filter(|_| again);
         self.kept(session, 1, opened);
+        if let Some(host) = host {
+            self.dispatch(vec![Outgoing::Send(host, r#"{"t":"kept"}"#.into())]);
+        }
         None
     }
 
@@ -249,6 +257,49 @@ impl State {
         }
     }
 
+    /// What to do once the file that was given up on is gone. After a disk that was only slow, a new one is
+    /// made: a computer that's busy for a moment, as when sharing starts, shouldn't cost all of it.
+    fn again(
+        state: &Weak<Mutex<State>>,
+        session: &str,
+        e: &StoreError,
+    ) -> impl FnOnce() + Send + 'static {
+        let (state, session, slow) = (state.clone(), session.to_owned(), *e == StoreError::Slow);
+        move || {
+            if let Some(state) = state.upgrade().filter(|_| slow) {
+                state.lock().unwrap().keep_again(&session);
+            }
+        }
+    }
+
+    fn keep_again(&mut self, session: &str) {
+        let Some(keep) = &mut self.keep else { return };
+        let Some(before) = keep
+            .sessions
+            .get(session)
+            .filter(|k| k.is_off())
+            .map(|k| k.before)
+        else {
+            return;
+        };
+        // Each time, everyone may have waited for it.
+        if before == TRIES || !self.relay.has_session(session) {
+            return;
+        }
+        keep.sessions.remove(session);
+        if !self.open(session) {
+            return;
+        }
+        let keep = self.keep.as_mut().expect("checked above");
+        let keeper = keep.sessions.get_mut(session).expect("made above");
+        keeper.before = before + 1;
+        for note in self.relay.notes(session) {
+            // (While the file is made nothing can fail.)
+            let _ = keeper.add(Record::Note(note), Keep::done(&keep.state, session));
+        }
+        self.pass(session, Vec::new());
+    }
+
     /// Goes on sharing without a file, and tells the host's page.
     fn unkept(&mut self, session: &str, e: &StoreError) {
         let Some(keep) = &mut self.keep else { return };
@@ -256,7 +307,8 @@ impl State {
             return;
         };
         let (store, mut out) = keeper.give_up();
-        keep::remove(store);
+        let after = Self::again(&keep.state, session, e);
+        keep::remove_and(store, after);
         self.relay.set_kept(session, false);
         if let Some(host) = self.relay.host_conn(session) {
             let text = serde_json::json!({ "t": "unkept", "why": keep::why(e) });
@@ -267,7 +319,7 @@ impl State {
 }
 
 /// Makes a session's file, on a thread of its own, and gives it to the session. If that ended, or
-/// went on without one meanwhile, the file goes again.
+/// went on without one meanwhile, the file goes again. It took that long, and may not the next time.
 fn make_file(create: &Create, state: &Weak<Mutex<State>>, head: &Head, opening: &Bytes) {
     let made = create(head, opening);
     let unused = match state.upgrade() {
@@ -275,7 +327,10 @@ fn make_file(create: &Create, state: &Weak<Mutex<State>>, head: &Head, opening: 
         None => made.ok(),
     };
     if let Some(store) = unused {
-        let _ = store.end().delete();
+        let after = State::again(state, &head.session, &StoreError::Slow);
+        if store.end().delete().is_ok() {
+            after();
+        }
     }
 }
 
@@ -1637,8 +1692,76 @@ mod file_tests {
                 assert_eq!(unkept, usize::from(who == "host"), "{why}");
             }
             room.plan(|p| p.stuck = false);
+            if why == "slow" {
+                continue;
+            }
             wait_for("the file to go", || !room.folder("doc").exists());
         }
+    }
+
+    /// A slow moment as sharing starts, when much else happens.
+    #[test]
+    fn a_session_whose_file_took_long_to_make_is_kept_all_the_same() {
+        let room = room(SOON, Plan::default());
+        let (asks, root) = (Arc::new(AtomicBool::new(true)), room.root());
+        let asking = asks.clone();
+        let short = Duration::from_millis(300);
+        let paused = Paused::new(root.clone());
+        room.server
+            .keep_with(short, keep::MOST, paused, move |head, opening| {
+                while asking.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Store::create(&root, head, opening)
+            });
+        // (Which takes until sharing goes on without a file.)
+        let (mut host, mut guest) = room.share("doc");
+        guest.change();
+        let save = |host: &Person, t: &str, seq: u64, sha: &str, path: Option<&str>| {
+            host.send(json!({ "t": t, "seq": seq, "sha": sha, "path": path }));
+        };
+        save(&host, "save", 0, "s1", Some("/b.docx"));
+        save(&host, "saved", 0, "s1", Some("/b.docx"));
+        host.change();
+        guest.until_change(2);
+        // This one is only done once there's a file again.
+        save(&host, "save", 2, "s2", None);
+        asks.store(false, Ordering::SeqCst);
+        host.until("kept");
+        save(&host, "saved", 2, "s2", None);
+        guest.change();
+        guest.until_change(3);
+        let c = read(&room.root(), "doc");
+        assert_eq!(c.ops().count(), 3);
+        // As if it had been there from the start.
+        let at = |p: &str| p == "/b.docx";
+        assert_eq!(c.outline().on_disk(at, Some("s2")), OnDisk::Holds(2));
+        let claims = c.notes().filter(|n| matches!(n, Note::Claim { .. }));
+        assert_eq!(claims.count(), 2);
+    }
+
+    /// The same later on.
+    #[test]
+    fn a_session_is_kept_again_once_a_slow_disk_answers() {
+        let room = room(Duration::from_millis(300), Plan::default());
+        let (mut host, mut guest) = room.share("doc");
+        guest.change();
+        guest.until_change(1);
+        room.plan(|p| p.stuck = true);
+        host.change();
+        host.until("unkept");
+        guest.change();
+        guest.until_change(3);
+        room.plan(|p| p.stuck = false);
+        host.until("kept");
+        guest.change();
+        guest.until_change(4);
+        room.plan(|p| {
+            // The last file starts over with whose the changes are, and then has all of them.
+            let all = String::from_utf8_lossy(&p.bytes);
+            let last = &all[all.rfind(r#""r":"claim""#).unwrap()..];
+            assert_eq!(last.matches(r#""r":"op""#).count(), 4);
+        });
     }
 
     #[test]

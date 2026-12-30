@@ -219,6 +219,8 @@ struct Session {
     /// While the host is stopping: everyone else's changes, in the order they came, to be taken
     /// if it goes on sharing after all. Each copy has one change out, so there are few.
     held: Option<Vec<(ConnId, String)>>,
+    /// The last save of the document's file, and those begun since.
+    saves: Vec<Note>,
 }
 
 struct GoneMember {
@@ -247,6 +249,7 @@ impl Session {
             claimed_clients: HashMap::new(),
             seats: HashMap::new(),
             held: None,
+            saves: Vec::new(),
         }
     }
 
@@ -327,8 +330,29 @@ impl Session {
             }
             Note::Way { internet: true } => self.ways.internet = true,
             Note::Way { internet: false } => self.ways.nearby = true,
-            Note::Save { .. } | Note::Saved { .. } | Note::End => {}
+            Note::Save { .. } | Note::Saved { .. } => self.saving(&note),
+            Note::End => {}
         }
+    }
+
+    /// The document's file is about to be saved, or was. Only a save to another file says which, and the ones
+    /// after it are to that.
+    fn saving(&mut self, note: &Note) {
+        let Note::Saved { seq, sha, path } = note else {
+            return self.saves.push(note.clone());
+        };
+        let before = self.saves.iter().find_map(|n| match n {
+            Note::Saved { path, .. } => path.clone(),
+            _ => None,
+        });
+        let (seq, sha, path) = (*seq, sha.clone(), path.clone().or(before));
+        let begun = Note::Save {
+            seq,
+            sha: sha.clone(),
+            old: None,
+            path: path.clone(),
+        };
+        self.saves = vec![begun, Note::Saved { seq, sha, path }];
     }
 
     /// Whether the host removed whoever `client` was.
@@ -898,6 +922,36 @@ impl Relay {
                 (h.expect("every change has a name"), &**entry)
             })
         })
+    }
+
+    /// What a session's file says besides the changes, for one that's made later than the session: who was let
+    /// in and removed, whose the changes are, and the last save.
+    pub fn notes(&self, session: &str) -> Vec<Note> {
+        let Some(s) = self.sessions.get(session) else {
+            return Vec::new();
+        };
+        let guests = s.seats.iter().map(|(seat, who)| Note::Guest {
+            seat: seat.clone(),
+            name: who.name.clone(),
+            removed: who.removed,
+        });
+        let gone = s.gone.iter().map(|g| (&g.client, &g.name, &g.agent));
+        let here = s.members.iter().map(|m| (&m.client, &m.name, &m.agent));
+        let claims = gone.chain(here).filter_map(|(client, name, agent)| {
+            let claim = s.claimed_clients.get(client)?;
+            Some(Note::Claim {
+                client: client.clone(),
+                key: claim.key.clone().unwrap_or_default(),
+                seat: claim.seat.clone().unwrap_or_default(),
+                name: name.clone(),
+                agent: agent.clone(),
+                host: claim.host,
+            })
+        });
+        guests
+            .chain(claims)
+            .chain(s.saves.iter().cloned())
+            .collect()
     }
 
     /// The host's connection to a session.
@@ -1680,8 +1734,9 @@ impl Relay {
     }
 
     /// The host's file is about to be replaced, which it may do once it hears `noted`, or was.
-    fn save(&self, conn: ConnId, s: SaveIn, done: bool) -> Vec<Outgoing> {
-        if !self.place(conn).1 {
+    fn save(&mut self, conn: ConnId, s: SaveIn, done: bool) -> Vec<Outgoing> {
+        let (session, host) = self.place(conn);
+        if !host {
             return vec![error(conn, "not-host", "Only the host saves.")];
         }
         let SaveIn {
@@ -1692,18 +1747,23 @@ impl Relay {
             path,
         } = s;
         if done {
-            return vec![Outgoing::Note(Note::Saved { seq, sha, path })];
+            let note = Note::Saved { seq, sha, path };
+            if let Some(session) = self.sessions.get_mut(&session) {
+                session.saving(&note);
+            }
+            return vec![Outgoing::Note(note)];
         }
         let noted = json(&serde_json::json!({ "t": "noted", "id": id }));
-        vec![
-            Outgoing::Note(Note::Save {
-                seq,
-                sha,
-                old,
-                path,
-            }),
-            Outgoing::Send(conn, noted),
-        ]
+        let note = Note::Save {
+            seq,
+            sha,
+            old,
+            path,
+        };
+        if let Some(session) = self.sessions.get_mut(&session) {
+            session.saving(&note);
+        }
+        vec![Outgoing::Note(note), Outgoing::Send(conn, noted)]
     }
 
     /// Tells the others the new name as a `join` again, which takes the old one's place.

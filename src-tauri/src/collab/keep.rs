@@ -60,6 +60,8 @@ pub struct Keeper {
     bytes: usize,
     /// Someone looks now and then whether what's waiting has waited too long.
     pub watched: bool,
+    /// How many files came before this one, each given up on because the disk took too long.
+    pub before: u32,
 }
 
 impl Keeper {
@@ -73,6 +75,7 @@ impl Keeper {
             waiting: VecDeque::new(),
             bytes: 0,
             watched: false,
+            before: 0,
         }
     }
 
@@ -258,9 +261,18 @@ pub fn spawn(job: impl FnOnce() + Send + 'static) {
 
 /// Takes a session's file away, if it had one.
 pub fn remove(store: Option<Store>) {
+    remove_and(store, || {});
+}
+
+/// [`remove`], and calls `after` once it's gone, which a disk that's stuck holds up.
+pub fn remove_and(store: Option<Store>, after: impl FnOnce() + Send + 'static) {
     if let Some(store) = store {
         let closing = store.end();
-        spawn(move || drop(closing.delete()));
+        spawn(move || {
+            if closing.delete().is_ok() {
+                after();
+            }
+        });
     }
 }
 
