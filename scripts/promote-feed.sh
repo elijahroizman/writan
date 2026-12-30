@@ -1,21 +1,18 @@
 #!/usr/bin/env bash
 # Points the nightly update feed (latest.json on the pre-release tagged "nightly", NIGHTLY_FEED in
-# src-tauri/src/update.rs) at a published release, when that release is newer than the version
-# the feed has. The Nightly workflow runs it for each nightly and the Release workflow for each
-# stable release, so copies on the nightly channel move onto a stable release newer than their
-# nightly.
+# src-tauri/src/update.rs) at a published nightly, when that nightly is newer than the version the
+# feed has. The Nightly workflow runs it for each nightly. It refuses a stable release, since copies
+# on the nightly channel only get nightlies.
 #
-# It copies the release's own latest.json asset, which scripts/update-feed.sh wrote before the
-# release was published, so it works the same on a rerun: a version the feed already has is left
-# alone. Both workflows run it in one concurrency group (writan-update-feed), so one run's read,
-# comparison and upload can't interleave with another's: a nightly that finishes building after a
-# stable release can't put its older version back over it.
+# It copies the nightly's own latest.json asset, which scripts/update-feed.sh wrote before the
+# nightly was published, so it works the same on a rerun: a version the feed already has is left
+# alone, and so is a newer one.
 #
 # A read that fails for any reason other than GitHub saying the release isn't there (HTTP 404) is
 # retried, then fails the job, rather than being taken for an empty feed.
 #
-# The tag is a stable release's (v1.0.0) or a nightly's (v1.1.0-nightly-2026-11-28-0930, whose
-# latest.json has the version 1.1.0-nightly.202611280930; scripts/nightly.mjs tag-version).
+# The tag is a nightly's: v1.1.0-nightly-2026-11-28-0930, whose latest.json has the version
+# 1.1.0-nightly.202611280930 (scripts/nightly.mjs tag-version).
 #
 # Usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/repo scripts/promote-feed.sh <tag>
 set -euo pipefail
@@ -28,6 +25,10 @@ tag="$1"
 repo="$GITHUB_REPOSITORY"
 scripts="$(cd "$(dirname "$0")" && pwd)"
 version="$(node "$scripts/nightly.mjs" tag-version "$tag")"
+if [[ "$version" != *-nightly.* ]]; then
+  echo "::error::$tag isn't a nightly, and the nightly feed only has nightlies." >&2
+  exit 1
+fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 # Seconds between attempts; the tests set it to 0.

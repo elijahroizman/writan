@@ -13,7 +13,7 @@ Run `npm run check:changed` before each push. It looks at what differs from `ori
 | How a page, sheet or slide is drawn | Also look at it, at 2x | |
 | `src-tauri/` | `cargo test` in `src-tauri/` | Lint on all three systems, text recognition and sharing tests on macOS and Windows, files over SSH |
 | Sharing or the relay | The [sharing tests](#browser-tests) | The same |
-| `src-tauri/linux/` or packaging scripts | `scripts/check-linux-packages.sh` (needs Docker) | The same |
+| `src-tauri/linux/` or packaging scripts | `scripts/check-linux-packages.sh` and `scripts/check-linux-nightly.sh` (need Docker) | The same |
 | `src-tauri/windows/hooks.nsh` | `python3 scripts/check-windows-hooks.py` (needs `makensis`) | The same. It only compiles the script, so try a real upgrade before a release. |
 | Something that could be slower | [The performance comparison](#performance) | The same, once the pull request is ready |
 
