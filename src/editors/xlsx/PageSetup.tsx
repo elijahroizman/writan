@@ -15,6 +15,7 @@ import { shrinkPicture } from '../../lib/pictures'
 import { pickImages } from '../../lib/platform'
 import { HeaderText } from './HeaderText'
 import type { RichTextHandle } from '../../engine/sheets/RichText'
+import { useTabbedSidebars } from '../../state/settings'
 
 /** Changes the open sheet's page setup. Says why when it can't. */
 export type SetPage = (patch: PagePatch) => string | null
@@ -98,6 +99,7 @@ export const PageSetupSection = memo(function PageSetupSection(props: { engine: 
 })
 
 export function PageFields({ engine, setPage, onBreaksMenu, onHeaders }: { engine: SheetsEngine; setPage: SetPage; onBreaksMenu: (x: number, y: number) => void; onHeaders: () => void }) {
+  const tabbed = useTabbedSidebars()
   const { sheet, revision } = useEngineSelector(engine, (e) => ({ sheet: e.state.sheet, revision: e.revision }), { sheet: 0, revision: 0 })
   const [known, setKnown] = useState(false)
   const [loadError, setLoadError] = useState(false)
@@ -197,9 +199,10 @@ export function PageFields({ engine, setPage, onBreaksMenu, onHeaders }: { engin
       ) : (
         <NumberField label="Scale" value={setup.scale} suffix="%" min={10} max={400} step={5} onCommit={(v) => change({ scale: v })} />
       )}
+      {!tabbed && <span className="field-caption">Margins, inches</span>}
       <div className="grid-2" role="group" aria-label="Margins">
         {MARGINS.map(([label, name, i]) => (
-          <NumberField key={name} label={label} suffix="in" value={inches(setup.margins[i])} precision={2} step={0.25} min={0} max={48} onCommit={(v) => change({ margins: { [name]: v } })} />
+          <NumberField key={name} label={tabbed ? label : label[0]} suffix={tabbed ? 'in' : undefined} value={inches(setup.margins[i])} precision={2} step={0.25} min={0} max={48} onCommit={(v) => change({ margins: { [name]: v } })} />
         ))}
       </div>
       {text('Print area', 'Print area', setup.area, 'Whole sheet', 'area')}

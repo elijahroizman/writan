@@ -66,8 +66,8 @@ interface GithubRelease {
 // The release's version, for the releases `channel` follows. Drafts never reach the API. The
 // other pre-releases are the APT, dnf and pacman repositories, the nightly feed, LaTeX from when it
 // was a plugin, and old
-// dev builds, whose tags aren't versions, and the nightlies, which only the nightly channel lists.
-// A nightly counts once its latest.json is uploaded, which the Nightly workflow does after checking
+// dev builds, whose tags aren't versions, and the nightlies. The nightly channel lists only those,
+// and stable only the others. A nightly counts once its latest.json is uploaded, which the Nightly workflow does after checking
 // every platform's files are there (real_version in src-tauri/src/update.rs).
 const realVersion = (release: GithubRelease, channel: UpdateChannel): string | null => {
   if (release.draft) return null
@@ -75,7 +75,8 @@ const realVersion = (release: GithubRelease, channel: UpdateChannel): string | n
   if (!/^\d/.test(version)) return null
   const nightly = isNightlyVersion(version)
   const finished = () => release.assets?.some((a) => a.name === 'latest.json' && a.state === 'uploaded' && (a.size ?? 0) > 0) ?? false
-  return (release.prerelease ? nightly && channel === 'nightly' && finished() : !nightly) ? version : null
+  const listed = channel === 'nightly' ? nightly && release.prerelease && finished() : !nightly && !release.prerelease
+  return listed ? version : null
 }
 
 const releaseName = (release: GithubRelease, version: string) => release.name?.trim() || `Writan ${version}`
@@ -159,8 +160,7 @@ async function fetchRelease(channel: UpdateChannel): Promise<ReleaseNotes> {
 /**
  * What the panel shows. `update` is the version the channel's feed offers and `release` the GitHub
  * releases list, and the two can name different versions: a nightly's release is public a little
- * before the feed job points the feed at it, and a stable release reaches the list before the
- * nightly feed. The list's notes and link only go with the feed's version when they're for it;
+ * before the feed job points the feed at it. The list's notes and link only go with the feed's version when they're for it;
  * otherwise they're the feed's own notes and that version's release page.
  */
 function remember(release: ReleaseNotes | null, update: Update | null) {

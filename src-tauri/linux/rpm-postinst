@@ -9,6 +9,10 @@
 # Packages before the rename wrote workspace.repo with the section id workspace. Upgrade moves
 # that file to writan.repo and rewrites the section id, key path and old GitHub address.
 # enabled=0 is left as it was.
+#
+# A nightly's package has the file /usr/share/writan/nightly. With it, Writan's repository gets
+# excludepkgs=writan, so `dnf upgrade` doesn't replace the nightly with a stable release, and
+# without it that line goes.
 set -e
 
 REPO=/etc/yum.repos.d/writan.repo
@@ -43,6 +47,14 @@ repo_gpgcheck=1
 gpgkey=file://$KEY
 metadata_expire=6h
 LIST
+fi
+
+if [ -f "$REPO" ]; then
+  if [ ! -e /usr/share/writan/nightly ]; then
+    sed -i '/^excludepkgs=writan$/d' "$REPO"
+  elif ! grep -qx 'excludepkgs=writan' "$REPO"; then
+    sed -i '/^\[writan\]$/a excludepkgs=writan' "$REPO"
+  fi
 fi
 
 exit 0

@@ -28,6 +28,7 @@ try {
 
   await row(3).click()
   await row(5).click({ modifiers: ['Shift'] })
+  await view.getByRole('button', { name: 'Rows and columns', exact: true }).click()
   await view.getByRole('button', { name: 'Hide rows', exact: true }).click()
   check('the inspector hides rows', (await heads('row')) === '126789', await heads('row'))
   // From row 2 down goes to the next one that shows.

@@ -9,19 +9,15 @@ import { Tools } from '../blocks'
 import { TWIPS_PER_INCH } from './fields'
 import { useCommands } from './useCommands'
 
-function useSetCells() {
+export function TableCells({ table }: { table: TableState }) {
   const editor = useDocxEditor()
+  const [splitting, setSplitting] = useState(false)
   const ready = useCommands('Writan couldn’t change the table')
-  return (set: object) =>
+  const set = (set: object) =>
     void ready(() => {
       editor?.run({ cmd: 'tableCells', set })
       editor?.focus()
     })
-}
-
-export function TableCells({ table }: { table: TableState }) {
-  const [splitting, setSplitting] = useState(false)
-  const set = useSetCells()
   const button = (label: string, icon: ReactNode, change: object, disabled = false) => (
     <IconButton label={label} disabled={disabled} onMouseDown={(e) => e.preventDefault()} onClick={() => set(change)}>
       {icon}
@@ -46,15 +42,6 @@ export function TableCells({ table }: { table: TableState }) {
           }}
         />
       )}
-    </>
-  )
-}
-
-export function TableWidths({ table }: { table: TableState }) {
-  const editor = useDocxEditor()
-  const set = useSetCells()
-  return (
-    <>
       <span className="field-caption">Column width, inches</span>
       <NumberField
         label={<span className="sr-label">Column width in inches</span>}

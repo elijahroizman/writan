@@ -11,7 +11,6 @@ const block = () => page.locator('.view[data-active=true] section').filter({ has
 const items = () => block().locator('.check-item')
 
 async function checkLayout() {
-  await page.locator('.view[data-active=true] .pane.right').getByRole('tab').last().click()
   const b = block()
   await b.scrollIntoViewIfNeeded()
   await b.getByRole('button', { name: 'Check layout' }).click()

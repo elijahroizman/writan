@@ -667,6 +667,55 @@ fn people_changing_sections_at_once_end_up_with_the_same() {
     });
 }
 
+/// Each of two people who split the paragraph a section ends with takes its break along to a new one.
+#[test]
+fn a_break_stays_one_when_two_people_split_its_paragraph() {
+    let mut v = open(&["Alpha", "Omega", "After"]);
+    let plain = v.save().unwrap();
+    caret(&mut v, 2, 0);
+    change(&mut v, json!({ "change": "break", "start": "nextPage" }));
+    let b = v.save().unwrap();
+    type Edit<'a> = &'a dyn Fn(&mut WordView);
+    fn split(at: u32) -> impl Fn(&mut WordView) {
+        move |v| {
+            caret(v, 1, at);
+            v.enter();
+        }
+    }
+    let join = |v: &mut WordView| {
+        caret(v, 1, 0);
+        v.backspace(false);
+    };
+    let cases: [(Edit, Edit, &str); 6] = [
+        (&split(2), &split(4), "Alpha/Om/eg/a"),
+        (&split(4), &split(2), "Alpha/Om/eg/a"),
+        (&split(2), &split(2), "Alpha/Om//ega"),
+        (&split(0), &split(5), "Alpha//Omega/"),
+        (&split(2), &join, "AlphaOm/ega"),
+        (&join, &split(2), "AlphaOm/ega"),
+    ];
+    for (one, other, first) in cases {
+        // Without a break it's the same, but for that.
+        let [plain, broken] = [&plain, &b].map(|b| {
+            let mut room: TestRoom<WordView> = TestRoom::from_views((0..3).map(|_| laid(WordView::open(b).unwrap())).collect());
+            one(&mut room.views[0]);
+            other(&mut room.views[1]);
+            room.sync();
+            let mut said = Vec::new();
+            for i in [2, 1, 0] {
+                room.views[i].undo();
+                room.sync();
+                room.views[1..].iter().for_each(|v| assert_eq!(sections(v), sections(&room.views[0])));
+                said.push(sections(&room.views[0]));
+            }
+            said
+        });
+        assert_eq!(broken[0], [first, "After"]);
+        assert!(broken.iter().all(|said| said.len() == 2), "{broken:?}");
+        assert_eq!(broken.iter().map(|said| said.join("/")).collect::<Vec<_>>(), plain.concat(), "{first}");
+    }
+}
+
 #[test]
 fn a_crash_loses_none_of_it() {
     each_case(0..100u32, |round| {

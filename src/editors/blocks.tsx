@@ -6,19 +6,20 @@ import { InspectorTabs } from '../components/Inspector'
 import { IconButton, normalizeHex, PillTabs, Section, ThemeColorsButton } from '../components/ui'
 import type { ThemeColors } from '../lib/themeColors'
 import { copyFormat, pasteFormat, startPainting, stopPainting, usePainter, type Painted } from '../engine/painter'
-import { INSPECTOR_BLOCKS, INSPECTOR_TABS, useSettings, type InspectorTabId, type SidebarKind } from '../state/settings'
+import { INSPECTOR_TABS, inspectorBlocks, sidebarOf, useSettings, useTabbedSidebars, type InspectorTabId, type SidebarKind, type TabbedSidebarKind } from '../state/settings'
 import './blocks.css'
 
 type BlockNames = Partial<Record<string, string>>
 
 /** An editor's inspector sections in the configured order, skipping hidden blocks. `aside` are blocks that make room for what's selected. */
 export function InspectorBlocks({ kind, blocks, aside, names, tab }: { kind: SidebarKind; blocks: Partial<Record<string, ReactNode>>; aside?: readonly string[]; /** What some are called for what's selected, as their titles are. */ names?: BlockNames; tab?: InspectorTabId }) {
-  const config = useSettings((s) => s.sidebars[kind])
+  const config = useSettings((s) => sidebarOf(s, kind))
+  const defs = inspectorBlocks(kind, useTabbedSidebars())
   const { offered } = useContext(InspectorTabs)
-  const here = config.order.filter((id) => blocks[id] != null && blocks[id] !== false && !aside?.includes(id) && (!tab || tabOf(kind, id) === tab))
+  const here = config.order.filter((id) => blocks[id] != null && blocks[id] !== false && !aside?.includes(id) && (!tab || (defs.find((b) => b.id === id)?.tab ?? 'edit') === tab))
   useEffect(() => {
     offered.current = here.map((id) => {
-      const def = INSPECTOR_BLOCKS[kind].find((b) => b.id === id)
+      const def = defs.find((b) => b.id === id)
       return { id, name: names?.[id] ?? def?.title ?? def?.label ?? id }
     })
   })
@@ -29,13 +30,11 @@ export function InspectorBlocks({ kind, blocks, aside, names, tab }: { kind: Sid
   )
 }
 
-const tabOf = (kind: SidebarKind, id: string) => INSPECTOR_BLOCKS[kind].find((b) => b.id === id)?.tab ?? 'edit'
-
 /**
  * An inspector with tabs. It stays on the one that was picked, but goes to Edit once something new is in `asked`, which
  * goes on there, such as a comment to write. `edit` goes in place of Edit's blocks.
  */
-export function TabbedBlocks({ kind, blocks, aside, names, asked, edit }: { kind: SidebarKind; blocks: Partial<Record<string, ReactNode>>; aside?: readonly string[]; names?: BlockNames; asked: readonly unknown[]; edit?: ReactNode }) {
+export function TabbedBlocks({ kind, blocks, aside, names, asked, edit }: { kind: TabbedSidebarKind; blocks: Partial<Record<string, ReactNode>>; aside?: readonly string[]; names?: BlockNames; asked: readonly unknown[]; edit?: ReactNode }) {
   const { tab, setTab, slot, openMenu } = useContext(InspectorTabs)
   const was = useRef(asked)
   useEffect(() => {
@@ -77,8 +76,10 @@ export function Act({
   className = '',
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & { icon: ReactNode; label: ReactNode; active?: boolean; end?: ReactNode }) {
+  // Its label can be cut off, or hidden in a row of icons.
+  const tabbed = useTabbedSidebars()
   return (
-    <button type="button" className={`act ${active ? 'on' : ''} ${className}`} aria-pressed={active} title={typeof label === 'string' ? label : undefined} {...rest}>
+    <button type="button" className={`act ${active ? 'on' : ''} ${className}`} aria-pressed={active} title={tabbed && typeof label === 'string' ? label : undefined} {...rest}>
       {icon}
       <span className="act-label">{label}</span>
       {end}
@@ -210,6 +211,15 @@ export function PickDot({ value, shown = true, picked = shown, title, label, dis
 
 /** A set of named colors, each opening the color picker. */
 export function NamedColors({ label, colors, onChange }: { label: string; colors: { key: string; name: string; hex: string }[]; onChange: (key: string, hex: string) => void }) {
+  const tabbed = useTabbedSidebars()
+  if (!tabbed)
+    return (
+      <div className="color-dots named" role="group" aria-label={label}>
+        {colors.map((c) => (
+          <PickDot key={c.key} value={normalizeHex(c.hex)} shown picked={false} title={c.name} label={c.name} onChange={(hex) => onChange(c.key, hex)} />
+        ))}
+      </div>
+    )
   return (
     <div className="act-grid" role="group" aria-label={label}>
       {colors.map((c) => (

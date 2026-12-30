@@ -34,6 +34,8 @@ export const useAgentUndo = create<{ tabId: string | null; asked: boolean }>(() 
 /** An agent's change, the relay's `seq`, was applied to a tab's document. */
 export function noteAgentEdit(tabId: string, peer: Peer, seq: number, now = Date.now()) {
   if (!peer.agent) return
+  // Before anyone asks for it.
+  void loadAgentUndo(tabId)
   const all = useAgentEdits.getState()[tabId] ?? []
   const old = all.find((a) => a.name === peer.name)
   const last = old?.edits.at(-1)
@@ -64,6 +66,12 @@ function undo(engine: CollabEngine, a: AgentEdits, from: number, dry: boolean): 
   return { changed, kept }
 }
 
+/** Loads the code for undoing agents' edits in a tab. Null when it's there already. */
+export function loadAgentUndo(tabId: string): Promise<void> | null {
+  const engine = tabEngines.get(tabId)
+  return !engine || engine.commandsHere ? null : engine.loadCommands().catch((err) => console.warn('[engine]', err))
+}
+
 /** What undoing all of an agent's edits in a tab would do. */
 export function agentEditsLeft(tabId: string, a: AgentEdits): Undone {
   const engine = tabEngines.get(tabId)
@@ -87,7 +95,9 @@ export function undoAgentEdits(tabId: string, a: AgentEdits, which: 'last' | 'al
 }
 
 /** The person undid with nothing of their own left to undo: offers the agents' edits. */
-export function offerAgentUndo(tabId: string) {
+export async function offerAgentUndo(tabId: string) {
+  if (!useAgentEdits.getState()[tabId]) return
+  await loadAgentUndo(tabId)
   const agents = useAgentEdits.getState()[tabId]
   if (agents?.some((a) => agentEditsLeft(tabId, a).changed)) useAgentUndo.setState({ tabId, asked: true })
 }
