@@ -1139,7 +1139,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
 
   const onDesigns = useEngineSelector(engine, (e) => e.onDesigns, false)
   // Without a slide to go on, they open.
-  usePictureDrops(() => stageRef.current, (...drop) => void dropImages(...drop), hasSlides || onDesigns)
+  usePictureDrops(() => stageRef.current, (...drop) => void dropImages(...drop), hasSlides || onDesigns, '.sc-slide')
   const strips = useMemo(() => ({ onSelect: (index: number) => designCb.current.go(index), onMenu: (index: number, x: number, y: number) => designCb.current.designMenu(index, x, y) }), [])
   const left = onDesigns ? (
     <Section title="Layouts" actions={<Button onClick={leaveLayouts}>Done</Button>}>

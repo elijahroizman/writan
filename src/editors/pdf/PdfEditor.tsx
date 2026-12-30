@@ -1339,7 +1339,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     const files = await read().catch((err) => void platform.showError(err instanceof Error ? err.message : String(err), 'Couldn’t add the picture'))
     for (const [i, file] of (files ?? []).entries()) await addImage(file, key, { x: at.x + i * 12, y: at.y + i * 12 })
   }
-  usePictureDrops(() => stageRef.current, (...drop) => void dropImages(...drop), !!store)
+  usePictureDrops(() => stageRef.current, (...drop) => void dropImages(...drop), !!store, '.pdf-pages .page')
 
   // Sign tool: what's picked in the inspector goes where you click, or fills a signature field.
   /** A signature field clicked before there was a signature to put in it; filled once one is made. */

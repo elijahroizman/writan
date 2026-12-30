@@ -59,15 +59,16 @@ try {
   const line = await page.locator(`${view} .docx-page`).getByText('Second line').boundingBox()
 
   await drag([picture], line.x + 1, line.y + line.height / 2, false)
-  check('over the pages it says the picture goes in', (await page.locator('.drop-overlay').textContent()) === 'Drop to add here')
+  check('over the pages it says the picture goes in', (await page.locator('.drop-label').textContent()) === 'Drop to add here')
+  check('and the page is outlined', await page.locator(`${view} .docx-page[data-drop-into]`).isVisible())
   await shot('drop-into')
   await drag([other], line.x + 1, line.y + line.height / 2, false)
-  check('a file that’s no picture says it opens', (await page.locator('.drop-overlay').textContent()) === 'Drop to open')
+  check('a file that’s no picture says it opens', (await page.locator('.drop-label').textContent()) === 'Drop to open')
 
   await drag([picture], line.x + 1, line.y + line.height / 2)
   check('the picture goes in where it was dropped, and replaces nothing', await becomes(text, ['First line', '￼Second line', 'Third line']), JSON.stringify(await text()))
   check('and it doesn’t open', (await tabs()) === 'docx', await tabs())
-  check('what showed while dragging is gone', !(await page.locator('.drop-overlay').count()))
+  check('what showed while dragging is gone', !(await page.locator('.drop-label, [data-drop-into]').count()))
   await shot('dropped')
 
   await becomes(pictures, 1)
@@ -110,7 +111,7 @@ try {
   check('dropped on a footnote, it goes in the note', (await becomes(pictures, 5)) && String(await text()) === body && (await page.evaluate(() => window.__docxEditor.state.note)) !== null, JSON.stringify(await text()))
 
   await drag([picture], 700, 15, false)
-  check('over the tabs it says the picture opens', (await page.locator('.drop-overlay').textContent()) === 'Drop to open')
+  check('over the tabs it says the picture opens', (await page.locator('.drop-label').textContent()) === 'Drop to open')
   await shot('drop-to-open')
   await drag([picture], 700, 15)
   check('dropped on the tabs, it opens', await becomes(tabs, 'docx,image'), await tabs())
