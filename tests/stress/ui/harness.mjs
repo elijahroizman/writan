@@ -252,6 +252,8 @@ export async function shareAsApp(context, page, relay) {
           if (native.publish) throw native.publish
           return published(args.session)
         case 'collab_paused':
+          // Slower than going on is, so at a launch the answer can come once it isn't paused any more.
+          await new Promise((resolve) => setTimeout(resolve, 100))
           return ask('paused', args)
         case 'collab_resume':
           return shared(await ask('resume', args))
@@ -266,6 +268,8 @@ export async function shareAsApp(context, page, relay) {
           return { code: '654321', codeError: null }
         case 'collab_connect': {
           const conn = ++native.last
+          // As in the app, where a launch goes on with other things until it's there.
+          await new Promise((resolve) => setTimeout(resolve, 300))
           const ws = new WebSocket(args.url)
           ws.binaryType = 'arraybuffer'
           await new Promise((resolve, reject) => {
