@@ -3,7 +3,7 @@
 // to WebAssembly (crates/collab-wasm): it looks the code up in the code directory, dials the
 // host's iroh endpoint through n0's relays and asks to be let in, so the host needs nothing new.
 
-import type { Transport, TransportEvents } from './transport'
+import type { Where, Transport, TransportEvents } from './transport'
 import { BUILD } from './version'
 
 /** The code directory (`DEFAULT_URL` in src-tauri/src/collab/directory.rs). */
@@ -62,17 +62,18 @@ function load(): Promise<Wasm> {
 }
 
 /** Joins the `writan-p2p://` invite `url` as `name`, once the person sharing lets this copy in. A reconnect uses the seat it already had (`as.resume`), which needs no new approval. */
-export async function connectWeb(url: string, name: string, events: TransportEvents, as?: { seat: string; agent?: string; resume?: boolean }): Promise<{ transport: Transport; token: string; seat: string }> {
+export async function connectWeb(url: string, name: string, events: TransportEvents, as?: { seat: string; agent?: string; resume?: boolean }, at?: Where): Promise<{ transport: Transport; token: string; seat: string }> {
   if (!url.startsWith(P2P)) throw new Error('That isn’t an internet invite.')
   const entry = fromBase64Url(url.slice(P2P.length))
   const m = await load()
   let done = false
-  const guest = await m.join(
+  const joining = m.join(
     entry,
     name,
     BUILD.engine,
     as?.seat ?? null,
     as?.resume ?? false,
+    at ? JSON.stringify(at) : null,
     () => events.waiting?.(),
     (frame: string | Uint8Array) => {
       if (done) return
@@ -85,6 +86,11 @@ export async function connectWeb(url: string, name: string, events: TransportEve
       events.closed(reason)
     },
   )
+  const guest = await joining.catch((err: unknown) => {
+    // It went to someone else's computer, as the app's `JoinFailed` says it.
+    const said = String((err as Error)?.message ?? err)
+    throw said.startsWith('moved: ') ? { code: 'moved', message: 'moved', at: JSON.parse(said.slice(7)) as Where } : err
+  })
   return {
     token: guest.token,
     seat: guest.seat,

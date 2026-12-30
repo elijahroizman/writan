@@ -22,7 +22,7 @@ mod refusals;
 /// Names Writan's stream to iroh (`ALPN` in p2p.rs).
 const ALPN: &[u8] = b"writan/collab/1";
 /// The host's answers before the relay's messages are at most this long (`MAX_JOIN_FRAME`).
-const MAX_JOIN_FRAME: usize = 4096;
+const MAX_JOIN_FRAME: usize = 64 << 10;
 /// Aligned with the relay's 64 MiB frame cap (`MAX_FRAME` in relay.rs) for uploads and normal frames.
 const MAX_FRAME: usize = 64 << 20;
 /// Welcome frames can bundle a snapshot plus accumulated ops above `MAX_FRAME` (`MAX_INCOMING`
@@ -60,6 +60,9 @@ struct Join<'a> {
     resume: bool,
     /// This build's engine, which has to be the host's.
     engine: &'a str,
+    /// Where this copy knows the session is (`Place` in turns.rs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<serde_json::Value>,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -75,6 +78,8 @@ struct Answer {
     token: String,
     seat: String,
     error: String,
+    /// Where the session is now, when the error is `moved`.
+    at: Option<serde_json::Value>,
 }
 
 async fn write_frame(send: &mut SendStream, payload: &[u8]) -> Result<(), String> {
@@ -167,7 +172,8 @@ fn error(message: impl Into<String>) -> JsError {
 
 /// Joins the session `entry` (the directory's `endpointAddr`, as JSON) as `name`, with
 /// this build's `engine` (scripts/engine-id.mjs). `waiting` is called once the
-/// host has been asked, unless this copy has a `seat` already; the promise resolves once they let this copy in. After
+/// host has been asked, unless this copy has a `seat` already. `at` is where it knows the session is, as JSON, when that
+/// went from one computer to another. The promise resolves once they let this copy in. After
 /// that `on_message` gets each relay message (a string for JSON text, or a `Uint8Array` for a
 /// binary snapshot envelope), and `on_closed` why the connection ended, once.
 #[wasm_bindgen]
@@ -178,13 +184,23 @@ pub async fn join(
     engine: String,
     seat: Option<String>,
     resume: bool,
+    at: Option<String>,
     waiting: js_sys::Function,
     on_message: js_sys::Function,
     on_closed: js_sys::Function,
 ) -> Result<Guest, JsError> {
     let entry: Entry = serde_json::from_str(&entry).map_err(|_| error("That isn’t an internet invite."))?;
     let endpoint = Endpoint::bind(presets::N0).await.map_err(|e| error(format!("Couldn’t connect over the internet: {e}")))?;
-    let joined = admit(&endpoint, &entry, &name, &engine, seat.as_deref(), resume, &waiting).await;
+    let join = Join {
+        session: &entry.session,
+        key: &entry.key,
+        name: &name,
+        seat: seat.as_deref(),
+        resume,
+        engine: &engine,
+        at: at.and_then(|at| serde_json::from_str(&at).ok()),
+    };
+    let joined = admit(&endpoint, &entry, &join, &waiting).await;
     let (conn, mut send, mut recv, answer) = match joined {
         Ok(v) => v,
         Err(e) => {
@@ -250,10 +266,11 @@ async fn next_answer(recv: &mut RecvStream, wait: Duration) -> Result<Answer, St
         return Err(HUNG_UP.to_owned());
     }
     let a: Answer = serde_json::from_slice(&buf).map_err(|_| UNEXPECTED.to_owned())?;
-    if a.error.is_empty() {
-        Ok(a)
-    } else {
-        Err(refusal(&a.error).to_owned())
+    match a.at {
+        _ if a.error.is_empty() => Ok(a),
+        // For webJoin.ts.
+        Some(at) if a.error == "moved" => Err(format!("moved: {at}")),
+        _ => Err(refusal(&a.error).to_owned()),
     }
 }
 
@@ -261,10 +278,7 @@ async fn next_answer(recv: &mut RecvStream, wait: Duration) -> Result<Answer, St
 async fn admit(
     endpoint: &Endpoint,
     entry: &Entry,
-    name: &str,
-    engine: &str,
-    seat: Option<&str>,
-    resume: bool,
+    join: &Join<'_>,
     waiting: &js_sys::Function,
 ) -> Result<(Connection, SendStream, RecvStream, Answer), String> {
     let unreachable = |e: String| format!("Couldn’t reach the person sharing: {e}");
@@ -272,15 +286,14 @@ async fn admit(
     let (conn, send, mut recv) = timeout(HANDSHAKE, async {
         let conn = endpoint.connect(entry.addr.clone(), ALPN).await.map_err(|e| unreachable(dial_error(&e.to_string()).to_owned()))?;
         let (mut send, recv) = conn.open_bi().await.map_err(|_| HUNG_UP.to_owned())?;
-        let join = Join { session: &entry.session, key: &entry.key, name, seat, resume, engine };
-        write_frame(&mut send, serde_json::to_string(&join).unwrap_or_default().as_bytes()).await.map_err(hung_up)?;
+        write_frame(&mut send, serde_json::to_string(join).unwrap_or_default().as_bytes()).await.map_err(hung_up)?;
         Ok::<_, String>((conn, send, recv))
     })
     .await
     .map_err(|_| unreachable("it took too long".into()))??;
     let mut a = next_answer(&mut recv, HANDSHAKE).await?;
     if a.waiting {
-        if seat.is_none_or(str::is_empty) {
+        if join.seat.is_none_or(str::is_empty) {
             let _ = waiting.call0(&JsValue::NULL);
         }
         a = next_answer(&mut recv, APPROVAL).await?;

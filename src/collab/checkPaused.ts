@@ -6,6 +6,7 @@ import { showDialog } from '../lib/dialogs'
 import { stripExtension } from '../lib/kinds'
 import { showError } from '../lib/platform'
 import { collabHooks } from '../state/workspace'
+import { BUILD } from './version'
 
 /** `Trouble` in paused.rs. */
 interface Trouble {
@@ -13,13 +14,15 @@ interface Trouble {
   /** Null when the session can't be read. */
   name: string | null
   kind: string | null
+  /** Who has it for this person now. */
+  at: string | null
   what: 'moved' | 'unsaved' | 'unreadable' | 'old'
 }
 
 const call = async <T>(cmd: string, args?: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
 
 export async function checkPaused(): Promise<void> {
-  const troubles = await call<Trouble[] | null>('collab_check_paused').catch(() => null)
+  const troubles = await call<Trouble[] | null>('collab_check_paused', { build: BUILD }).catch(() => null)
   // One at a time, so each is read before the next covers it.
   if (Array.isArray(troubles)) for (const trouble of troubles) await say(trouble)
   const waiting = await call<{ id: string; name: string }[] | null>('shared_kept_check').catch(() => null)
@@ -48,7 +51,7 @@ async function sayUnsent({ id, name }: { id: string; name: string }) {
   await call(answer === 'delete' ? 'shared_kept_close' : 'shared_kept_longer', answer === 'delete' ? { id, forget: true } : { id }).catch((err) => showError(String(err)))
 }
 
-async function say({ session, name, what }: Trouble) {
+async function say({ session, name, at, what }: Trouble) {
   const title = name && `“${stripExtension(name)}”`
   if (what === 'unreadable') {
     await showDialog({
@@ -81,7 +84,7 @@ async function say({ session, name, what }: Trouble) {
       kind: 'info',
       unasked: true,
       title: `Go on sharing ${title}?`,
-      message: 'It was never saved. Writan still has it, with everyone’s changes. If you delete it, it’s gone.',
+      message: at ? `It was never saved. ${at} has it for you, with everyone’s changes. If you delete it, you don’t get it back.` : 'It was never saved. Writan still has it, with everyone’s changes. If you delete it, it’s gone.',
       buttons: [
         { label: 'Delete', value: 'delete', danger: true },
         { label: 'Not Now', value: 'no' },
@@ -98,7 +101,7 @@ async function say({ session, name, what }: Trouble) {
     unasked: true,
     title: title ? `Delete the shared version of ${title}?` : 'Delete what’s left of a document you shared?',
     message: title
-      ? 'You haven’t opened it for two weeks. It has changes the file may not have. If you delete it, sharing ends and those changes are gone.'
+      ? `You haven’t opened it for two weeks. ${at ? `${at} has it for you, with changes your file may not have. If you delete it, you don’t get them.` : 'It has changes the file may not have. If you delete it, sharing ends and those changes are gone.'}`
       : 'Writan can’t read it. It may have changes that are nowhere else.',
     buttons: [
       { label: 'Delete', value: 'delete', danger: true },

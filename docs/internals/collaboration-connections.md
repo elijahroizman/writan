@@ -62,7 +62,7 @@ iroh asks the other side for a sign of life every 5 seconds, and both give up af
 
 ## Pausing and going on
 
-When the host closes the tab, quits or crashes, the session is paused. Only **Stop sharing** ends it. The Share panel says so, since closing the tab used to end it.
+When the host closes the tab or quits, [someone else has the session](handing-over.md) until they're back. When nobody can, and after a crash, it's paused. Only **Stop sharing** ends it. The Share panel says so, since closing the tab used to end it.
 
 **Pausing** has the same first steps as [stopping](#when-sharing-stops). Then `paused` goes out instead of `end`, and the session's file stays. The relay pauses as well when the host's page is gone without a word. Two kinds of session end instead: one only this computer's agents were in, and one [without a file](#the-session-on-disk), which couldn't go on.
 
@@ -79,7 +79,7 @@ What must stay true:
 - **This computer's endpoints keep their keys** (`identity` in `p2p.rs`), or guests would have nobody to dial. There's one for the internet and one for the network, and a session goes on in each way it ever had a code for.
 - **Nobody hears `no-session` about a session that still has a folder.** That answer takes the document off the guest's list for good. The answer is `paused`, also for a session that can't be read.
 - **An update to Writan doesn't start another history.** The host and guests with the new engine all apply every change with it. Guests with the old one can't come back until they have it too. In the app their copy waits for that, and a browser's page is told to ask for a new link.
-- **Nothing goes online by itself at launch.** So guests can't reach a host whose Writan runs without the document open, unless something else is shared.
+- **Nothing goes online by itself at launch,** unless a session [went from one computer to another](handing-over.md#nobody-has-it-open). So guests can't reach a host whose Writan runs without the document open, unless something else is shared.
 
 ### What the file can be by then
 
@@ -90,6 +90,7 @@ What must stay true:
 | Is what that save was to replace | It goes on. The save never happened. |
 | Is what it was when sharing started | It goes on, unsaved if there were unsaved edits then. |
 | Is anything else | It opens as it is, not shared, with an offer to open the shared version in its own tab. |
+| Is one of the first four, and someone else has the session | It opens as it was kept here, and follows the session there. |
 | Is gone | Writan says so at the next launch, once, with the same offer. |
 | Never was | Writan offers it at every launch until it's opened or deleted. There's no other way to it. |
 
@@ -191,4 +192,5 @@ A browser joins with the code like anyone else, through the guest's half of `p2p
 - `cargo test --lib -- collab` in `src-tauri` covers the relay, joining, the lookups and the session's file on slow, full and failing disks.
 - `src-tauri/relay` is the standalone relay, built from the app's own files without Tauri. With `--p2p` it shares over the internet and lets everyone in.
 - `tests/stress/ui/collab-resume.mjs`, `collab-resume-file.mjs` and `collab-resume-copies.mjs` kill the host and start it again. `collab-resume-guest.mjs` and `collab-resume-list.mjs` do that to a guest. The pages in them do what the app's do, with a real relay and real files (`shareAsApp` and `joinAsApp` in `harness.mjs`).
+- `tests/stress/ui/collab-handover.mjs`, `collab-handover-back.mjs` and `collab-handover-unsaved.mjs` have three people with a relay and files each (`appsTogether`), who close, quit and stop dead.
 - `tests/stress/ui/collab-reconnect.mjs`, `collab-stop.mjs`, `collab-remove.mjs`, `collab-guest-quit.mjs` and `shared-with-me.mjs` cover the page.

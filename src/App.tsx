@@ -299,7 +299,7 @@ function SharingEnded() {
   const saved = useWorkspace((s) => !!s.tabs.find((t) => t.id === activeId)?.path)
   const share = useCollab((s) => s[activeId])
   // Only a lost connection has a message while it's connecting.
-  if (saved || share?.role !== 'guest' || !share.message || share.status === 'live') return null
+  if ((saved && !share?.own) || share?.role !== 'guest' || !share.message || share.status === 'live') return null
   return (
     <div className="collab-banner" role="status">
       <span>{share.message}</span>
@@ -811,8 +811,21 @@ async function leave(go: () => Promise<void>): Promise<void> {
     await installUpdate({ restart: false, keep: () => closeOnQuit().then(() => true) })
     await flushAnalytics({ final: true })
     await closeOnQuit()
+    const handedOver = collabHooks.handOver()
+    if (handedOver) {
+      // Nobody has to watch that.
+      goingAway = true
+      const hidden = await platform.hideWindow()
+      await handedOver
+      // Someone opened Writan again meanwhile: it starts over, as it would have a moment later.
+      if (go !== platform.removeDevCopy && (wanted || (hidden && (await platform.windowShows())))) return location.reload()
+    }
     await go()
   } catch (err) {
+    if (goingAway) await platform.showWindow()
+    goingAway = false
+    if (wanted) drainOpens()
+    wanted = false
     stayed()
     // A password question they closed.
     if (err === 'cancelled') return
@@ -820,6 +833,11 @@ async function leave(go: () => Promise<void>): Promise<void> {
   }
 }
 let stayed = () => {}
+/** Quitting, with only the documents on their way to someone else left to wait for, and whether someone opened a
+ * file meanwhile. */
+let goingAway = false
+let wanted = false
+let drainOpens = () => {}
 
 /** Walk through unsaved tabs (like macOS “Review Changes”). Returns false if the user cancels. */
 async function confirmDiscardAll(): Promise<boolean> {
@@ -1018,6 +1036,7 @@ export default function App() {
     const openRequested = () => {
       // Startup opens what's waiting once the session is back.
       if (!restored.current) return
+      if (goingAway) return void (wanted = true)
       if (!platform.isWindows) return void drainPending()
       clearTimeout(drainTimer)
       drainTimer = setTimeout(
@@ -1029,6 +1048,7 @@ export default function App() {
         300,
       )
     }
+    drainOpens = openRequested
     let disposed = false
     let stopRecovery: (() => void) | undefined
     const recoveryReady = loadRecovery()

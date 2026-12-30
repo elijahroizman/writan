@@ -146,6 +146,10 @@ export interface Share {
   /** For the host: why the session isn't kept in a file any more, so that sharing ends when the
    * document closes instead of pausing. */
   unkept?: 'full' | 'slow' | 'big' | 'failed'
+  /** Whose document it is, when this computer has it for them while they're away. */
+  keeper?: string
+  /** It's this person's own document, which someone else has for them and they're getting back. */
+  own?: boolean
 }
 
 /** Shared tabs, by tab id. */
@@ -334,7 +338,7 @@ export function shownName(share: Share, peer: Peer): string {
 export function keeperOf(tabId: string): string | null {
   const share = useCollab.getState()[tabId]
   if (share?.role !== 'guest' || (share.status !== 'live' && share.status !== 'connecting')) return null
-  return share.peers.find((p) => p.host)?.name || 'The person sharing'
+  return share.keeper || share.peers.find((p) => p.host)?.name || 'The person sharing'
 }
 
 collabHooks.keeper = keeperOf
@@ -361,6 +365,7 @@ if (isTauri) {
   collabHooks.paused = async (path) => {
     // A page that was reloaded: what it shared is paused first.
     await resetNative()
+    await collabHooks.handedOver(path)
     const { invoke } = await import('@tauri-apps/api/core')
     return invoke('collab_paused', { path }).then((paused) => paused === true, () => false)
   }

@@ -3,6 +3,7 @@
 
 import { isTauri } from '../lib/platform'
 import { loadSharedWithMe } from '../state/sharedWithMe'
+import type { Where } from './transport'
 
 const call = async <T>(cmd: string, args?: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
 
@@ -19,6 +20,15 @@ export function sharedId(url: string): string | undefined {
   } catch {
     return undefined
   }
+}
+
+/** The session an invite is to. */
+export const sessionIn = (url: string) => sharedId(url)?.split('/')[1]
+
+/** An invite, and this person's seat with whoever it's to. */
+export interface Way {
+  invite: string
+  seat: string
 }
 
 /** Keeps a document this person is in now. False when it can't be kept, which doesn't stop the document. */
@@ -58,13 +68,21 @@ export async function forgetShared(id: string): Promise<void> {
 }
 
 /** What to come back to a document with. Fails with this computer's own reason, as an `Error`, before anyone is dialed. */
-export async function wayBack(id: string): Promise<{ invite: string; seat: string }> {
+export async function wayBack(id: string): Promise<Way & { meanwhile?: Where }> {
   try {
     return await call('shared_with_me_open', { id })
   } catch (err) {
     throw new Error(said(err))
   }
 }
+
+/** Someone else has a document for its host now, or (null) the host has it again. */
+export async function movedShared(id: string, at: Where | null): Promise<void> {
+  if (isTauri) await call('shared_with_me_moved', { id, at }).catch((err) => console.warn(said(err)))
+}
+
+/** Where a session's answer says it is now (`JoinFailed.at` in src-tauri/src/collab/mod.rs). */
+export const movedTo = (err: unknown): Where | null => (err as { at?: Where } | null)?.at ?? null
 
 /** The host's answers after which no try can work again: it stopped sharing, or removed this person. */
 export const OVER = ['no-session', 'removed']

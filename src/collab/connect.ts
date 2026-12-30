@@ -84,12 +84,12 @@ export async function native(open: (channel: unknown) => Promise<number>, events
   }
 }
 
-/** Opens a connection to a relay. */
-export async function connect(url: string, events: TransportEvents): Promise<Transport> {
+/** Opens a connection to a relay. `keep`: which copy on this computer keeps what it hears. */
+export async function connect(url: string, events: TransportEvents, keep?: Record<string, string>): Promise<Transport> {
   await resetNative()
   if (isTauri) {
     const { invoke } = await import('@tauri-apps/api/core')
-    return (await native((channel) => invoke<number>('collab_connect', { url, events: channel }), events)).transport
+    return (await native((channel) => invoke<number>('collab_connect', { url, keep: keep ?? null, events: channel }), events)).transport
   }
   const ws = new WebSocket(url)
   ws.binaryType = 'arraybuffer'
