@@ -32,7 +32,7 @@ The limits most likely to matter before you rely on Writan for something. Each p
 
 ## Sharing and agents
 
-- Sharing works only while the person sharing has the document open, and everyone needs a version that edits the same way. See [sharing](sharing.md#limits).
+- People see each other's changes only while the person sharing has the document open, and everyone needs a version that edits the same way. See [sharing](sharing.md#limits).
 - Starting to share clears your undo history, and so does the first agent that joins.
 - Files with a password can't be shared or opened to agents.
 - Any program on your computer can reach your open Office documents while agents are let in. See [who can reach your documents](ai-agents.md#who-can-reach-your-documents).

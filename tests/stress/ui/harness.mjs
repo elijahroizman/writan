@@ -6,10 +6,11 @@
 // window.__fake.failWrite = 'message' makes every write_file reject with that message.
 import { chromium, webkit } from 'playwright'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { engineId } from '../../../scripts/engine-id.mjs'
 
 export const BASE = process.env.WRITAN_URL ?? 'http://localhost:1420/'
 export const ENGINE = process.env.ENGINE ?? 'chromium'
@@ -164,12 +165,13 @@ export const AGENTS = ['--mcp', 'agents-test-token', '--bridge', 'agents-test-ke
  * Starts a relay for this test alone, on a free port, and stops it when the test's process ends.
  * `share(page)`, before the page loads, makes the page share through it. Build it first:
  *   cd src-tauri && cargo build -p collab-relay
+ * `port` takes one it had before, for a relay that comes back.
  * RELAY_BIN=path runs another build. `args` are passed on: with AGENTS it also serves Writan's
  * MCP server for agents at `mcp`, which the page with that bridge key answers.
  */
-export async function startRelay(args = []) {
+export async function startRelay(args = [], { port: wanted = 0 } = {}) {
   if (!existsSync(relayBin)) throw new Error(`No relay at ${relayBin}. Run: cd src-tauri && cargo build -p collab-relay`)
-  const child = spawn(relayBin, ['--port', '0', ...args], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const child = spawn(relayBin, ['--port', String(wanted), ...args], { stdio: [args.includes('--commands') ? 'pipe' : 'ignore', 'pipe', 'inherit'] })
   process.once('exit', () => child.kill('SIGKILL'))
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => process.exit(1))
   const port = await new Promise((resolve, reject) => {
@@ -188,8 +190,363 @@ export async function startRelay(args = []) {
   // It mustn't keep the test's process alive.
   child.unref()
   child.stdout.unref()
+  child.stdin?.unref()
   const url = `ws://127.0.0.1:${port}`
-  return { url, mcp: `http://127.0.0.1:${port}/mcp/agents-test-token`, share: (page) => page.addInitScript((relay) => localStorage.setItem('workspace.collabRelay', relay), url) }
+  const waiting = new Map()
+  let commands = 0
+  let rest = ''
+  child.stdout.on('data', (chunk) => {
+    const lines = (rest + chunk).split('\n')
+    rest = lines.pop()
+    for (const line of lines.filter((l) => l.startsWith('{'))) {
+      const { id, ok, error } = JSON.parse(line)
+      waiting.get(id)?.({ ok, error })
+      waiting.delete(id)
+    }
+  })
+  /** With `--commands`: does what the app's page asks of Rust, and gives `{ ok }` or `{ error }`. */
+  const command = (cmd, args = {}) =>
+    new Promise((resolve) => {
+      const id = ++commands
+      waiting.set(id, resolve)
+      child.stdin.write(`${JSON.stringify({ ...args, id, cmd })}\n`)
+    })
+  /** Stops it dead, as when the computer it's on loses power. */
+  const kill = () =>
+    new Promise((resolve) => {
+      child.once('exit', resolve)
+      child.kill('SIGKILL')
+    })
+  /** Stops it from hearing or saying anything until it thaws. Not on Windows. */
+  const freeze = () => child.kill('SIGSTOP')
+  const thaw = () => child.kill('SIGCONT')
+  return { url, port, command, kill, freeze, thaw, mcp: `http://127.0.0.1:${port}/mcp/agents-test-token`, share: (page) => page.addInitScript((relay) => localStorage.setItem('workspace.collabRelay', relay), url) }
+}
+
+/**
+ * Makes a page share as the app does, before it loads: with sessions `relay()` keeps on disk and can go
+ * on with, so it needs `--files` and `--commands`. The page's files are real ones. `relay` is asked
+ * each time, as the test can stop one and start another. Guests are pages without `tauri` that join
+ * with the link. The page's `__native.publish` can be set to an error for codes to fail with.
+ */
+export async function shareAsApp(context, page, relay) {
+  await context.exposeBinding('__relay', (_, cmd, args) => relay().command(cmd, args))
+  await context.exposeBinding('__write', (_, path, data) => writeFileSync(path, Buffer.from(data, 'base64')))
+  await page.addInitScript(() => {
+    const real = window.__TAURI_INTERNALS__.invoke
+    const native = (window.__native = { conns: new Map(), last: 0, sessions: new Map(), publish: null, hang: null })
+    const ask = async (cmd, args) => {
+      const { ok, error } = await window.__relay(cmd, args)
+      if (error) throw error
+      return ok
+    }
+    const published = (session) => ({ inviteUrl: `${native.sessions.get(session).url}?token=${native.sessions.get(session).token}`, code: '123456', addresses: [], internet: false, internetError: null })
+    const shared = (s) => {
+      if (s?.session && s.token) native.sessions.set(s.session, { url: s.localUrl, token: s.token })
+      return s
+    }
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+      switch (cmd) {
+        case 'collab_share': {
+          const s = await ask('share')
+          shared({ ...s, localUrl: `${await window.__relayUrl()}/v1/${s.session}` })
+          return { ...s, localUrl: native.sessions.get(s.session).url, ...(args.private ? {} : published(s.session)) }
+        }
+        case 'collab_publish':
+          if (native.publish) throw native.publish
+          return published(args.session)
+        case 'collab_paused':
+          // Slower than going on is, so at a launch the answer can come once it isn't paused any more.
+          await new Promise((resolve) => setTimeout(resolve, 100))
+          return ask('paused', args)
+        case 'collab_resume':
+          return shared(await ask('resume', args))
+        case 'collab_resume_apart':
+          return shared(await ask('resume_apart', args))
+        case 'collab_check_paused':
+          return ask('check', { days: Number(sessionStorage.getItem('days') ?? 0) })
+        case 'collab_answer_paused':
+          return ask('answer', args)
+        case 'collab_remove':
+          await ask('remove', args)
+          return { code: '654321', codeError: null }
+        case 'collab_connect': {
+          const conn = ++native.last
+          // As in the app, where a launch goes on with other things until it's there.
+          await new Promise((resolve) => setTimeout(resolve, 300))
+          const ws = new WebSocket(args.url)
+          ws.binaryType = 'arraybuffer'
+          await new Promise((resolve, reject) => {
+            ws.onopen = resolve
+            ws.onerror = () => reject('Couldn’t connect.')
+          })
+          native.conns.set(conn, ws)
+          ws.onmessage = (e) => args.events.onmessage(typeof e.data === 'string' ? new TextEncoder().encode(e.data).buffer : e.data)
+          ws.onclose = () => args.events.onmessage({ closed: 'closed' })
+          return conn
+        }
+        case 'collab_send': {
+          const bytes = new Uint8Array(args)
+          native.conns.get(Number(opts.headers['x-conn']))?.send(bytes[0] === 1 ? bytes : new TextDecoder().decode(bytes))
+          return null
+        }
+        case 'collab_close':
+          native.conns.get(args.conn)?.close()
+          return null
+        case 'write_file': {
+          const path = decodeURIComponent(opts.headers['x-path'])
+          if (window.__fake.failWrite) throw window.__fake.failWrite
+          const bytes = new Uint8Array(args)
+          let text = ''
+          for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768))
+          // For a test that stops the page in the middle of a save, before the file is replaced or after.
+          if (native.hang === 'before') await new Promise(() => {})
+          await window.__write(path, btoa(text))
+          if (native.hang === 'after') await new Promise(() => {})
+          window.__fake.writes.push({ path, size: bytes.length, at: Date.now() })
+          return null
+        }
+      }
+      return real(cmd, args, opts)
+    }
+  })
+  await context.exposeBinding('__relayUrl', () => relay().url)
+}
+
+/**
+ * Makes a page join as the app does, before it loads: with a code, and keeping its copy on disk, in
+ * the `--files` of `keep()`, a relay of its own with `--commands` that the test can kill with the
+ * page. `invite()` is the link to the host's, whom nobody has to ask, and `refusal(session)` is
+ * why they don't let anyone in, if they don't. Shared with me is here in `list`, so it survives the page.
+ */
+export async function joinAsApp(context, page, { invite, keep, refusal }) {
+  const list = []
+  const tokens = new Map()
+  const session = (url) => JSON.parse(Buffer.from(url.replace('writan-p2p://', ''), 'base64url')).session
+  await context.exposeBinding('__guest', async (_, cmd, args) => {
+    if (cmd.startsWith('kept_')) return keep().command(cmd, args)
+    if (cmd === 'find') {
+      const [, id, token] = /\/v1\/([^?]+)\?token=(.*)/.exec(await invite())
+      tokens.set(id, token)
+      const entry = { addr: { id: 'host', addrs: [] }, session: id, key: 'k', engine: engineId(fileURLToPath(new URL('../../..', import.meta.url))), version: '1.0.0' }
+      return { ok: `writan-p2p://${Buffer.from(JSON.stringify(entry)).toString('base64url')}` }
+    }
+    if (cmd === 'way') {
+      const id = session(args.url)
+      const why = refusal(id)
+      if (why) return { error: why }
+      return { ok: { url: (await invite()).replace(/\/v1\/.*/, `/v1/${id}`), token: tokens.get(id) } }
+    }
+    const at = list.findIndex((d) => d.id === args?.id)
+    if (cmd === 'open') return at < 0 ? { error: 'It isn’t in the list any more.' } : { ok: { invite: list[at].invite, seat: list[at].seat } }
+    if (cmd === 'forget' && at >= 0) list.splice(at, 1)
+    if (cmd === 'keep') {
+      const id = `host/${session(args.invite)}`
+      list.splice(0, list.length, { ...args, id }, ...list.filter((d) => d.id !== id))
+    }
+    return { ok: list.map(({ id, title, kind, name }) => ({ id, title, kind, name })) }
+  })
+  await page.addInitScript(() => {
+    const real = window.__TAURI_INTERNALS__.invoke
+    const conns = new Map()
+    let last = 0
+    const ask = async (cmd, args) => {
+      const { ok, error } = await window.__guest(cmd, args)
+      if (error) throw error
+      return ok
+    }
+    const base64 = (bytes) => {
+      let text = ''
+      for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768))
+      return btoa(text)
+    }
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+      switch (cmd) {
+        case 'collab_find':
+          return ask('find')
+        case 'collab_connect_p2p': {
+          const { url, token } = await ask('way', args)
+          const ws = new WebSocket(url)
+          ws.binaryType = 'arraybuffer'
+          await new Promise((resolve, reject) => {
+            ws.onopen = resolve
+            ws.onerror = () => reject({ code: null, message: 'Couldn’t reach the person sharing.' })
+          })
+          const conn = ++last
+          conns.set(conn, ws)
+          ws.onmessage = ({ data }) => {
+            const text = typeof data === 'string'
+            if (args.keep) void window.__guest('kept_hear', { who: args.keep, ...(text ? { text: data } : { binary: base64(new Uint8Array(data)) }) })
+            args.events.onmessage(text ? new TextEncoder().encode(data).buffer : data)
+          }
+          ws.onclose = () => args.events.onmessage({ closed: 'closed' })
+          return { conn, token, seat: args.seat ?? 'their seat' }
+        }
+        case 'collab_send': {
+          const bytes = new Uint8Array(args)
+          conns.get(Number(opts.headers['x-conn']))?.send(bytes[0] === 1 ? bytes : new TextDecoder().decode(bytes))
+          return null
+        }
+        case 'collab_close':
+          conns.get(args.conn)?.close()
+          return null
+        case 'shared_with_me':
+          return ask('list')
+        case 'shared_with_me_open':
+          return ask('open', args)
+        case 'shared_with_me_keep':
+          await ask('keep', args)
+          return null
+        case 'shared_with_me_forget':
+          await ask('forget', args)
+          return null
+        case 'shared_kept_open': {
+          const kept = await ask('kept_open', { doc: args.id })
+          return kept ? Uint8Array.from(atob(kept), (c) => c.charCodeAt(0)).buffer : new ArrayBuffer(0)
+        }
+        case 'shared_kept_check':
+          return ask('kept_check', { days: Number(sessionStorage.getItem('days') ?? 0) })
+        case 'shared_kept_unsent':
+        case 'shared_kept_has_unsent':
+        case 'shared_kept_close':
+        case 'shared_kept_longer':
+          return ask(cmd.replace('shared_', ''), { ...args, doc: args.id })
+      }
+      return real(cmd, args, opts)
+    }
+  })
+  return { list }
+}
+
+/** How tests type into and read each kind of document, in the page. */
+const TYPING = {
+  docx: {
+    ready: () => !!window.__docxEditor,
+    type: (text) => window.__docxEditor.run({ cmd: 'insertText', text: `${text} ` }),
+    read: () => document.querySelector('.view[data-active="true"] .docx-pages')?.innerText ?? '',
+  },
+  // Each text in a row of its own, by its length.
+  xlsx: {
+    ready: () => !!window.__sheets,
+    type: (text) => window.__sheets.run({ cmd: 'input', sheet: 0, row: 40 + text.length, col: 0, text }),
+    read: () => Array.from({ length: 40 }, (_, i) => JSON.parse(window.__sheets.doc.cell(0, 40 + i, 0)).display).join(' '),
+  },
+}
+
+/**
+ * Ada shares and Bo joins, both in the app (`shareAsApp`, `joinAsApp`), with files in a folder that
+ * goes with the test. Build their relay first: cd src-tauri && cargo build -p collab-relay
+ */
+export async function appPair(name) {
+  const dir = mkdtempSync(join(tmpdir(), `writan-${name}-`))
+  process.once('exit', () => rmSync(dir, { recursive: true, force: true }))
+  const hostArgs = ['--files', join(dir, 'host'), '--commands']
+  const guestArgs = ['--files', join(dir, 'guest'), '--commands']
+  let [relay, files] = await Promise.all([startRelay(hostArgs), startRelay(guestArgs)])
+  const [a, b] = await Promise.all([launch(), launch()])
+  let link = ''
+  let kind = TYPING.docx
+  let differs = false
+  const refusal = (session) => {
+    if (!existsSync(join(dir, 'host', `host-${session}`))) return { code: 'no-session', message: 'The person sharing stopped sharing this document.' }
+    return differs ? { code: 'version', message: 'You and the person sharing have different versions of Writan, which can’t edit together.' } : null
+  }
+  await shareAsApp(a.context, a.page, () => relay)
+  const { list } = await joinAsApp(b.context, b.page, { invite: () => link, keep: () => files, refusal })
+  await Promise.all([start(a.page), start(b.page)])
+
+  const share = (page) => page.evaluate(() => window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId] ?? null)
+  const starts = (page) => page.waitForFunction(() => window.__workspace)
+  const isLive = (s) => s?.status === 'live' && !s.message
+  const live = async (page) => isLive(await settled(() => share(page), isLive))
+  const banner = (page) => page.locator('.collab-banner').innerText({ timeout: 1000 }).catch(() => '')
+  const says = async (page, words) => (await settled(() => banner(page), (t) => t.includes(words))).includes(words)
+  const text = (page) => page.evaluate(kind.read)
+  const type = (page, words) => page.evaluate(kind.type, words)
+  const has = async (page, words) => (await settled(() => text(page), (t) => t.includes(words))).includes(words)
+  const close = (page) => page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab())
+  /** Its name is asked only once. */
+  const named = (page, who) => page.getByRole('dialog', { name: 'What’s your name?' }).waitFor({ timeout: 1000 }).then(() => giveName(page, who), () => {})
+  const ready = (page) => page.waitForFunction(kind.ready)
+  const hostOpens = async (file) => {
+    await open(a.page, file)
+    await ready(a.page)
+    return live(a.page)
+  }
+  return {
+    a, b, list, share, live, says, banner, text, type, has, close, ready, hostOpens,
+    /** Opens a sample at the host's as a file of its own, shares it, and has Bo join. The file's path. */
+    async begin(ext, title = 'Plan') {
+      kind = TYPING[ext]
+      const file = join(dir, `${title}.${ext}`)
+      copyFileSync(fileURLToPath(new URL(`../samples/L1-layout-check.${ext}`, import.meta.url)), file)
+      await open(a.page, file)
+      await ready(a.page)
+      await a.page.getByRole('button', { name: 'Share', exact: true }).click()
+      await a.page.getByRole('dialog', { name: 'Share' }).getByRole('button', { name: /Share$/ }).last().click()
+      await named(a.page, 'Ada')
+      await live(a.page)
+      await a.page.keyboard.press('Escape')
+      link = (await share(a.page)).invite
+      await b.page.getByRole('tab', { name: 'Home' }).click()
+      await b.page.getByRole('button', { name: 'Join a shared document…' }).click()
+      const dialog = b.page.getByRole('dialog', { name: 'Join a shared document' })
+      await dialog.getByLabel('Code').fill('123456')
+      await dialog.getByRole('button', { name: 'Join' }).click()
+      await named(b.page, 'Bo')
+      await ready(b.page)
+      check(`${ext}: a guest joins with the code`, (await live(b.page)) && (await live(a.page)))
+      return file
+    },
+    async hostCloses() {
+      await a.page.evaluate(() => window.__workspace.useWorkspace.getState().save())
+      await close(a.page)
+      await says(b.page, 'closed the document')
+    },
+    /** Bo's Writan stops dead, if it hasn't quit, and starts again. */
+    async again() {
+      await files.kill()
+      const went = b.page.reload()
+      files = await startRelay(guestArgs)
+      await went
+      await starts(b.page)
+    },
+    /** Ada's Writan stops dead, and starts again. */
+    async hostCrashes() {
+      await a.page.evaluate(() => window.__writeRecovery())
+      await relay.kill()
+      const went = a.page.reload()
+      relay = await startRelay(hostArgs, { port: relay.port })
+      await went
+      await starts(a.page)
+      await ready(a.page)
+    },
+    /** Whether Ada's Writan is another version than Bo's. */
+    differ: (now) => (differs = now),
+    /** What anyone sends Ada gets no further than the connection. */
+    freeze: () => relay.freeze(),
+    thaw: () => relay.thaw(),
+    /** Both have it, and only once. */
+    async once(words) {
+      const there = (await has(a.page, words)) && (await has(b.page, words))
+      return there && [await text(a.page), await text(b.page)].every((t) => t.split(words).length === 2)
+    },
+    async same() {
+      const theirs = await text(b.page)
+      return (await settled(() => text(a.page), (t) => t === theirs)) === theirs
+    },
+    /** The copies on Bo's disk. */
+    kept: () => readdirSync(join(dir, 'guest', 'guests')).filter((n) => n.startsWith('host-')),
+    /** Whether Bo's disk has changes to the first document in the list that Ada hasn't got. */
+    unsent: async () => (await files.command('kept_has_unsent', { doc: list[0].id })).ok,
+    dialog: (title) => b.page.locator('.dialog').filter({ hasText: title }),
+    pic: (name) => (process.env.SHOTS ? shot(b.page, join(process.env.SHOTS, `guest-${name}.png`)) : undefined),
+    async end() {
+      a.logs.push(...b.logs)
+      await b.browser.close()
+      await done(a.browser, a.logs.filter((l) => !/ERR_CONNECTION_REFUSED|WebSocket/.test(l)))
+    },
+  }
 }
 
 /** Runs in the page before the app: a stand-in for window.__TAURI_INTERNALS__. */

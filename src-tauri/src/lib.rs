@@ -351,7 +351,6 @@ pub fn run() {
             }
             if !perf_for_setup {
                 themes::watch(app.handle().clone());
-                collab::clear_left_files(app.handle());
                 clear_downloaded_plugins(app.handle());
             }
             // A second Writan.app (an old install, a target/ build, a mounted
@@ -474,6 +473,17 @@ pub fn run() {
             defaults::set_default_apps,
             collab::collab_share,
             collab::collab_unshare,
+            collab::collab_paused,
+            collab::collab_resume,
+            collab::collab_resume_apart,
+            collab::collab_check_paused,
+            collab::collab_answer_paused,
+            collab::shared_kept_open,
+            collab::shared_kept_unsent,
+            collab::shared_kept_has_unsent,
+            collab::shared_kept_close,
+            collab::shared_kept_check,
+            collab::shared_kept_longer,
             collab::collab_find,
             collab::collab_connect,
             collab::collab_connect_p2p,
@@ -590,7 +600,7 @@ pub fn run() {
                 }
             }
         }
-        // Quitting ends what's shared, as stopping would, and lets the last usage events go.
+        // Quitting pauses what's shared, as closing its tab would, and lets the last usage events go.
         RunEvent::Exit => {
             window_state::save_on_exit(app);
             command::app_quit();

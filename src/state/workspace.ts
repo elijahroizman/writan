@@ -324,14 +324,24 @@ export function ensureTabLoaded(tabId: string): Promise<void> {
   const job = (async () => {
     try {
       const { fromTemplate } = initial
-      const bytes = await platform.readFile(path, { hold: !fromTemplate })
-      const now = useWorkspace.getState().tabs.find((t) => t.id === tabId)
+      const file = await platform.readFile(path, { hold: !fromTemplate })
       // Recovery may have supplied newer unsaved bytes while this read was in flight.
-      if (!now?.deferred || now.path !== path || now.dirty || now.recovered) return
-      if (!fromTemplate) await remember(tabId, bytes, false)
+      const overtaken = () => {
+        const now = useWorkspace.getState().tabs.find((t) => t.id === tabId)
+        return !now?.deferred || now.path !== path || now.dirty || now.recovered
+      }
+      if (overtaken()) return
+      const shared = fromTemplate || !OFFICE.has(initial.kind) ? null : await collabHooks.goOn(tabId, path, file)
+      if (overtaken()) {
+        // The tab has another document's bytes now, and its people would wait for changes from nobody.
+        if (shared) collabHooks.pause(tabId)
+        return
+      }
+      const bytes = shared ?? file
+      if (!fromTemplate) await remember(tabId, file, false)
       openRead(tabId, path, initial.kind, bytes.length, started, { source: 'restore', background: false, engineCold: cold })
       useWorkspace.setState((state) => ({
-        tabs: state.tabs.map((t) => (t.id === tabId && t.deferred && !t.dirty && !t.recovered ? { ...t, ...(fromTemplate ? { path: null, near: path } : {}), bytes, deferred: false, waiting: undefined } : t)),
+        tabs: state.tabs.map((t) => (t.id === tabId && t.deferred && !t.dirty && !t.recovered ? { ...t, ...(fromTemplate ? { path: null, near: path } : {}), bytes, startsDirty: !!shared || undefined, deferred: false, waiting: undefined } : t)),
       }))
     } catch (err) {
       // This read can lose a race with crash recovery, which already replaced the shell with the
@@ -452,9 +462,9 @@ async function withSaveLock<T>(path: string, save: () => Promise<T>): Promise<T>
 type SaveOptions = { history: boolean; label?: string; quiet?: boolean; unasked?: boolean }
 /** Where a save went, and its digest when the app gave one. */
 type Saved = { path: string; digest: string | undefined }
-/** Notes that a shared document's file is about to be replaced, and what by and what's there now
+/** Notes that a shared document is about to be written to a file, and what replaces what's there now
  * (its digest, if known). Gives what to call once it has been (`collabHooks.saving`). */
-type NoteSave = (bytes: Uint8Array, old: string | null) => Promise<() => void>
+type NoteSave = (path: string, bytes: Uint8Array, old: string | null) => Promise<() => void>
 
 /** The tab each tab's Compare opened, so comparing again reuses it. */
 const compareTabs = new Map<string, string>()
@@ -479,7 +489,7 @@ async function saveOver(tab: DocTab, path: string, bytes: Uint8Array, opts: Save
     if ((guard.expectedSha256 && check && (await currentDigest(path)) !== guard.expectedSha256) || (guard.noClobber && note && (await platform.pathExists(path)))) {
       throw new platform.SaveConflict()
     }
-    const written = await note?.(bytes, guard.expectedSha256 ?? null)
+    const written = await note?.(path, bytes, guard.expectedSha256 ?? null)
     const digest = await platform.writeFile(path, bytes, { hold: true, history: opts.history, label: opts.label, ...guard })
     written?.()
     return digest
@@ -500,7 +510,7 @@ async function saveOver(tab: DocTab, path: string, bytes: Uint8Array, opts: Save
     const now = await currentDigest(path)
     // Already what this save would write.
     if (now && now === (await digest(bytes))) {
-      ;(await note?.(bytes, now))?.()
+      ;(await note?.(path, bytes, now))?.()
       return { path, digest: now }
     }
     // An earlier save of this tab's own, or a file that was touched but not changed.
@@ -518,7 +528,7 @@ async function saveOver(tab: DocTab, path: string, bytes: Uint8Array, opts: Save
     const choice = await platform.askSaveConflict(tab.title, asked, opts.unasked)
     asked = true
     if (choice === 'compare') await openToCompare(tab, path)
-    if (choice === 'both') return saveBeside(path, bytes, opts)
+    if (choice === 'both') return saveBeside(path, bytes, opts, note)
     if (choice !== 'replace') return null
     guard = { expectedSha256: now, keepCurrent: true }
   }
@@ -533,14 +543,17 @@ async function freeName(path: string, format: OldFormat): Promise<string> {
 }
 
 /** Save as a new file beside `path`, named like “Report (my version).docx”, never over another file. */
-async function saveBeside(path: string, bytes: Uint8Array, opts: SaveOptions): Promise<Saved> {
+async function saveBeside(path: string, bytes: Uint8Array, opts: SaveOptions, note?: NoteSave | null): Promise<Saved> {
   const { folder, stem, ext } = splitName(path)
   const name = stem.replace(/ \(my version(?: \d+)?\)$/, '')
   for (let n = 1; ; n++) {
     const to = `${folder}${name} (my version${n > 1 ? ` ${n}` : ''})${ext}`
     if (useWorkspace.getState().tabs.some((t) => t.path === to) || (await platform.pathExists(to))) continue
     try {
-      return { path: to, digest: await platform.writeFile(to, bytes, { hold: true, history: opts.history, label: opts.label, noClobber: true }) }
+      const written = await note?.(to, bytes, null)
+      const digest = await platform.writeFile(to, bytes, { hold: true, history: opts.history, label: opts.label, noClobber: true })
+      written?.()
+      return { path: to, digest }
     } catch (err) {
       // Another file took the name in the meantime: try the next one.
       if (!(await platform.pathExists(to))) throw err
@@ -629,13 +642,33 @@ export const collabHooks = {
   collect: async (_tabId: string): Promise<() => void> => () => {},
   /** Such a tab is about to be saved: waits a moment for what was done here to be shared. */
   beforeSaving: async (_tabId: string): Promise<void> => {},
-  /** The bytes to save over such a tab's file were taken just now: how to note each time they're
-   * written there. Null when there's nothing to note. */
-  saving: (_tabId: string, _path: string): NoteSave | null => null,
+  /** The bytes to save such a tab's document at a path were taken just now: how to note each time
+   * they're written. Null when there's nothing to note. */
+  saving: (_tabId: string): NoteSave | null => null,
   /** Whether this tab shares its document with others, who'd lose it if the tab loaded other bytes. */
   hosting: (_tabId: string): boolean => false,
   /** Whether its document is in a session at all, also one for this computer's agents only. */
   inSession: (_tabId: string): boolean => false,
+  /** Whether the document at `path` was shared from here, and its sharing is paused. */
+  paused: async (_path: string): Promise<boolean> => false,
+  /** A tab is opening the document at `path`, whose file has `bytes`: goes on with its sharing if
+   * that's paused. Returns the bytes everyone started from, for the tab to open instead of the file's:
+   * the changes since follow once its editor is there. Null when it isn't shared. */
+  goOn: async (_tabId: string, _path: string, _bytes: Uint8Array): Promise<Uint8Array | null> => null,
+  /** Pauses the sharing `goOn` just went on with, when the tab can't have its document after all. */
+  pause: (_tabId: string) => {},
+  /** Goes on with a paused session in a tab of its own, without a file. The tab's id. */
+  goOnApart: async (_session: string): Promise<string | null> => null,
+  /** Opens the copy kept here of a document someone else shares, by its id in Shared with me, and
+   * follows theirs again with what they haven't got yet. The tab's id; null when that can't be. */
+  goOnKept: async (_id: string): Promise<string | null> => null,
+  /** The session a tab shares its document in, or for a guest's its document in Shared with me, and
+   * whether what's kept of that on this computer has all of the document. Null when nothing is. */
+  session: (_tabId: string): { id: string; all: boolean } | null => null,
+  /** Such a guest's tab: has what the person sharing hasn't got yet on disk. */
+  keepUnsent: async (_tabId: string): Promise<void> => {},
+  /** Settles once such a tab has every change there was when it went on. */
+  caughtUp: async (_tabId: string): Promise<void> => {},
 }
 
 /** An unsaved document crash recovery kept (see lib/recovery.ts). */
@@ -668,6 +701,9 @@ export interface RecoveredDoc {
   ops?: (string | Uint8Array)[]
   /** What was still being typed (`openEntry`), encrypted like `ops`. */
   entry?: string | Uint8Array
+  /** The session it was shared in, or a guest's document in Shared with me, when what's kept of that on
+   * this computer had all of this but `entry` (`collabHooks.session`). */
+  session?: string
 }
 
 /** Crash recovery plugs in here (see lib/recovery.ts); until it does, nothing is kept. */
@@ -682,6 +718,8 @@ export const recoveryHooks = {
   adopt: (_pairs: [string, string][]) => {},
   /** Leave a tab's stored edits for the next launch, whatever becomes of the tab. */
   keep: (_tabId: string) => {},
+  /** One of the documents `load` gave is somewhere else too, so it doesn't have to be stored. */
+  drop: (_id: string) => {},
   /** A server can be reached again. */
   online: (_server: string) => {},
 }
@@ -866,7 +904,14 @@ export async function savedOrDiscarded(tabId: string): Promise<boolean> {
   const { tabs, save } = useWorkspace.getState()
   const title = tabs.find((t) => t.id === tabId)?.title ?? ''
   const host = collabHooks.keeper(tabId)
-  const choice = await (host === null ? platform.askSaveChanges(title) : platform.askSaveCopy(title, host, !!getEditor(tabId)?.refuses?.()))
+  if (host !== null) {
+    await collabHooks.keepUnsent(tabId)
+    // Nothing is lost, only late.
+    if (collabHooks.session(tabId)?.all && !getEditor(tabId)?.refuses?.()) {
+      return platform.confirmDialog(`Writan keeps them. They go when you open “${title}” from Shared with me while ${host} has it open.`, { title: `Close before ${host} has your last changes?`, okLabel: 'Close' })
+    }
+  }
+  const choice = await (host === null ? platform.askSaveChanges(title, collabHooks.hosting(tabId)) : platform.askSaveCopy(title, host, !!getEditor(tabId)?.refuses?.()))
   if (choice !== 'save') return choice === 'discard'
   if (host !== null) return save(tabId, { saveAs: true })
   return (await save(tabId)) && !useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty
@@ -1090,8 +1135,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           }
           try {
             if (!deferInactive && isTemplate(path)) return fromTemplate(path, kind, await platform.readFile(path))
-            const bytes = await platform.readFile(path, { hold: true })
+            const [bytes, paused] = await Promise.all([platform.readFile(path, { hold: true }), OFFICE.has(kind) && collabHooks.paused(path)])
             const id = newId()
+            // It goes on being shared before anyone can type in it (ensureTabLoaded).
+            if (paused) return { id, kind, title, path, bytes: null, deferred: true, loadId: 0, dirty: false }
             await remember(id, bytes, false)
             return { id, kind, title, path, bytes, loadId: 0, dirty: false }
           } catch (err) {
@@ -1136,6 +1183,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         addRecents(recentsToAdd, !deferInactive)
         const { activeId } = get()
         for (const tab of toAdd) {
+          // Its people wait for it, whether or not it's the one in front. A restored session's go on
+          // in `goOnSharing`.
+          if (tab.deferred && !tab.waiting && !deferInactive) wakeTab(tab.id)
           if (!tab.bytes) continue
           const background = deferInactive ? tab.path !== opts.lazyExcept : tab.id !== activeId
           openRead(tab.id, (tab.path ?? tab.near)!, tab.kind, tab.bytes.length, started, {
@@ -1378,7 +1428,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             const revisionBefore = editor.getRevision?.()
             // An editor takes the bytes before its first await, so nothing comes between.
             const taking = editor.getBytes()
-            const note = collabHooks.saving(tab.id, savePath)
+            const note = collabHooks.saving(tab.id)
             const bytes = await toWrite(await asFileType(await taking, savePath, savePath === tab.path), password)
             // Asked about the very bytes this writes: an edit can come at any moment before or after.
             const breaks = !!editor.breaksSignature?.(bytes)
@@ -1398,8 +1448,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
                 const ok = await platform.confirmDialog(`“${platform.basename(savePath)}” already exists. Saving replaces it.`, { title: 'Replace file?', okLabel: 'Replace', danger: true })
                 if (!ok) return false
               }
-              // Back over the file a shared document had, after a Save As. What's in it isn't known.
-              const written = await note?.(bytes, null)
+              // What's in a file it wasn't opened from isn't known.
+              const written = await note?.(savePath, bytes, null)
               saved = { path: savePath, digest: await platform.writeFile(savePath, bytes, { hold: true, history: how.history, label: how.label, noClobber: beside }) }
               written?.()
             }
@@ -1867,7 +1917,7 @@ async function reopen(session: Session) {
  * so it can be saved somewhere else).
  */
 async function recover(session: Session): Promise<Map<string, string>> {
-  const docs = await recoveryHooks.load()
+  const docs = await goOnSharing(await recoveryHooks.load(), session.activeTab)
   if (!docs.length) return new Map()
   const tabs = [...useWorkspace.getState().tabs]
   let activeId = useWorkspace.getState().activeId
@@ -1876,7 +1926,10 @@ async function recover(session: Session): Promise<Map<string, string>> {
     // LaTeX is off, or the kind is gone: leave it stored for when it's back.
     if (!isKnownKind(doc.kind) || !kindEnabled(doc.kind)) continue
     const taken = new Set(pairs.map(([, id]) => id))
-    const open = doc.path ? tabs.find((t) => t.path === doc.path && t.kind === doc.kind && !taken.has(t.id)) : undefined
+    // One that's shared again has everything its session's file has, and what recovery has instead
+    // (`goOnSharing`) opens beside it.
+    const shared = !!doc.path && tabs.some((t) => t.path === doc.path && collabHooks.session(t.id))
+    const open = doc.path && !shared ? tabs.find((t) => t.path === doc.path && t.kind === doc.kind && !taken.has(t.id)) : undefined
     let tab: DocTab
     if (doc.server) {
       // The version the edits were made on has to come from the server first (loadKeptEdits).
@@ -1890,11 +1943,11 @@ async function recover(session: Session): Promise<Map<string, string>> {
       tab = { ...open, bytes: doc.bytes, importedFrom: doc.importedFrom, recoveryOps: doc.ops?.length ? (doc.ops as string[]) : undefined, openEntry: doc.entry as string | undefined, deferred: false, loadId: open.loadId + 1, dirty: true, recovered: true }
       tabs[tabs.indexOf(open)] = tab
     } else {
-      const onDisk = !!doc.path && !doc.path.startsWith('browser:') && kindFromPath(doc.path) === doc.kind && (await platform.pathExists(doc.path).catch(() => false))
+      const onDisk = !shared && !!doc.path && !doc.path.startsWith('browser:') && kindFromPath(doc.path) === doc.kind && (await platform.pathExists(doc.path).catch(() => false))
       tab = {
         id: newId(),
         kind: doc.kind,
-        title: doc.guest ? `${doc.title} (your copy)` : doc.title,
+        title: doc.guest || shared ? `${doc.title} (your copy)` : doc.title,
         path: onDisk ? doc.path : null,
         bytes: doc.bytes,
         importedFrom: onDisk ? doc.importedFrom : undefined,
@@ -1916,6 +1969,44 @@ async function recover(session: Session): Promise<Map<string, string>> {
   recoveryHooks.adopt(pairs)
   for (const [, id] of pairs) if (keptEdits.has(id)) void loadKeptEdits(id)
   return new Map(pairs)
+}
+
+/**
+ * Goes on sharing the restored documents whose sharing the crash or the restart paused, seen or not:
+ * their people wait for them. Returns the documents left to recover. What crash recovery has of a
+ * shared one is in its session's file as well, unless it says otherwise (`RecoveredDoc.session`).
+ */
+async function goOnSharing(docs: RecoveredDoc[], wasActive: string | undefined): Promise<RecoveredDoc[]> {
+  let { activeId } = useWorkspace.getState()
+  const opened: string[] = []
+  await Promise.all(
+    useWorkspace.getState().tabs.map(async (tab) => {
+      if (!tab.deferred || !tab.path || !OFFICE.has(tab.kind)) return
+      const paused = await collabHooks.paused(tab.path)
+      if (paused) wakeTab(tab.id)
+      // The one in front is loading already, and by now its session may be going on instead of paused.
+      await (paused ? ensureTabLoaded(tab.id) : pendingDeferredLoads.get(tab.id))
+    }),
+  )
+  const left: RecoveredDoc[] = []
+  for (const doc of docs) {
+    const { session } = doc
+    const at = () => useWorkspace.getState().tabs.find((t) => collabHooks.session(t.id)?.id === session)?.id
+    // One without a file isn't found by it.
+    const tabId = session ? (at() ?? (doc.path ? undefined : await (doc.guest ? collabHooks.goOnKept(session) : collabHooks.goOnApart(session)))) : undefined
+    if (!tabId) {
+      left.push(doc)
+      continue
+    }
+    recoveryHooks.drop(doc.id)
+    if (doc.id === wasActive) activeId = tabId
+    if (!doc.path) opened.push(tabId)
+    // What was still being typed isn't in there. It's where it was once every change is.
+    if (doc.entry) void collabHooks.caughtUp(tabId).then(() => useWorkspace.setState((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, openEntry: doc.entry as string } : t)) })))
+  }
+  // Each came to the front as it opened. After quitting, which closes the rest, the last one stays there.
+  if (wasActive && opened.includes(useWorkspace.getState().activeId)) useWorkspace.setState({ activeId })
+  return left
 }
 
 /** Put split view back, with the tab in front as one of its sides. `recovered` maps the last run's tab ids to the tabs recovery reopened. */

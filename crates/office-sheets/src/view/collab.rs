@@ -441,6 +441,26 @@ impl SheetsView {
         collab::stage(self)
     }
 
+    /// What changed here and hasn't come back from the relay, for another run to go on with.
+    pub fn collab_unsent(&mut self) -> Value {
+        collab::unsent(self)
+    }
+
+    /// The change that's out with the relay, to send it again.
+    pub fn collab_out(&mut self) -> Option<Value> {
+        collab::out(self)
+    }
+
+    /// Makes another run's `collab_unsent` this copy's own changes. Returns how many of them it took.
+    pub fn collab_put_back(&mut self, changes: &Value, count: u64) -> usize {
+        let taken = collab::put_back(self, changes, count);
+        self.others_changed |= taken > 0;
+        self.calc = None;
+        self.recalculate();
+        self.changed(None);
+        taken
+    }
+
     /// Applies a change the relay ordered, then works the formulas out again, as a local
     /// change does.
     pub fn collab_receive(&mut self, op: &Value) -> bool {
@@ -4396,6 +4416,12 @@ mod tests {
         fn collab_receive(&mut self, op: &serde_json::Value) -> bool {
             SheetsView::collab_receive(self, op)
         }
+        fn collab_unsent(&mut self) -> serde_json::Value {
+            SheetsView::collab_unsent(self)
+        }
+        fn collab_put_back(&mut self, changes: &serde_json::Value, count: u64) -> usize {
+            SheetsView::collab_put_back(self, changes, count)
+        }
     }
 
     /// Copies of one workbook, and a relay that orders what they send.
@@ -7546,6 +7572,32 @@ mod tests {
         }
     }
 
+    /// What a crash finds on the disk can be from before the last changes went out.
+    #[test]
+    fn an_older_value_doesnt_come_back_over_a_newer_one() {
+        let b = book();
+        let mut room = Room::new(&b, 2);
+        let mut net = collab::TestNet::new(&[0.0, 10.0]);
+        let v = &mut room.views[1];
+        for (cell, text) in [("B9", "on its way"), ("A9", "1")] {
+            v.set_input(0, at(cell), text);
+        }
+        net.flush(&mut room, 1);
+        room.views[1].set_input(0, at("A9"), "2");
+        let noted = net.note(&mut room, 1);
+        net.settle(&mut room);
+        room.views[1].set_input(0, at("A9"), "3");
+        net.settle(&mut room);
+        net.crash(&mut room, 1, SheetsView::open(&b, "Book.xlsx").unwrap(), &noted);
+        assert!(!room.views[1].collab_pending());
+        net.back(&mut room, 1);
+        net.settle(&mut room);
+        for v in &room.views {
+            assert_eq!(v.cell_info(0, at("A9")).display, "3");
+            assert_eq!(v.cell_info(0, at("B9")).display, "on its way");
+        }
+    }
+
     /// Three copies, each getting the changes in its own time, type values and formulas, format,
     /// insert and delete rows, columns and sheets, undo and redo: they always end up the same.
     /// Each item keeps what was typed beside it.
@@ -7564,8 +7616,29 @@ mod tests {
             // What the relay has ordered, and how much of it each copy has.
             let mut log: Vec<serde_json::Value> = Vec::new();
             let mut got = [0usize; 3];
+            let (mut noted, mut run) = ((0, json!([])), 0);
             for step in 0..50 {
                 let i = next(3) as usize;
+                // In some, one crashes, with what it had unsent a while before. It then hears all there is.
+                if round % 4 == 0 && next(6) == 0 {
+                    if next(2) == 0 {
+                        run += 1;
+                        let fresh = named_items(1).0.views.remove(0);
+                        room.views[1] = collab::after_crash(fresh, 1, &log[..got[1]], &noted, run);
+                        for op in &log[got[1]..] {
+                            room.views[1].collab_receive(op);
+                        }
+                        got[1] = log.len();
+                    }
+                    noted = (got[1], room.views[1].collab_unsent());
+                }
+                // Every other round, copies quit in the middle of it all and go on where they were.
+                if round % 2 == 1 && next(8) == 0 {
+                    let was = room.normalized(i);
+                    let fresh = named_items(1).0.views.remove(0);
+                    collab::go_on(&mut room.views[i], i, fresh, &log[..got[i]], log.len() as u64);
+                    assert_eq!(room.normalized(i), was, "round {round}, step {step}");
+                }
                 if next(2) == 0 {
                     if got[i] < log.len() {
                         room.views[i].collab_receive(&log[got[i]]);

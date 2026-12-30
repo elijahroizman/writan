@@ -11,7 +11,7 @@
 //! fresh snapshot is a later step.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -20,7 +20,7 @@ use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 pub use tungstenite::{Bytes, Utf8Bytes};
 
-use super::store::{self, Head, Note, Role};
+use super::store::{self, Contents, Head, History, Note};
 
 /// Leading magic byte identifying a binary envelope frame:
 /// `[BINARY_MAGIC][header_len: u32 BE][UTF-8 JSON header][raw binary payload]`.
@@ -92,7 +92,7 @@ pub enum Outgoing {
     SendBinary(ConnId, Bytes),
     Close(ConnId),
     /// Something for the session's file (`store.rs`), before what comes after it here goes out.
-    /// The changes aren't in here: they're in `Relay::entries`.
+    /// The changes aren't in here: they're in `Relay::changes`.
     Note(Note),
 }
 
@@ -128,6 +128,13 @@ impl SnapshotBytes {
             SnapshotBytes::Raw(b) => Cow::Owned(BASE64.encode(b)),
         }
     }
+}
+
+/// Where a session got a code, so people elsewhere may know the way in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Ways {
+    pub internet: bool,
+    pub nearby: bool,
 }
 
 struct Snapshot {
@@ -187,13 +194,18 @@ struct Session {
     /// The host's client id once the host has joined, protected even if the host disconnects in
     /// `Policy::Open`.
     host_client: Option<String>,
-    /// The host's client key, which its file needs as it is.
-    host_client_key: String,
     snapshot: Option<Snapshot>,
     /// Each op as it appears in `welcome`, `{"seq":…,"client":…,"id":…,"base":…,"steps":…}`,
     /// kept as text so it's serialized once. Entry `i` has `seq` `i + 1`.
     log: Vec<Box<RawValue>>,
     seq: u64,
+    /// The name of each change in the log, which its copies hear with it.
+    history: History,
+    /// It went on after its host's Writan closed the document, or stopped.
+    resumed: bool,
+    /// It's in a file, so it can go on after a pause. `server.rs` says so.
+    kept: bool,
+    ways: Ways,
     /// In the order they joined.
     members: Vec<Member>,
     /// Who was here and left, oldest first: a change in the log names only its client, so
@@ -214,6 +226,7 @@ struct GoneMember {
     name: String,
     agent: Option<String>,
     owner: Option<String>,
+    host: bool,
 }
 
 impl Session {
@@ -222,10 +235,13 @@ impl Session {
             token,
             host_key,
             host_client: None,
-            host_client_key: String::new(),
             snapshot: None,
             log: Vec::new(),
             seq: 0,
+            history: History::new(store::new_epoch()),
+            resumed: false,
+            kept: false,
+            ways: Ways::default(),
             members: Vec::new(),
             gone: VecDeque::new(),
             claimed_clients: HashMap::new(),
@@ -246,6 +262,89 @@ impl Session {
             name: name.to_owned(),
             removed: false,
         })
+    }
+
+    /// Takes a change from the session's file.
+    fn take_kept(&mut self, entry: String) {
+        #[derive(Deserialize)]
+        struct Whose {
+            client: String,
+            id: String,
+        }
+        self.seq += 1;
+        self.history.push(&entry);
+        // Without this, a change sent again because its answer was lost would be taken twice.
+        if let Ok(w) = serde_json::from_str::<Whose>(&entry) {
+            if let Some(owner) = self.claimed_clients.get_mut(&w.client) {
+                owner.last = Some((w.id, self.seq));
+            }
+        }
+        let entry = RawValue::from_string(entry).expect("read as JSON");
+        self.log.push(entry);
+    }
+
+    /// Takes one of the file's notes: who may come back, who may not, and what the changes' client
+    /// ids are called.
+    fn take_note(&mut self, note: Note) {
+        match note {
+            Note::Guest {
+                seat,
+                name,
+                removed,
+            } => {
+                self.seats.insert(seat, Seat { name, removed });
+            }
+            Note::Claim {
+                client,
+                key,
+                seat,
+                name,
+                agent,
+                host,
+            } => {
+                let seat = Some(seat).filter(|s| !s.is_empty());
+                let whose = seat.as_ref().and_then(|s| self.seats.get(s));
+                let owner = agent.as_ref().and(whose).map(|s| s.name.clone());
+                self.was_here(GoneMember {
+                    client: client.clone(),
+                    name,
+                    agent,
+                    owner,
+                    host,
+                });
+                // It may be claimed again with another seat, and then its last change is still its.
+                let last = self.claimed_clients.remove(&client).and_then(|c| c.last);
+                self.claimed_clients.insert(
+                    client,
+                    ClaimedOwner {
+                        host,
+                        key: Some(key).filter(|k| !k.is_empty()),
+                        seat,
+                        color: None,
+                        last,
+                    },
+                );
+            }
+            Note::Way { internet: true } => self.ways.internet = true,
+            Note::Way { internet: false } => self.ways.nearby = true,
+            Note::Save { .. } | Note::Saved { .. } | Note::End => {}
+        }
+    }
+
+    /// Whether the host removed whoever `client` was.
+    fn is_removed(&self, client: &str) -> bool {
+        let claim = self.claimed_clients.get(client);
+        let seat = claim.and_then(|c| self.seats.get(c.seat.as_ref()?));
+        seat.is_some_and(|s| s.removed)
+    }
+
+    /// Lists someone among those who left, as the last.
+    fn was_here(&mut self, who: GoneMember) {
+        self.gone.retain(|g| g.client != who.client);
+        if self.gone.len() == GONE_KEPT {
+            self.gone.pop_front();
+        }
+        self.gone.push_back(who);
     }
 
     /// The client id of the person an agent joined through: whoever has the seat it came with, here
@@ -292,6 +391,8 @@ struct Joined {
 pub struct Relay {
     policy: Policy,
     sessions: HashMap<String, Session>,
+    /// The sessions that wait for their host to open the document again.
+    paused: HashSet<String>,
     conns: HashMap<ConnId, Conn>,
 }
 
@@ -328,6 +429,9 @@ struct Hello {
     /// re-downloading the document snapshot.
     #[serde(default)]
     since: Option<u64>,
+    /// What that op was named (`History`), so a copy never goes on from another history.
+    #[serde(default)]
+    h: Option<String>,
     /// True when the client supports receiving binary snapshot envelopes (`BINARY_MAGIC`).
     #[serde(default)]
     binary: bool,
@@ -367,6 +471,9 @@ struct SaveIn {
     sha: String,
     #[serde(default)]
     old: Option<String>,
+    /// The file, when it's another than the document had.
+    #[serde(default)]
+    path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -422,6 +529,9 @@ struct Welcome<'a> {
     color: &'a str,
     host: bool,
     seq: u64,
+    /// The name of the last change, `seq`, and of none (`History`).
+    h: &'a str,
+    epoch: &'a str,
     #[serde(rename = "binarySnapshot", skip_serializing_if = "is_false")]
     binary_snapshot: bool,
     session: SessionInfo<'a>,
@@ -438,10 +548,16 @@ struct Welcome<'a> {
 struct GonePeer<'a> {
     client: &'a str,
     name: &'a str,
+    /// A copy the host had before it closed the document.
+    #[serde(skip_serializing_if = "is_false")]
+    host: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     agent: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     owner: Option<&'a str>,
+    /// The host removed them, so they don't come back.
+    #[serde(skip_serializing_if = "is_false")]
+    removed: bool,
 }
 
 #[derive(Serialize)]
@@ -583,6 +699,11 @@ fn refuse(
     vec![error(conn, code, message), Outgoing::Close(conn)]
 }
 
+/// A change as everyone hears it: its log entry with its tag and its name in front.
+fn op_frame(h: &str, entry: &str) -> Utf8Bytes {
+    Utf8Bytes::from(format!(r#"{{"t":"op","h":"{h}",{}"#, &entry[1..]))
+}
+
 fn leave(client: &str) -> Utf8Bytes {
     json(&Leave { t: "leave", client })
 }
@@ -615,6 +736,7 @@ impl Relay {
         Self {
             policy,
             sessions: HashMap::new(),
+            paused: HashSet::new(),
             conns: HashMap::new(),
         }
     }
@@ -653,11 +775,83 @@ impl Relay {
             .collect()
     }
 
-    /// Ends every session, as `end_session` does each.
-    pub fn end_all(&mut self) -> Vec<Outgoing> {
+    /// Pauses every session, as `pause` does each.
+    pub fn pause_all(&mut self) -> Vec<Outgoing> {
         let mut ids: Vec<String> = self.sessions.keys().cloned().collect();
         ids.sort_unstable();
-        ids.iter().flat_map(|id| self.end_session(id)).collect()
+        ids.iter().flat_map(|id| self.pause(id)).collect()
+    }
+
+    /// Whether a session waits for its host to open the document again.
+    pub fn is_paused(&self, session: &str) -> bool {
+        self.paused.contains(session)
+    }
+
+    /// Sessions that were paused before this relay started.
+    pub fn were_paused(&mut self, sessions: impl IntoIterator<Item = String>) {
+        self.paused.extend(sessions);
+    }
+
+    /// Whether a session is in a file, so that it can go on after a pause.
+    pub fn set_kept(&mut self, session: &str, kept: bool) {
+        if let Some(s) = self.sessions.get_mut(session) {
+            s.kept = kept;
+        }
+    }
+
+    /// Notes that a session has a code for the internet, or else for the local network.
+    pub fn has_way(&mut self, session: &str, internet: bool) -> Vec<Outgoing> {
+        let Some(s) = self.sessions.get_mut(session) else {
+            return Vec::new();
+        };
+        let way = match internet {
+            true => &mut s.ways.internet,
+            false => &mut s.ways.nearby,
+        };
+        if std::mem::replace(way, true) {
+            return Vec::new();
+        }
+        vec![Outgoing::Note(Note::Way { internet })]
+    }
+
+    pub fn ways(&self, session: &str) -> Ways {
+        self.sessions
+            .get(session)
+            .map_or_else(Ways::default, |s| s.ways)
+    }
+
+    /// Goes on with a session as its file has it: the document, every change, and who was let in
+    /// or removed. The host joins it as a new copy, and guests as they would after a dropped
+    /// connection.
+    pub fn resume(&mut self, kept: Contents) {
+        let Contents {
+            head,
+            opening,
+            records,
+            ..
+        } = kept;
+        let mut s = Session::new(head.token, head.host_key);
+        s.history = History::new(head.epoch);
+        (s.resumed, s.kept) = (true, true);
+        s.snapshot = Some(Snapshot {
+            name: head.name,
+            kind: head.kind,
+            bytes: SnapshotBytes::Raw(Bytes::from(opening)),
+            file: FileIn {
+                path: head.path,
+                sha: head.sha,
+                engine: head.engine,
+                version: head.version,
+            },
+        });
+        for record in records {
+            match record {
+                store::Record::Op(op) => s.take_kept(op.into_entry()),
+                store::Record::Note(note) => s.take_note(note),
+            }
+        }
+        self.paused.remove(&head.session);
+        self.sessions.insert(head.session, s);
     }
 
     /// The session a connection is for, joined or not.
@@ -666,36 +860,40 @@ impl Relay {
     }
 
     /// How a session's file starts, with the document as it opened, once the host brought that.
-    pub fn head(&self, session: &str, epoch: String) -> Option<(Head, Bytes)> {
+    pub fn head(&self, session: &str) -> Option<(Head, Bytes)> {
         let s = self.sessions.get(session)?;
         let snapshot = s.snapshot.as_ref()?;
-        let client = s.host_client.clone()?;
         let head = Head {
             v: store::VERSION,
-            role: Role::Host,
             session: session.to_owned(),
-            epoch,
-            seq: 0,
+            epoch: s.history.epoch().to_owned(),
             engine: snapshot.file.engine.clone(),
             version: snapshot.file.version.clone(),
             kind: snapshot.kind.clone(),
             name: snapshot.name.clone(),
             token: s.token.clone(),
-            client,
-            client_key: s.host_client_key.clone(),
+            host_key: s.host_key.clone(),
             path: snapshot.file.path.clone(),
             sha: snapshot.file.sha.clone(),
-            host_key: Some(s.host_key.clone()),
-            invite: None,
-            seat: None,
+            guest: None,
         };
         Some((head, snapshot.bytes.as_raw()?))
     }
 
-    /// A session's changes after the first `from`, each as in `welcome`.
-    pub fn entries(&self, session: &str, from: usize) -> &[Box<RawValue>] {
-        let log = self.sessions.get(session).map_or(&[][..], |s| &s.log);
-        log.get(from..).unwrap_or_default()
+    /// A session's changes after the first `from`, each with its name and as in `welcome`.
+    pub fn changes(
+        &self,
+        session: &str,
+        from: usize,
+    ) -> impl Iterator<Item = (String, &RawValue)> + '_ {
+        let s = self.sessions.get(session);
+        s.into_iter().flat_map(move |s| {
+            let after = s.log.iter().enumerate().skip(from);
+            after.map(|(i, entry)| {
+                let h = s.history.name(i as u64 + 1);
+                (h.expect("every change has a name"), &**entry)
+            })
+        })
     }
 
     /// The host's connection to a session.
@@ -890,6 +1088,14 @@ impl Relay {
             },
             // Agents' messages to each other, which an older Writan still sends.
             "say" | "listen" => Vec::new(),
+            "pause" => {
+                let (session, host) = self.place(conn);
+                if host {
+                    self.pause(&session)
+                } else {
+                    vec![error(conn, "not-host", "Only the host pauses.")]
+                }
+            }
             "end" => {
                 let (session, host) = self.place(conn);
                 if host {
@@ -958,20 +1164,17 @@ impl Relay {
         session.let_go(conn);
         if let Some(i) = session.members.iter().position(|m| m.conn == conn) {
             let m = session.members.remove(i);
-            session.gone.retain(|g| g.client != m.client);
-            if session.gone.len() == GONE_KEPT {
-                session.gone.pop_front();
-            }
-            session.gone.push_back(GoneMember {
+            session.was_here(GoneMember {
                 client: m.client,
                 name: m.name,
                 agent: m.agent,
                 owner: m.owner,
+                host: m.host,
             });
         }
-        // On the LAN the host's copy is the file: without it, edits would go nowhere.
+        // The host's copy is the file: without it, edits would go nowhere.
         if joined.host && self.policy == Policy::Registered {
-            return self.end_session(&c.session);
+            return self.pause(&c.session);
         }
         broadcast(session, None, &leave(&joined.client), &mut out);
         out
@@ -985,15 +1188,34 @@ impl Relay {
     /// `end_session`, which also says whether the host's last changes are `missing` from the
     /// others' copies.
     fn end(&mut self, session: &str, missing: bool) -> Vec<Outgoing> {
-        let mut out = Vec::new();
-        if self.sessions.remove(session).is_none() {
-            return out;
-        }
+        self.paused.remove(session);
         let mut end = serde_json::json!({ "t": "end", "reason": "host-stopped" });
         if missing {
             end["missing"] = true.into();
         }
-        let end = json(&end);
+        self.close(session, &json(&end))
+    }
+
+    /// The host closed the document, or its Writan stops: everyone's told that, then closed, and
+    /// can come back once it's open again. A session only this computer's agents are in ends
+    /// instead, and so does one that isn't in a file, since there'd be nothing to go on from.
+    pub fn pause(&mut self, session: &str) -> Vec<Outgoing> {
+        let Some(s) = self.sessions.get(session) else {
+            return Vec::new();
+        };
+        if !s.kept || s.ways == Ways::default() {
+            return self.end_session(session);
+        }
+        self.paused.insert(session.to_owned());
+        self.close(session, &Utf8Bytes::from_static(r#"{"t":"paused"}"#))
+    }
+
+    /// Forgets a session. Everyone in it hears `why`, and is closed.
+    fn close(&mut self, session: &str, why: &Utf8Bytes) -> Vec<Outgoing> {
+        let mut out = Vec::new();
+        if self.sessions.remove(session).is_none() {
+            return out;
+        }
         let mut ids: Vec<ConnId> = self
             .conns
             .iter()
@@ -1004,7 +1226,7 @@ impl Relay {
         for id in ids {
             let c = self.conns.remove(&id).expect("listed above");
             if c.joined.is_some() {
-                out.push(Outgoing::Send(id, end.clone()));
+                out.push(Outgoing::Send(id, why.clone()));
             }
             out.push(Outgoing::Close(id));
         }
@@ -1050,6 +1272,14 @@ impl Relay {
             );
         }
         let session_id = self.conns[&conn].session.clone();
+        if self.paused.contains(&session_id) {
+            return refuse(
+                &mut self.conns,
+                conn,
+                "paused",
+                "The person sharing doesn't have this document open right now.",
+            );
+        }
         if !self.sessions.contains_key(&session_id) {
             match (self.policy, &hello.snapshot) {
                 (Policy::Registered, _) => {
@@ -1150,6 +1380,11 @@ impl Relay {
         }
 
         let mut out = Vec::new();
+        // Nobody gives it a code here: anyone with the token joins.
+        if self.policy == Policy::Open && !session.ways.nearby {
+            session.ways.nearby = true;
+            out.push(Outgoing::Note(Note::Way { internet: false }));
+        }
         let client_key = hello.client_key.filter(|k| !k.is_empty());
         let key = client_key.as_deref().map(hashed);
         let mut seat = self.conns[&conn].seat.clone();
@@ -1189,19 +1424,24 @@ impl Relay {
                 );
             }
         }
-        // Incremental reconnect catchup: only honored for an authenticated returning client. A
-        // `since` past the log means this copy saw a session the relay no longer has.
-        let since = if returning { hello.since } else { None };
-        if let Some(since_seq) = since {
-            if since_seq > session.seq {
+        // A copy that comes back gets only what came after the last change it has, and only when
+        // that change is in this history. The host can have lost some, as when an older copy of its
+        // files was put back, and then what that copy has isn't what the others have.
+        let since = match (hello.since, &hello.h) {
+            (Some(seq), Some(h)) if session.history.name(seq).as_ref() == Some(h) => Some(seq),
+            // From before changes had names, it can only have seen this one run of the session.
+            (Some(seq), None) if returning && !session.resumed && seq <= session.seq => Some(seq),
+            (Some(_), None) if !returning => None,
+            (Some(_), _) => {
                 return refuse(
                     &mut self.conns,
                     conn,
                     "resync-required",
-                    "Too many changes happened while you were disconnected. Rejoin to catch up.",
+                    "The person sharing no longer has everything that's in this copy.",
                 );
             }
-        }
+            (None, _) => None,
+        };
         if let Some(i) = session
             .members
             .iter()
@@ -1214,16 +1454,15 @@ impl Relay {
             broadcast(session, None, &leave(&old.client), &mut out);
         }
 
-        let claims = !host
-            && session
-                .claimed_clients
-                .get(&hello.client)
-                .is_none_or(|c| c.seat != seat);
-        if claims {
+        let claim = session.claimed_clients.get(&hello.client);
+        if claim.is_none_or(|c| c.seat != seat) {
             out.push(Outgoing::Note(Note::Claim {
                 client: hello.client.clone(),
                 key: key.clone().unwrap_or_default(),
                 seat: seat.clone().unwrap_or_default(),
+                name: hello.name.clone(),
+                agent: hello.agent.clone(),
+                host,
             }));
         }
         session
@@ -1240,7 +1479,6 @@ impl Relay {
 
         if host {
             session.host_client = Some(hello.client.clone());
-            session.host_client_key = client_key.unwrap_or_default();
         }
 
         // Back again: not gone any more.
@@ -1284,6 +1522,11 @@ impl Relay {
             color: &color,
             host,
             seq: session.seq,
+            epoch: session.history.epoch(),
+            h: &session
+                .history
+                .name(session.seq)
+                .expect("the last change's"),
             binary_snapshot: welcome_snapshot_raw.is_some(),
             session: SessionInfo {
                 name: &snapshot.name,
@@ -1312,8 +1555,10 @@ impl Relay {
                 .map(|g| GonePeer {
                     client: &g.client,
                     name: &g.name,
+                    host: g.host,
                     agent: g.agent.as_deref(),
                     owner: g.owner.as_deref(),
+                    removed: session.is_removed(&g.client),
                 })
                 .collect(),
         });
@@ -1354,9 +1599,9 @@ impl Relay {
         let last = session.claimed_clients.get_mut(client).map(|c| &mut c.last);
         if let Some(Some((id, seq))) = &last {
             if *id == op.id {
-                let entry = session.log[*seq as usize - 1].get();
-                let frame = format!(r#"{{"t":"op",{}"#, &entry[1..]);
-                return vec![Outgoing::Send(conn, Utf8Bytes::from(frame))];
+                let h = session.history.name(*seq).expect("it's in the log");
+                let frame = op_frame(&h, session.log[*seq as usize - 1].get());
+                return vec![Outgoing::Send(conn, frame)];
             }
         }
         session.seq += 1;
@@ -1370,11 +1615,7 @@ impl Relay {
             base: op.base,
             steps: op.steps,
         });
-        // The broadcast is the log entry with its tag in front: `{"t":"op",` + `"seq":…}`.
-        let mut frame_str = String::with_capacity(entry.len() + 10);
-        frame_str.push_str(r#"{"t":"op","#);
-        frame_str.push_str(&entry[1..]);
-        let frame = Utf8Bytes::from(frame_str);
+        let frame = op_frame(&session.history.push(&entry), &entry);
         let mut out = Vec::with_capacity(session.members.len());
         broadcast(session, None, &frame, &mut out);
         session
@@ -1439,13 +1680,24 @@ impl Relay {
         if !self.place(conn).1 {
             return vec![error(conn, "not-host", "Only the host saves.")];
         }
-        let SaveIn { id, seq, sha, old } = s;
+        let SaveIn {
+            id,
+            seq,
+            sha,
+            old,
+            path,
+        } = s;
         if done {
-            return vec![Outgoing::Note(Note::Saved { seq, sha })];
+            return vec![Outgoing::Note(Note::Saved { seq, sha, path })];
         }
         let noted = json(&serde_json::json!({ "t": "noted", "id": id }));
         vec![
-            Outgoing::Note(Note::Save { seq, sha, old }),
+            Outgoing::Note(Note::Save {
+                seq,
+                sha,
+                old,
+                path,
+            }),
             Outgoing::Send(conn, noted),
         ]
     }
