@@ -108,7 +108,7 @@ try {
   await p.pic('stopped')
   const left = await settled(async () => [p.list.length, p.kept().length], ([l, k]) => !l && !k)
   check('it leaves the list, and nothing of it is kept there', left.join() === '0,0', left.join())
-  await p.again({ crash: true })
+  await p.again()
   await p.ready(b.page)
   check('and a crash right then doesn’t lose it', await p.has(b.page, 'Not yet.'))
   await p.close(b.page)

@@ -503,11 +503,11 @@ export async function appPair(name) {
       await close(a.page)
       await says(b.page, 'closed the document')
     },
-    /** Bo's Writan starts again. With `crash`, it stopped dead. */
-    async again({ crash = false } = {}) {
-      if (crash) await files.kill()
+    /** Bo's Writan stops dead, if it hasn't quit, and starts again. */
+    async again() {
+      await files.kill()
       const went = b.page.reload()
-      if (crash) files = await startRelay(guestArgs)
+      files = await startRelay(guestArgs)
       await went
       await starts(b.page)
     },
