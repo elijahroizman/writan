@@ -630,9 +630,9 @@ export const useLeaving = create<{ tabs: DocTab[] }>(() => ({ tabs: [] }))
 /** Called as a tab closes, while what's known of its file is still here. */
 function leave(tabId: string) {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
-  const draws = !!tab?.path && !tab.dirty && !!getEditor(tabId)?.preview && previewHooks.due(tabId)
+  const draws = !!tab?.path && !isServerPath(tab.path) && !tab.dirty && !!getEditor(tabId)?.preview && previewHooks.due(tabId)
   if (draws) useLeaving.setState((s) => ({ tabs: [...s.tabs, tab] }))
-  const disk = diskDigest(tabId)
+  const disk = draws ? diskDigest(tabId) : Promise.resolve(null)
   void Promise.resolve(watching)
     .then(() => previewHooks.closing(tabId, disk))
     .catch((err) => console.warn('Preview:', err))
@@ -1629,6 +1629,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           return false
         }
       }
+      // Closed twice in a row.
+      if (!get().tabs.some((t) => t.id === tabId)) return true
       leave(tabId)
       const { tabs, activeId, split } = get()
       const index = tabs.findIndex((t) => t.id === tabId)
