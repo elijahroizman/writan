@@ -526,7 +526,9 @@ impl P2pHost {
         let entry = Entry::new(token)?;
         let key = entry.key.clone();
         let mut inner = self.inner.lock().unwrap();
-        inner.sessions.insert(session.to_owned(), entry);
+        // Whoever is asking already still counts.
+        let there = inner.sessions.entry(session.to_owned()).or_insert(entry);
+        there.key.clone_from(&key);
         Ok(key)
     }
 
