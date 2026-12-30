@@ -35,6 +35,8 @@ export interface ImageViewerOptions {
   onChange(): void
   onOpenCopy(document: { bytes: Uint8Array; name: string }): void
   onSearchChanged(result: ImageSearchResult): void
+  /** The picture is up. */
+  onShown(): void
 }
 
 export interface ImageViewer {
@@ -1021,6 +1023,7 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
       showWork(source)
       refreshToolbar()
       if (active && canAutoFocusEditor()) root.focus({ preventScroll: true })
+      options.onShown()
       // Once the picture is up, so it doesn't wait for this.
       if (!editable && format) (window.requestIdleCallback ?? ((fn: () => void) => window.setTimeout(fn, 200)))(() => destroyed || labelConvert(convertButton))
     } catch (err) {
@@ -1032,7 +1035,7 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
   return {
     pictureTarget,
     async preview() {
-      await ready
+      if (!work) return null
       const { imagePreview } = await import('../../lib/previews/draw')
       return work && !destroyed ? imagePreview(work) : null
     },

@@ -1,4 +1,5 @@
-import {usePreviews,type Shot} from '../lib/previews/usePreviews'
+import { useDarkPreviews } from '../lib/previews/colors'
+import { usePreviews, type Shot } from '../lib/previews/usePreviews'
 import './home.css'
 import { Folder, FolderOpen, Monitor, MoreHorizontal, Search, Users } from 'lucide-react'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
@@ -75,7 +76,8 @@ export const Home = memo(function Home() {
   useEffect(() => void loadSharedWithMe(), [])
   const computers = useRemote((s) => s.status?.machines.length ?? 0)
   const nameOf = (r: Recent) => (r.kind === 'folder' ? folderName(r.path) : basename(r.path))
-  const shots = usePreviews(shown)
+  const dark = useDarkPreviews()
+  const shots = usePreviews(shown, dark)
 
   return (
     <div className={`home ${dropHover ? 'drop' : ''}`}>
@@ -191,7 +193,7 @@ export const Home = memo(function Home() {
                     onClick={() => open(r)}
                   >
                     <span className="recent-thumb" aria-hidden>
-                      <Thumb kind={r.kind} shot={shots.get(r.path)} />
+                      <Thumb kind={r.kind} shot={shots.get(r.path)} dark={dark(r.kind)} />
                     </span>
                     <span className="recent-info">
                       <span className="recent-icon">{r.kind === 'folder' ? <Folder size={13} strokeWidth={1.75} /> : <KindIcon kind={r.kind} size={13} />}</span>
@@ -269,13 +271,12 @@ export const Home = memo(function Home() {
 /** A row in the Recent list: a file, or a folder opened in the sidebar. */
 type Recent = RecentFile | { path: string; openedAt: number; kind: 'folder' }
 
-/** File types whose editors draw a preview of what they show (lib/previews/draw.ts). */
 /**
  * A card's picture: the file's preview when one was drawn while it was open, otherwise the shape
  * of what the file is (a page, a slide, a sheet, a folder) with its type's icon. Gray, like every
  * file-type icon.
  */
-function Thumb({ kind, shot }: { kind: string; shot?: Shot }) {
+function Thumb({ kind, shot, dark }: { kind: string; shot?: Shot; dark: boolean }) {
   if (kind === 'folder')
     return (
       <span className="rt-folder">
@@ -285,12 +286,12 @@ function Thumb({ kind, shot }: { kind: string; shot?: Shot }) {
   const shape = kind === 'pptx' ? 'slide' : kind === 'xlsx' || kind === 'csv' ? 'sheet' : kind === 'image' ? 'image' : 'page'
   if (shot)
     return (
-      <span className={`rt-paper rt-shot rt-shot-${shape}`}>
+      <span className={shape === 'image' ? 'rt-picture' : `rt-paper rt-shot rt-shot-${shape}`}>
         <img src={shot.url} width={shot.width} height={shot.height} alt="" loading="lazy" decoding="async" draggable={false} />
       </span>
     )
   return (
-    <span className={`rt-paper rt-${shape}`}>
+    <span className={`rt-paper rt-${shape}${dark ? ' rt-dark' : ''}`}>
       {shape === 'sheet' && <span className="rt-grid" />}
       {shape === 'page' && (
         <span className="rt-lines">

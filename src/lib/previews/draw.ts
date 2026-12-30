@@ -2,69 +2,93 @@
 // and the first slide from the engine's display list (the same items the editor shows, onto a
 // canvas with the fonts already loaded), the top left of the sheet on show, the PDF sidebar's
 // thumbnail of page 1 (a LaTeX file's compiled PDF too), the image viewer's canvas, and the first
-// lines of a note or text file. Nothing here opens or lays out a file. Loaded lazily, when a preview is due.
+// lines of a note or text file. All in the colors pages have on screen (engine/pageColors.ts).
+// Nothing here opens or lays out a file. What isn't all there yet (fonts, code that loads on demand,
+// the rest of a layout) is waited for or gives null: a stored preview stays until the file changes.
+// Loaded lazily, when a preview is due.
 
 import { draw } from '../../collab/agents/picture'
 import type { PaintItem, PaintStyle } from '../../engine/paint'
+import { pageColor } from '../../engine/pageColors'
+import type { PageRole } from '../../engine/pageColorMap'
 import type { SheetsEngine } from '../../engine/sheets/engine'
 import type { SlidesEngine } from '../../engine/slides/engine'
 import type { WordEngine } from '../../engine/word/engine'
 import type { DocStore } from '../../editors/pdf/engine/store'
 import { Priority } from '../../editors/pdf/engine/protocol'
+import { onScreen } from './dark'
 
 /** Previews are this wide in pixels: sharp on a 2x screen at the card's size. */
 export const PREVIEW_WIDTH = 320
 /** A page shows its top, this tall for its width: what fits in the card. */
 const PAGE_ASPECT = 1.2
+/** A picture shows whole and fills more of the card, so it has more pixels. */
+const IMAGE_SIZE = 400
 
-/** Word: the top of the first page. */
+/** A color of white paper as pages show it now. */
+const shown = (css: string, role: PageRole = 'ink') => pageColor(css, role)
+const paperNow = () => shown('#ffffff', 'fill')
+
+/** Word: the top of the first page, once the document is laid out whole. */
 export async function wordPreview(e: WordEngine): Promise<HTMLCanvasElement | null> {
-  if (!e.state.page.total) return null
-  let p = e.paintStandalone(0)
-  if (!(await e.drewWhole().catch(() => true))) p = e.paintStandalone(0)
+  if (!e.state.page.total || e.partial) return null
+  const paint = () => e.withFonts(() => e.paintStandalone(0))
+  let p = await paint()
+  if (!(await e.drewWhole())) p = await paint()
   if (!p.width) return null
   const view = { x: 0, y: 0, w: p.width, h: Math.min(p.height, p.width * PAGE_ASPECT) }
-  return draw({ width: p.width, height: p.height, items: p.items, styles: e.styles, media: e.media }, PREVIEW_WIDTH / p.width, [], view)
+  return draw({ width: p.width, height: p.height, ...onScreen(p.items, e.styles), media: e.media, paper: paperNow() }, PREVIEW_WIDTH / p.width, [], view)
 }
 
 /** PowerPoint: the first slide. */
 export async function slidesPreview(e: SlidesEngine): Promise<HTMLCanvasElement | null> {
   if (!e.slides.length || !e.width) return null
-  let items = e.paintItems(0)
-  if (!(await e.drewWhole().catch(() => true))) items = e.paintItems(0)
-  return draw({ width: e.width, height: e.height, items, styles: e.styles, media: e.media }, PREVIEW_WIDTH / e.width)
+  await e.outlined()
+  const items = await e.drawWhole(() => e.paintItems(0), { outlines: true })
+  // As the editor shows it: a dark slide, or one on a picture, stays as it is on a dark page.
+  const { paper } = e.screenHtml(0)
+  const look = paper ? { ...onScreen(items, e.styles, 'ink', paper), paper: paperNow() } : { items, styles: e.styles }
+  return draw({ width: e.width, height: e.height, ...look, media: e.media }, PREVIEW_WIDTH / e.width)
 }
 
 /** Excel and CSV: the top left of the sheet on show, with light grid lines, as a 3:2 picture. */
 export async function sheetPreview(e: SheetsEngine): Promise<HTMLCanvasElement | null> {
   const s = e.state.sheet
-  const g = e.geometryOf(s)
-  if (!g.width || !g.height) return null
   // Five or six columns across, so the numbers still read at the card's size.
-  const w = Math.min(480, g.width)
-  const view = { x: g.left(0, w), y: 0, w, h: Math.min(320, g.height) }
-  const c1 = Math.min(g.colAt(view.w), g.info.cols - 1)
-  const r1 = Math.min(g.rowAt(view.h), g.info.rows - 1)
-  // First, as it brings the code that styles a PivotTable's cells too.
+  const paint = () => {
+    const g = e.geometryOf(s)
+    if (!g.width || !g.height) return null
+    const w = Math.min(480, g.width)
+    const view = { x: g.left(0, w), y: 0, w, h: Math.min(320, g.height) }
+    const c1 = Math.min(g.colAt(view.w), g.info.cols - 1)
+    const r1 = Math.min(g.rowAt(view.h), g.info.rows - 1)
+    const painted = JSON.parse(e.doc.paint(s, 0, r1 + 1, 0, c1 + 1)) as { items: PaintItem[]; styles: PaintStyle[] }
+    e.styles.add(painted.styles)
+    return { g, view, c1, r1, painted }
+  }
+  // Fonts first, as they can move rows, and what's on them. The pictures bring the code that styles a PivotTable's cells too.
+  await e.withFonts(paint)
   const pictures = await e.paintPictures(s, true)
-  const painted = JSON.parse(e.doc.paint(s, 0, r1 + 1, 0, c1 + 1)) as { items: PaintItem[]; styles: PaintStyle[] }
-  e.styles.add(painted.styles)
+  const cellsNow = await e.withFonts(paint)
+  if (!cellsNow) return null
+  const { g, view, c1, r1, painted } = cellsNow
   // Grid lines first, so filled cells cover them as they do in the editor.
   const items: PaintItem[] = []
   for (let c = 1; c <= c1 + 1; c++) items.push({ t: 'line', x1: g.left(g.x(c), 0), y1: 0, x2: g.left(g.x(c), 0), y2: view.h, color: '#e2e2e2', w: 1 })
   for (let r = 1; r <= r1 + 1; r++) items.push({ t: 'line', x1: view.x, y1: g.y(r), x2: view.x + view.w, y2: g.y(r), color: '#e2e2e2', w: 1 })
   items.push(...painted.items)
-  for (const { view: p, item } of pictures) if (p.x < view.w && p.y < view.h) items.push(item)
-  return draw({ width: g.width, height: g.height, items, styles: e.styles, media: e.media }, PREVIEW_WIDTH / view.w, [], view)
+  const cells = onScreen(items, e.styles)
+  const over = onScreen(pictures.filter(({ view: p }) => p.x < view.w && p.y < view.h).map(({ item }) => item), e.styles, 'ink')
+  return draw({ width: g.width, height: g.height, items: [...cells.items, ...over.items], styles: cells.styles, media: e.media, paper: paperNow() }, PREVIEW_WIDTH / view.w, [], view)
 }
 
 /**
  * PDF: page 1's sidebar thumbnail, made (at low priority, and kept for the sidebar) if there isn't
- * one yet. In its real colors: with dark pages, that's one made for the preview alone.
+ * one yet.
  */
 export async function pdfPreview(store: DocStore): Promise<HTMLCanvasElement | null> {
   if (!store.pages.length) return null
-  const thumb = await store.loadThumb(0, new AbortController().signal, Priority.thumbnails + 5, true)
+  const thumb = await store.loadThumb(0, new AbortController().signal, Priority.thumbnails + 5)
   if (!thumb) return null
   const img = new Image()
   img.src = thumb.url
@@ -72,8 +96,6 @@ export async function pdfPreview(store: DocStore): Promise<HTMLCanvasElement | n
     await img.decode()
   } catch {
     return null
-  } finally {
-    if (thumb.uncached) URL.revokeObjectURL(thumb.url)
   }
   const width = Math.min(PREVIEW_WIDTH, img.naturalWidth)
   const scale = width / img.naturalWidth
@@ -156,24 +178,32 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, x: number, y: number,
   return y
 }
 
-function paper(height: number, width = PREVIEW_WIDTH) {
+function paper(height: number) {
   const canvas = document.createElement('canvas')
-  canvas.width = width
+  canvas.width = PREVIEW_WIDTH
   canvas.height = height
   const ctx = canvas.getContext('2d')!
-  ctx.fillStyle = '#ffffff'
+  ctx.fillStyle = paperNow()
   ctx.fillRect(0, 0, canvas.width, canvas.height)
   ctx.textBaseline = 'alphabetic'
   return { canvas, ctx }
 }
 
-/** Keep the whole picture and give transparent pixels a white background even when encoded as JPEG. */
+/** The whole picture, with what's see-through in it left so. */
 export function imagePreview(image: HTMLCanvasElement): HTMLCanvasElement {
-  const scale = Math.min(1, PREVIEW_WIDTH / Math.max(image.width, image.height))
-  const { canvas, ctx } = paper(Math.max(1, Math.round(image.height * scale)), Math.max(1, Math.round(image.width * scale)))
-  ctx.imageSmoothingQuality = 'high'
-  ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
-  return canvas
+  const scale = Math.min(1, IMAGE_SIZE / Math.max(image.width, image.height))
+  const [width, height] = [image.width, image.height].map((v) => Math.max(1, Math.round(v * scale)))
+  // By halves: WebKit skips pixels when it shrinks a picture further at once, which breaks up small text.
+  let from = image
+  for (let by = 2 ** Math.max(0, Math.ceil(Math.log2(1 / scale)) - 1); ; by /= 2) {
+    const canvas = document.createElement('canvas')
+    canvas.width = width * by
+    canvas.height = height * by
+    canvas.getContext('2d')!.drawImage(from, 0, 0, canvas.width, canvas.height)
+    if (from !== image) from.width = from.height = 0
+    if (by === 1) return canvas
+    from = canvas
+  }
 }
 
 const cssVar = (name: string, fallback: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback
@@ -192,7 +222,7 @@ export function markdownPreview(src: string): HTMLCanvasElement {
   for (const b of markdownBlocks(src.slice(0, 6000))) {
     if (y > height) break
     if (b.kind === 'hr') {
-      ctx.fillStyle = '#e4e4e7'
+      ctx.fillStyle = shown('#e4e4e7', 'border')
       ctx.fillRect(pad, y, width, 1)
       y += 16 * s
       continue
@@ -204,11 +234,11 @@ export function markdownPreview(src: string): HTMLCanvasElement {
     if (b.kind.startsWith('h')) y += (b.kind === 'h1' ? 4 : 14) * s
     const indent = b.kind === 'li' || b.kind === 'quote' ? 22 * s : 0
     const top = y
-    ctx.fillStyle = b.kind === 'quote' ? '#6b6b70' : b.kind === 'code' ? '#3f3f46' : '#1f1f22'
+    ctx.fillStyle = shown(b.kind === 'quote' ? '#6b6b70' : b.kind === 'code' ? '#3f3f46' : '#1f1f22')
     if (b.kind === 'li') ctx.fillText('•', pad + 8 * s, y + lh * 0.75)
     y = wrap(ctx, b.text || ' ', pad + indent, y + lh * 0.75, width - indent, lh, height) - lh * 0.75
     if (b.kind === 'quote') {
-      ctx.fillStyle = '#d4d4d8'
+      ctx.fillStyle = shown('#d4d4d8', 'border')
       ctx.fillRect(pad, top, 3 * s, y - top)
     }
     y += b.kind === 'p' ? 14 * s : b.kind.startsWith('h') ? 8 * s : 2 * s
@@ -225,7 +255,7 @@ export function textPreview(src: string): HTMLCanvasElement {
   const lh = size * 1.6
   const pad = 32 * s
   ctx.font = `${size}px ${cssVar('--font-mono', 'ui-monospace, monospace')}`
-  ctx.fillStyle = '#1f1f22'
+  ctx.fillStyle = shown('#1f1f22')
   let y = pad + lh * 0.75
   for (const line of src.slice(0, 6000).split('\n')) {
     if (y > height) break
