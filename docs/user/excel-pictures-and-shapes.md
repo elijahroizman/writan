@@ -6,7 +6,7 @@ Put pictures, shapes and text boxes on a sheet, over the cells.
 
 Select the cell where it should go. Then click one of these under **Insert** in the inspector:
 
-- **Picture** adds one or more pictures from your computer. You can also paste one.
+- **Picture** adds one or more pictures from your computer. You can also paste one, or drop picture files on the sheet where you want them.
 - **Shape** opens a gallery of lines, arrows, flowchart shapes, callouts and more.
 - **Text box** adds a box you can type in right away.
 

@@ -13,6 +13,7 @@ import { Download, FileDown, FileWarning } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Dialogs } from '../components/Dialogs'
 import { EditorSlot } from '../components/EditorSlot'
+import { FileDrops } from '../components/FileDrops'
 import { AgentUndoButton } from '../components/AgentUndoButton'
 import { ShareButton, ShareFaces } from '../components/ShareButton'
 import { Button, CenterState, KindIcon, LinkButton, Logo, Spinner, Switch, TextField } from '../components/ui'
@@ -238,6 +239,7 @@ function Joined({ tabId }: { tabId: string }) {
         </div>
       </div>
       <LostChanges tabId={tabId} />
+      <FileDrops />
       {reportOpen && (
         <Suspense fallback={null}>
           <RenderReportDialog />
