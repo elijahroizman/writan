@@ -304,12 +304,13 @@ jobs:
         # nightly's rpm is Version 1.1.0, Release 0.nightly.<stamp>, which rpm sorts after 1.0.0-1
         # (and a 1.0.1-1 hotfix) and before the stable 1.1.0-1. `tauri bundle` packages the binary
         # just built, without building it again, so the app inside still reports its SemVer version.
+        # The extra file tells its install script it's a nightly (src-tauri/linux/rpm-postinst).
         if: runner.os == 'Linux' && env.NIGHTLY == 'true'
         env:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          config="$(jq -cn --arg v "${VERSION%%-*}" --arg r "0.nightly.${VERSION##*.}" '{version: $v, bundle: {linux: {rpm: {release: $r}}}}')"
+          config="$(jq -cn --arg v "${VERSION%%-*}" --arg r "0.nightly.${VERSION##*.}" '{version: $v, bundle: {linux: {rpm: {release: $r, files: {"/usr/share/writan/nightly": "linux/rpm-nightly"}}}}}')"
           npx tauri bundle --bundles rpm --config "$config"
       - name: Finish the Linux packages
         # Tauri writes Provides and Replaces but no Breaks, so scripts/debian-repack.sh adds

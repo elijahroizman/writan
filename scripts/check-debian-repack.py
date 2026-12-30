@@ -25,6 +25,8 @@ def repack(folder, version):
         assert entries and all(m.uid == 0 and m.gid == 0 for m in entries)
         assert archive.getmember('./usr/bin/writan').uid == 0
         assert archive.getmember('./usr/share/keyrings/writan-archive-keyring.gpg').uid == 0
+        # Only a nightly tells apt not to replace it with a stable release.
+        assert ('./etc/apt/preferences.d/writan-nightly' in archive.getnames()) == ('nightly' in version)
     field = lambda name: subprocess.check_output(['dpkg-deb', '-f', str(deb), name], text=True).strip()
     return field('Version'), field('Breaks')
 

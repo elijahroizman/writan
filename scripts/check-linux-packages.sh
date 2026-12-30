@@ -259,7 +259,7 @@ docker run --rm \
     echo "pacman upgrades Writan from the signed repository database"
 
     sed -i "s|^Server = file:///work/repo\$|Server = https://github.com/elijahroizman/writan/releases/download/arch/\$arch|" /etc/pacman.conf
-    # What the comment above the section says to do: a # before its three lines.
+    # What the comment above the section says to do: a # before every line of it.
     sed -i "/^\[writan\]\$/,/^Server = /s|^|#|" /etc/pacman.conf
     pacman -U --noconfirm -dd "$OLD" > /dev/null
     [ "$(grep -c "\[writan\]" /etc/pacman.conf)" = 1 ]

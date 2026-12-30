@@ -416,6 +416,10 @@ const APT_SOURCES: &str = "/etc/apt/sources.list.d/writan.list";
 #[cfg(target_os = "linux")]
 const APT_SOURCES_OLD: &str = "/etc/apt/sources.list.d/workspace.list";
 
+/// What keeps apt from replacing a nightly with a stable release (src-tauri/linux/apt-nightly).
+#[cfg(target_os = "linux")]
+const APT_NIGHTLY: &str = "/etc/apt/preferences.d/writan-nightly";
+
 /// Where the .rpm's install script puts Writan's dnf repository (src-tauri/linux/rpm-postinst).
 #[cfg(target_os = "linux")]
 const DNF_REPO: &str = "/etc/yum.repos.d/writan.repo";
@@ -649,6 +653,10 @@ pub async fn linux_package() -> LinuxPackage {
 /// RemoteFileSigLevel, which can be Optional. `pacman -Syu` brings the same package with the
 /// system's other updates.
 ///
+/// A nightly's package keeps those system updates from replacing it with a stable release
+/// (linux/apt-nightly, linux/rpm-postinst, scripts/arch-package.sh). Installing a stable version from
+/// here lifts that first for apt and dnf, which would refuse it too. pacman's helper isn't held back.
+///
 /// A nightly comes from its pre-release, since the repositories only hold stable releases.
 /// pacman's helper installs it the same way, from beside its signature. For a .deb or .rpm
 /// this downloads the package and checks its signature against the updater key (the one Mac and
@@ -713,7 +721,7 @@ pub async fn package_upgrade(app: tauri::AppHandle, version: Option<String>) -> 
                     (
                         "deb",
                         shell(format!(
-                            "export DEBIAN_FRONTEND=noninteractive; apt-get update -o Dir::Etc::sourcelist={sources} -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 && apt-get install -y writan"
+                            "rm -f {APT_NIGHTLY}; export DEBIAN_FRONTEND=noninteractive; apt-get update -o Dir::Etc::sourcelist={sources} -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 && apt-get install -y writan"
                         )),
                         "The new version isn't in Writan's APT repository yet. Try again in a few minutes.",
                     )
@@ -721,8 +729,9 @@ pub async fn package_upgrade(app: tauri::AppHandle, version: Option<String>) -> 
                 // -y also accepts the repository's key the first time dnf sees it.
                 // The section id was `workspace` before the rename. The file that is on disk decides it.
                 (Some("rpm"), None) if package.repo => {
-                    let repo_id = if std::path::Path::new(DNF_REPO).is_file() { "writan" } else { "workspace" };
-                    ("rpm", shell(format!("dnf -y --refresh --repo={repo_id} upgrade writan")), "The new version isn't in Writan's dnf repository yet. Try again in a few minutes.")
+                    let repo_file = existing_file(DNF_REPO, DNF_REPO_OLD);
+                    let repo_id = if repo_file == DNF_REPO { "writan" } else { "workspace" };
+                    ("rpm", shell(format!("sed -i '/^excludepkgs=writan$/d' {repo_file} && dnf -y --refresh --repo={repo_id} upgrade writan")), "The new version isn't in Writan's dnf repository yet. Try again in a few minutes.")
                 }
                 (Some("pacman"), None) if package.repo => (
                     "pacman",
