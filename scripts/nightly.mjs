@@ -153,7 +153,7 @@ export function highlightsProblem(text) {
   const lines = text.split('\n').filter((line) => line.trim())
   const odd = lines.find((line) => !/^- \*\*[^*]+[.!?]\*\* \S/.test(line))
   if (odd) return `Every line has to look like "- **PDF tables that stay tables.** Converting a PDF to Word now keeps them.", and this one doesn't: ${odd}`
-  if (lines.length > MOST_HIGHLIGHTS) return `${lines.length} highlights, and at most ${MOST_HIGHLIGHTS} fit. Join the ones that belong together and leave out the small ones: the notes count and link to everything.`
+  if (lines.length > MOST_HIGHLIGHTS) return `${lines.length} highlights, and at most ${MOST_HIGHLIGHTS} fit. Keep the most useful and leave out the rest, which the notes link to. Don't join different features to fit them in.`
   const long = lines.find((line) => line.split(/\s+/).length - 1 > MOST_WORDS)
   if (long) return `At most ${MOST_WORDS} words in a highlight: ${long}`
   return null
