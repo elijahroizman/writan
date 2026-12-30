@@ -16,6 +16,8 @@ export type SidebarKind = 'docx' | 'pptx' | 'xlsx' | 'pdf' | 'md'
 export interface InspectorBlockDef {
   id: string
   label: string
+  /** What its heading and the inspector's menu say, when its label has to tell it from others in Settings. */
+  title?: string
   /** Plain-word condition for blocks that only appear when a matching selection or feature is active. */
   when?: string
   /** Hidden until someone shows it: the rest of a tab fits the app's window as it first opens, without scrolling. */
@@ -55,15 +57,15 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'text-more', label: 'Caps and letter spacing', extra: true },
     { id: 'image', label: 'Image and shape', when: 'With an image or shape selected' },
     { id: 'effects', label: 'Effects', when: 'With an image or shape selected', extra: true },
-    { id: 'alt-text', label: 'Alt text', when: 'With a picture selected' },
-    { id: 'alt-shape', label: 'Alt text', when: 'With a shape selected', extra: true },
+    { id: 'alt-text', label: 'Alt text for pictures', title: 'Alt text', when: 'With a picture selected' },
+    { id: 'alt-shape', label: 'Alt text for shapes', title: 'Alt text', when: 'With a shape selected', extra: true },
     { id: 'paragraph', label: 'Paragraph' },
     { id: 'spacing', label: 'Indents and spacing', extra: true },
     { id: 'header-footer', label: 'Header & footer', when: 'In a header or footer' },
     { id: 'equation', label: 'Equation', when: 'With an equation selected' },
     { id: 'table', label: 'Table', when: 'In a table' },
     { id: 'table-more', label: 'Table options', when: 'In a table', extra: true },
-    { id: 'alt-table', label: 'Alt text', when: 'In a table', extra: true },
+    { id: 'alt-table', label: 'Alt text for tables', title: 'Alt text', when: 'In a table', extra: true },
     { id: 'insert', label: 'Insert' },
     { id: 'comments', label: 'Comments', when: 'With comments or tracked changes' },
     { id: 'linked-excel', label: 'Linked Excel', when: 'With a link to a workbook' },
@@ -85,8 +87,8 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'effects', label: 'Effects', when: 'With a shape or text box selected', extra: true },
     { id: 'object', label: 'Shape and position', when: 'With an object selected' },
     { id: 'link', label: 'Link', when: 'With one object selected', extra: true },
-    { id: 'alt-text', label: 'Alt text', when: 'With a picture selected' },
-    { id: 'alt-shape', label: 'Alt text', when: 'With another object selected', extra: true },
+    { id: 'alt-text', label: 'Alt text for pictures', title: 'Alt text', when: 'With a picture selected' },
+    { id: 'alt-shape', label: 'Alt text for other objects', title: 'Alt text', when: 'With another object selected', extra: true },
     { id: 'slide', label: 'Slide' },
     { id: 'footers', label: 'Footers' },
     { id: 'footers-more', label: 'Footer options', extra: true },
@@ -113,13 +115,13 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'rows-columns', label: 'Rows and columns' },
     { id: 'sort-filter', label: 'Data' },
     { id: 'table-more', label: 'Table options', when: 'In a table', extra: true },
-    { id: 'alt-table', label: 'Alt text', when: 'In a table', extra: true },
+    { id: 'alt-table', label: 'Alt text for tables', title: 'Alt text', when: 'In a table', extra: true },
     { id: 'chart', label: 'Insert' },
     { id: 'chart-type', label: 'Chart', when: 'With a chart selected' },
     { id: 'chart-axes', label: 'Axis titles', when: 'With a chart selected' },
     { id: 'chart-series', label: 'Series', when: 'With a chart selected' },
-    { id: 'alt-text', label: 'Alt text', when: 'With a picture or chart selected' },
-    { id: 'alt-shape', label: 'Alt text', when: 'With a shape selected', extra: true },
+    { id: 'alt-text', label: 'Alt text for pictures and charts', title: 'Alt text', when: 'With a picture or chart selected' },
+    { id: 'alt-shape', label: 'Alt text for shapes', title: 'Alt text', when: 'With a shape selected', extra: true },
     { id: 'encoding', label: 'Text encoding', when: 'In a CSV file' },
     { id: 'conditional', label: 'Conditional formatting', tab: 'document' },
     { id: 'validation', label: 'Data validation', tab: 'document' },
@@ -211,33 +213,39 @@ export function validateSidebars(raw: unknown): SidebarsSettings {
   return out
 }
 
-/** The Office inspectors' blocks before version 5, and which of them started hidden. */
-const BLOCKS_BEFORE_5: Partial<Record<SidebarKind, [order: string, hidden: string]>> = {
-  docx: ['text paragraph spacing insert references header-footer equation image table comments linked-excel page check file', 'spacing page check file'],
-  pptx: ['insert equation chart table text fill object link comments animations slide transition footers design size linked-excel present check', 'footers size present check'],
-  xlsx: ['pivot sparklines cells alignment comments link sort-filter chart chart-axes chart-series table conditional validation rows-columns page-setup sheet encoding check file', 'conditional validation rows-columns page-setup sheet check file'],
+/** The Office inspectors' blocks before version 5, in order, and those that were hidden by default in version 4. Before it, none was. */
+const BLOCKS_BEFORE_5: Partial<Record<SidebarKind, { order: string; hidden: string }>> = {
+  docx: { order: 'text paragraph spacing insert references header-footer equation image table comments linked-excel page check file', hidden: 'spacing page check file' },
+  pptx: { order: 'insert equation chart table text fill object link comments animations slide transition footers design size linked-excel present check', hidden: 'footers size present check' },
+  // 1.2.0 hid the encoding on a new install by mistake.
+  xlsx: { order: 'pivot sparklines cells alignment comments link sort-filter chart chart-axes chart-series table conditional validation rows-columns page-setup sheet encoding check file', hidden: 'conditional validation rows-columns page-setup sheet encoding check file' },
 }
 
+/** Blocks that were part of another one, by the one they came from. */
+const SPLIT_FROM: Record<string, string> = { encoding: 'sheet', 'alt-text': 'image' }
+
 /**
- * Settings are stored whole, so an Office inspector as it was by default was almost always never changed, and
- * takes the new default. Before version 4 nothing was hidden by default. A block split from one that was
- * hidden then is hidden too.
+ * Settings are stored whole, so they say what someone chose only where they differ from the default they had. Those
+ * choices are kept, and everything else takes the new default. A block split from one they hid is hidden too.
  */
 function upgradeSidebars(stored: SidebarsSettings, raw: unknown, version: number): SidebarsSettings {
   const out = { ...stored }
-  if (version < 4) {
-    const hid = (kind: SidebarKind, id: string) => isRecord(raw) && isRecord(raw[kind]) && Array.isArray(raw[kind].hidden) && raw[kind].hidden.includes(id)
-    if (hid('docx', 'paragraph')) out.docx = { ...out.docx, hidden: [...new Set([...out.docx.hidden, 'spacing'])] }
-    if (hid('xlsx', 'sheet')) out.xlsx = { ...out.xlsx, hidden: [...new Set([...out.xlsx.hidden, 'encoding'])] }
-  }
   for (const kind of SIDEBAR_KINDS) {
-    const before = BLOCKS_BEFORE_5[kind]?.map((ids) => ids.split(' '))
+    const before = BLOCKS_BEFORE_5[kind]
     const was = isRecord(raw) ? raw[kind] : undefined
     if (!before || !isRecord(was) || !Array.isArray(was.order) || !Array.isArray(was.hidden)) continue
-    const order = was.order
-    const inOrder = before[0].filter((id) => order.includes(id)).join() === order.join()
-    const hidden = version < 4 ? '' : [...before[1]].sort().join()
-    if (inOrder && [...was.hidden].sort().join() === hidden) out[kind] = defaultSidebar(kind)
+    const { hidden } = was
+    const blocks = before.order.split(' ')
+    const order = was.order.filter((id) => blocks.includes(id))
+    const hiddenBefore = version < 4 ? [] : before.hidden.split(' ')
+    const hid = (id: string) => hidden.includes(id) && !hiddenBefore.includes(id)
+    const showed = (id: string) => blocks.includes(id) && !hidden.includes(id) && hiddenBefore.includes(id)
+    const moved = blocks.filter((id) => order.includes(id)).join() !== order.join()
+    const defaults = defaultSidebar(kind)
+    out[kind] = {
+      order: moved ? stored[kind].order : defaults.order,
+      hidden: defaults.order.filter((id) => hid(id) || (!order.includes(id) && hid(SPLIT_FROM[id])) || (defaults.hidden.includes(id) && !showed(id))),
+    }
   }
   return out
 }

@@ -17,7 +17,10 @@ export function InspectorBlocks({ kind, blocks, aside, names, tab }: { kind: Sid
   const { offered } = useContext(InspectorTabs)
   const here = config.order.filter((id) => blocks[id] != null && blocks[id] !== false && !aside?.includes(id) && (!tab || tabOf(kind, id) === tab))
   useEffect(() => {
-    offered.current = here.map((id) => ({ id, name: names?.[id] ?? INSPECTOR_BLOCKS[kind].find((b) => b.id === id)?.label ?? id }))
+    offered.current = here.map((id) => {
+      const def = INSPECTOR_BLOCKS[kind].find((b) => b.id === id)
+      return { id, name: names?.[id] ?? def?.title ?? def?.label ?? id }
+    })
   })
   return (
     <>
