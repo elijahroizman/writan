@@ -746,7 +746,8 @@ pub fn put_back<V: Shared>(v: &mut V, changes: &Value, count: u64) -> usize {
                 let client = r.client.clone();
                 apply_sent(v, body, &mut r.media, &r.recent, base, &client).map(joined)
             }
-            None => apply(v, body, &mut r.media, Some(&[])),
+            // No other copy has its pictures yet, so they still go with it.
+            None => apply(v, body, &mut r.media.clone(), Some(&[])),
         };
         if applied.is_none() && sent.is_none() {
             break;
@@ -898,6 +899,10 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
             let mut cuts = Cuts::default();
             let own = own_of(&op["steps"]).filter(|_| mine);
             r.staged = r.staged.max(own.map_or(0, |own| own.1));
+            // Also past those another run sent, whose clock may have been ahead.
+            if let Some(Ok(n)) = id.rsplit_once(':').filter(|_| mine).map(|(_, n)| n.parse()) {
+                r.count = r.count.max(n);
+            }
             // Those before it were dropped when their turn came.
             let last = r.pending.iter().rposition(|p| mine && has(p, id, own));
             for _ in 0..last.map_or(0, |last| last + 1) {

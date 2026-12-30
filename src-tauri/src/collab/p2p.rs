@@ -220,6 +220,9 @@ fn trim_scratch(buf: &mut Vec<u8>) {
 /// secret in `root`, which is made the first time. Whoever has that file can pose as this host to
 /// the guests who come back.
 pub fn identity(root: &Path) -> io::Result<(SecretKey, SecretKey)> {
+    // Both endpoints can ask for it at once, the first time.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap();
     let path = root.join("endpoint.key");
     let secret = match read_secret(&path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -441,6 +444,7 @@ type Shared = Arc<Mutex<Inner>>;
 /// network while something is shared only there.
 pub struct P2pHost {
     endpoint: Endpoint,
+    bridge: RelayBridge,
     inner: Shared,
     accept: tokio::task::JoinHandle<()>,
     renew: tokio::task::JoinHandle<()>,
@@ -557,6 +561,7 @@ impl P2pHost {
             ..Inner::default()
         }));
         let (ep, shared, me) = (endpoint.clone(), inner.clone(), endpoint.id());
+        let theirs = bridge.clone();
         let accept = tokio::spawn(async move {
             let handshakes = Arc::new(Semaphore::new(MAX_HANDSHAKES));
             while let Some(incoming) = ep.accept().await {
@@ -564,13 +569,14 @@ impl P2pHost {
                     incoming.refuse();
                     continue;
                 };
-                let (inner, bridge, events) = (shared.clone(), bridge.clone(), events.clone());
+                let (inner, bridge, events) = (shared.clone(), theirs.clone(), events.clone());
                 tokio::spawn(peer(incoming, me, permit, inner, bridge, events));
             }
         });
         let renew = tokio::spawn(renew_codes(inner.clone(), every));
         Self {
             endpoint,
+            bridge,
             inner,
             accept,
             renew,
@@ -740,6 +746,11 @@ impl P2pHost {
             .sessions
             .get(session)
             .is_some_and(|s| s.room.is_some())
+    }
+
+    /// Whether it lets people into this relay. The app starts another once nothing was shared.
+    pub fn is_for(&self, bridge: &RelayBridge) -> bool {
+        self.bridge.is(bridge)
     }
 
     /// Whether nothing is shared or being shared, so the endpoint can close.

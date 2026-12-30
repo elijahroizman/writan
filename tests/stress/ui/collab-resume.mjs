@@ -81,6 +81,7 @@ try {
   await went
   await a.page.waitForFunction(() => window.__docxEditor && document.querySelector('.docx-pages')?.textContent?.includes('Last words.'))
   check('the document is shared again as soon as it’s back', await live(a.page))
+  check('and Cy, whom the host removed, isn’t listed any more', !(await share(a.page)).away?.some((p) => p.name === 'Cy'), JSON.stringify((await share(a.page)).away))
   check('with everything everyone did, in one tab', (await has(a.page, 'From Bo.')) && (await tabs(a.page)).length === 1, JSON.stringify(await tabs(a.page)))
   check('the guest comes back without a code', await settled(() => share(b.page), (s) => s?.status === 'live' && !s.message).then((s) => s?.status === 'live'))
   check('and what they did alone arrives, once', (await has(a.page, 'Alone.')) && (await text(a.page)).split('Alone.').length === 2)

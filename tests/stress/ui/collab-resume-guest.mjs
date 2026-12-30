@@ -89,16 +89,26 @@ try {
   await p.hostCloses()
   await p.type(b.page, 'With the book.')
 
-  // ── Two documents, one a workbook
+  // ── Two documents, one a workbook, beside one of their own
   const book = await p.begin('xlsx', 'Budget')
   await p.type(b.page, 'one')
   await p.has(a.page, 'one')
   await p.hostCloses()
   await p.type(b.page, 'three')
+  const front = await b.page.evaluate(async () => {
+    const ws = window.__workspace.useWorkspace
+    const id = ws.getState().activeId
+    ws.getState().newDocument('docx')
+    return id
+  })
+  await b.page.waitForFunction(() => window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId))
+  await b.page.evaluate(() => window.__docxEditor.run({ cmd: 'insertText', text: 'Mine' }))
+  const own = (await tabs(b.page)).at(-1).title
+  await b.page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), front)
   await written()
   await p.again()
-  await settled(() => tabs(b.page), (t) => t.length === 2)
-  check('both open again', (await tabs(b.page)).map((t) => t.title).sort().join() === 'Budget,Plan', JSON.stringify(await tabs(b.page)))
+  await settled(() => tabs(b.page), (t) => t.length === 3)
+  check('all open again, under their own names', (await tabs(b.page)).map((t) => t.title).sort().join() === ['Budget', 'Plan', own].sort().join(), JSON.stringify(await tabs(b.page)))
   await p.ready(b.page)
   check('with the one in front that was', (await b.page.locator('.tab.active').innerText()).includes('Budget'))
   check('xlsx: with what they typed', await p.has(b.page, 'three'))
