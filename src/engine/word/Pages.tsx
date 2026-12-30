@@ -7,6 +7,7 @@ import type { MenuEntry } from '../../components/ui'
 import { IconButton, PopoverMenu } from '../../components/ui'
 import { shrinkPicture } from '../../lib/pictures'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
+import { usePictureDrops } from '../../lib/pictureDrops'
 import { isMac, openExternal, showError, showMessage } from '../../lib/platform'
 import { pastesPlain, putRich, RICH_CLIPBOARD, type RichPara } from '../../lib/richText'
 import { keyLabel } from '../../lib/keys'
@@ -809,6 +810,37 @@ export function Pages({ engine, zoom, scroller }: Props) {
     if (rich) run({ cmd: 'pasteRich', rich: JSON.parse(rich) })
     else run({ cmd: 'paste', text, json })
   }
+
+  // Pictures dropped on the pages go in where they're dropped.
+  const onDropPictures = async (read: () => Promise<File[]>, clientX: number, clientY: number) => {
+    const { page, x, y } = pagePoint(clientX, clientY)
+    const pictures: Awaited<ReturnType<typeof loadImage>>[] = []
+    try {
+      for (const file of await read()) {
+        if (engine.disposed) return
+        pictures.push(await loadImage(engine, file))
+      }
+    } catch (err) {
+      return void showError(err instanceof Error ? err.message : String(err), 'Couldn’t add the picture')
+    }
+    if (engine.disposed) return
+    // Only now that they're read, and all at once: what's selected meanwhile would be replaced.
+    const note = engine.doc.overDrawing(page, x, y) ? null : (engine.doc.noteAt(page, x, y) ?? null)
+    if (note !== null && note !== engine.state.note) run({ cmd: 'editNote', page, x, y }, false)
+    else {
+      if (engine.state.note !== null ? note === null : engine.state.headerFooter && !engine.doc.headerFooterAt(page, y)) run({ cmd: 'exitHeaderFooter' }, false)
+      run({ cmd: 'click', page, x, y, extend: false, count: 1 }, false)
+    }
+    // A click picks the picture or shape under it, which the new picture would replace: it goes beside it.
+    if (engine.state.hasSelection || engine.state.image || engine.state.drawing) {
+      const { focus } = JSON.parse(engine.doc.selection()) as { focus: [number[], number] }
+      run({ cmd: 'select', anchor: focus, focus }, false)
+    }
+    for (const pic of pictures) engine.doc.insertImage(pic.bytes, pic.type, pic.width, pic.height)
+    engine.refresh()
+    engine.focus()
+  }
+  usePictureDrops(scroller, (...drop) => void onDropPictures(...drop), true, '.docx-page')
 
   // ── Overlay: caret, selection, marks and the picture frame, in one layer over the pages.
   const overlay = engine.overlay

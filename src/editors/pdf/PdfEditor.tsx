@@ -38,6 +38,7 @@ import { PasswordPrompt } from '../../components/PasswordPrompt'
 import { CenterState, IconButton, LinkButton, PopoverMenu, Section, Segmented, Switch } from '../../components/ui'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { useOcrPacks } from '../../lib/ocr/packs'
+import { usePictureDrops } from '../../lib/pictureDrops'
 import * as platform from '../../lib/platform'
 import { keyLabel } from '../../lib/keys'
 import { withKeys } from '../../state/shortcuts'
@@ -1308,22 +1309,37 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
 
   // Image tool: pick a picture, drop it in the middle of the current page, selected so it can be moved.
   const placeImage = async () => {
-    const s = storeRef.current
+    const key = storeRef.current?.pages[page]?.key
     const file = (await platform.pickImages())[0]
     setTool('select')
-    if (!s || !file) return
+    if (key !== undefined && file) await addImage(file, key)
+  }
+  /** Puts a picture on a page, with its middle at a point or the page's own. */
+  const addImage = async (file: File, key: number, at?: { x: number; y: number }) => {
     try {
       const { bytes, width, height } = await imageForPdf(file)
-      const target = s.pages[page]
+      const target = storeRef.current?.pages[indexOfKey(key)]
+      if (!target) return
       const scale = Math.min(1, (target.width * 0.5) / (width * 0.75), (target.height * 0.5) / (height * 0.75))
       const w = width * 0.75 * scale
       const h = height * 0.75 * scale
-      const box = { x: (target.width - w) / 2, y: (target.height - h) / 2, w, h }
-      await createAnnot(target.key, { type: PdfAnnotationSubtype.STAMP, id: '', pageIndex: page, rect: toRect(box) } as PdfAnnotationObject, bytes, true)
+      const within = (middle: number, size: number, all: number) => Math.max(0, Math.min(middle - size / 2, all - size))
+      const box = { x: within(at?.x ?? target.width / 2, w, target.width), y: within(at?.y ?? target.height / 2, h, target.height), w, h }
+      await createAnnot(target.key, { type: PdfAnnotationSubtype.STAMP, id: '', pageIndex: indexOfKey(key), rect: toRect(box) } as PdfAnnotationObject, bytes, true)
     } catch (err) {
       await platform.showError(`Couldn’t add that image. ${err instanceof Error ? err.message : ''}`)
     }
   }
+
+  // Pictures dropped on a page go there.
+  const dropImages = async (read: () => Promise<File[]>, clientX: number, clientY: number) => {
+    const at = viewer.current?.locate(clientX, clientY)
+    const key = at ? storeRef.current?.pages[at.index]?.key : undefined
+    if (!at || key === undefined) return
+    const files = await read().catch((err) => void platform.showError(err instanceof Error ? err.message : String(err), 'Couldn’t add the picture'))
+    for (const [i, file] of (files ?? []).entries()) await addImage(file, key, { x: at.x + i * 12, y: at.y + i * 12 })
+  }
+  usePictureDrops(() => stageRef.current, (...drop) => void dropImages(...drop), !!store, '.pdf-pages .page')
 
   // Sign tool: what's picked in the inspector goes where you click, or fills a signature field.
   /** A signature field clicked before there was a signature to put in it; filled once one is made. */

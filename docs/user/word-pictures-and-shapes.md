@@ -1,6 +1,6 @@
 # Pictures and shapes in Word
 
-Add pictures, shapes and text boxes from **Insert** in the inspector. You can also paste a picture.
+Add pictures, shapes and text boxes from **Insert** in the inspector. You can also paste a picture, or drop picture files on the page where you want them. To open a picture instead, drop it on the tabs.
 
 ## Change a picture
 
@@ -40,7 +40,7 @@ Click something that floats, then:
 
 ## Change how it looks
 
-**Fill & line** sets a shape's fill (a color, gradient, pattern or picture) and its line. **Effects**, hidden until you right-click the inspector and pick it, has shadow, glow, soft edges and reflection. Pictures have an outline and effects. The settings are the same as for [shapes in PowerPoint](powerpoint-shapes.md).
+**Fill & line** sets a shape's fill (a color, gradient, pattern or picture) and its line. **Effects** has shadow, glow, soft edges and reflection. Pictures have an outline and effects. The settings are the same as for [shapes in PowerPoint](powerpoint-shapes.md).
 
 ## Work with one shape in a group
 

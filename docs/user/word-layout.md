@@ -1,6 +1,6 @@
 # Page layout in Word
 
-The inspector's **Document** tab has the paper, margins, columns, header, footer and watermark. Section breaks are under **Insert** on the **Edit** tab.
+Paper, margins, columns and watermarks are in the **Page** block of the inspector. It's hidden at first: right-click the inspector and pick **Page**.
 
 ## Set the paper and margins
 
@@ -9,7 +9,7 @@ Pick US Letter, A4, US Legal or A5, then **Portrait** or **Landscape**. Margins 
 ## Turn one page sideways
 
 1. Select what should be on that page, such as a wide table.
-2. On the **Document** tab, set **Apply to** to **Selected text**.
+2. In **Page**, set **Apply to** to **Selected text**.
 3. Pick **Landscape**.
 
 Writan puts the selection in a section of its own. The pages before and after stay as they were.
@@ -30,7 +30,7 @@ To put only some paragraphs in columns, select them and set **Apply to** to **Se
 
 ## Add headers, footers and page numbers
 
-1. Pick **Header** or **Footer** on the **Document** tab. If the page has one already, you can double-click it instead.
+1. Pick **Header** or **Footer** under **Insert**. If the page has one already, you can double-click it instead.
 2. Type your text, or click **Page number** or **1 of N**.
 3. Press Esc or click **Done** to go back to the text.
 

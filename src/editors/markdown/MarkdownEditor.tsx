@@ -20,6 +20,7 @@ import { editPicture } from '../../lib/editPicture'
 import { kindFromPath } from '../../lib/kinds'
 import { TextFile } from '../../lib/textcodec'
 import { type PastedPicture, pastedPictures, savePastedPicture } from '../../lib/pastePicture'
+import { usePictureDrops } from '../../lib/pictureDrops'
 import * as platform from '../../lib/platform'
 import { onSameMachine } from '../../lib/remote'
 import { getEditor, registerEditor, useWorkspace } from '../../state/workspace'
@@ -597,9 +598,9 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   }, [scrollPreviewToLine])
   useEffect(() => () => cancelAnimationFrame(syncFrame.current), [])
 
-  /** Saves pasted pictures near the note and links them where the caret was. An unsaved note is saved first. */
+  /** Saves pasted or dropped pictures near the note and links them where the caret was. An unsaved note is saved first. */
   const pastePictures = useCallback(
-    async (view: EditorView, pasted: Promise<PastedPicture[]>) => {
+    async (view: EditorView, pasted: Promise<PastedPicture[]>, dropped = false) => {
       const { from, to } = view.state.selection.main
       const selected = view.state.sliceDoc(from, to)
       const start = { pos: from }
@@ -610,8 +611,8 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         if (!pictures.length) return
         const notePath = () => useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.path
         if (!notePath()) {
-          const ok = await platform.confirmDialog('A pasted picture is saved as a file near its note, so the note needs a place first. If you cancel, the picture stays on the clipboard.', {
-            title: 'Save this note to paste the picture',
+          const ok = await platform.confirmDialog(`A picture is saved as a file near its note, so the note needs a place first.${dropped ? '' : ' If you cancel, the picture stays on the clipboard.'}`, {
+            title: `Save this note to ${dropped ? 'add' : 'paste'} the picture`,
             okLabel: 'Save…',
             kind: 'info',
           })
@@ -648,13 +649,27 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         }
         if (failure) throw failure
       } catch (err) {
-        await platform.showError(err instanceof Error ? err.message : String(err), 'Couldn’t paste the picture')
+        await platform.showError(err instanceof Error ? err.message : String(err), dropped ? 'Couldn’t add the picture' : 'Couldn’t paste the picture')
       } finally {
         pictureSpots.current.delete(start)
         pictureSpots.current.delete(end)
       }
     },
     [tab.id],
+  )
+
+  // Pictures dropped on the source are linked where they're dropped. Without the app there are no files to write.
+  usePictureDrops(
+    () => sourceHost.current,
+    (read, x, y) => {
+      const view = viewRef.current
+      if (!view) return
+      view.dispatch({ selection: { anchor: view.posAtCoords({ x, y }, false) } })
+      view.focus()
+      const pictures = async () => Promise.all((await read()).map(async (f) => ({ bytes: new Uint8Array(await f.arrayBuffer()), type: f.type })))
+      void pastePictures(view, pictures(), true)
+    },
+    platform.isTauri,
   )
 
   // CodeMirror lives as long as the tab; it's hidden rather than destroyed in preview mode.

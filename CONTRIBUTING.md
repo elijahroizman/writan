@@ -13,7 +13,7 @@ Report bugs and suggest features in [GitHub issues](https://github.com/elijahroi
 - **Docs.** Update the page in `docs/user/` when people will notice the change, following [the rules for docs](AGENTS.md#documentation).
 - **Interface.** Build UI from the components Writan already has. Look in `src/components/ui.tsx` first, then at how the nearest similar screen does it. Don't write a lookalike of an existing control or restyle one for a single screen; if it falls short, extend the shared one. Add a new component only when nothing existing does the job, and say why in the pull request.
 - **Performance check.** Open the pull request as a draft and mark it ready for review when the work and review are finished, or earlier if you suspect a slowdown. If it changes the app, CI compares its performance with main once it's ready, and again on every push after that. A draft gets every other check but can't merge.
-- **Models.** If a model made the change, end the description with `Created with <model> in <harness>.`, naming every model that wrote part of it (the one opening the PR first) and, on a review, the reviewer; if you wrote it yourself, leave that line out.
+- **Models.** If a model made the change, end the description with `Written by <model> in <harness>.`, naming every model that wrote part of it (the one opening the PR first). If a model reviewed it in a separate thread or subagent, add `Reviewed by <model> in <harness>.` after that. If you wrote it yourself, leave out the first sentence.
 
 ## Releases
 

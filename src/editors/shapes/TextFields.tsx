@@ -3,8 +3,9 @@
 import { AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Italic, Strikethrough, Underline } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { ColorDots, TEXT_COLORS, Tools } from '../blocks'
-import { IconButton, NumberField, Segmented, SelectField } from '../../components/ui'
+import { ColorField, IconButton, NumberField, Segmented, SelectField } from '../../components/ui'
 import type { ThemeColors } from '../../lib/themeColors'
+import { useTabbedSidebars } from '../../state/settings'
 import { withKeys } from '../../state/shortcuts'
 
 export interface TextLook {
@@ -34,6 +35,7 @@ const ALIGNS: { value: Align; icon: ReactNode; title: string }[] = [
 
 /** `before` and `after` are more buttons beside bold and the like, and `beside` one at the end of the colors. */
 export function TextFields({ look, theme, fonts, before, after, beside, onChange }: { look: TextLook; theme?: ThemeColors; fonts: readonly string[]; before?: ReactNode; after?: ReactNode; beside?: ReactNode; onChange: (patch: { [K in keyof TextLook]?: NonNullable<TextLook[K]> }) => void }) {
+  const tabbed = useTabbedSidebars()
   return (
     <>
       <div className="ed-font-row">
@@ -50,9 +52,13 @@ export function TextFields({ look, theme, fonts, before, after, beside, onChange
         {after}
       </Tools>
       <Segmented value={look.align ?? null} onChange={(align) => onChange({ align })} options={ALIGNS} />
-      <ColorDots value={look.color} colors={TEXT_COLORS} label="Text color" theme={theme} onChange={(hex) => onChange({ color: `#${hex}` })}>
-        {beside}
-      </ColorDots>
+      {tabbed ? (
+        <ColorDots value={look.color} colors={TEXT_COLORS} label="Text color" theme={theme} onChange={(hex) => onChange({ color: `#${hex}` })}>
+          {beside}
+        </ColorDots>
+      ) : (
+        <ColorField value={look.color ?? null} label="Text color" theme={theme} onChange={(hex) => onChange({ color: `#${hex}` })} />
+      )}
     </>
   )
 }

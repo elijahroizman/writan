@@ -18,7 +18,7 @@ import { DEFAULT_THEME_ID } from '../lib/themeRuntime'
 import { allThemes, publishedThemePath, unpublishTheme, useAppearance } from '../state/appearance'
 import { turnOnLatex, useEnabledKinds, useLatex } from '../state/latex'
 import type { SettingsPage, SidebarKind } from '../state/settings'
-import { DEFAULT_SETTINGS, INSPECTOR_BLOCKS, INSPECTOR_TABS, isDefaultSidebar, PREVIEW_DELAYS, RECENT_DAYS, SIDEBAR_KINDS, sidebarKind, useSettings } from '../state/settings'
+import { DEFAULT_SETTINGS, INSPECTOR_TABS, inspectorBlocks, isDefaultSidebar, PREVIEW_DELAYS, RECENT_DAYS, SIDEBAR_KINDS, sidebarKind, sidebarOf, useSettings, useTabbedSidebars } from '../state/settings'
 import { INSTALL_CHOICES, offerTexInstall, refreshTex, turnOffLatex } from '../lib/tex'
 import { useTex } from '../state/tex'
 import { MAX_NAME, personName, setPersonName, useName } from '../state/name'
@@ -72,7 +72,7 @@ const PAGES: PageDef[] = [
   { id: 'ai', group: 'Collaboration', label: 'AI agents', icon: <Bot {...ic} />, keywords: 'ai agents mcp claude code codex address background login' },
   // Files on the person's other computers need the app, which reaches them.
   ...(isTauri ? [{ id: 'computers' as const, group: 'Collaboration', label: 'Other computers', icon: <Monitor {...ic} />, keywords: 'other computers machines remote server pair pairing code tailscale tailnet folders files serve' }] : []),
-  { id: 'labs', group: 'App', label: 'Labs', icon: <FlaskConical {...ic} />, keywords: 'labs beta experimental experiments pdf word tables ai model' },
+  { id: 'labs', group: 'App', label: 'Labs', icon: <FlaskConical {...ic} />, keywords: 'labs beta experimental experiments pdf word tables ai model tabs tabbed inspector sidebars edit document' },
   { id: 'updates', group: 'App', label: 'Updates', icon: <Download {...ic} />, keywords: 'updates stable nightly channel' },
   { id: 'about', group: 'App', label: 'About', icon: <Info {...ic} />, keywords: 'about version licenses open source privacy' },
 ]
@@ -117,7 +117,7 @@ function useRestore(page: SettingsPage): { changed: boolean; restore: () => void
     case 'history':
       return { changed: s.history !== d.history, restore: () => s.setHistory(d.history) }
     case 'sidebars':
-      return { changed: SIDEBAR_KINDS.some((k) => !isDefaultSidebar(k, s.sidebars[k])), restore: () => s.resetSidebars() }
+      return { changed: SIDEBAR_KINDS.some((k) => !isDefaultSidebar(inspectorBlocks(k, s.labs.tabbedSidebars), sidebarOf(s, k))), restore: () => s.resetSidebars() }
     case 'labs':
       return { changed: JSON.stringify(s.labs) !== JSON.stringify(d.labs), restore: () => s.setLabs(d.labs) }
     default:
@@ -802,6 +802,9 @@ function LabsPage() {
       <SettingsRow label="AI tables in PDF to Word" hint="When you convert a PDF to Word, a small AI model works out each table’s rows and columns. It runs on this computer, and nothing is sent anywhere.">
         <Switch label="AI tables in PDF to Word" checked={labs.pdfTables} onChange={(pdfTables) => setLabs({ pdfTables })} />
       </SettingsRow>
+      <SettingsRow label="Tabs in the inspector" hint="In Word, Excel and PowerPoint, Edit has what you insert and select, and Document has the settings of the whole file.">
+        <Switch label="Tabs in the inspector" checked={labs.tabbedSidebars} onChange={(tabbedSidebars) => setLabs({ tabbedSidebars })} />
+      </SettingsRow>
     </SettingsSection>
   )
 }
@@ -876,7 +879,7 @@ function initialSidebarKind(): SidebarKind {
 /** Per document type: reorder and show or hide the inspector's blocks. */
 function SidebarsPage() {
   const [kind, setKind] = useState<SidebarKind>(initialSidebarKind)
-  const config = useSettings((s) => s.sidebars[kind])
+  const config = useSettings((s) => sidebarOf(s, kind))
   const setSidebar = useSettings((s) => s.setSidebar)
   const showBlock = useSettings((s) => s.showBlock)
   const resetSidebar = useSettings((s) => s.resetSidebar)
@@ -890,7 +893,7 @@ function SidebarsPage() {
 
   useEffect(() => () => dragCleanup.current?.(), [])
 
-  const defs = INSPECTOR_BLOCKS[kind]
+  const defs = inspectorBlocks(kind, useTabbedSidebars())
   const byId = new Map(defs.map((d) => [d.id, d]))
   const hidden = new Set(config.hidden)
   const canReorder = config.order.length > 1
@@ -990,7 +993,7 @@ function SidebarsPage() {
             ),
           }))}
         />
-        <Button variant="quiet" disabled={isDefaultSidebar(kind, config)} onClick={() => resetSidebar(kind)}>
+        <Button variant="quiet" disabled={isDefaultSidebar(defs, config)} onClick={() => resetSidebar(kind)}>
           Reset to default
         </Button>
       </div>

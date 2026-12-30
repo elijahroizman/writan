@@ -29,7 +29,7 @@ Task boxes can't be ticked in the preview. Change `[ ]` to `[x]` in the source.
 
 ## Add pictures
 
-Copy a picture and paste it (⌘V) in one of the editing views. Writan saves it as a file and links it where your cursor is. A new note has to be saved first, and Writan asks.
+Copy a picture and paste it (⌘V) in one of the editing views. Writan saves it as a file and links it where your cursor is. Picture files dropped on the source are copied and linked the same way, where you drop them. A new note has to be saved first, and Writan asks.
 
 The file goes in the first of these places that exists:
 
