@@ -3,7 +3,7 @@
 // section changes the paper and the orientation, the pages lay out again, and the saved file
 // keeps the new size.
 import JSZip from 'jszip'
-import { BASE, check, done, launch } from './harness.mjs'
+import { BASE, check, done, inspectorTab, launch } from './harness.mjs'
 
 const LETTER = [12240, 15840]
 const A4 = [11906, 16838]
@@ -32,7 +32,8 @@ async function savedSize(page) {
 const { browser, page, logs } = await launch({ timezoneId: 'America/New_York', locale: 'en-US' })
 try {
   await newDocument(page)
-  const section = page.locator('section.section', { has: page.getByRole('button', { name: 'Page', exact: true }) })
+  await inspectorTab(page, 'Document')
+  const section = page.locator('section.section', { has: page.locator('.section-title', { hasText: /^Page$/ }) })
   const paper = section.locator('select')
   check('the paper list is on', await paper.isEnabled())
   check('the paper list shows US Letter', (await paper.locator('option:checked').textContent()) === 'US Letter')

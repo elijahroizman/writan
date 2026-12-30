@@ -5,8 +5,8 @@ Writan opens and saves `.docx` files, so you can write a document here and carry
 ## Find your way around
 
 - **Left sidebar:** the document's headings, with the page and word count below. Click a heading to go to it.
-- **Inspector, on the right:** everything that changes the document, in blocks. Some blocks only show when they apply, such as **Table** when the caret is in one.
-- **Hidden blocks:** **Indents and spacing** and **Page** are off until you turn them on. Right-click the inspector and pick them. **References** is there, but closed.
+- **Inspector, on the right:** everything that changes the document, on two tabs. **Edit** is for the text and changes with what's selected, and **Document** is about all of it.
+- **Hidden blocks:** less common ones, such as **Indents and spacing**, are off until you turn them on. Right-click the inspector and pick them.
 
 [Custom interface](custom-interface.md) has more on arranging the blocks.
 
@@ -16,7 +16,7 @@ Select text and use **Text** and **Paragraph** in the inspector. For a look you'
 
 - Type `- ` or `* ` at the start of a line for a bulleted list, or `1. ` or `1) ` for a numbered one. Undo gives you back what you typed.
 - In a list, Tab at the start of an item moves it a level in, and ⇧Tab a level out.
-- **Letter spacing** is in points, and can be negative.
+- **Small caps** and **Letter spacing** are in **Caps and letter spacing**, a hidden block. Letter spacing is in points, and can be negative.
 - The small **Theme colors** button beside a color offers the document's theme. A color picked there changes when someone changes the theme in Word.
 - To reuse the look of some text, use the [format painter](format-painter.md).
 

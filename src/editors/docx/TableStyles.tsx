@@ -12,8 +12,10 @@ const TableStyleGallery = lazy(() => import('./TableStyleGallery').then((m) => (
 
 const FLAGS: [TablePart, string][] = [
   ['firstRow', 'Header row'],
-  ['firstColumn', 'First column'],
   ['lastRow', 'Total row'],
+]
+const MORE_FLAGS: typeof FLAGS = [
+  ['firstColumn', 'First column'],
   ['lastColumn', 'Last column'],
   ['bandedRows', 'Row bands'],
   ['bandedColumns', 'Column bands'],
@@ -41,11 +43,24 @@ export function TableStyles({ table }: { table: TableState }) {
           <TableStyleGallery styles={styles} table={table} onPick={(style) => run({ cmd: 'tableLook', style })} />
         </Suspense>
       )}
-      <div className="grid-2">
-        {FLAGS.map(([part, label]) => (
-          <Checkbox key={part} label={label} checked={table.look[part]} onChange={(on) => run({ cmd: 'tableLook', part, on })} />
-        ))}
-      </div>
     </>
+  )
+}
+
+/** Which parts of the table the style gives their own look: its first and last row, or `more`. */
+export function TableParts({ table, more }: { table: TableState; more?: boolean }) {
+  const editor = useDocxEditor()
+  const ready = useCommands('Writan couldn’t change the table')
+  const set = (part: TablePart, on: boolean) =>
+    void ready(() => {
+      editor?.run({ cmd: 'tableLook', part, on })
+      editor?.focus()
+    })
+  return (
+    <div className="grid-2">
+      {(more ? MORE_FLAGS : FLAGS).map(([part, label]) => (
+        <Checkbox key={part} label={label} checked={table.look[part]} onChange={(on) => set(part, on)} />
+      ))}
+    </div>
   )
 }

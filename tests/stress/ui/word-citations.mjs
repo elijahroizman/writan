@@ -3,7 +3,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
-import { BASE, TMP, check as report, done, launch, open } from './harness.mjs'
+import { BASE, check as report, done, inspectorTab, launch, open, TMP } from './harness.mjs'
 
 const check = (name, ok, detail) => report(name, ok, ok ? '' : JSON.stringify(detail))
 const shots = process.env.SHOTS
@@ -40,7 +40,10 @@ const bytes = async () =>
     }),
   )
 const xml = async () => (await JSZip.loadAsync(await bytes())).file('word/document.xml').async('string')
-const act = (name) => page.locator('section.section:visible', { has: page.locator('.section-title', { hasText: /^References$/ }) }).getByRole('button', { name, exact: true }).click()
+const act = async (name) => {
+  await inspectorTab(page, 'Document')
+  await page.locator('section.section:visible', { has: page.locator('.section-title', { hasText: /^References$/ }) }).getByRole('button', { name, exact: true }).click()
+}
 const dialog = page.locator('.style-dialog')
 const field = (name) => dialog.locator('label.field', { has: page.locator('.field-label', { hasText: new RegExp(`^${name}$`) }) }).locator('select, input')
 const press = async (name) => {
@@ -65,7 +68,6 @@ try {
 
   // With no sources yet, a citation starts with a new one.
   await select('Pizza')
-  await page.getByRole('button', { name: 'References', exact: true }).click()
   await act('Citation')
   await dialog.waitFor()
   await field('Author').fill('Baker, Anna Lee; Mary Jones')
@@ -147,7 +149,6 @@ try {
   const again = await cites()
   check('it’s all there once it’s opened again', again.style === 'IEEE' && again.sources.length === 2 && again.sources.every((s) => s.cited), again)
   await end('Pizza')
-  await page.getByRole('button', { name: 'References', exact: true }).click()
   await act('Citation')
   await dialog.waitFor()
   await press('Remove')

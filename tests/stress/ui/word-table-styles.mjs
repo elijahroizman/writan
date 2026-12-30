@@ -10,7 +10,7 @@ const shots = process.env.SHOTS
 const { browser, page, logs } = await launch({ timezoneId: 'America/New_York', locale: 'en-US' })
 const run = (cmd) => page.evaluate((c) => window.__docxEditor.run(c), cmd)
 const shot = (name) => shots && page.screenshot({ path: join(shots, `${name}.png`) })
-const section = page.locator('section.section:visible', { has: page.locator('.section-title', { hasText: /^Table$/ }) })
+const section = page.locator('section.section:visible', { has: page.locator('.section-title', { hasText: /^Table( options)?$/ }) })
 const saved = async () =>
   Buffer.from(
     await page.evaluate(async () => {

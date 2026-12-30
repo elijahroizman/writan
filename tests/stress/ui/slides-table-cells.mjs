@@ -68,8 +68,8 @@ try {
   // Their fill and their text, from the controls shapes have.
   const cells = () => page.evaluate(() => ({ ...JSON.parse(window.__slides.doc.tableCells()), text: JSON.parse(window.__slides.doc.selectedText()) }))
   const section = (name) => page.locator('.section').filter({ has: page.locator('.section-title', { hasText: new RegExp(`^${name}$`) }) }).first()
-  await section('Table').locator('.field').filter({ hasText: 'Cell fill' }).locator('select').selectOption({ label: 'Color' })
-  await section('Table').getByRole('button', { name: 'Theme colors' }).first().click()
+  await section('Cells and borders').locator('.field').filter({ hasText: 'Cell fill' }).locator('select').selectOption({ label: 'Color' })
+  await section('Cells and borders').getByRole('button', { name: 'Theme colors' }).first().click()
   await page.getByRole('menuitem', { name: 'Accent 2, 80% lighter' }).click()
   await section('Text').getByRole('button', { name: 'Theme colors' }).click()
   await page.getByRole('menuitem', { name: 'Accent 6', exact: true }).click()

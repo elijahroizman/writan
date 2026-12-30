@@ -2,7 +2,7 @@
 
 Writan opens and edits Excel workbooks (`.xlsx`), and saves them in the same format. The sheets are listed on the left, the formula bar is above the cells, and the inspector is on the right. See [File types](file-types.md) for older workbooks, templates and files with macros, and [CSV files](csv.md) for those.
 
-Some sections of the inspector are hidden at first: **Conditional formatting**, **Data validation**, **Rows and columns**, **Page setup**, **Sheet**, **Check** and **File**. Right-click the inspector to show them.
+The inspector's **Edit** tab has cells, rows and columns, sorting, and everything to insert. **Document** has rules for cells, names and protection.
 
 ## Work with sheets
 
@@ -22,7 +22,7 @@ Drag the small square at the corner of the selection over the cells to fill. Wri
 
 ## Format cells
 
-**Cells** in the inspector has the number format, font, colors and fill. **Alignment** has text position, **Merge**, **Wrap**, **Shrink** and **Borders**.
+**Cells** in the inspector has the number format, font, colors, fill, text position, **Merge**, **Wrap**, **Shrink** and **Borders**.
 
 - **Number format of your own:** pick **Custom…**, type it and press Enter, for example `0 kg`.
 - **Part of a cell's text:** double-click the cell, select some letters, then format them. **Superscript** and **Subscript** show while letters are selected.
@@ -71,14 +71,14 @@ Press ⇧⌘K to link the selected cell. Type one of these:
 ## Name a range
 
 1. Select the cells.
-2. Click **Names…** under **Sheet** in the inspector, then **Add name**.
+2. Click **Names…** on the inspector's **Document** tab, then **Add name**.
 3. Type a name, such as `Sales`, and click **Done**.
 
 You can then write `=SUM(Sales)`. A name can also stand for a formula. Formulas follow when you rename it.
 
 ## Protect a sheet
 
-1. Select the cells people may still change, and untick **Lock the selected cells** under **Sheet** in the inspector. All cells are locked to begin with.
+1. Select the cells people may still change, and untick **Lock the selected cells** on the inspector's **Document** tab. All cells are locked to begin with.
 2. Click **Protect sheet…**.
 3. Tick what people can still do, and type a password if you want one.
 
@@ -86,7 +86,7 @@ Protecting a sheet, or unprotecting it, clears the undo history. It doesn't encr
 
 ## Right-to-left sheets
 
-Turn on **Right to left** under **Sheet** to put column A at the right.
+Turn on **Right to left** on the **Document** tab to put column A at the right.
 
 ## Limits
 
