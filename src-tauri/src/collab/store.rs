@@ -400,6 +400,18 @@ impl Outline {
         self.saves().0.path
     }
 
+    /// What the document is called: as its file is now, which a Save As can have changed, or else as
+    /// it was when it was shared.
+    pub fn name(&self) -> String {
+        let path = self.path().unwrap_or_default();
+        let file = path.rsplit(['/', '\\']).next().unwrap_or_default();
+        if file.is_empty() {
+            self.head.name.clone()
+        } else {
+            file.to_owned()
+        }
+    }
+
     /// Whether the document is saved in the file `is` recognizes the path of, or may be, if Writan
     /// stopped during a Save As.
     pub fn is_at(&self, is: impl Fn(&str) -> bool) -> bool {
@@ -2208,6 +2220,7 @@ pub(super) mod tests {
             let outline = contents(records.clone()).outline();
             assert_eq!(outline.path().as_deref(), Some(path));
             assert!(outline.all_saved(Some("new")));
+            assert_eq!(Some(outline.name().as_str()), path.rsplit('/').next());
             // At each of them, a file someone else changed is just that.
             for n in 2..=records.len() {
                 for now in [Some("theirs"), None] {
