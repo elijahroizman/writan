@@ -1,24 +1,69 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
-import { Fragment } from 'react'
-import { Paintbrush } from 'lucide-react'
-import { IconButton, normalizeHex, ThemeColorsButton } from '../components/ui'
+import { Fragment, useContext, useEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
+import { Paintbrush, SlidersHorizontal } from 'lucide-react'
+import { InspectorTabs } from '../components/Inspector'
+import { IconButton, normalizeHex, PillTabs, Section, ThemeColorsButton } from '../components/ui'
 import type { ThemeColors } from '../lib/themeColors'
 import { copyFormat, pasteFormat, startPainting, stopPainting, usePainter, type Painted } from '../engine/painter'
-import type { SidebarKind } from '../state/settings'
-import { useSettings } from '../state/settings'
+import { INSPECTOR_BLOCKS, INSPECTOR_TABS, useSettings, type InspectorTabId, type SidebarKind } from '../state/settings'
 import './blocks.css'
 
-/** Renders an editor's inspector sections in the configured order, skipping hidden blocks. */
-export function InspectorBlocks({ kind, blocks }: { kind: SidebarKind; blocks: Partial<Record<string, ReactNode>> }) {
+type BlockNames = Partial<Record<string, string>>
+
+/** An editor's inspector sections in the configured order, skipping hidden blocks. `aside` are blocks that make room for what's selected. */
+export function InspectorBlocks({ kind, blocks, aside, names, tab }: { kind: SidebarKind; blocks: Partial<Record<string, ReactNode>>; aside?: readonly string[]; /** What some are called for what's selected, as their titles are. */ names?: BlockNames; tab?: InspectorTabId }) {
   const config = useSettings((s) => s.sidebars[kind])
-  const hidden = new Set(config.hidden)
+  const { offered } = useContext(InspectorTabs)
+  const here = config.order.filter((id) => blocks[id] != null && blocks[id] !== false && !aside?.includes(id) && (!tab || tabOf(kind, id) === tab))
+  useEffect(() => {
+    offered.current = here.map((id) => {
+      const def = INSPECTOR_BLOCKS[kind].find((b) => b.id === id)
+      return { id, name: names?.[id] ?? def?.title ?? def?.label ?? id }
+    })
+  })
   return (
     <>
-      {config.order.map((id) => {
-        if (hidden.has(id)) return null
-        const node = blocks[id]
-        return node == null || node === false ? null : <Fragment key={id}>{node}</Fragment>
-      })}
+      {here.map((id) => !config.hidden.includes(id) && <Fragment key={id}>{blocks[id]}</Fragment>)}
+    </>
+  )
+}
+
+const tabOf = (kind: SidebarKind, id: string) => INSPECTOR_BLOCKS[kind].find((b) => b.id === id)?.tab ?? 'edit'
+
+/**
+ * An inspector with tabs. It stays on the one that was picked, but goes to Edit once something new is in `asked`, which
+ * goes on there, such as a comment to write. `edit` goes in place of Edit's blocks.
+ */
+export function TabbedBlocks({ kind, blocks, aside, names, asked, edit }: { kind: SidebarKind; blocks: Partial<Record<string, ReactNode>>; aside?: readonly string[]; names?: BlockNames; asked: readonly unknown[]; edit?: ReactNode }) {
+  const { tab, setTab, slot, openMenu } = useContext(InspectorTabs)
+  const was = useRef(asked)
+  useEffect(() => {
+    if (asked.some((a, i) => a && a !== was.current[i])) setTab('edit')
+    was.current = asked
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [...asked, setTab])
+  return (
+    <>
+      {slot &&
+        createPortal(
+          <div className="inspector-tabs" onMouseDown={(e) => e.preventDefault() /* the document keeps the keyboard */}>
+            <PillTabs label="Inspector" value={tab} onChange={setTab} options={[...INSPECTOR_TABS]} />
+            <IconButton
+              label="Show or hide blocks"
+              size="sm"
+              aria-haspopup="menu"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect()
+                openMenu({ x: r.left, y: r.bottom + 4 })
+              }}
+            >
+              <SlidersHorizontal size={14} />
+            </IconButton>
+          </div>,
+          slot,
+        )}
+      {tab === 'edit' && edit ? edit : <InspectorBlocks kind={kind} blocks={blocks} aside={aside} names={names} tab={tab} />}
     </>
   )
 }
@@ -33,7 +78,7 @@ export function Act({
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & { icon: ReactNode; label: ReactNode; active?: boolean; end?: ReactNode }) {
   return (
-    <button type="button" className={`act ${active ? 'on' : ''} ${className}`} aria-pressed={active} {...rest}>
+    <button type="button" className={`act ${active ? 'on' : ''} ${className}`} aria-pressed={active} title={typeof label === 'string' ? label : undefined} {...rest}>
       {icon}
       <span className="act-label">{label}</span>
       {end}
@@ -41,9 +86,17 @@ export function Act({
   )
 }
 
-/** `fit` sizes the first column to its labels, leaving the second the rest, for long labels on the right. */
-export function ActGrid({ children, columns = 2, fit }: { children: ReactNode; columns?: 1 | 2 | 3; fit?: boolean }) {
-  return <div className={`act-grid ${columns === 1 ? 'one' : columns === 3 ? 'three' : ''} ${fit ? 'fit' : ''}`}>{children}</div>
+/**
+ * `fit` sizes the first column to its labels, leaving the second the rest, for long labels on the right.
+ * `icons` puts them all in one row without their labels when there's little room.
+ */
+export function ActGrid({ children, columns = 2, fit, icons }: { children: ReactNode; columns?: 1 | 2 | 3; fit?: boolean; icons?: boolean }) {
+  return <div className={`act-grid ${icons ? 'icons' : columns === 1 ? 'one' : columns === 3 ? 'three' : ''} ${fit ? 'fit' : ''}`}>{children}</div>
+}
+
+/** What there is to insert, with a title, or in one untitled row of icons. The first child is the buttons, and the rest what they open. */
+export function InsertBlock({ icons, children }: { icons?: boolean; children: ReactNode }) {
+  return icons ? <div className="ed-side-block">{children}</div> : <Section title="Insert">{children}</Section>
 }
 
 /** A row of icon buttons that share the block's width. */
@@ -155,12 +208,17 @@ export function PickDot({ value, shown = true, picked = shown, title, label, dis
   )
 }
 
-/** Dots for a set of named colors, each opening the color picker. */
+/** A set of named colors, each opening the color picker. */
 export function NamedColors({ label, colors, onChange }: { label: string; colors: { key: string; name: string; hex: string }[]; onChange: (key: string, hex: string) => void }) {
   return (
-    <div className="color-dots named" role="group" aria-label={label}>
+    <div className="act-grid" role="group" aria-label={label}>
       {colors.map((c) => (
-        <PickDot key={c.key} value={normalizeHex(c.hex)} shown picked={false} title={c.name} label={c.name} onChange={(hex) => onChange(c.key, hex)} />
+        <label key={c.key} className="act">
+          <span className="color-dot custom" style={{ background: `#${normalizeHex(c.hex)}` }}>
+            <input type="color" value={`#${normalizeHex(c.hex) ?? '000000'}`} onChange={(e) => onChange(c.key, e.currentTarget.value.slice(1).toUpperCase())} />
+          </span>
+          <span className="act-label">{c.name}</span>
+        </label>
       ))}
     </div>
   )

@@ -35,7 +35,6 @@ try {
 
   // From the inspector: rows above and columns left of the selected cell.
   await select(1, 1)
-  await view.getByRole('button', { name: 'Rows and columns', exact: true }).click()
   await view.getByRole('button', { name: 'Freeze panes', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Freeze panes at B2' }).click()
   check('freezes above and left of the selected cell', (await frozen()) === '1,1')

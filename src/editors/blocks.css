@@ -73,6 +73,43 @@
   margin-left: auto;
 }
 
+/* The inspector's tabs share its width. */
+.inspector-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-bottom: 8px;
+}
+
+.inspector-tabs .pill-tabs {
+  flex: 1;
+  flex-wrap: nowrap;
+}
+
+.inspector-tabs .pill-tabs button {
+  flex: 1;
+  min-width: 0;
+  justify-content: center;
+}
+
+/* A row of icons, named by their tooltips. */
+.act-grid.icons {
+  display: flex;
+}
+
+.act-grid.icons .act {
+  flex: 1;
+  justify-content: center;
+  padding: 0;
+}
+
+.act-grid.icons .act-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip: rect(0 0 0 0);
+}
+
 /* A row of icon buttons sharing the block's width. */
 .block-tools {
   display: flex;
@@ -118,15 +155,6 @@
   align-items: center;
   gap: 8px;
   padding: 0 4px 0 6px;
-}
-
-/* A theme's twelve colors, in two rows. */
-.color-dots.named {
-  height: auto;
-  display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  justify-items: center;
-  padding: 8px 4px;
 }
 
 .color-dots .grow {
@@ -207,6 +235,14 @@
   color: var(--fg-faint);
   font-size: 12px;
   line-height: 16px;
+}
+
+/* A list with a button beside it. */
+.ed-style-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
 }
 
 /* A small number field beside a font list: no unit, centred. */
@@ -305,7 +341,7 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .color-dots:not(.named) {
+  .color-dots {
     gap: 4px;
     padding-inline: 3px;
   }

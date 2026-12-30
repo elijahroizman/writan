@@ -17,6 +17,7 @@ export function IndentFields({ value, set, onEnter: back }: { value: ParaIndents
     return (
       <NumberField
         label={label}
+        suffix="in"
         value={at === null ? null : at / TWIPS_PER_INCH}
         precision={2}
         step={0.25}
@@ -33,6 +34,7 @@ export function IndentFields({ value, set, onEnter: back }: { value: ParaIndents
     return (
       <NumberField
         label={label}
+        suffix="pt"
         value={at === null ? null : at / TWIPS_PER_POINT}
         precision={1}
         step={2}
@@ -46,12 +48,11 @@ export function IndentFields({ value, set, onEnter: back }: { value: ParaIndents
   }
   return (
     <>
-      <span className="field-caption">Indents, inches</span>
       <div className="grid-2">
         {side('Left', 'left')}
         {side('Right', 'right')}
       </div>
-      <div className="ed-font-row">
+      <div className={first ? 'ed-font-row' : undefined}>
         <SelectField
           label="Special"
           value={kind}
@@ -68,19 +69,20 @@ export function IndentFields({ value, set, onEnter: back }: { value: ParaIndents
           }}
           onPicked={back}
         />
-        <NumberField
-          label={<span className="sr-label">Special indent by</span>}
-          value={first ? Math.abs(first) / TWIPS_PER_INCH : null}
-          precision={2}
-          step={0.25}
-          min={0}
-          max={22}
-          disabled={!enabled || !first}
-          onCommit={(v) => set({ firstLine: Math.round(v * TWIPS_PER_INCH) * (kind === 'hanging' ? -1 : 1) })}
-          onEnter={back}
-        />
+        {!!first && (
+          <NumberField
+            label={<span className="sr-label">Special indent by</span>}
+            value={first ? Math.abs(first) / TWIPS_PER_INCH : null}
+            precision={2}
+            step={0.25}
+            min={0}
+            max={22}
+            disabled={!enabled}
+            onCommit={(v) => set({ firstLine: Math.round(v * TWIPS_PER_INCH) * (kind === 'hanging' ? -1 : 1) })}
+            onEnter={back}
+          />
+        )}
       </div>
-      <span className="field-caption">Space around paragraphs, points</span>
       <div className="grid-2">
         {space('Before', 'before')}
         {space('After', 'after')}

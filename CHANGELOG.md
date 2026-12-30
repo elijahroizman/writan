@@ -2,6 +2,65 @@
 
 Every release's notes. The release workflow copies a version's section into its GitHub release, and the app's update panel shows it.
 
+## 1.2.0 — 2026-12-30
+
+514 changes since 1.1.0.
+
+- **Quitting closes your tabs.** Writan now opens on Home, and **Recent** lists what you had open. After a crash or an update, your tabs and unsaved edits still come back.
+- **Shorter menus.** The menus keep the common commands. Everything else is in the command palette (⌘K, or Ctrl+K on Windows and Linux).
+- **Agents reach Writan only while it's open.** To let them open it, turn on **Run MCP in the background** in **Settings › AI agents**.
+
+### Word
+
+- **Pages that look like Word's.** Columns, floating tables, drop caps, text around pictures, WordArt, page borders and line numbers now show.
+- **Shapes and text boxes.** Add them, let text go around them, and change their fill, line and effects. Pictures can float too.
+- **Page layout.** Add section breaks, columns, watermarks, and different headers for the first page or for odd and even pages.
+- **References.** Add tables of contents, footnotes, endnotes, captions, cross-references, citations and bibliographies.
+- **Styles and lists.** Make and change styles, number your headings, and set borders, tab stops, indents and spacing.
+- **Tables.** Pick a table style, merge and split cells, and drag column widths.
+- **Forms and limits.** Make forms with check boxes, lists and dates, and choose whether people can edit, comment or only fill them in.
+
+### PowerPoint
+
+- **Animations.** Add, reorder and play them, including motion paths and lists that come in one point at a time.
+- **Presenter view.** See your notes, the next slide and a timer while the slides fill the other screen.
+- **Videos and sounds.** Put the files in your slides, and play them there and in the slideshow.
+- **Design.** Edit layouts and masters, theme colors and fonts, backgrounds, slide size and footers.
+- **Shapes and charts.** Use Office's gallery of shapes, lines that stay attached, gradient and picture fills, and new charts with their own data.
+- **Slides between presentations.** Copy slides from one to another, sort them into sections, and comment on them.
+
+### Excel
+
+- **PivotTables, slicers and timelines.** Make them, change them and refresh them.
+- **Formulas.** Writan now calculates all of Excel's functions except 17 that need something outside the workbook. One formula can fill many cells, and `LET` and `LAMBDA` work.
+- **Sort, filter and rules.** Sort and filter lists, make tables that grow as you type, and add conditional formatting and data validation.
+- **More charts.** Add radar, stock, bubble, surface and combo charts, trendlines, error bars and sparklines.
+- **Pictures and shapes.** Add pictures, shapes and text boxes to a sheet.
+- **Everyday sheet work.** Freeze panes, hide and group rows, fill by dragging, add comments and links, protect a sheet, and set up pages for print.
+
+### PDF
+
+- **Better Word documents from PDFs.** Tables keep their lines and shading, columns stay columns, and formulas from LaTeX PDFs become equations you can edit.
+- **Comments.** Comment on text or anywhere on a page, and answer, change or delete comments.
+- **Searchable scans.** Save a copy of a scanned PDF whose text can be found and copied in any app.
+
+### Files, sharing and agents
+
+- **More file types.** Open `.doc`, `.xls`, `.ppt`, `.rtf` and OpenDocument files. Your edits go in a new file beside the original.
+- **Passwords.** Open Word, PowerPoint and Excel files that have a password, and set, change or remove one.
+- **Files on other computers.** Open and edit files on a server over SSH, or on another computer of yours that has Writan.
+- **Safer sharing.** You and the person joining see the same two words before you let them in, and you can remove someone. If the connection drops, edits are kept and sent once it's back.
+- **Undo an agent's edits.** Take back what an agent did and keep your own changes.
+- **Ask at the caret.** Press ⌘J (Ctrl+J on Windows and Linux) to ask your agent about what you selected.
+- **Go back in one place.** Bring back an earlier version of one paragraph, slide or range of cells.
+- **Format painter and alt text** in Word, PowerPoint and Excel.
+- **Dark pages.** Documents turn dark in dark mode. One button shows the real colors.
+- **LaTeX is built in.** Turn it on in **Settings › General**.
+
+### Plus 270 more fixes and speedups.
+
+[All changes since 1.1.0](https://github.com/elijahroizman/writan/compare/v1.1.0...v1.2.0)
+
 ## 1.1.0 — 2026-12-09
 
 78 changes since 1.0.0.

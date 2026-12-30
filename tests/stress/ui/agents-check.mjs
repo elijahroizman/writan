@@ -74,6 +74,7 @@ try {
 
   // The sidebar lists the same problems, once the person's copy has the shape too.
   await page.waitForFunction((id) => JSON.parse(window.__slides.doc.elements(0)).some((el) => el.id === id), id)
+  await page.locator('.view[data-active=true] .pane.right').getByRole('tab').last().click()
   await page.locator('.view[data-active=true] section').filter({ has: page.locator('.section-title', { hasText: /^Check$/ }) }).getByRole('button', { name: 'Check layout' }).click()
   const ids = [...found.text.matchAll(/^- ([\w-]+:[^ ]+) \(/gm)].map((m) => m[1])
   const sidebar = await settled(() => page.locator('.view[data-active=true] .check-item').allInnerTexts(), (items) => items.length === ids.length)

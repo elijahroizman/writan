@@ -18,7 +18,7 @@ import { DEFAULT_THEME_ID } from '../lib/themeRuntime'
 import { allThemes, publishedThemePath, unpublishTheme, useAppearance } from '../state/appearance'
 import { turnOnLatex, useEnabledKinds, useLatex } from '../state/latex'
 import type { SettingsPage, SidebarKind } from '../state/settings'
-import { DEFAULT_SETTINGS, INSPECTOR_BLOCKS, isDefaultSidebar, PREVIEW_DELAYS, RECENT_DAYS, SIDEBAR_KINDS, sidebarKind, useSettings } from '../state/settings'
+import { DEFAULT_SETTINGS, INSPECTOR_BLOCKS, INSPECTOR_TABS, isDefaultSidebar, PREVIEW_DELAYS, RECENT_DAYS, SIDEBAR_KINDS, sidebarKind, useSettings } from '../state/settings'
 import { INSTALL_CHOICES, offerTexInstall, refreshTex, turnOffLatex } from '../lib/tex'
 import { useTex } from '../state/tex'
 import { MAX_NAME, personName, setPersonName, useName } from '../state/name'
@@ -898,7 +898,9 @@ function SidebarsPage() {
   const move = (id: string, to: number) => {
     const cur = orderRef.current
     const from = cur.indexOf(id)
-    const clamped = Math.max(0, Math.min(cur.length - 1, to))
+    // Within its tab.
+    const others = cur.map((other, i) => (byId.get(other)?.tab === byId.get(id)?.tab ? i : -1)).filter((i) => i >= 0)
+    const clamped = Math.max(others[0], Math.min(others[others.length - 1], to))
     if (from === -1 || from === clamped) return
     const next = [...cur]
     next.splice(from, 1)
@@ -998,6 +1000,7 @@ function SidebarsPage() {
             const def = byId.get(id)
             if (!def) return null
             const shown = !hidden.has(id)
+            const tab = def.tab && INSPECTOR_TABS.find((t) => t.value === def.tab)?.label
             return (
               <div
                 key={id}
@@ -1018,7 +1021,7 @@ function SidebarsPage() {
                 </button>
                 <span className="sidebar-block-label">
                   <span className="sidebar-block-name">{def.label}</span>
-                  {def.when && <span className="sidebar-block-ctx">{def.when}</span>}
+                  {(tab || def.when) && <span className="sidebar-block-ctx">{[tab && `${tab} tab`, def.when].filter(Boolean).join(' · ')}</span>}
                 </span>
                 <Switch checked={shown} onChange={(on) => showBlock(kind, id, on)} label={`Show ${def.label}`} />
               </div>

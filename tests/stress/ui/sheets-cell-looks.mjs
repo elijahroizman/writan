@@ -44,7 +44,7 @@ try {
     await within.getByLabel('Theme colors').last().click()
     await page.getByRole('menuitem', { name, exact: true }).click()
   }
-  await theme(block('Cells').locator('.block-tools'), 'Accent 2')
+  await theme(block('Cells').getByRole('group', { name: 'Text color' }), 'Accent 2')
   await becomes('text takes a color of the theme', (c) => c.color.endsWith('@accent2'))
   const fill = view.locator('.field', { hasText: 'Fill' }).locator('select')
   await fill.selectOption('color')
@@ -74,7 +74,7 @@ try {
   await border('Diagonal up')
   await border('Diagonal down')
   await becomes('a cell can be crossed out', (c) => c.diagonalUp && c.diagonalDown)
-  await theme(block('Alignment'), 'Accent 6')
+  await theme(block('Cells'), 'Accent 6')
   await becomes('its borders take a color', (c) => c.borderColor.endsWith('@accent6'))
   await border('Remove diagonal up')
   await becomes('one diagonal goes by itself', (c) => !c.diagonalUp && c.diagonalDown)

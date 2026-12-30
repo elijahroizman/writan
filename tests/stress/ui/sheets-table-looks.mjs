@@ -3,7 +3,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
-import { launch, start, open, check, done, settled, shot, crash, TMP } from './harness.mjs'
+import { check, crash, done, inspectorTab, launch, open, settled, shot, start, TMP } from './harness.mjs'
 
 const shots = process.env.SHOTS
 const { browser, page, logs } = await launch({ viewport: { width: 1400, height: 1300 } })
@@ -61,7 +61,7 @@ try {
 
   // Icons.
   await run({ cmd: 'select', sheet: 0, anchor: [1, 1], focus: [3, 1] })
-  await view.getByRole('button', { name: 'Conditional formatting' }).click()
+  await inspectorTab(page, 'Document')
   await view.getByRole('button', { name: 'Add rule' }).click()
   const form = view.locator('.cf-form')
   await form.locator('select').first().selectOption({ label: 'Icons' })
