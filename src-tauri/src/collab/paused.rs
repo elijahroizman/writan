@@ -18,16 +18,39 @@ use std::time::{Duration, SystemTime};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use super::errands::{Errand, What as Told, Whereabouts};
 use super::keep;
-use super::store::{self, Fate, Left, OnDisk, OpenError, Outline, Store};
+use super::p2p::parse_invite;
+use super::relay::{Offer, Passed, Ways};
+use super::store::{
+    self, Contents, Fate, Head, Left, Note, OnDisk, OpenError, Outline, Record, Store, Way,
+};
+use super::turns::{leads, Place, Step};
 
 /// How long to wait for a session that was just paused to be on disk. The slowest disk a session
 /// is kept on takes less (`keep::LIMIT`).
 const SETTLE: Duration = Duration::from_secs(5);
 
+/// How long one stays that was passed on, or offered to this computer and never its own. Someone may still come for it.
+const PASSED: Duration = Duration::from_secs(60 * 24 * 60 * 60);
+const OFFERED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
 struct Session {
     outline: Box<Outline>,
     used: SystemTime,
+    /// It's open, though this person didn't open it ([`Paused::take`]).
+    alone: bool,
+}
+
+/// What happened to sessions since Writan started.
+#[derive(Default)]
+struct Recent {
+    /// Those that were paused a moment ago, and are still being written.
+    closing: HashSet<String>,
+    /// Those that were open, and are to be read again.
+    changed: HashSet<String>,
+    /// Those that were ever open, or came here.
+    here: HashSet<String>,
 }
 
 type Sessions = HashMap<String, Session>;
@@ -36,8 +59,7 @@ pub struct Paused {
     root: PathBuf,
     /// Those read so far.
     sessions: Mutex<Sessions>,
-    /// Those that were paused a moment ago, and are still being written.
-    closing: Mutex<HashSet<String>>,
+    recent: Mutex<Recent>,
     closed: Condvar,
 }
 
@@ -48,6 +70,8 @@ pub enum Found {
     Same(String),
     /// Something else changed the file. The shared version is this session's.
     Changed(String),
+    /// Someone else has the session (`handover.rs`).
+    Moved(String, Place),
 }
 
 /// What's to be said about a paused session at launch.
@@ -58,6 +82,8 @@ pub struct Trouble {
     /// The document's name and kind, unless that can't be read.
     pub name: Option<String>,
     pub kind: Option<String>,
+    /// Who has the session for this person now.
+    pub at: Option<String>,
     pub what: What,
 }
 
@@ -117,7 +143,7 @@ impl Paused {
         Arc::new(Paused {
             root,
             sessions: Mutex::default(),
-            closing: Mutex::default(),
+            recent: Mutex::default(),
             closed: Condvar::new(),
         })
     }
@@ -129,12 +155,16 @@ impl Paused {
     /// The sessions, once those that were just paused are on disk. Reads those it hasn't yet, and
     /// deletes what nobody could need ([`Left::Nothing`]).
     fn sessions(&self) -> MutexGuard<'_, Sessions> {
-        let closing = self.closing.lock().unwrap();
+        let recent = self.recent.lock().unwrap();
         let waited = self
             .closed
-            .wait_timeout_while(closing, SETTLE, |c| !c.is_empty());
-        drop(waited);
+            .wait_timeout_while(recent, SETTLE, |r| !r.closing.is_empty());
+        let changed = waited.map_or_else(
+            |_| HashSet::new(),
+            |(mut recent, _)| std::mem::take(&mut recent.changed),
+        );
         let mut sessions = self.sessions.lock().unwrap();
+        sessions.retain(|id, _| !changed.contains(id));
         // Without the folder's list nothing is known to have gone, and nothing is deleted either.
         let Ok(there) = store::list(&self.root) else {
             return sessions;
@@ -146,7 +176,15 @@ impl Paused {
             }
             match store::look(&self.root, &id) {
                 Left::Session { outline, used } => {
-                    sessions.insert(id, Session { outline, used });
+                    let alone = false;
+                    sessions.insert(
+                        id,
+                        Session {
+                            outline,
+                            used,
+                            alone,
+                        },
+                    );
                 }
                 Left::Nothing => drop(store::delete(&self.root, &id)),
                 Left::Unreadable { .. } | Left::NotOurs => {}
@@ -165,10 +203,15 @@ impl Paused {
     /// A session was just paused, and its `store` is let go of. Never waits, as the relay's lock is
     /// held.
     pub fn put_away(self: &Arc<Self>, session: &str, store: Store) {
-        self.closing.lock().unwrap().insert(session.to_owned());
+        {
+            let mut recent = self.recent.lock().unwrap();
+            recent.closing.insert(session.to_owned());
+            recent.changed.insert(session.to_owned());
+            recent.here.insert(session.to_owned());
+        }
         let (me, session) = (self.clone(), session.to_owned());
         keep::put_away(store.close(), move || {
-            me.closing.lock().unwrap().remove(&session);
+            me.recent.lock().unwrap().closing.remove(&session);
             me.closed.notify_all();
         });
     }
@@ -184,7 +227,14 @@ impl Paused {
             .collect();
         here.sort_by_key(|(_, s)| std::cmp::Reverse(s.used));
         let fits = |s: &Session| s.outline.on_disk(is, Some(sha)) != OnDisk::Changed;
-        if let Some((id, _)) = here.iter().find(|(_, s)| fits(s)) {
+        let elsewhere = |s: &Session| s.outline.turns().at().cloned();
+        if let Some((id, s)) = here.first().filter(|(_, s)| fits(s)) {
+            if let Some(at) = elsewhere(s) {
+                return Some(Found::Moved((*id).clone(), at));
+            }
+        }
+        let paused = |s: &Session| fits(s) && elsewhere(s).is_none();
+        if let Some((id, _)) = here.iter().find(|(_, s)| paused(s)) {
             return Some(Found::Same((*id).clone()));
         }
         here.first().map(|(id, _)| Found::Changed((*id).clone()))
@@ -198,12 +248,284 @@ impl Paused {
         found
     }
 
-    /// Opens a session to go on with it. It isn't paused any more then.
-    pub fn take(&self, session: &str) -> Result<(Store, store::Contents), OpenError> {
+    /// Where a session is that someone else has, as far as this computer knows.
+    pub fn at(&self, session: &str) -> Option<Place> {
+        self.sessions().get(session)?.outline.turns().at().cloned()
+    }
+
+    /// Whether a session is on this computer, though not open: this person's `own`, or one they have for its owner.
+    pub fn holds(&self, session: &str, own: bool) -> bool {
+        let sessions = self.sessions();
+        let is = |s: &Session| own == s.outline.head.guest.is_none();
+        let s = sessions.get(session).filter(|s| is(s));
+        s.is_some_and(|s| s.outline.turns().holds().is_some())
+    }
+
+    /// How people elsewhere had a way into a session.
+    pub fn ways(&self, session: &str) -> Ways {
+        let sessions = self.sessions();
+        let s = sessions.get(session);
+        s.map_or_else(Ways::default, |s| s.outline.ways())
+    }
+
+    /// The sessions this computer passed on, for whoever comes here for one ([`super::relay::Relay::moved_to`]).
+    pub fn passed(&self) -> Vec<(String, Passed)> {
+        let sessions = self.sessions();
+        let passed = sessions
+            .iter()
+            .filter_map(|(id, s)| Some((id.clone(), s.outline.passed()?.clone())));
+        passed.collect()
+    }
+
+    /// A paused session as its file has it, without going on with it.
+    pub fn read(&self, session: &str) -> Result<Contents, OpenError> {
+        let _sessions = self.sessions();
+        let (store, contents) = Store::open(&self.root, session)?;
+        let _ = store.close().wait();
+        Ok(contents)
+    }
+
+    /// The session of someone else's document, `id` in Shared with me, when it's on this computer.
+    pub fn standing_in(&self, id: &str) -> Option<String> {
+        let sessions = self.sessions();
+        let holds = |s: &Session| {
+            let theirs = s.outline.head.guest.as_ref().is_some_and(|g| g.id == id);
+            theirs && s.outline.turns().holds().is_some()
+        };
+        let found = sessions.iter().find(|(_, s)| holds(s));
+        found.map(|(session, _)| session.clone())
+    }
+
+    /// Adds a note to the file of a session that isn't open.
+    fn note(&self, session: &str, s: &mut Session, note: Note) -> Result<(), OpenError> {
+        let (store, _) = Store::open(&self.root, session)?;
+        let written = store.write(&Record::Note(note.clone()));
+        written
+            .and(store.close().wait())
+            .map_err(|e| OpenError::Io(io::Error::other(format!("{e:?}"))))?;
+        s.outline.notes.push(note);
+        s.used = SystemTime::now();
+        Ok(())
+    }
+
+    /// Makes this computer ready for the turn it's offered (`turns.rs`), with this person's own `copy` of the session.
+    /// `me` is this computer's address, and `home` the way to the session's owner, for someone else's.
+    pub fn ready(
+        &self,
+        offer: Offer,
+        copy: Contents,
+        me: String,
+        home: Option<Way>,
+    ) -> Result<(), OpenError> {
+        if !offer.fits(&copy) {
+            return Err(OpenError::Unreadable);
+        }
         let mut sessions = self.sessions();
-        let opened = Store::open(&self.root, session)?;
-        sessions.remove(session);
-        Ok(opened)
+        let session = offer.session.clone();
+        let (store, had) = if let Some(s) = sessions.get(&session) {
+            if s.alone || s.outline.turns().holds().is_some() {
+                return Err(OpenError::Busy);
+            }
+            let (store, before) = Store::open(&self.root, &session)?;
+            (store, before.outline().last_seq)
+        } else {
+            // The owner has one for as long as they share it.
+            let guest = copy.head.guest.clone().filter(|_| !offer.is_owners());
+            let mut guest = guest.ok_or(OpenError::None)?;
+            guest.home = home;
+            let head = Head {
+                session: session.clone(),
+                guest: Some(guest),
+                ..copy.head.clone()
+            };
+            (Store::create(&self.root, &head, &copy.opening)?, 0)
+        };
+        let later = copy
+            .records
+            .iter()
+            .filter(|r| matches!(r, Record::Op(op) if op.seq > had));
+        let offer = Record::Note(Note::Offer(Box::new(offer.at_home(me))));
+        let written = later.chain([&offer]).try_for_each(|r| store.write(r));
+        let closed = written.and(store.close().wait());
+        sessions.remove(&session);
+        closed.map_err(|e| OpenError::Io(io::Error::other(format!("{e:?}"))))?;
+        let mut used = SystemTime::now();
+        let outline = Box::new(store::outline(&self.root, &session, &mut used)?);
+        let s = Session {
+            outline,
+            used,
+            alone: false,
+        };
+        sessions.insert(session, s);
+        Ok(())
+    }
+
+    /// That offer never counted.
+    pub fn forget(&self, session: &str, lock: &str) {
+        let mut sessions = self.sessions();
+        let Some(s) = sessions.get_mut(session) else {
+            return;
+        };
+        if s.outline.turns().ready().is_none_or(|(_, l)| l != lock) {
+            return;
+        }
+        let lock = lock.to_owned();
+        // If that fails it does no harm: nobody ever says its pass.
+        let _ = self.note(session, s, Note::Turn(Step::Forgot { lock }));
+        if s.outline.is_idle() {
+            sessions.remove(session);
+        }
+    }
+
+    /// Someone says where a session is. With the pass this computer is ready for, it's here from now on. And its owner
+    /// goes by what whoever has it says themselves (`by_holder`), if they prove it. What's known of it then, and whether
+    /// that was news.
+    pub fn hear(&self, session: &str, place: &Place, by_holder: bool) -> (Whereabouts, bool) {
+        let mut sessions = self.sessions();
+        let Some(s) = sessions.get_mut(session) else {
+            let gone = store::list(&self.root).is_ok_and(|all| !all.iter().any(|id| id == session));
+            let known = match gone {
+                true => Whereabouts::Unknown,
+                false => Whereabouts::Unclear,
+            };
+            return (known, false);
+        };
+        let turns = s.outline.turns();
+        let id = |invite: &str| Some(parse_invite(invite).ok()?.addr.id);
+        let from = |at: &Place| Some((at.turn, id(&at.to)?));
+        let news = |at: &Place| {
+            (place.turn, &place.to) != (at.turn, &at.to)
+                && from(at).is_some_and(|from| leads(session, from, place, id))
+        };
+        let owner = s.outline.head.guest.is_none();
+        let offer = s
+            .outline
+            .offered()
+            .filter(|_| turns.opens(place.turn, &place.pass));
+        let held = offer.and_then(|o| o.held(&place.pass, &place.signed, id));
+        let step = if let Some(held) = held {
+            Some(Step::Held(held))
+        } else if owner && by_holder && turns.at().is_some_and(news) {
+            Some(Step::Heard(place.clone()))
+        } else {
+            None
+        };
+        let news = step.is_some();
+        if let Some(step) = step {
+            let holds = matches!(step, Step::Held(_));
+            if self.note(session, s, Note::Turn(step)).is_err() {
+                return (Whereabouts::Unclear, false);
+            }
+            if holds {
+                self.recent.lock().unwrap().here.insert(session.to_owned());
+            }
+        }
+        let turns = s.outline.turns();
+        let known = match (turns.holds(), turns.at()) {
+            (Some(here), _) => Whereabouts::Here(here.turn),
+            (_, Some(at)) => Whereabouts::There(at.turn),
+            // It's only ready.
+            _ => Whereabouts::Unclear,
+        };
+        (known, news)
+    }
+
+    /// Whoever this computer passed a turn to has it.
+    pub fn is_known(&self, session: &str, turn: u64) {
+        let mut sessions = self.sessions();
+        if let Some(s) = sessions.get_mut(session) {
+            if s.outline.turns().brings().is_some_and(|at| at.turn == turn) {
+                // If that fails they're told again.
+                let _ = self.note(session, s, Note::Turn(Step::Known));
+            }
+        }
+    }
+
+    /// Whether a session is on this computer that nobody has open, and that whoever has this seat (its hash) may want:
+    /// one of someone else's, or one that just came.
+    pub fn is_for(&self, session: &str, seat: &str) -> bool {
+        let sessions = self.sessions();
+        let recent = self.recent.lock().unwrap();
+        sessions.get(session).is_some_and(|s| {
+            let ours = s.outline.head.guest.is_none() && !recent.here.contains(session);
+            let holds = s.outline.turns().holds().is_some();
+            !s.alone && !ours && holds && s.outline.lets_in(seat)
+        })
+    }
+
+    /// How others have to be able to reach this computer because of a session that went from one to another: it has one of
+    /// someone else's or could get one, or someone may come here for one of its own.
+    pub fn listens(&self) -> Ways {
+        let sessions = self.sessions();
+        let recent = self.recent.lock().unwrap();
+        let mut all = Ways::default();
+        for (id, s) in &*sessions {
+            let (turns, here) = (s.outline.turns(), recent.here.contains(id));
+            let needed = match s.outline.head.guest {
+                None => turns.at().is_some() || here && turns.holds().is_some_and(|at| at.turn > 0),
+                Some(_) => here || turns.at().is_none() || turns.brings().is_some(),
+            };
+            if needed {
+                let ways = s.outline.ways();
+                all.internet |= ways.internet;
+                all.nearby |= ways.nearby;
+            }
+        }
+        all
+    }
+
+    /// What this computer has to tell others of the sessions that aren't open.
+    pub fn errands(&self) -> Vec<Errand> {
+        let sessions = self.sessions();
+        let mut all = Vec::new();
+        for (id, s) in sessions.iter().filter(|(_, s)| !s.alone) {
+            let turns = s.outline.turns();
+            if let Some(at) = turns.brings() {
+                all.push(Errand {
+                    session: id.clone(),
+                    to: at.to.clone(),
+                    what: Told::Passed,
+                    place: Place {
+                        seat: String::new(),
+                        ..at.clone()
+                    },
+                });
+            }
+            let home = s.outline.head.guest.as_ref().and_then(|g| g.home.as_ref());
+            let offer = s.outline.offer();
+            if let (Some(at), Some(home), Some(offer)) = (turns.holds(), home, offer) {
+                all.push(Errand {
+                    session: id.clone(),
+                    to: home.invite.clone(),
+                    what: Told::Has,
+                    place: at.for_owner(&offer.host_key),
+                });
+            }
+        }
+        all
+    }
+
+    /// This person opens a session now that went on without them. False if it didn't.
+    pub fn is_opened(&self, session: &str) -> bool {
+        let mut sessions = self.sessions();
+        let alone = sessions.get(session).is_some_and(|s| s.alone);
+        alone && sessions.remove(session).is_some()
+    }
+
+    /// Opens a session to go on with it, which this computer has to have. It isn't paused any more then. `alone`: this
+    /// person didn't open it. When they do, it's still found here.
+    pub fn take(&self, session: &str, alone: bool) -> Result<(Store, Contents), OpenError> {
+        let mut sessions = self.sessions();
+        let elsewhere = |s: &Session| s.outline.turns().holds().is_none();
+        if sessions.get(session).is_some_and(elsewhere) {
+            return Err(OpenError::Busy);
+        }
+        let (store, contents) = Store::open(&self.root, session)?;
+        match sessions.get_mut(session).filter(|_| alone) {
+            Some(s) => s.alone = true,
+            None => drop(sessions.remove(session)),
+        }
+        Ok((store, contents))
     }
 
     /// At launch: deletes the sessions whose time is up and whose document has all of them, and
@@ -216,8 +538,22 @@ impl Paused {
                 session: id.clone(),
                 name: Some(s.outline.name()),
                 kind: Some(s.outline.head.kind.clone()),
+                at: s.outline.turns().at().map(|at| at.name.clone()),
                 what,
             };
+            if s.alone {
+                return true;
+            }
+            // One of someone else's is in Shared with me. While it's on this computer it never goes by itself.
+            if s.outline.head.guest.is_some() {
+                let turns = s.outline.turns();
+                let age = now.duration_since(s.used).unwrap_or_default();
+                let over = match turns.at() {
+                    Some(_) => age > PASSED,
+                    None => turns.holds().is_none() && age > OFFERED,
+                };
+                return !over || store::delete(&self.root, id).is_err();
+            }
             // A file on another computer can't be looked at from here. It's never said to have
             // moved, and never known to have everything.
             let path = s.outline.path();
@@ -263,6 +599,7 @@ impl Paused {
                 session,
                 name: None,
                 kind: None,
+                at: None,
                 what,
             });
         }
@@ -421,7 +758,7 @@ mod tests {
             assert!(paused.has(link.to_str().unwrap()));
         }
         // One that's open isn't paused.
-        let (store, _) = paused.take("two").unwrap();
+        let (store, _) = paused.take("two", false).unwrap();
         assert!(matches!(found(&first), Some(Found::Same(s)) if s == "one"));
         paused.put_away("two", store);
         // Asked at once, before the disk is done with it.

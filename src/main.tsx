@@ -8,7 +8,7 @@ import { startFrontendReload } from './lib/frontend'
 import { stopWebMenu } from './lib/webMenu'
 import { startAppearance } from './state/appearance'
 import { collabHooks, getEditor, useWorkspace } from './state/workspace'
-import { tabEngines, useCollab } from './collab/state'
+import { tabEngines, useArrivals, useCollab } from './collab/state'
 import { useAi } from './state/ai'
 import { useAgentsStatus } from './collab/agents/status'
 import { defaultAnalyticsOn, flushAnalytics, setAnalytics, track, useAnalytics } from './state/analytics'
@@ -51,7 +51,7 @@ if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
   if (paths.length) setTimeout(() => void useWorkspace.getState().openPaths(paths), 300)
   Object.assign(window, {
     __workspace: { useWorkspace, getEditor, collabHooks },
-    __collab: { useCollab, tabEngines },
+    __collab: { useCollab, useArrivals, tabEngines },
     __ai: { useAi, useAgentsStatus },
     __analytics: { useAnalytics, setAnalytics, flushAnalytics, track, defaultAnalyticsOn },
     __updates: { useUpdate, setUpdateChannel },
