@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
-use office_core::model::{Inline, Origin, Paragraph, Run};
+use office_core::model::{Block, Inline, Origin, ParaProps, Paragraph, Run, RunProps};
 use office_core::xml::{ns, Attr, Element, Node};
 use serde::Serialize;
 
@@ -186,8 +186,8 @@ fn same_format(a: &Run, b: &Run) -> bool {
     a.props == b.props && a.link == b.link && a.tracked == b.tracked
 }
 
-/// Which side's inline an atom came from, and which inline: atoms from one inline go back into
-/// one run.
+/// Which side's inline an atom came from, and which of all there are on that side: atoms from one
+/// inline go back into one run.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     Ours(usize),
@@ -219,11 +219,33 @@ struct Hunk {
     len: usize,
 }
 
-fn hunk(base: &[(Atom, usize)], side: &[(Atom, usize)]) -> Hunk {
+fn hunk<T: PartialEq>(base: &[(T, usize)], side: &[(T, usize)]) -> Hunk {
     let prefix = base.iter().zip(side).take_while(|(a, b)| a.0 == b.0).count();
     let rest = base.len().min(side.len()) - prefix;
     let suffix = base.iter().rev().zip(side.iter().rev()).take(rest).take_while(|(a, b)| a.0 == b.0).count();
     Hunk { from: prefix, to: base.len() - suffix, len: side.len() - suffix - prefix }
+}
+
+/// Which letters one side took out can't always be told from what it left: "the sat" of "the cat sat" is without
+/// "cat " or without " cat", and a [`hunk`] is the last it can be. Two that can have been beside each other were,
+/// so that nothing of either is left. (Two that are the same took out the same: someone's double letter, say.)
+fn put_beside<T: PartialEq>(base: &[(T, usize)], a: &mut Hunk, b: &mut Hunk) {
+    if a.from == b.from && a.to == b.to {
+        return;
+    }
+    let apart = |first: &Hunk, second: &Hunk| {
+        let by = first.to.saturating_sub(second.from);
+        (by <= first.from && (1..=by).all(|i| base[first.from - i].0 == base[first.to - i].0)).then_some(by)
+    };
+    // The way that takes less.
+    let (hunk, by) = match (apart(a, b), apart(b, a)) {
+        (Some(x), Some(y)) if y < x => (b, y),
+        (Some(x), _) => (a, x),
+        (None, Some(y)) => (b, y),
+        (None, None) => return,
+    };
+    hunk.from -= by;
+    hunk.to -= by;
 }
 
 /// Whether the change from `mid` to `after`, the paragraphs of one place, is more typing where the
@@ -271,12 +293,14 @@ fn same_shell(a: &Paragraph, b: &Paragraph) -> bool {
 /// Whether the changes from `base` to `mid` and on to `after` are, as one, where the first was: what
 /// they replace of `base` is within what it replaced, and nothing at the same place when it only put
 /// text in. The place is where [`paragraph`] sees it, which can move as more is typed: `ab` before
-/// `abb` reads as put in between the two last letters.
+/// `abb` reads as put in between the two last letters. And the second has to be where the first was: `81` typed
+/// before `8`, and `18` after it, read as one that was typed before it.
 fn types_on(base: &Paragraph, mid: &Paragraph, after: &Paragraph) -> bool {
     let (bk, mk, ak) = (run_origins(base), run_origins(mid), run_origins(after));
-    let b = atoms(base, &bk);
-    let (first, both) = (hunk(&b, &atoms(mid, &mk)), hunk(&b, &atoms(after, &ak)));
-    same_shell(base, mid) && both.from >= first.from && both.to <= first.to
+    let (b, m, a) = (atoms(base, &bk), atoms(mid, &mk), atoms(after, &ak));
+    let (first, both, second) = (hunk(&b, &m), hunk(&b, &a), hunk(&m, &a));
+    let there = second.from >= first.from && second.to <= first.from + first.len;
+    same_shell(base, mid) && both.from >= first.from && both.to <= first.to && there
 }
 
 /// Whether the change from `tail` to `after` leaves alone the text `tail` took along when `was` was
@@ -297,16 +321,7 @@ pub fn paragraph(base: &Paragraph, ours: &Paragraph, theirs: &Paragraph) -> Opti
     if let Some([base, ours, theirs]) = markup_merged([base, ours, theirs]) {
         return paragraph(&base, &ours, &theirs);
     }
-    let props = pick(&base.props, &ours.props, &theirs.props, false)?;
-    let mark = pick(&base.mark, &ours.mark, &theirs.mark, false)?;
-    let (bo, oo, to) = (origin_text(&base.origin), origin_text(&ours.origin), origin_text(&theirs.origin));
-    let origin = if to == bo || to == oo {
-        ours.origin.clone()
-    } else if oo == bo {
-        theirs.origin.clone()
-    } else {
-        return None;
-    };
+    let (props, mark, origin) = shell(base, ours, theirs)?;
     let (bk, ok, tk) = (run_origins(base), run_origins(ours), run_origins(theirs));
     let (b, o, t) = (atoms(base, &bk), atoms(ours, &ok), atoms(theirs, &tk));
     let (oh, th) = (hunk(&b, &o), hunk(&b, &t));
@@ -335,9 +350,202 @@ pub fn paragraph(base: &Paragraph, ours: &Paragraph, theirs: &Paragraph) -> Opti
     let content = if out.is_empty() {
         ours.content.iter().filter(|i| matches!(i, Inline::Text(r) if r.text.is_empty())).cloned().collect()
     } else {
-        build(&out, ours, theirs)
+        build(&out, &ours.content.iter().collect::<Vec<_>>(), &theirs.content.iter().collect::<Vec<_>>())
     };
     Some(Paragraph { props, content, mark, origin })
+}
+
+/// What a paragraph is besides its text, with two changes to it merged.
+type Shell = (ParaProps, Option<Box<RunProps>>, Origin);
+
+fn shell(base: &Paragraph, ours: &Paragraph, theirs: &Paragraph) -> Option<Shell> {
+    let props = pick(&base.props, &ours.props, &theirs.props, false)?;
+    let mark = pick(&base.mark, &ours.mark, &theirs.mark, false)?;
+    let (bo, oo, to) = (origin_text(&base.origin), origin_text(&ours.origin), origin_text(&theirs.origin));
+    let origin = if to == bo || to == oo {
+        ours.origin.clone()
+    } else if oo == bo {
+        theirs.origin.clone()
+    } else {
+        return None;
+    };
+    Some((props, mark, origin))
+}
+
+/// A piece of some blocks laid end to end.
+#[derive(Clone, Copy)]
+enum Part<'a> {
+    /// Where the paragraph with this id starts.
+    Start(&'a str),
+    In(Atom<'a>),
+    /// A table, or anything else that isn't a paragraph.
+    Block(&'a Block),
+}
+
+impl PartialEq for Part<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Part::Start(a), Part::Start(b)) => a == b,
+            (Part::In(a), Part::In(b)) => a == b,
+            (Part::Block(a), Part::Block(b)) => same(*a, *b),
+            _ => false,
+        }
+    }
+}
+
+/// Merges two changes to some neighboring blocks where one of them, or both, split or joined paragraphs,
+/// or put in or took out whole blocks: as [`paragraph`] does, with where a paragraph starts as one more
+/// letter in the text of them all. With `at_once`, what both take out counts
+/// once: for undo it may be somewhere else instead. `id` is a paragraph's: the first half of one that's split keeps it, and so
+/// does the first of two that are joined, with its formatting. `None` too for a paragraph that has none.
+pub fn blocks(
+    base: &[&Block],
+    ours: &[&Block],
+    theirs: &[&Block],
+    id: fn(&Paragraph) -> Option<&str>,
+    at_once: bool,
+) -> Option<Vec<Block>> {
+    let sides = [base, ours, theirs];
+    let paras = sides.map(|b| b.iter().filter_map(|b| if let Block::Paragraph(p) = b { Some(p) } else { None }).collect::<Vec<_>>());
+    let origins = paras.each_ref().map(|all| all.iter().map(|p| run_origins(p)).collect::<Vec<_>>());
+    let inlines = paras.each_ref().map(|all| all.iter().flat_map(|p| &p.content).collect::<Vec<_>>());
+    // Each part goes with which of its side's inlines it's in.
+    let laid = |side: usize| -> Option<Vec<(Part, usize)>> {
+        let (mut out, mut before) = (Vec::new(), 0);
+        let mut all = paras[side].iter().zip(&origins[side]);
+        for b in sides[side] {
+            if !matches!(b, Block::Paragraph(_)) {
+                out.push((Part::Block(b), 0));
+                continue;
+            }
+            let (p, origins) = all.next()?;
+            out.push((Part::Start(id(p)?), 0));
+            out.extend(atoms(p, origins).into_iter().map(|(a, i)| (Part::In(a), before + i)));
+            before += p.content.len();
+        }
+        Some(out)
+    };
+    let (b, o, t) = (laid(0)?, laid(1)?, laid(2)?);
+    let (mut oh, mut th) = (hunk(&b, &o), hunk(&b, &t));
+    if at_once && oh.len == 0 && th.len == 0 {
+        put_beside(&b, &mut oh, &mut th);
+    }
+    let ours_part = |r: std::ops::Range<usize>| o[r].iter().map(|&(p, i)| (p, Source::Ours(i)));
+    let theirs_part = |r: std::ops::Range<usize>| t[r].iter().map(|&(p, i)| (p, Source::Theirs(i)));
+    let mut out: Vec<(Part, Source)> = Vec::with_capacity(o.len() + th.len);
+    if oh.from == th.from && oh.to == oh.from && th.to == th.from {
+        // Both put something in at one place.
+        let (mine, their) = (&o[oh.from..oh.from + oh.len], &t[th.from..th.from + th.len]);
+        let starts = |side: &[(Part, usize)]| side.iter().position(|(p, _)| !matches!(p, Part::In(_)));
+        // How much of each goes first: the text before the first paragraph it starts belongs to the one that's
+        // there, whichever came first. At the start of one with text it belongs to that text, which the other
+        // moves down.
+        let first = |p: Option<&(Part, usize)>| p.is_some_and(|(p, _)| !matches!(p, Part::In(_)));
+        let at_start =
+            first(oh.from.checked_sub(1).and_then(|i| b.get(i))) && b.get(oh.from).is_some_and(|(p, _)| matches!(p, Part::In(_)));
+        let (m, k) = match (starts(mine), starts(their)) {
+            (Some(_), None) if at_start => (mine.len(), 0),
+            (None, Some(_)) if at_start => (0, their.len()),
+            (Some(_), Some(_)) if at_start => (mine.len(), 0),
+            (m, k) => (m.unwrap_or(mine.len()), k.unwrap_or(their.len())),
+        };
+        let at = oh.from;
+        out.extend(ours_part(0..at + m));
+        out.extend(theirs_part(at..at + th.len.min(k)));
+        out.extend(ours_part(at + m..at + oh.len));
+        out.extend(theirs_part(at + k..at + th.len));
+        out.extend(ours_part(at + oh.len..o.len()));
+    } else {
+        let ours_changed = oh.from != oh.to || oh.len != 0;
+        let theirs_changed = th.from != th.to || th.len != 0;
+        let (from, to) = if !theirs_changed {
+            (o.len(), o.len())
+        } else if !ours_changed || oh.to <= th.from {
+            // Ours first. Places in the base from `oh.to` on are further along in ours.
+            let shift = |i: usize| if ours_changed && i >= oh.to { i - oh.to + oh.from + oh.len } else { i };
+            (shift(th.from), shift(th.to))
+        } else if th.to <= oh.from {
+            (th.from, th.to)
+        } else if at_once && oh.len == 0 && th.len == 0 {
+            // Both took some of it out: what of theirs ours left goes too.
+            (th.from.min(oh.from), oh.from + th.to.max(oh.to) - oh.to)
+        } else {
+            return None;
+        };
+        out.extend(ours_part(0..from));
+        out.extend(theirs_part(th.from..th.from + th.len));
+        out.extend(ours_part(to..o.len()));
+    }
+    // One took out the start of a paragraph that has text the other left or put there: then it stays.
+    if matches!(out.first(), Some((Part::In(_), _))) {
+        let start = o.first().filter(|(p, _)| matches!(p, Part::Start(_)))?;
+        out.insert(0, (start.0, Source::Ours(0)));
+    }
+    assembled(&out, &paras, &inlines, id)
+}
+
+/// The blocks some [`Part`]s make: `paras` and `inlines` are those of the base, ours and theirs.
+fn assembled(
+    parts: &[(Part, Source)],
+    paras: &[Vec<&Paragraph>; 3],
+    inlines: &[Vec<&Inline>; 3],
+    id: fn(&Paragraph) -> Option<&str>,
+) -> Option<Vec<Block>> {
+    let mut out = Vec::new();
+    let mut placed = HashSet::new();
+    let mut rest = parts;
+    while let Some(((first, _), after)) = rest.split_first() {
+        let end = after.iter().position(|(p, _)| !matches!(p, Part::In(_))).unwrap_or(after.len());
+        rest = &after[end..];
+        let start = match first {
+            Part::Start(start) => *start,
+            Part::Block(b) if end == 0 => {
+                out.push((*b).clone());
+                continue;
+            }
+            // Text that isn't in a paragraph any more.
+            _ => return None,
+        };
+        // Both can't have it at two places, or have made it.
+        if !placed.insert(start) {
+            return None;
+        }
+        let find = |side: usize| paras[side].iter().copied().find(|p| id(p) == Some(start));
+        let (was, ours, theirs) = (find(0), find(1), find(2));
+        let one = ours.or(theirs)?;
+        let (props, mark, origin) = match (was, ours, theirs) {
+            (Some(was), Some(ours), Some(theirs)) => shell(was, ours, theirs)?,
+            (None, Some(_), Some(_)) => return None,
+            _ => (one.props.clone(), one.mark.clone(), one.origin.clone()),
+        };
+        let text: Vec<(Atom, Source)> =
+            after[..end].iter().filter_map(|&(p, s)| if let Part::In(a) = p { Some((a, s)) } else { None }).collect();
+        let content = if text.is_empty() {
+            one.content.iter().filter(|i| matches!(i, Inline::Text(r) if r.text.is_empty())).cloned().collect()
+        } else {
+            build(&text, &inlines[1], &inlines[2])
+        };
+        out.push(Block::Paragraph(Paragraph { props, content, mark, origin }));
+    }
+    Some(out)
+}
+
+/// Whether `now` says all that `base` does, with something put in at one place, such as the start of a new
+/// paragraph.
+pub fn put_in(base: &[&Block], now: &[&Block]) -> bool {
+    let text = |all: &[&Block]| {
+        let mut out = String::new();
+        for b in all {
+            let Block::Paragraph(p) = b else { return None };
+            out.push('\n');
+            out.push_str(&crate::text::flat(p).text);
+        }
+        Some(out)
+    };
+    let (Some(b), Some(n)) = (text(base), text(now)) else { return false };
+    let same = b.bytes().zip(n.bytes()).take_while(|(a, b)| a == b).count();
+    let end = b.bytes().rev().zip(n.bytes().rev()).take_while(|(a, b)| a == b).count();
+    n.len() >= b.len() && same + end >= b.len()
 }
 
 /// The three with each piece of raw markup that changed on both sides as it is with both changes, such as a
@@ -796,10 +1004,10 @@ fn joined(pieces: &[Piece]) -> Vec<Node> {
 /// The inlines for a merged paragraph's atoms. Atoms from one inline go back into one run; a run
 /// of theirs joins a run of ours beside it with the same formatting, and so do two pieces of one
 /// run of ours, so typing into a run leaves one run.
-fn build(atoms: &[(Atom, Source)], ours: &Paragraph, theirs: &Paragraph) -> Vec<Inline> {
+fn build(atoms: &[(Atom, Source)], ours: &[&Inline], theirs: &[&Inline]) -> Vec<Inline> {
     let inline = |s: Source| match s {
-        Source::Ours(i) => &ours.content[i],
-        Source::Theirs(i) => &theirs.content[i],
+        Source::Ours(i) => ours[i],
+        Source::Theirs(i) => theirs[i],
     };
     let mut out: Vec<(Inline, Source)> = Vec::new();
     for &(atom, source) in atoms {
@@ -1103,6 +1311,8 @@ mod tests {
         // Typing "ab" before "abb" reads as put in further along with the second key.
         assert!(!carries_on(&[&para("abb")], &[&para("aabb")], &[&para("ababb")]));
         assert!(carries_on(&[&para("one two")], &[&para("one xtwo")], &[&para("one xytwo")]));
+        // And typing after "8" what ends as what was typed before it did isn't typing there.
+        assert!(!carries_on(&[&para("8")], &[&para("78")], &[&para("7818")]));
     }
 
     #[test]

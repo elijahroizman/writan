@@ -54,6 +54,17 @@ impl Splice {
         false
     }
 
+    /// Takes in a splice of some of the blocks this one put in, made right after it as part of the same edit.
+    pub fn take_in(&mut self, next: &Splice) -> bool {
+        let Some(from) = next.index.checked_sub(self.index).map(|from| from as usize) else { return false };
+        let at = from..from + next.removed.len();
+        let within = next.container == self.container && self.inserted.get(at.clone()) == Some(&next.removed[..]);
+        if within {
+            self.inserted.splice(at, next.inserted.iter().cloned());
+        }
+        within
+    }
+
     /// Takes in a later splice that's more typing in the paragraph this one changed, or in the new
     /// one it split off ([`merge::carries_on`]). Someone else's change then collides with the two as
     /// it would with this one alone.

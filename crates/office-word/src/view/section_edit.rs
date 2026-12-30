@@ -36,6 +36,9 @@ pub(crate) fn set_section_end(p: &mut Paragraph, end: Option<Element>) {
     pr.remove_children(ns::W, "sectPr");
     if let Some(end) = end {
         pr.place(end, office_core::formats::docx::PPR);
+    } else if pr.elements().next().is_none() {
+        // As it was before it got one, so that nobody's change seems to be to more than that.
+        origin.remove_children(ns::W, "pPr");
     }
     p.origin = Origin::new(origin);
 }

@@ -74,6 +74,9 @@ export interface CollabEngine {
   /** For a tab's engine: told when undo or redo left a change as it is (engine/base.ts). */
   undoLeft: ((cmd: 'undo' | 'redo', all: boolean, done: boolean) => void) | null
   refresh(): void
+  /** The code for commands that few use (engine/onDemand.ts): whether it's here, and loads it. */
+  readonly commandsHere: boolean
+  loadCommands(): Promise<void>
   /** Where the caret or selection is, as JSON, for the others to draw. */
   presence(): string
 }
