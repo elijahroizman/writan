@@ -44,6 +44,7 @@ import { copySlidesFromMenu, keepCut, keptSlides, slidesIn } from '../../engine/
 import { editPicture } from '../../lib/editPicture'
 import { usePinchZoom } from '../../lib/pinch'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
+import { usePictureDrops } from '../../lib/pictureDrops'
 import { showDialog } from '../../lib/dialogs'
 import * as platform from '../../lib/platform'
 import { pastesPlain } from '../../lib/richText'
@@ -411,6 +412,38 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     }
   }
   const insertImage = async () => addImages(await platform.pickImages({ multiple: true }))
+  /** Pictures dropped on the slide go in where they're dropped, or as near as keeps them on it. */
+  const dropImages = async (read: () => Promise<File[]>, clientX: number, clientY: number) => {
+    const box = wrapperRef.current?.getBoundingClientRect()
+    const slide = engine.slideAt(engine.state.active)?.id
+    if (!box || !slide) return
+    const [x, y] = [(clientX - box.left) / pixelScale.current, (clientY - box.top) / pixelScale.current]
+    const pictures: (Awaited<ReturnType<typeof loadImage>> & { name: string })[] = []
+    try {
+      for (const file of await read()) pictures.push({ ...(await loadImage(file, engine)), name: file.name })
+    } catch (err) {
+      return void platform.showError(err instanceof Error ? err.message : String(err), 'Couldn’t add the picture')
+    }
+    if (engine.disposed) return
+    // They go on the slide they were dropped on, though someone goes elsewhere while they're read.
+    const index = engine.slides.findIndex((s) => s.id === slide)
+    const at = index >= 0 ? index : engine.designs.find((d) => d.id === slide)?.index
+    if (at === undefined) return
+    if (at !== engine.state.active) go(at)
+    engine.run({ cmd: 'beginGroup' })
+    try {
+      pictures.forEach(({ bytes, type, width, height, name }, i) => {
+        const id = engine.doc.insertImage(bytes, type, width, height, name)
+        engine.refresh()
+        const el = engine.elements.find((e) => e.id === id)
+        if (!el) return
+        const within = (middle: number, size: number, all: number) => Math.max(0, Math.min(middle - size / 2 + i * 16, all - size))
+        engine.run({ cmd: 'setBox', id: Number(id), x: within(x, el.width, engine.width), y: within(y, el.height, engine.height), w: el.width, h: el.height, rot: 0 })
+      })
+    } finally {
+      engine.run({ cmd: 'endGroup' })
+    }
+  }
 
   /** Puts copied slides after the one at `after`, and picks them. */
   const pasteSlides = async (slides: Uint8Array | 'gone', after: number) => {
@@ -1105,6 +1138,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   )
 
   const onDesigns = useEngineSelector(engine, (e) => e.onDesigns, false)
+  // Without a slide to go on, they open.
+  usePictureDrops(() => stageRef.current, (...drop) => void dropImages(...drop), hasSlides || onDesigns)
   const strips = useMemo(() => ({ onSelect: (index: number) => designCb.current.go(index), onMenu: (index: number, x: number, y: number) => designCb.current.designMenu(index, x, y) }), [])
   const left = onDesigns ? (
     <Section title="Layouts" actions={<Button onClick={leaveLayouts}>Done</Button>}>

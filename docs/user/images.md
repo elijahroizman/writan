@@ -26,7 +26,7 @@ Only PNG and JPEG files can be edited. For any other kind, click **Convert to JP
 
 ## Work on several pictures
 
-Open several pictures together and they share one tab. You can select them in **File › Open…**, drop them on the window, or open them from Finder or File Explorer.
+Open several pictures together and they share one tab. You can select them in **File › Open…**, drop them on the window (on the tabs, if a document is open that would take them in), or open them from Finder or File Explorer.
 
 - Click a picture in the sidebar to work on it. Each one stays its own file, and saving changes only that file.
 - Drag a picture in the sidebar to change the order.

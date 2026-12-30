@@ -99,6 +99,7 @@ const all = [
   ['tests/stress/ui/join-waiting.mjs', 3],
   ['tests/stress/ui/frontend.mjs', 3],
   ['tests/stress/ui/office-paste-picture.mjs', 3],
+  ['tests/stress/ui/drop-pictures.mjs', 6],
   ['tests/stress/ui/sheets-comments.mjs', 3],
   ['tests/stress/ui/sheets-links.mjs', 3],
   ['tests/stress/ui/sheets-notes.mjs', 4],

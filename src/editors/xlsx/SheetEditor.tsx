@@ -1120,15 +1120,15 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     const { bytes, type, width, height } = await loadImage(file, { width: 1600, height: 1600 })
     return engine.disposed ? null : { media: engine.doc.addSheetPicture(type, bytes), width, height }
   }
-  /** Puts pictures at the selected cell, as big as they are unless that's bigger than what shows. */
-  const insertPictures = async (files: readonly File[]) => {
+  /** Puts pictures at a point or the selected cell, as big as they are unless that's bigger than what shows. */
+  const insertPictures = async (files: readonly File[] | Promise<File[]>, at?: { x: number; y: number }) => {
     flushDraft()
     // They go where they were put in, though someone goes elsewhere while they're read.
     const { name } = engine.sheets[engine.state.sheet]
     const { r0, c0 } = engine.range
     await engine.loadCommands()
     const ids: number[] = []
-    for (const file of files) {
+    for (const file of await files) {
       const added = await addPicture(file)
       const sheet = engine.sheets.findIndex((s) => s.name === name)
       if (!added || sheet < 0) return
@@ -1136,7 +1136,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       const view = gridRef.current
       const k = Math.min(1, ((view?.clientWidth ?? 800) * 0.8) / zoom / added.width, ((view?.clientHeight ?? 600) * 0.8) / zoom / added.height)
       const by = ids.length * 16
-      const id = changeShapes({ shape: 'picture', media: added.media, name: file.name.replace(/\.\w+$/, ''), x: g.x(c0) + by, y: g.y(r0) + by, w: added.width * k, h: added.height * k }, sheet)
+      const id = changeShapes({ shape: 'picture', media: added.media, name: file.name.replace(/\.\w+$/, ''), x: (at?.x ?? g.x(c0)) + by, y: (at?.y ?? g.y(r0)) + by, w: added.width * k, h: added.height * k }, sheet)
       if (id !== null) ids.push(id)
     }
     if (ids.length && engine.sheets[engine.state.sheet]?.name === name) selectShapes(ids)
@@ -1992,6 +1992,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         return !!key && actionsRef.current.styleShapes(key)
       },
       onPasteShapes: (shapes: string) => actionsRef.current.pasteShapes(shapes),
+      onDropPictures: (files: Promise<File[]>, x: number, y: number) => void insertPicturesRef.current(files, { x, y }).catch(cantInsert),
       onPivotMenu: (mark: PivotMark, button: DOMRect) => actionsRef.current.openPivotMenu(mark, button),
       onPivotFold: (mark: PivotMark) => actionsRef.current.foldPivot(mark),
       onOpenPivot: (row: number, col: number) => actionsRef.current.openInPivot(row, col),
@@ -2225,6 +2226,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             writing={writing}
             onWrite={setWriting}
             onPasteShapes={engine.state.csv ? undefined : stableGrid.onPasteShapes}
+            onDropPictures={engine.state.csv ? undefined : stableGrid.onDropPictures}
             selectedSlicer={slicerSel}
             slicerActions={stableSlicers}
             onFilter={stableGrid.onFilter}
