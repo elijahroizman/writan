@@ -2,7 +2,7 @@
 
 Sort and filter a list, turn it into a table, fold rows away, highlight cells, and control what people can type.
 
-**Conditional formatting**, **Data validation** and **Table options** are hidden in the inspector at first. Right-click the inspector to show them.
+**Conditional formatting** and **Data validation** are on the inspector's **Sheet** tab, and the rest is on **Main**. **Table options** is hidden at first: right-click **Main** to show it.
 
 ## Make a table
 

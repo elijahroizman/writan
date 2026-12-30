@@ -70,7 +70,7 @@ import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls,
 import { CropOverlay, type Rect } from '../../components/CropOverlay'
 import { finishAltText } from '../AltText'
 import { loadImage } from '../pptx/loadImage'
-import { Act, ActGrid, BlockRow, ColorButton, Count, FormatPainter, InspectorBlocks, painterActions, Tools } from '../blocks'
+import { Act, ActGrid, BlockRow, ColorButton, Count, FormatPainter, painterActions, TabbedBlocks, Tools } from '../blocks'
 import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
 import { Button, CenterState, Checkbox, ColorField, IconButton, NumberField, PopoverMenu, Section, SelectField, Switch, TextField, ThemeColorsButton } from '../../components/ui'
@@ -1021,8 +1021,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const chartTypeMenu = (x: number, y: number) => {
     preloadChartSvg()
     if (!engine.commandsHere) void engine.loadCommands().catch(() => {})
-    const items: MenuEntry[] = kindsFor(!!engine.pivotAt()).map((k) => ({ label: `${k.label} chart`, icon: k.icon, onSelect: () => insertChart(k.kind) }))
-    setMenu({ x, y, items: [...items, { label: 'Sparklines…', icon: <Activity size={14} />, separatorBefore: true, onSelect: openSparks }] })
+    setMenu({ x, y, items: kindsFor(!!engine.pivotAt()).map((k) => ({ label: `${k.label} chart`, icon: k.icon, onSelect: () => insertChart(k.kind) })) })
   }
   const chartMenu = (index: number, x: number, y: number) =>
     setMenu({
@@ -1057,6 +1056,12 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       setChartSel(null)
       setSlicerSel(null)
     }
+  }
+  /** Back to the cells, whose controls the inspector then has. */
+  const pickCells = () => {
+    setChartSel(null)
+    setShapeSel(NO_SHAPES)
+    setSlicerSel(null)
   }
   const changeShapes = (op: ShapeOp, sheet = engine.state.sheet) => {
     const out = engine.changeShapes(op, sheet)
@@ -1531,7 +1536,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       if (csv) return
       // They're written in the inspector, which shows what's on the cell already too.
       if (!rightOpen) useWorkspace.getState().toggleRight('xlsx', tab.id)
-      setChartSel(null)
+      pickCells()
       const there = commentAt(engine)
       if (there) return setNoteAsked(there.note ? { id: there.id } : null)
       if (!engine.commandsHere) void engine.loadCommands().catch(() => {})
@@ -1602,7 +1607,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     if (engine.state.csv) return
     if (!engine.commandsHere) void engine.loadCommands().catch(() => {})
     if (!rightOpen) useWorkspace.getState().toggleRight('xlsx', tab.id)
-    setChartSel(null)
+    pickCells()
     setLinkAsked((n) => n + 1)
   }
   const setLink = (typed: string | null) => {
@@ -2042,6 +2047,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         })
       },
       onChartChange: (patch: Record<string, unknown>) => actionsRef.current.setChart(patch),
+      onOpenSparks: () => actionsRef.current.openSparks(),
       onAskLink: () => actionsRef.current.askLink(),
       onPickPictures: () => actionsRef.current.pickPictures(),
       onOpenShapeMenu: (x: number, y: number) => void engine.loadCommands().then(() => setNewShape({ x, y }), () => actionsRef.current.cantLoad()),
@@ -2113,59 +2119,62 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     />
   )
 
+  const object = chart ? (
+    <ChartPanel
+      key={`${sheet}-${chartSel}`}
+      chart={chart}
+      onChange={stableInspector.onChartChange}
+      onDelete={() => {
+        run({ cmd: 'deleteChart', sheet, index: chartSel! })
+        setChartSel(null)
+      }}
+    />
+  ) : shapes ? (
+    <ShapePanel key={picked.join()} view={shapes} theme={engine.theme} onChange={changeShapes} onCrop={() => startCrop()} onDelete={() => deleteShapes()} onDuplicate={() => duplicateShapes()} onGroup={groupShapes} draw={(w, h) => engine.doc.shapeOutlines(w, h) ?? '{}'} pickPicture={pickFill} />
+  ) : slicer ? (
+    <SlicerPanel key={slicer.name} engine={engine} view={slicer} onChange={(op) => changeSlicer(slicer.name, op)} />
+  ) : null
+
   return (
     <Workbench
       tab={tab}
       left={left}
       leftFooter={<SheetFooterCount engine={engine} />}
       right={
-        chart ? (
-          <ChartPanel
-            key={`${sheet}-${chartSel}`}
-            chart={chart}
-            onChange={stableInspector.onChartChange}
-            onDelete={() => {
-              run({ cmd: 'deleteChart', sheet, index: chartSel! })
-              setChartSel(null)
-            }}
+        // A button leaves the keyboard with the cells when they have it, so typing and undo go on there.
+        <div className="sheet-blocks" onMouseDown={object ? undefined : keepKeysInCells}>
+          <SheetInspector
+            object={object}
+            objectName={chart ? `chart ${chartSel}` : shapes ? `shapes ${picked}` : slicer ? `slicer ${slicer.name}` : ''}
+            onOpenSparks={stableInspector.onOpenSparks}
+            engine={engine}
+            path={tab.path}
+            chartNote={chartNote}
+            onPickPictures={stableInspector.onPickPictures}
+            onOpenShapeMenu={stableInspector.onOpenShapeMenu}
+            onTextBox={stableInspector.onTextBox}
+            onSparks={stableInspector.onSparks}
+            onFormat={stableInspector.onFormat}
+            onRun={stableInspector.onRun}
+            onOpenChartTypeMenu={stableInspector.onOpenChartTypeMenu}
+            onOpenFreezeMenu={stableInspector.onOpenFreezeMenu}
+            setPage={stableInspector.setPage}
+            onBreaksMenu={stableInspector.onBreaksMenu}
+            onGroupMenu={stableInspector.onGroupMenu}
+            onHeaders={stableInspector.onHeaders}
+            sortFilter={stableInspector.sortFilter}
+            pivots={stablePivots}
+            onMerge={stableInspector.onMerge}
+            onOpenBordersMenu={stableInspector.onOpenBordersMenu}
+            letterLook={letterLook}
+            draftComment={draftComment}
+            noteAsked={noteAsked}
+            comments={stableComments}
+            linkAsked={linkAsked}
+            onAskLink={stableInspector.onAskLink}
+            links={stableLinks}
           />
-        ) : shapes ? (
-          <ShapePanel key={picked.join()} view={shapes} theme={engine.theme} onChange={changeShapes} onCrop={() => startCrop()} onDelete={() => deleteShapes()} onDuplicate={() => duplicateShapes()} onGroup={groupShapes} draw={(w, h) => engine.doc.shapeOutlines(w, h) ?? '{}'} pickPicture={pickFill} />
-        ) : slicer ? (
-          <SlicerPanel key={slicer.name} engine={engine} view={slicer} onChange={(op) => changeSlicer(slicer.name, op)} />
-        ) : (
-          // A button leaves the keyboard with the cells when they have it, so typing and undo go on there.
-          <div className="sheet-blocks" onMouseDown={keepKeysInCells}>
-            <SheetInspector
-              engine={engine}
-              path={tab.path}
-              chartNote={chartNote}
-              onPickPictures={stableInspector.onPickPictures}
-              onOpenShapeMenu={stableInspector.onOpenShapeMenu}
-              onTextBox={stableInspector.onTextBox}
-              onSparks={stableInspector.onSparks}
-              onFormat={stableInspector.onFormat}
-              onRun={stableInspector.onRun}
-              onOpenChartTypeMenu={stableInspector.onOpenChartTypeMenu}
-              onOpenFreezeMenu={stableInspector.onOpenFreezeMenu}
-              setPage={stableInspector.setPage}
-              onBreaksMenu={stableInspector.onBreaksMenu}
-              onGroupMenu={stableInspector.onGroupMenu}
-              onHeaders={stableInspector.onHeaders}
-              sortFilter={stableInspector.sortFilter}
-              pivots={stablePivots}
-              onMerge={stableInspector.onMerge}
-              onOpenBordersMenu={stableInspector.onOpenBordersMenu}
-              letterLook={letterLook}
-              draftComment={draftComment}
-              noteAsked={noteAsked}
-              comments={stableComments}
-              linkAsked={linkAsked}
-              onAskLink={stableInspector.onAskLink}
-              links={stableLinks}
-            />
-          </div>
-        )
+        </div>
       }
     >
       <div className="sheet-stage">
@@ -2623,7 +2632,10 @@ const keepKeysInCells = (e: React.MouseEvent) => {
 const SheetInspector = memo(function SheetInspector({
   engine,
   path,
+  object,
+  objectName,
   chartNote,
+  onOpenSparks,
   onPickPictures,
   onOpenShapeMenu,
   onTextBox,
@@ -2650,7 +2662,11 @@ const SheetInspector = memo(function SheetInspector({
 }: {
   engine: SheetsEngine
   path: string | null
+  /** The controls of the chart, shapes or slicer selected on the sheet, and a name for it. */
+  object: React.ReactNode
+  objectName: string
   chartNote: string | null
+  onOpenSparks: () => void
   onPickPictures: () => void
   onOpenShapeMenu: (x: number, y: number) => void
   onTextBox: () => void
@@ -2689,8 +2705,11 @@ const SheetInspector = memo(function SheetInspector({
   const asking = asked.current.at ? linkAsked : 0
   const linking = link.is || !!asking
   return (
-    <InspectorBlocks
+    <TabbedBlocks
       kind="xlsx"
+      selected={objectName || (inPivot ? 'pivot' : sparked ? 'spark' : '')}
+      asked={draftComment ?? noteAsked ?? linkAsked}
+      main={object}
       aside={[...(inPivot ? ['rows-columns'] : []), ...(commented || draftComment ? [] : ['comments'])]}
       blocks={{
         pivot: inPivot && <PivotPanel engine={engine} actions={pivots} />,
@@ -2706,7 +2725,7 @@ const SheetInspector = memo(function SheetInspector({
         'sort-filter': <DataSection engine={engine} actions={sortFilter} onRun={onRun} onPivot={() => pivots.open({ kind: 'create' })} onSlicers={pivots.slicers} />,
         chart: !csv && (
           <Section title="Insert">
-            <ActGrid icons={inPivot || sparked || tabled || linking}>
+            <ActGrid>
               <Act
                 icon={<ChartColumn size={15} />}
                 label="Chart"
@@ -2716,6 +2735,7 @@ const SheetInspector = memo(function SheetInspector({
                   onOpenChartTypeMenu(r.left, r.bottom + 4)
                 }}
               />
+              <Act icon={<Activity size={15} />} label="Sparklines" aria-label="Insert sparklines…" title="Small charts in cells" onClick={onOpenSparks} />
               <Act icon={<ImageIcon size={15} />} label="Picture" aria-label="Insert picture…" onClick={onPickPictures} />
               <Act
                 icon={<ShapesIcon size={15} />}
@@ -2729,6 +2749,7 @@ const SheetInspector = memo(function SheetInspector({
               <Act icon={<Type size={15} />} label="Text box" aria-label="Insert text box" onClick={onTextBox} />
               <Act icon={<Link size={15} />} label="Link" active={link.is} title={withKeys('Add or edit link', 'xlsx.link')} onClick={onAskLink} />
               <Act icon={<MessageSquarePlus size={15} />} label="Comment" aria-label="Insert comment" title={withKeys('Add comment', 'xlsx.comment')} onClick={() => comments.add(false)} />
+              <Act icon={<StickyNote size={15} />} label="Note" aria-label="Insert note" title={withKeys('Add note', 'xlsx.note')} onClick={() => comments.add(true)} />
             </ActGrid>
             {chartNote && <p className="ed-empty">{chartNote}</p>}
           </Section>

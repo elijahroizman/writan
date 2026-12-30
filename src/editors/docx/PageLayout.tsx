@@ -105,23 +105,6 @@ function PaperFields({ setup, disabled, apply }: { setup: PageSetup; disabled: b
   )
 }
 
-/** What people change most about the page. In a document with sections it's for the one with the caret. */
-export function PageShortSection({ onHeaderFooter }: { onHeaderFooter: (position: 'header' | 'footer') => void }) {
-  const editor = useDocxEditor()
-  const { pageSetup, isEnabled } = usePageSetup()
-  if (!pageSetup) return null
-  const several = pageSetup.sections > 1
-  return (
-    <Section
-      title="Page"
-      actions={several && <span className="block-count">{`Section ${pageSetup.section + 1} of ${pageSetup.sections}`}</span>}
-    >
-      <PaperFields setup={pageSetup} disabled={!isEnabled} apply={(page) => changeLayout(editor, { change: 'page', to: several ? 'section' : 'all', page })} />
-      <HeaderFooterActs onHeaderFooter={onHeaderFooter} />
-    </Section>
-  )
-}
-
 function HeaderFooterActs({ onHeaderFooter }: { onHeaderFooter: (position: 'header' | 'footer') => void }) {
   const editor = useDocxEditor()
   return (

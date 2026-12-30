@@ -2,7 +2,7 @@
 
 Writan opens and edits PowerPoint presentations (`.pptx`), and saves them in the same format. The slide list is on the left, the slide in the middle with its speaker notes below, and the inspector on the right. See [File types](file-types.md) for older files, templates and files with macros.
 
-The inspector changes with what's selected. Click an empty part of the slide to see the settings of the slide itself. Less common blocks, such as **Effects**, **Link** and **Alt text**, are hidden at first: right-click the inspector to show them.
+The inspector changes with what's selected. Click an empty part of the slide to see the settings of the slide itself on **Main**. **Insert** has everything to add, and **Design** is about the whole presentation. Less common blocks, such as **Effects**, **Link** and **Alt text**, are hidden at first: right-click the inspector to show them.
 
 ## Add and arrange slides
 

@@ -3,7 +3,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
-import { BASE, TMP, check as report, done, launch, open } from './harness.mjs'
+import { BASE, check as report, done, inspectorTab, launch, open, TMP } from './harness.mjs'
 
 const check = (name, ok, detail) => report(name, ok, ok ? '' : JSON.stringify(detail))
 const shots = process.env.SHOTS
@@ -66,6 +66,7 @@ try {
   await says('old')
   check('the marks don’t show in the text', (await texts())[0] === 'A harbor shelters boats.', await texts())
   const tools = page.locator('section.section:visible', { has: page.locator('.section-title', { hasText: /^References$/ }) })
+  await inspectorTab(page, 'Insert')
   await tools.getByRole('button', { name: 'Update fields', exact: true }).click()
   await page.getByText('Updated 1 index.').waitFor()
   await page.keyboard.press('Enter')

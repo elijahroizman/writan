@@ -2,7 +2,7 @@
 
 Press ⌘P to print the open sheet. **File › Export as PDF** makes a PDF of every sheet that isn't hidden. Both use the same page setup. See [Export and print](export-and-print.md) for PDFs in general.
 
-The settings below are in **Page setup** in the inspector. It's hidden at first: right-click the inspector to show it. Each sheet has its own settings, saved in the file.
+The settings below are in **Page setup** on the inspector's **Sheet** tab. It's hidden at first: right-click the tab's blocks to show it. Each sheet has its own settings, saved in the file.
 
 If you don't set anything, a sheet prints upright when its columns fit across the page. Otherwise it prints sideways and shrinks, as long as the text stays readable. A wider sheet continues on more pages.
 

@@ -5,8 +5,8 @@ Writan opens and saves `.docx` files, so you can write a document here and carry
 ## Find your way around
 
 - **Left sidebar:** the document's headings, with the page and word count below. Click a heading to go to it.
-- **Inspector, on the right:** everything that changes the document, in blocks. Some blocks only show when they apply, such as **Table** when the caret is in one.
-- **Hidden blocks:** less common ones, such as **Indents and spacing** and **References**, are off until you turn them on. Right-click the inspector and pick them.
+- **Inspector, on the right:** everything that changes the document, on three tabs. **Main** has what you use most, and changes with what's selected. **Insert** has everything to add, and **Page** is about the whole document.
+- **Hidden blocks:** less common ones, such as **Indents and spacing**, are off until you turn them on. Right-click the inspector and pick them.
 
 [Custom interface](custom-interface.md) has more on arranging the blocks.
 
@@ -25,11 +25,11 @@ Select text and use **Text** and **Paragraph** in the inspector. For a look you'
 **Insert** in the inspector puts these in at the caret:
 
 - **Table:** see [tables](word-tables.md).
-- **Image**, **Shape** and **Text box** (under **Breaks and forms**): see [pictures and shapes](word-pictures-and-shapes.md). You can also paste a picture. Dropping one on the window opens it in a tab of its own.
+- **Image**, **Shape** and **Text box:** see [pictures and shapes](word-pictures-and-shapes.md). You can also paste a picture. Dropping one on the window opens it in a tab of its own.
 - **Link:** select the words first (⇧⌘K). ⌘-click a link to open it.
 - **Equation:** see [equations](equations.md).
 - **Header**, **Footer**, **Page break** and **Section break:** see [page layout](word-layout.md).
-- **Form control**, under **Breaks and forms:** see [review and forms](word-review.md#make-a-form-to-fill-in).
+- **Form control:** see [review and forms](word-review.md#make-a-form-to-fill-in).
 - **Excel:** a range or chart that follows its workbook. See [linked Excel](linked-excel.md).
 
 ⇧Enter starts a new line in the same paragraph, and ⌘Enter a new page.

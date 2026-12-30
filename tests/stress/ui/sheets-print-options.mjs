@@ -1,6 +1,6 @@
 // What a sheet's page setup says about how things look on paper: colors, errors, comments and pictures. And
 // the sheet shows where its pages end once someone has changed something about them.
-import { launch, start, check, done } from './harness.mjs'
+import { check, done, inspectorTab, launch, start } from './harness.mjs'
 
 const { browser, page, logs } = await launch()
 try {
@@ -62,6 +62,7 @@ try {
   const ends = view.locator('.sg-break.own')
   await ends.first().waitFor({ state: 'attached' })
   check('the sheet shows where its pages end', (await ends.count()) >= 1)
+  await inspectorTab(page, 'Sheet')
   await view.getByRole('button', { name: 'Page breaks' }).click()
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT })
   await page.getByRole('menuitem', { name: 'Hide where pages end', exact: true }).click()

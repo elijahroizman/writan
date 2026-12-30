@@ -10,7 +10,7 @@ Show your slides full screen, with or without your notes in front of you.
 | From the first slide | ⇧⌘↩ or F5 |
 | In presenter view, from this slide | ⌥F5 |
 
-The play button in the bar at the bottom also starts from this slide. For buttons in the inspector, right-click it and turn on **Present**.
+The play button in the bar at the bottom also starts from this slide. For buttons in the inspector, right-click its **Design** tab's blocks and turn on **Present**.
 
 Hidden slides are skipped. If you start from one, the show begins at the next slide that isn't hidden, or at the one before when there's none after it.
 

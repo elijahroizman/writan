@@ -29,7 +29,11 @@ try {
     { layout: 'Title and Content', text: [['Actions'], ['Prepare', 'Share']] },
   ]
   for (const [index, { layout, text }] of deck.entries()) {
-    if (index >= 2) await pick('Slide', layout)
+    if (index >= 2) {
+      // Main has Insert with nothing selected.
+      await run({ cmd: 'selectFrames', ids: [] })
+      await pick('Slide', layout)
+    }
     else await run({ cmd: 'setActive', index })
     const frames = await elements()
     assert.equal(frames.length, text.length)
@@ -66,6 +70,7 @@ try {
   })
   for (const design of ['Graphite', 'Default', 'Copper']) {
     await page.evaluate(() => window.__slides.run({ cmd: 'selectFrames', ids: [] }))
+    await page.getByRole('tab', { name: 'Design', exact: true }).click()
     await pick('Change theme', design)
     await page.evaluate(async () => void (await window.__themeApplied))
     const snapshot = await page.evaluate(() => {

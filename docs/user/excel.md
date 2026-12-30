@@ -2,7 +2,7 @@
 
 Writan opens and edits Excel workbooks (`.xlsx`), and saves them in the same format. The sheets are listed on the left, the formula bar is above the cells, and the inspector is on the right. See [File types](file-types.md) for older workbooks, templates and files with macros, and [CSV files](csv.md) for those.
 
-Some sections of the inspector are hidden at first: **Conditional formatting**, **Data validation**, **Page setup**, **Sheet**, **Check** and **File**. Right-click the inspector to show them.
+The inspector's **Main** tab has cells, rows and columns, and sorting. **Insert** has charts, pictures, links and comments. **Sheet** has rules for cells, names and protection.
 
 ## Work with sheets
 
@@ -71,14 +71,14 @@ Press ⇧⌘K to link the selected cell. Type one of these:
 ## Name a range
 
 1. Select the cells.
-2. Click **Names…** under **Sheet** in the inspector, then **Add name**.
+2. Click **Names…** on the inspector's **Sheet** tab, then **Add name**.
 3. Type a name, such as `Sales`, and click **Done**.
 
 You can then write `=SUM(Sales)`. A name can also stand for a formula. Formulas follow when you rename it.
 
 ## Protect a sheet
 
-1. Select the cells people may still change, and untick **Lock the selected cells** under **Sheet** in the inspector. All cells are locked to begin with.
+1. Select the cells people may still change, and untick **Lock the selected cells** on the inspector's **Sheet** tab. All cells are locked to begin with.
 2. Click **Protect sheet…**.
 3. Tick what people can still do, and type a password if you want one.
 
@@ -86,7 +86,7 @@ Protecting a sheet, or unprotecting it, clears the undo history. It doesn't encr
 
 ## Right-to-left sheets
 
-Turn on **Right to left** under **Sheet** to put column A at the right.
+Turn on **Right to left** on the **Sheet** tab to put column A at the right.
 
 ## Limits
 

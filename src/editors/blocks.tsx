@@ -1,27 +1,57 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
-import { Fragment } from 'react'
+import { Fragment, useContext, useEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { Paintbrush } from 'lucide-react'
-import { IconButton, normalizeHex, ThemeColorsButton } from '../components/ui'
+import { InspectorTabs } from '../components/Inspector'
+import { IconButton, normalizeHex, PillTabs, ThemeColorsButton } from '../components/ui'
 import type { ThemeColors } from '../lib/themeColors'
 import { copyFormat, pasteFormat, startPainting, stopPainting, usePainter, type Painted } from '../engine/painter'
-import { INSPECTOR_BLOCKS, useSettings, type SidebarKind } from '../state/settings'
+import { INSPECTOR_BLOCKS, INSPECTOR_TABS, useSettings, type InspectorTabId, type SidebarKind } from '../state/settings'
 import './blocks.css'
 
-/**
- * Renders an editor's inspector sections in the configured order, skipping hidden blocks. `aside` are blocks that make
- * room for what's selected.
- */
-export function InspectorBlocks({ kind, blocks, aside }: { kind: SidebarKind; blocks: Partial<Record<string, ReactNode>>; aside?: readonly string[] }) {
+/** An editor's inspector sections in the configured order, skipping hidden blocks. `aside` are blocks that make room for what's selected. */
+export function InspectorBlocks({ kind, blocks, aside, tab }: { kind: SidebarKind; blocks: Partial<Record<string, ReactNode>>; aside?: readonly string[]; tab?: InspectorTabId }) {
   const config = useSettings((s) => s.sidebars[kind])
   const hidden = new Set([...config.hidden, ...(aside ?? [])])
   return (
     <>
       {config.order.map((id) => {
         const node = blocks[id]
-        if (hidden.has(id) || node == null || node === false) return null
-        const full = INSPECTOR_BLOCKS[kind].find((b) => b.id === id)?.shortFor
-        return full && !hidden.has(full) ? null : <Fragment key={id}>{node}</Fragment>
+        if (hidden.has(id) || node == null || node === false || (tab && tabOf(kind, id) !== tab)) return null
+        return <Fragment key={id}>{node}</Fragment>
       })}
+    </>
+  )
+}
+
+const tabOf = (kind: SidebarKind, id: string) => INSPECTOR_BLOCKS[kind].find((b) => b.id === id)?.tab ?? 'main'
+
+/**
+ * An inspector with tabs. It stays on the one that was picked, except that Insert gives way to Main once `selected`,
+ * a name for what's selected, changes: that's what was put in. So does any tab once `asked` does, for something that
+ * goes on in Main, such as a comment to write. `main` goes in place of Main's blocks.
+ */
+export function TabbedBlocks({ kind, blocks, aside, selected, asked, main }: { kind: SidebarKind; blocks: Partial<Record<string, ReactNode>>; aside?: readonly string[]; selected: string; asked?: unknown; main?: ReactNode }) {
+  const { tab, setTab, slot } = useContext(InspectorTabs)
+  const was = useRef({ selected, asked })
+  useEffect(() => {
+    const before = was.current
+    was.current = { selected, asked }
+    if ((asked && asked !== before.asked) || (tab === 'insert' && selected && selected !== before.selected)) setTab('main')
+  }, [selected, asked, tab, setTab])
+  // A CSV file has nothing to insert.
+  const tabs = (INSPECTOR_TABS[kind] ?? []).filter((t) => t.value === 'main' || Object.keys(blocks).some((id) => blocks[id] && tabOf(kind, id) === t.value))
+  const on = tabs.some((t) => t.value === tab) ? tab : 'main'
+  return (
+    <>
+      {slot &&
+        createPortal(
+          <div className="inspector-tabs" onMouseDown={(e) => e.preventDefault() /* the document keeps the keyboard */}>
+            <PillTabs label="Inspector" value={on} onChange={setTab} options={tabs} />
+          </div>,
+          slot,
+        )}
+      {on === 'main' && main ? main : <InspectorBlocks kind={kind} blocks={blocks} aside={aside} tab={on} />}
     </>
   )
 }
@@ -46,7 +76,7 @@ export function Act({
 
 /**
  * `fit` sizes the first column to its labels, leaving the second the rest, for long labels on the right.
- * `icons` puts them all in one row without their labels, for Insert while something is selected.
+ * `icons` puts them all in one row without their labels when there are many.
  */
 export function ActGrid({ children, columns = 2, fit, icons }: { children: ReactNode; columns?: 1 | 2 | 3; fit?: boolean; icons?: boolean }) {
   return <div className={`act-grid ${icons ? 'icons' : columns === 1 ? 'one' : columns === 3 ? 'three' : ''} ${fit ? 'fit' : ''}`}>{children}</div>

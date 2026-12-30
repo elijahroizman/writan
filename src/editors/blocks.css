@@ -73,7 +73,22 @@
   margin-left: auto;
 }
 
-/* Insert while something is selected: a row of icons, named by their tooltips. */
+/* The inspector's tabs share its width. */
+.inspector-tabs {
+  padding-bottom: 8px;
+}
+
+.inspector-tabs .pill-tabs {
+  flex-wrap: nowrap;
+}
+
+.inspector-tabs .pill-tabs button {
+  flex: 1;
+  min-width: 0;
+  justify-content: center;
+}
+
+/* A row of icons, named by their tooltips. */
 .act-grid.icons {
   display: flex;
 }

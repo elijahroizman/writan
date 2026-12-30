@@ -87,27 +87,28 @@ export default function ShapePanel({ view, theme, onChange, onCrop, onDelete, on
           </div>
         )}
         <SelectField label="With cells" value={moves} options={moves ? MOVES : [{ value: '', label: 'Mixed' }, ...MOVES]} onChange={(to) => to && onChange({ shape: 'set', ids, patch: { moves: to as ShapeMoves } })} />
-        <LayerButtons onArrange={(how) => onChange({ shape: 'restack', ids, how })} canArrange={(how) => view.restack.includes(how)} />
-        <ActGrid>
+        <LayerButtons onArrange={(how) => onChange({ shape: 'restack', ids, how })} canArrange={(how) => view.restack.includes(how)}>
           <Act icon={<Copy size={15} />} label="Duplicate" onClick={onDuplicate} />
-          {shapes.length > 1 && <Act icon={<Group size={15} />} label="Group" onClick={() => onGroup('group')} />}
-          {shapes.some((s) => s.is === 'group') && <Act icon={<Ungroup size={15} />} label="Ungroup" onClick={() => onGroup('ungroup')} />}
           {changeable && (
             <Act
               icon={<Shapes size={15} />}
-              label="Shape…"
-              aria-label="Change shape"
-              title="Change shape"
+              label="Change shape"
               onClick={(e) => {
                 const r = e.currentTarget.getBoundingClientRect()
                 setMenu({ x: r.left, y: r.bottom + 4 })
               }}
             />
           )}
-          {one?.is === 'picture' && (
-            <Act icon={<Crop size={15} />} label="Crop" disabled={!one.media} title={one.media ? 'Crop' : 'A rotated or flipped picture can’t be cropped here'} onClick={onCrop} />
-          )}
-        </ActGrid>
+        </LayerButtons>
+        {(shapes.length > 1 || shapes.some((s) => s.is === 'group') || one?.is === 'picture') && (
+          <ActGrid>
+            {shapes.length > 1 && <Act icon={<Group size={15} />} label="Group" onClick={() => onGroup('group')} />}
+            {shapes.some((s) => s.is === 'group') && <Act icon={<Ungroup size={15} />} label="Ungroup" onClick={() => onGroup('ungroup')} />}
+            {one?.is === 'picture' && (
+              <Act icon={<Crop size={15} />} label="Crop" disabled={!one.media} title={one.media ? 'Crop' : 'A rotated or flipped picture can’t be cropped here'} onClick={onCrop} />
+            )}
+          </ActGrid>
+        )}
         {menu && <ShapeMenu anchor={menu} groups={lines ? [LINES] : SHAPE_GROUPS} draw={draw} onPick={({ preset }) => onChange({ shape: 'preset', ids, preset })} onClose={() => setMenu(null)} />}
       </Section>
       {written.length > 0 && (

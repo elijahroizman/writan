@@ -4,7 +4,7 @@ Writan can look through a Word document, presentation or workbook for layout mis
 
 ## Run it
 
-1. Right-click the inspector and turn on **Check**.
+1. Go to the inspector's last tab: **Page**, **Design** or **Sheet**.
 2. Click **Check layout**.
 3. Click a problem to go to it, or its button to fix it. ⌘Z takes a fix back.
 
