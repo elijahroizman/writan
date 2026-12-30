@@ -58,15 +58,15 @@ export function Inspector({ docKind, children }: { docKind: string; children: Re
 /** The inspector's blocks: those that are always there, then those that depend on what's selected. With tabs, only those there are now: the ones that show, then the ones that are hidden. */
 function BlocksMenu({ kind, offered, anchor, onClose }: { kind: SidebarKind; offered: readonly Offered[]; anchor: { x: number; y: number }; onClose: () => void }) {
   const config = useSettings((s) => sidebarOf(s, kind))
-  const tabbed = useTabbedSidebars()
-  const defs = inspectorBlocks(kind, tabbed)
+  const defs = inspectorBlocks(kind, useTabbedSidebars())
+  const tabbed = defs.some((b) => b.tab)
   // A shortcut can go to another tab while it's open.
   useEffect(() => useWorkspace.subscribe((now, before) => now.activeId !== before.activeId && onClose()), [onClose])
   const { showBlock, resetSidebar, setOpen } = useSettings.getState()
   const inOrder = config.order.flatMap((id) => defs.filter((b) => b.id === id).map(({ label, when }) => ({ id, name: label, when })))
   // As they were when it opened, so none moves from under the pointer.
   const [groups] = useState(() =>
-    defs.some((b) => b.tab)
+    tabbed
       ? [
           { heading: 'Shown', blocks: offered.filter(({ id }) => !config.hidden.includes(id)) },
           { heading: 'Hidden', blocks: offered.filter(({ id }) => config.hidden.includes(id)) },
