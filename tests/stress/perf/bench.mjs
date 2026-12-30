@@ -527,6 +527,7 @@ try {
       // What undoing them all takes; main has none of this to compare with before it's in.
       let undoMs = null
       if (doc.collabUndo) {
+        await editor.loadCommands?.()
         const start = performance.now()
         const [changed] = doc.collabUndo('agent', 0, false)
         editor.refresh()

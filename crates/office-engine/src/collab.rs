@@ -89,13 +89,23 @@ pub trait Shared {
     fn revert_step(&mut self, step: &Self::Step);
     fn doc(&mut self) -> &mut Document;
     fn mark(&self) -> Self::Mark;
-    /// Puts the selection back, moved past `through` (steps just applied from another copy).
+    /// Puts the selection back, moved past `through`: steps just applied from another copy, after those that
+    /// took back what was lost here.
     fn restore(&mut self, mark: Self::Mark, through: &[Self::Step]);
     /// What else a change needs sent along: a layer's own tables that steps refer into.
     fn send_extra(&mut self) -> Value {
         Value::Null
     }
     fn take_extra(&mut self, _extra: &Value) {}
+    /// One of this copy's changes was put on again past what just arrived: `steps`, how many it had, are among
+    /// the `true` ones in `since` from now on, and `now` is them as they are now, each in the place of the one
+    /// it was. `None` when they aren't there any more. `back` are those that brought back what it needed first,
+    /// which aren't in `since`. No steps at all is before the first and after
+    /// the last.
+    fn put_again(&mut self, _steps: usize, _now: Option<&[Self::Step]>, _back: &[Self::Step]) {}
+    /// The change that's out with the relay is about to be put on again (or was, without `on`), past all that came
+    /// since it was made. That's what it went past the last time and what just arrived, at the same addresses.
+    fn put_out(&mut self, _on: bool) {}
     /// Follows a change once its steps are in the document (`back`, those that bring back what an
     /// undo took, each a change of its own to follow, then `steps`), for what a layer keeps beside it (a
     /// Word document's comments). `extra` is as sent. `settled` is a change of the relay's, or
@@ -433,6 +443,11 @@ impl<S: Step> Replica<S> {
         std::mem::take(&mut self.others)
     }
 
+    /// Whether a change made here is out with the relay.
+    pub fn is_out(&self) -> bool {
+        self.pending.iter().any(|p| p.sent.is_some())
+    }
+
     pub fn has_pending(&self) -> bool {
         !self.pending.is_empty() || !self.outbox.is_empty()
     }
@@ -497,18 +512,21 @@ impl<S: Step> Replica<S> {
 /// The steps that brought back what an undo took, and a change's own.
 type Brought<S> = (Vec<S>, Vec<S>);
 
-/// Applies a change the relay ordered, or is to, made by `author` after change `base`.
+/// Applies a change the relay ordered, or is to, made by `author` after change `base`. It goes past the last `kept` of
+/// the `recent` ones: for one the relay ordered, as many as every copy has.
+#[allow(clippy::too_many_arguments)]
 fn apply_sent<V: Shared>(
     v: &mut V,
     body: &Value,
     media: &mut HashSet<String>,
     recent: &VecDeque<Applied<V::Step>>,
+    kept: usize,
     base: u64,
     author: &str,
 ) -> Option<Brought<V::Step>> {
     let (mut since, mut without) = (Vec::new(), Vec::new());
     let mut undos: Vec<Undo<V::Step>> = Vec::new();
-    for a in recent.iter().filter(|a| a.seq > base) {
+    for a in recent.range(recent.len().saturating_sub(kept)..).filter(|a| a.seq > base) {
         let others = a.client != author;
         if a.undo && others {
             undos.insert(0, (&a.steps, Vec::new()));
@@ -719,10 +737,26 @@ pub fn unsent<V: Shared>(v: &mut V) -> Value {
     Value::Array(out)
 }
 
-/// The change that's out with the relay, as [`take`] gave it, to send it again.
+/// The change that's out with the relay, to send it again: as [`take`] gave it, or as it is by now when more has
+/// come since than copies keep to move it past. (It goes by the same id, so the relay has it once.)
 pub fn out<V: Shared>(v: &mut V) -> Option<Value> {
-    let p = v.replica().as_ref()?.pending.front()?;
-    p.sent.as_ref().map(|sent| json!({ "id": p.id, "base": p.base, "steps": sent }))
+    let mut r = v.replica().take()?;
+    let missed = |base| r.recent.iter().filter(|a| a.seq > base).count();
+    let far = r.pending.front().is_some_and(|p| missed(p.base) >= RECENT);
+    let seq = r.seq;
+    let out = r.pending.front_mut().and_then(|p| {
+        let sent = p.sent.as_mut()?;
+        if let Some(steps) = p.applied.as_ref().filter(|_| far) {
+            sent["steps"] = steps.iter().map(|s| v.send_step(s)).collect();
+            p.base = seq;
+            if let Some(made) = p.made {
+                sent["made"] = json!(made);
+            }
+        }
+        Some(json!({ "id": p.id, "base": p.base, "steps": sent }))
+    });
+    *v.replica() = Some(r);
+    out
 }
 
 /// Makes `changes`, another run's [`unsent`], this copy's own, when it has just applied the relay's
@@ -744,7 +778,7 @@ pub fn put_back<V: Shared>(v: &mut V, changes: &Value, count: u64) -> usize {
         let applied = match change["base"].as_u64() {
             Some(base) => {
                 let client = r.client.clone();
-                apply_sent(v, body, &mut r.media, &r.recent, base, &client).map(joined)
+                apply_sent(v, body, &mut r.media, &r.recent, usize::MAX, base, &client).map(joined)
             }
             // No other copy has its pictures yet, so they still go with it.
             None => apply(v, body, &mut r.media.clone(), Some(&[])),
@@ -929,7 +963,7 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
             // One an earlier run made, which this one never had, is as new here as someone else's.
             gone |= back.is_none();
             let undo = op["steps"]["undo"] == true;
-            let applied = apply_sent(v, &op["steps"], &mut r.media, &r.recent, base, &client);
+            let applied = apply_sent(v, &op["steps"], &mut r.media, &r.recent, RECENT, base, &client);
             // Whoever undid the agent's changes hears that they're back.
             let mut tag = None;
             if applied.as_ref().is_some_and(|(back, _)| !back.is_empty()) {
@@ -996,10 +1030,10 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 }
                 let steps = if back.is_empty() { steps } else { Arc::new(back.into_iter().chain(steps.iter().cloned()).collect()) };
                 r.recent.push_back(Applied { seq, client, steps, serial, undo, undoes });
-                if r.recent.len() > RECENT {
-                    if let Some(gone) = r.recent.pop_front() {
-                        r.forgotten = gone.seq;
-                    }
+                // What's still out with the relay goes past all since it was made, however long that takes.
+                let needed = r.pending.iter().find(|p| p.sent.is_some()).map_or(u64::MAX, |p| p.base);
+                while r.recent.len() > RECENT && r.recent.front().is_some_and(|a| a.seq <= needed) {
+                    r.forgotten = r.recent.pop_front().map_or(r.forgotten, |gone| gone.seq);
                 }
             }
             // The change out with the relay goes back on past what arrived since its base. Those
@@ -1013,11 +1047,13 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
             // As they're applied now.
             let mut now: Vec<V::Step> = Vec::new();
             let mut lost = false;
-            // The change out with the relay, when it fits again now: also new to those waiting.
+            // The change out with the relay, when it fits again now, or what it brings back that it needs: also new to
+            // those waiting.
             let mut returned: Vec<V::Step> = Vec::new();
             // What stops fitting now. It isn't in the document any more, whatever was made on it.
             let mut taken: Vec<V::Step> = Vec::new();
             let serials: Vec<u64> = r.pending.iter().map(|p| p.serial).collect();
+            v.put_again(0, None, &[]);
             for (i, old) in before.into_iter().enumerate() {
                 // Around once: each goes back in at the end.
                 let Some(mut p) = r.pending.pop_front() else { break };
@@ -1039,7 +1075,10 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 }
                 _ if lost => None,
                 Some(sent) => {
-                    apply_sent(v, sent, &mut r.media, &r.recent, p.base, &r.client).map(|(back, steps)| {
+                    v.put_out(true);
+                    let applied = apply_sent(v, sent, &mut r.media, &r.recent, usize::MAX, p.base, &r.client);
+                    v.put_out(false);
+                    applied.map(|(back, steps)| {
                         brought = back.len();
                         joined((back, steps))
                     })
@@ -1098,8 +1137,18 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 now.extend(p.applied.iter().flatten().cloned());
                 if old.is_none() && p.sent.is_some() {
                     returned.extend(p.applied.iter().flatten().cloned());
+                } else {
+                    returned.extend(back.iter().cloned());
                 }
                 if (p.undoes.is_none() && !p.back) || p.applied.is_some() {
+                    // (One without steps, such as a comment, has none to put again.)
+                    if let Some(old) = old.as_ref().filter(|old| !old.is_empty()) {
+                        v.put_again(
+                            old.len(),
+                            Some(steps).filter(|now| p.applied.is_some() && now.len() == old.len()),
+                            first.as_deref().unwrap_or_default(),
+                        );
+                    }
                     earlier.extend(old.into_iter().flatten());
                     kept.resize(earlier.len(), p.applied.is_some());
                 }
@@ -1110,11 +1159,15 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 }
                 r.pending.push_back(p);
             }
+            v.put_again(0, None, &[]);
             // It's the first of what's applied now.
             let own = &now[returned.len()..];
             let arrived = moved.len();
             moved.append(&mut returned);
-            v.restore(mark, &moved);
+            // The person was in the document as it was with what's lost now.
+            let gone = inverses(v, &taken);
+            let through = if gone.is_empty() { None } else { Some(gone.into_iter().chain(moved.iter().cloned()).collect::<Vec<_>>()) };
+            v.restore(mark, through.as_deref().unwrap_or(&moved));
             let (arrived, returned) = moved.split_at(arrived);
             if !taken.is_empty() {
                 v.history_lost(&taken);

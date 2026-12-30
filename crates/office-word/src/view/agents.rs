@@ -308,10 +308,14 @@ impl WordView {
     /// Takes back the changes agents' copies `clients` (one a line) made, from the relay's number `from` on,
     /// as one change of this copy's; everyone else's stay. With `dry`, only says what it would
     /// do, where `kept` counts the places that stay because someone else
-    /// changed the same thing after.
+    /// changed the same thing after. Its code loads on demand, and until it's here there's nothing to undo.
     pub fn collab_undo(&mut self, clients: &str, from: u64, dry: bool) -> Undone {
+        super::on_demand::undo_agents(self, clients, from, dry)
+    }
+
+    pub(super) fn undo_agents(&mut self, clients: &str, from: u64, dry: bool) -> Undone {
         let trail = collab::trail_since(self, clients, from);
-        let (steps, kept) = self.without(&trail).unwrap_or_default();
+        let (steps, kept) = self.without_agents(&trail).unwrap_or_default();
         let changed = steps.len();
         if changed > 0 && !dry && self.restriction().is_some() {
             self.refused += 1;
@@ -319,14 +323,15 @@ impl WordView {
         }
         if changed > 0 && !dry {
             let undoes = Undoes { clients: clients.to_string(), from };
-            collab::undoing(self, Some(undoes.clone()), |v| v.take_back(steps));
+            collab::undoing(self, Some(undoes.clone()), |v| v.take_agents_back(steps));
             self.history.mark_undoes(undoes);
         }
         Undone { changed, kept }
     }
 
-    fn take_back(&mut self, mut steps: Vec<WStep>) {
+    fn take_agents_back(&mut self, mut steps: Vec<WStep>) {
         let before = (self.story, self.sel.clone());
+        let mark = collab::Shared::mark(self);
         self.pending = None;
         self.drop_repeated_ids(&mut steps);
         for step in &steps {
@@ -341,7 +346,7 @@ impl WordView {
         self.unrecorded = false;
         self.revisions_unchecked = false;
         self.revisions_changed();
-        collab::Shared::restore(self, before.clone(), &steps);
+        collab::Shared::restore(self, mark, &steps);
         let restored = steps.iter().any(|s| self.restores_note(s, false));
         self.shared_made(&steps);
         self.undid();
@@ -388,7 +393,7 @@ impl WordView {
     /// The steps from the document as it is to what it would be without the agent's changes in
     /// `trail`, and how many places stay as they are. `None` if the document isn't where the
     /// changes left it.
-    fn without(&self, trail: &[(bool, Arc<Vec<WStep>>)]) -> Option<(Vec<WStep>, usize)> {
+    fn without_agents(&self, trail: &[(bool, Arc<Vec<WStep>>)]) -> Option<(Vec<WStep>, usize)> {
         let steps: Vec<(bool, &WStep)> = trail.iter().flat_map(|(agent, steps)| steps.iter().map(|s| (*agent, s))).collect();
         // Only the stories the agent touched.
         let mut ids: Vec<StoryId> = Vec::new();

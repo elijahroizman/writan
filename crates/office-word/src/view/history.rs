@@ -34,7 +34,7 @@ fn list(p: &Paragraph) -> Option<(Option<&str>, Option<&str>)> {
     Some((val("numId"), val("ilvl")))
 }
 
-type Ids = HashSet<u32, office_engine::FxBuildHasher>;
+pub(crate) type Ids = HashSet<u32, office_engine::FxBuildHasher>;
 
 // Only these strings can collide with generated ids. Word ids compare byte for byte,
 // so an imported lowercase spelling must stay distinct from its uppercase counterpart.
@@ -125,20 +125,27 @@ fn keep_id_with_text(s: &mut office_engine::edit::Splice, blocks: &mut Vec<Block
     }
 }
 
-/// A paragraph a splice before it in the same edit put in and gave an id goes by that id in this
-/// one too: undo finds it by its id.
+/// A paragraph a splice before it in the same edit put in and gave an id, or whose id that moved to the
+/// text below it ([`keep_id_with_text`]), goes by its id in this one too: undo finds it by that, and so do
+/// other copies.
 fn known_ids(before: &[office_engine::edit::Splice], s: &mut office_engine::edit::Splice) {
-    for (i, b) in s.removed.iter_mut().enumerate() {
-        let Block::Paragraph(p) = b else { continue };
-        if para_id(p).is_some() {
+    for i in 0..s.removed.len() {
+        let Block::Paragraph(p) = &s.removed[i] else { continue };
+        let was = para_id(p).map(str::to_string);
+        let at = s.index as usize + i;
+        let mut by = before.iter().rev().filter(|e| e.container == s.container);
+        let made = by.find_map(|e| Some((e, e.inserted.get(at.checked_sub(e.index as usize)?)?)));
+        let Some((e, Block::Paragraph(made))) = made else { continue };
+        let moved = |was: &str| e.inserted.iter().any(|b| matches!(b, Block::Paragraph(p) if para_id(p) == Some(was)));
+        let Some(id) = para_id(made).filter(|id| was.as_deref().is_none_or(|was| was != *id && moved(was))) else { continue };
+        if id_text(made) != id_text(p) {
             continue;
         }
-        let at = s.index as usize + i;
-        let made =
-            before.iter().rev().filter(|e| e.container == s.container).find_map(|e| e.inserted.get(at.checked_sub(e.index as usize)?));
-        if let Some(Block::Paragraph(made)) = made {
-            if let Some(id) = para_id(made).filter(|_| id_text(made) == id_text(p)) {
-                set_id(p, id);
+        for b in std::iter::once(&mut s.removed[i]).chain(s.inserted.iter_mut().filter(|_| was.is_some())) {
+            if let Block::Paragraph(p) = b {
+                if para_id(p) == was.as_deref() {
+                    set_id(p, id);
+                }
             }
         }
     }
@@ -340,6 +347,8 @@ impl WordView {
         // same in one place at once.
         let salt = self.id_salt(story, self.replica.as_ref().map(|r| r.client()));
         let mut taken = self.ids_in_part(story);
+        // Someone may still be typing in a paragraph that was made and taken out again here.
+        taken.extend(&self.ids_used);
         // (Not `blocks_mut`: ids change nothing that's drawn.)
         let blocks = match (story, &mut self.doc.body) {
             (StoryId::Body, Body::Flow { blocks }) => blocks,
@@ -358,6 +367,27 @@ impl WordView {
                 give_ids(b, path, blocks, salt, &mut taken);
             }
         }
+        if self.replica.is_some() {
+            splices.iter().for_each(|s| self.note_ids(&s.inserted));
+        }
+    }
+
+    /// Gives paragraphs that come to `at` in a story ids that none there has: the same in every copy.
+    pub(super) fn give_other_ids<'a>(&self, story: StoryId, at: &[u32], blocks: impl Iterator<Item = &'a mut Block>) {
+        let mut taken = self.ids_in_part(story);
+        for b in blocks {
+            if let Block::Paragraph(p) = b {
+                let id = new_id(at, 0, &id_text(p), &mut taken);
+                set_id(p, &id);
+            }
+        }
+    }
+
+    /// Keeps the ids of blocks put in or taken out while sharing from being given to others later.
+    pub(super) fn note_ids(&mut self, blocks: &[Block]) {
+        for_each_para_ref(blocks, &mut |p| {
+            self.ids_used.extend(para_id(p).and_then(generated_id));
+        });
     }
 
     /// Whether the body is being edited (not a header, footer or note).
@@ -551,7 +581,7 @@ fn give_ids(b: &mut Block, path: Vec<u32>, blocks: &mut Vec<Block>, salt: u32, t
     }
 }
 
-fn for_each_para_ref<'a>(blocks: &'a [Block], f: &mut dyn FnMut(&'a Paragraph)) {
+pub(super) fn for_each_para_ref<'a>(blocks: &'a [Block], f: &mut dyn FnMut(&'a Paragraph)) {
     for b in blocks {
         match b {
             Block::Paragraph(p) => f(p),
