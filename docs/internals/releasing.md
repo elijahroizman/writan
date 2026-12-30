@@ -97,7 +97,8 @@ Write for someone who uses Writan and wants to know in ten seconds what's worth 
 ```
 
 - **One to six,** the most useful first. Fewer is fine: a night with one good change gets one line.
-- **Join what belongs together.** Ten commits about shapes are one highlight about shapes.
+- **One feature each.** Ten commits about shapes are one highlight about shapes. Protecting sheets and number formats are two features, even though both are in Excel. A name like "More control in Excel" is a sign that you joined several.
+- **More than six features?** Pick the six most useful and leave the rest out, even good ones. Never join features to fit them in: the link has every change.
 - **Leave out** small fixes, refactors, tests, docs, and anything only agents or developers would notice. The script counts the fixes and links to every change.
 - **Say what people can do,** in plain words, at most 35 for each. No pull request numbers, and no "various improvements".
 - **Check that it's still true.** A later commit may have taken a feature out again, or put it behind a switch in Settings. Look in the code when a title isn't clear.
