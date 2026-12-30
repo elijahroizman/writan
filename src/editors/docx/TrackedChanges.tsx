@@ -2,7 +2,7 @@ import { Check, X } from 'lucide-react'
 import { useState } from 'react'
 import { Button, Hint, IconButton, LinkButton, Switch } from '../../components/ui'
 import { BlockRow, Count } from '../blocks'
-import type { Revision } from '../../engine/word/engine'
+import type { Revision, WordEngine } from '../../engine/word/engine'
 import { useDocxEditor, useWordSelector } from '../../engine/word/react'
 import { askName, personName, useName } from '../../state/name'
 import { Restriction } from './Restriction'
@@ -24,6 +24,16 @@ const LABEL: Record<Revision['kind'], string> = {
 }
 
 export const TRACKING_NEEDS_NAME = 'Your tracked changes are signed with it.'
+
+export function TrackSwitch({ editor, count }: { editor: WordEngine; count?: number }) {
+  const tracking = useWordSelector((e) => e.state.tracking, false)
+  const restricted = useWordSelector((e) => !!e.state.restriction, false)
+  return (
+    <BlockRow end={<Switch label="Track changes" checked={tracking} disabled={restricted} onChange={(on) => editor.setTracking(on, personName())} />}>
+      Track changes <Count n={count} />
+    </BlockRow>
+  )
+}
 
 /**
  * Track changes: recording edits as tracked changes (the document's setting), showing them
@@ -57,10 +67,8 @@ export function TrackedChanges() {
   }
   return (
     <>
-      <BlockRow end={<Switch label="Track changes" checked={tracking} disabled={restricted} onChange={(on) => editor.setTracking(on, personName())} />}>
-        Track changes <Count n={changes.length} />
-      </BlockRow>
-      <Restriction />
+      <TrackSwitch editor={editor} count={changes.length} />
+      {restricted && <Restriction />}
       {tracking && !name && (
         <Hint>
           Your changes are signed “Author”. <LinkButton onClick={() => void askName(TRACKING_NEEDS_NAME)}>Add your name</LinkButton>

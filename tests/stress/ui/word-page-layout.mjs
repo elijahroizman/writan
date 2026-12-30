@@ -3,7 +3,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
-import { BASE, TMP, check as report, done, launch, open } from './harness.mjs'
+import { BASE, check as report, done, inspectorTab, launch, open, TMP } from './harness.mjs'
 
 const check = (name, ok, detail) => report(name, ok, ok ? '' : JSON.stringify(detail))
 const shots = process.env.SHOTS
@@ -33,8 +33,10 @@ const xml = async (name = 'word/document.xml') => (await zip()).file(name).async
 const sizes = () => page.evaluate(() => window.__docxEditor.sizes.map(([w, h]) => (w > h ? 'landscape' : 'portrait')))
 const pages = () => page.evaluate(() => window.__docxEditor.state.page.total)
 const pick = async (name) => {
+  await inspectorTab(page, 'Edit')
   await page.getByRole('button', { name: 'Section break', exact: true }).click()
   await page.getByRole('menuitem', { name, exact: true }).click()
+  await inspectorTab(page, 'Document')
 }
 const field = async (name, value, nth = 0) => {
   const f = paper.getByLabel(name, { exact: true }).nth(nth)
@@ -128,6 +130,7 @@ try {
   check('the setting is in the file', /<w:evenAndOddHeaders\/>/.test(await xml('word/settings.xml')), '')
 
   // A watermark.
+  await inspectorTab(page, 'Document')
   await paper.getByRole('button', { name: 'Watermark' }).click()
   const dialog = page.getByRole('dialog', { name: 'Watermark' })
   await dialog.getByRole('combobox', { name: 'Words' }).selectOption('DRAFT')
@@ -147,6 +150,7 @@ try {
   await page.waitForFunction(() => window.__docxEditor?.sizes.length === 3)
   const again = [await setup(), await headers(), await sizes(), JSON.parse(await page.evaluate(() => (window.__docxEditor.loadCommands(), window.__docxEditor.loadCommands().then(() => window.__docxEditor.doc.watermark()))))]
   check('it opens as it was saved', again[0].sections === 3 && again[1][0] === 'Cover' && again[1][1] === 'Even' && again[2].join() === 'portrait,portrait,landscape' && again[3].text === 'DRAFT' && again[3].size === null, again)
+  await inspectorTab(page, 'Document')
   await paper.getByRole('button', { name: 'Watermark' }).click()
   await dialog.getByText('Picture', { exact: true }).click()
   const png = await page.evaluate(async () => {
@@ -168,6 +172,7 @@ try {
   await page.waitForFunction(() => document.querySelector('.docx-page image, .docx-page img'), null, { timeout: 10000 })
   await page.waitForTimeout(300)
   await shot('picture')
+  await inspectorTab(page, 'Document')
   await paper.getByRole('button', { name: 'Watermark' }).click()
   await dialog.getByRole('button', { name: 'Remove' }).click()
   await page.waitForFunction(() => !window.__docxEditor.doc.watermark())
@@ -180,6 +185,7 @@ try {
   await until({ sections: 4 })
   await field('Columns', 3)
   await page.waitForFunction(() => JSON.parse(window.__docxEditor.doc.pageSetup()).columns.count === 3)
+  await inspectorTab(page, 'Edit')
   check('they’re listed', (await page.locator('.revision-list li').count()) === 2, await page.locator('.revision-list li').allInnerTexts())
   await page.evaluate(() => window.__docxEditor.resolveRevisions(false))
   await caret(0)
