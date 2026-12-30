@@ -5,7 +5,7 @@
 // harness.mjs). Build that first:
 //   cd src-tauri && cargo build -p collab-relay
 // SHOTS=dir saves screenshots.
-import { appPair, check, settled, tabs } from './harness.mjs'
+import { appPair, check, open, settled, tabs } from './harness.mjs'
 
 const p = await appPair('collab-resume-guest')
 const { a, b } = p
@@ -90,10 +90,15 @@ try {
   await p.again({ crash: true })
   await settled(() => tabs(b.page), (t) => t.length === 2)
   check('both open again', (await tabs(b.page)).map((t) => t.title).sort().join() === 'Budget,Plan', JSON.stringify(await tabs(b.page)))
-  await b.page.getByRole('tab', { name: 'Budget' }).click()
   await p.ready(b.page)
+  check('with the one in front that was', (await b.page.locator('.tab.active').innerText()).includes('Budget'))
   check('xlsx: with what they typed', await p.has(b.page, 'three'))
   check('xlsx: which arrives', (await p.hostOpens(book)) && (await p.once('three')) && (await p.same()))
+  const arrived = async () => {
+    await open(a.page, file)
+    return (await settled(() => a.page.evaluate(() => document.querySelector('.view[data-active="true"] .docx-pages')?.innerText ?? ''), (t) => t.includes('With the book.'))).includes('With the book.')
+  }
+  check('and so does what they did in the other, which they haven’t looked at since', await arrived())
 } catch (err) {
   check('the run finished', false, String(err?.stack ?? err))
 }

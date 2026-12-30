@@ -1917,7 +1917,7 @@ async function reopen(session: Session) {
  * so it can be saved somewhere else).
  */
 async function recover(session: Session): Promise<Map<string, string>> {
-  const docs = await goOnSharing(await recoveryHooks.load())
+  const docs = await goOnSharing(await recoveryHooks.load(), session.activeTab)
   if (!docs.length) return new Map()
   const tabs = [...useWorkspace.getState().tabs]
   let activeId = useWorkspace.getState().activeId
@@ -1976,7 +1976,9 @@ async function recover(session: Session): Promise<Map<string, string>> {
  * their people wait for them. Returns the documents left to recover. What crash recovery has of a
  * shared one is in its session's file as well, unless it says otherwise (`RecoveredDoc.session`).
  */
-async function goOnSharing(docs: RecoveredDoc[]): Promise<RecoveredDoc[]> {
+async function goOnSharing(docs: RecoveredDoc[], wasActive: string | undefined): Promise<RecoveredDoc[]> {
+  let { activeId } = useWorkspace.getState()
+  const opened: string[] = []
   await Promise.all(
     useWorkspace.getState().tabs.map(async (tab) => {
       if (!tab.deferred || !tab.path || !OFFICE.has(tab.kind)) return
@@ -1997,9 +1999,13 @@ async function goOnSharing(docs: RecoveredDoc[]): Promise<RecoveredDoc[]> {
       continue
     }
     recoveryHooks.drop(doc.id)
+    if (doc.id === wasActive) activeId = tabId
+    if (!doc.path) opened.push(tabId)
     // What was still being typed isn't in there. It's where it was once every change is.
     if (doc.entry) void collabHooks.caughtUp(tabId).then(() => useWorkspace.setState((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, openEntry: doc.entry as string } : t)) })))
   }
+  // Each came to the front as it opened. After quitting, which closes the rest, the last one stays there.
+  if (wasActive && opened.includes(useWorkspace.getState().activeId)) useWorkspace.setState({ activeId })
   return left
 }
 
