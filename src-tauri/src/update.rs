@@ -10,8 +10,8 @@ use std::cmp::Ordering;
 const RELEASES: &str = "https://api.github.com/repos/elijahroizman/writan/releases?per_page=50";
 
 /// The nightly update feed, in the assets of the pre-release tagged `nightly`
-/// (.github/workflows/nightly.yml). The stable feed is `plugins.updater.endpoints` in
-/// tauri.conf.json. The Release workflow writes a new stable release to both.
+/// (.github/workflows/nightly.yml). Only nightlies go in it. The stable feed is
+/// `plugins.updater.endpoints` in tauri.conf.json.
 const NIGHTLY_FEED: &str =
     "https://github.com/elijahroizman/writan/releases/download/nightly/latest.json";
 
@@ -136,8 +136,8 @@ pub(crate) fn version_from_tag(tag: &str) -> String {
 
 /// The release's version, for the releases `channel` follows. Drafts never reach the API. The
 /// other pre-releases are the APT, dnf and pacman repositories, the nightly feed, LaTeX from when
-/// it was a plugin, and old dev builds, whose tags aren't versions, and the nightlies, which only the nightly channel
-/// lists. A nightly counts once its latest.json is uploaded, which the Nightly workflow does after
+/// it was a plugin, and old dev builds, whose tags aren't versions, and the nightlies. The nightly
+/// channel lists only those, and stable only the others. A nightly counts once its latest.json is uploaded, which the Nightly workflow does after
 /// checking every platform's files are there. One without it is unfinished: v1.2.0-nightly-
 /// 2026-12-16-0138 went public with no Linux packages, and the Update button offered it on Linux.
 fn real_version(release: &GithubRelease, channel: Channel) -> Option<String> {
@@ -148,17 +148,16 @@ fn real_version(release: &GithubRelease, channel: Channel) -> Option<String> {
     if !version.starts_with(|c: char| c.is_ascii_digit()) {
         return None;
     }
-    let nightly = nightly_stamp(&version).is_some();
     let finished = || {
         release
             .assets
             .iter()
             .any(|a| a.name == "latest.json" && a.state == "uploaded" && a.size > 0)
     };
-    let listed = if release.prerelease {
-        nightly && channel == Channel::Nightly && finished()
-    } else {
-        !nightly
+    let nightly = nightly_stamp(&version).is_some();
+    let listed = match channel {
+        Channel::Nightly => nightly && release.prerelease && finished(),
+        Channel::Stable => !nightly && !release.prerelease,
     };
     listed.then_some(version)
 }
@@ -261,7 +260,7 @@ fn strip_trailer(body: &str) -> String {
 /// The GitHub releases' notes: the latest release's own notes plus `releases`, every release
 /// newer than this copy, which the update panel lists under per-version headings. This is the
 /// changelog the panel shows, including when this copy is already current (the updater feed
-/// then returns nothing). On the nightly channel the nightlies count as releases. Off the main
+/// then returns nothing). On the nightly channel the releases are the nightlies. Off the main
 /// thread, which a slow network would freeze.
 #[tauri::command]
 pub async fn release_notes(
@@ -416,6 +415,10 @@ fn notes_from_list(
 const APT_SOURCES: &str = "/etc/apt/sources.list.d/writan.list";
 #[cfg(target_os = "linux")]
 const APT_SOURCES_OLD: &str = "/etc/apt/sources.list.d/workspace.list";
+
+/// What keeps apt from replacing a nightly with a stable release (src-tauri/linux/apt-nightly).
+#[cfg(target_os = "linux")]
+const APT_NIGHTLY: &str = "/etc/apt/preferences.d/writan-nightly";
 
 /// Where the .rpm's install script puts Writan's dnf repository (src-tauri/linux/rpm-postinst).
 #[cfg(target_os = "linux")]
@@ -650,6 +653,10 @@ pub async fn linux_package() -> LinuxPackage {
 /// RemoteFileSigLevel, which can be Optional. `pacman -Syu` brings the same package with the
 /// system's other updates.
 ///
+/// A nightly's package keeps those system updates from replacing it with a stable release
+/// (linux/apt-nightly, linux/rpm-postinst, scripts/arch-package.sh). Installing a stable version from
+/// here lifts that first for apt and dnf, which would refuse it too. pacman's helper isn't held back.
+///
 /// A nightly comes from its pre-release, since the repositories only hold stable releases.
 /// pacman's helper installs it the same way, from beside its signature. For a .deb or .rpm
 /// this downloads the package and checks its signature against the updater key (the one Mac and
@@ -714,7 +721,7 @@ pub async fn package_upgrade(app: tauri::AppHandle, version: Option<String>) -> 
                     (
                         "deb",
                         shell(format!(
-                            "export DEBIAN_FRONTEND=noninteractive; apt-get update -o Dir::Etc::sourcelist={sources} -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 && apt-get install -y writan"
+                            "rm -f {APT_NIGHTLY}; export DEBIAN_FRONTEND=noninteractive; apt-get update -o Dir::Etc::sourcelist={sources} -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 && apt-get install -y writan"
                         )),
                         "The new version isn't in Writan's APT repository yet. Try again in a few minutes.",
                     )
@@ -722,8 +729,9 @@ pub async fn package_upgrade(app: tauri::AppHandle, version: Option<String>) -> 
                 // -y also accepts the repository's key the first time dnf sees it.
                 // The section id was `workspace` before the rename. The file that is on disk decides it.
                 (Some("rpm"), None) if package.repo => {
-                    let repo_id = if std::path::Path::new(DNF_REPO).is_file() { "writan" } else { "workspace" };
-                    ("rpm", shell(format!("dnf -y --refresh --repo={repo_id} upgrade writan")), "The new version isn't in Writan's dnf repository yet. Try again in a few minutes.")
+                    let repo_file = existing_file(DNF_REPO, DNF_REPO_OLD);
+                    let repo_id = if repo_file == DNF_REPO { "writan" } else { "workspace" };
+                    ("rpm", shell(format!("sed -i '/^excludepkgs=writan$/d' {repo_file} && dnf -y --refresh --repo={repo_id} upgrade writan")), "The new version isn't in Writan's dnf repository yet. Try again in a few minutes.")
                 }
                 (Some("pacman"), None) if package.repo => (
                     "pacman",
@@ -1125,6 +1133,16 @@ mod tests {
         .unwrap();
         assert_eq!(back.version, "1.0.1");
         assert!(back.releases.is_empty());
+
+        // 1.1.0 is newer than its nightlies. Stable moves to it, and nightly waits for the next one.
+        let last = "1.1.0-nightly.202611291015";
+        let mut released = releases;
+        released.push(release("v1.1.0", "Writan v1.1.0", "- Stable", false));
+        let moved = notes_from_list(last, &released, false, Channel::Stable).unwrap();
+        assert_eq!(moved.version, "1.1.0");
+        let waiting = notes_from_list(last, &released, false, Channel::Nightly).unwrap();
+        assert_eq!(waiting.version, last);
+        assert!(waiting.releases.is_empty());
     }
 
     #[test]

@@ -107,6 +107,7 @@ jobs:
               - 'scripts/pacman-repo.sh'
               - 'scripts/debian-repack.sh'
               - 'scripts/check-linux-packages.sh'
+              - 'scripts/check-linux-nightly.sh'
               - 'scripts/fake-logind.c'
               - 'scripts/check-debian-repack.py'
               - 'src-tauri/linux/**'
@@ -1471,6 +1472,7 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/check-linux-packages.sh
+      - run: scripts/check-linux-nightly.sh
 
   release:
     name: Nightly scripts
