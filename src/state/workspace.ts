@@ -1614,7 +1614,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       }
       const editsBefore = edits.get(tabId)
       await previewHooks.closing(tabId)
-      // Typed in meanwhile: that's asked about too.
+      // Typed in meanwhile, or in notes that aren't in the document yet: that's asked about too.
+      await getEditor(tabId)?.commitPending?.()
       if (edits.get(tabId) !== editsBefore) {
         goOnSharing()
         return get().closeTab(tabId)

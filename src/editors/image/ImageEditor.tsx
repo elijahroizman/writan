@@ -39,6 +39,8 @@ export default function ImageEditor({ tab, active }: EditorProps) {
     const unregister = registerEditor(tab.id, {
       getBytes: () => viewer.getBytes(),
       preview: viewer.preview,
+      // How it's drawn: the previews up to 1.2.0, on white paper, are drawn again.
+      previewKey: () => '2',
       pictureTarget: () => viewer.pictureTarget(),
       encodePicture: (format) => viewer.encodePicture(format),
       find: () => {

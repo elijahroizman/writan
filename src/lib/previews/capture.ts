@@ -114,7 +114,7 @@ async function draw(tabId: string, w: Watched): Promise<(() => Promise<void>) | 
     const bytes = await blob.arrayBuffer()
     const now = useWorkspace.getState()
     // Changed since, perhaps to have a password. Once it's closed, the picture still shows the file.
-    if (now.tabs.some((t) => t.id === tabId && t !== tab)) {
+    if (w.due || now.tabs.some((t) => t.id === tabId && t !== tab)) {
       w.due = true
       return again()
     }
