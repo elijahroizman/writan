@@ -34,9 +34,6 @@ type Styles = Pick<StyleSheet, 'style'>
 type Layer = Extract<PaintItem, { t: 'group' }>
 type Pictures = Map<string, HTMLImageElement | ImageBitmap>
 
-/** A picture with more pixels than this is a bitmap here: Chromium keeps an `<img>` decoded long after. */
-const MANY_PIXELS = 512 * 1024
-
 /** What `draw` gives with the pictures the items show, which last only while it runs. */
 async function withPictures<T>(items: PaintItem[], media: MediaCache, draw: (images: Pictures) => T): Promise<T> {
   const images = await pictures(items, media)
@@ -65,7 +62,8 @@ async function pictures(items: PaintItem[], media: MediaCache): Promise<Pictures
       const url = await media.load(id)
       if (!url) return
       const from = media.source(url)
-      if (from?.width && from.height && from.width * from.height > MANY_PIXELS) {
+      // Chromium keeps an `<img>` decoded long after, and a bitmap is let go. One of unknown size is an SVG.
+      if (from?.width && from.height) {
         const bitmap = await createImageBitmap(from.blob).catch(() => null)
         if (bitmap) {
           out.set(id, bitmap)
@@ -274,6 +272,8 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles
         ctx.beginPath()
         ctx.rect(it.x, it.y, it.w, it.h)
         ctx.clip()
+        // Chromium skips a bitmap's pixels when it's drawn smaller, unless asked not to.
+        ctx.imageSmoothingQuality = 'medium'
         ctx.drawImage(img, it.x - l * iw, it.y - t * ih, iw, ih)
         ctx.restore()
         break
@@ -515,7 +515,9 @@ function tile(ctx: CanvasRenderingContext2D, it: Extract<PaintItem, { t: 'tile' 
   const canvas = document.createElement('canvas')
   canvas.width = Math.min(4096, Math.max(1, Math.round(it.tw * Math.hypot(m.a, m.b))))
   canvas.height = Math.min(4096, Math.max(1, Math.round(it.th * Math.hypot(m.c, m.d))))
-  canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height)
+  const small = canvas.getContext('2d')!
+  small.imageSmoothingQuality = 'medium'
+  small.drawImage(img, 0, 0, canvas.width, canvas.height)
   const pattern = ctx.createPattern(canvas, 'repeat')!
   pattern.setTransform(new DOMMatrix([it.tw / canvas.width, 0, 0, it.th / canvas.height, it.tx ?? 0, it.ty ?? 0]))
   ctx.save()
