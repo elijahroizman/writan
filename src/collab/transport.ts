@@ -170,6 +170,8 @@ export type GoneOn =
       kind: string
       /** How many of the changes the document's file has; null when it isn't what Writan saved. */
       saved: number | null
+      /** Whether it has ever had a file. */
+      hasFile: boolean
     }
   /** Something else changed the file, so its session stays paused. */
   | { state: 'changed'; session: string }

@@ -154,7 +154,7 @@ fn answer(server: &Server, paused: &Arc<Paused>, command: &Value) -> Result<Valu
         Ok(json!({
             "state": "shared", "session": session, "token": on.token, "hostKey": on.host_key,
             "localUrl": format!("ws://127.0.0.1:{}/v1/{session}", server.port()),
-            "name": on.name, "kind": on.kind, "saved": on.saved,
+            "name": on.name, "kind": on.kind, "saved": on.saved, "hasFile": on.has_file,
         }))
     };
     match text("cmd") {

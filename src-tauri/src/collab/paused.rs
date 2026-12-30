@@ -66,6 +66,8 @@ pub struct Trouble {
 pub enum What {
     /// The document's file isn't where it was.
     Moved,
+    /// It never had a file.
+    Unsaved,
     /// The session can't be read.
     Unreadable,
     /// It has been paused for long, and has changes the document's file doesn't, or may have.
@@ -76,6 +78,7 @@ impl What {
     fn name(self) -> &'static str {
         match self {
             What::Moved => "moved",
+            What::Unsaved => "unsaved",
             What::Unreadable => "unreadable",
             What::Old => "old",
         }
@@ -221,9 +224,14 @@ impl Paused {
             let nowhere = path.is_none();
             let path = path.filter(|p| Path::new(p).is_absolute());
             let there = path.as_deref().map(|p| Path::new(p).try_exists());
+            // There's no file to open it from, so it's offered each time until it's opened or deleted.
+            if nowhere {
+                troubles.push(trouble(What::Unsaved));
+                return true;
+            }
             let young = store::fate(true, s.used, now) == Fate::Keep;
             if young {
-                let moved = nowhere || matches!(there, Some(Ok(false)));
+                let moved = matches!(there, Some(Ok(false)));
                 if moved && self.first_time(id, What::Moved) {
                     troubles.push(trouble(What::Moved));
                 }
@@ -319,6 +327,17 @@ mod tests {
 
         /// Shares a file, makes `changes`, and saves the first `saved` of them.
         fn share(&self, session: &str, name: &str, changes: u64, saved: u64) -> String {
+            self.share_as(session, name, changes, saved, true)
+        }
+
+        fn share_as(
+            &self,
+            session: &str,
+            name: &str,
+            changes: u64,
+            saved: u64,
+            has_file: bool,
+        ) -> String {
             let (path, sha) = self.write(name, "as it was shared");
             let head = Head {
                 v: VERSION,
@@ -330,8 +349,9 @@ mod tests {
                 name: name.into(),
                 token: "t".into(),
                 host_key: "h".into(),
-                path: Some(path.clone()),
-                sha: Some(sha),
+                path: has_file.then(|| path.clone()),
+                sha: has_file.then_some(sha),
+                unsaved: false,
                 guest: None,
             };
             let store = Store::create(&self.root(), &head, b"opening").unwrap();
@@ -474,5 +494,19 @@ mod tests {
             whats(&files.paused().check(after(20))),
             [("doc", What::Old)]
         );
+    }
+
+    #[test]
+    fn one_that_never_had_a_file_is_offered_until_its_opened_or_deleted() {
+        let files = Files::new();
+        files.share_as("doc", "a.docx", 1, 0, false);
+        for days in [0, 1, 20] {
+            let told = files.paused().check(after(days));
+            assert_eq!(whats(&told), [("doc", What::Unsaved)]);
+        }
+        let paused = files.paused();
+        paused.check(after(20));
+        paused.answer("doc", true).unwrap();
+        assert!(files.paused().check(after(20)).is_empty());
     }
 }

@@ -100,11 +100,12 @@ pub struct Head {
     /// The document's file, and what it held when sharing started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// `None` when the opening had anything that file didn't, as when agents joined a document
-    /// with unsaved edits, or when there was no file. The document then counts as unsaved until
-    /// it's saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha: Option<String>,
+    /// The opening had more than that file: edits that weren't saved. The document then counts as
+    /// unsaved until it's saved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsaved: bool,
     /// For a copy of a document someone else shares (`guests.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest: Option<AsGuest>,
@@ -383,6 +384,8 @@ pub struct Outline {
 pub enum OnDisk {
     /// It holds the changes up to this one.
     Holds(u64),
+    /// It's as it was when sharing started, without what wasn't saved then either.
+    Before,
     /// The same, but Writan stopped before it noted the save: append this.
     Unnoted(u64, Note),
     /// Something else changed or deleted it.
@@ -440,7 +443,7 @@ impl Outline {
         let is = |p: &str| Some(p) == path.as_deref();
         let seq = match self.on_disk(is, now) {
             OnDisk::Holds(seq) | OnDisk::Unnoted(seq, _) => seq,
-            OnDisk::Changed => return false,
+            OnDisk::Before | OnDisk::Changed => return false,
         };
         self.cut == 0 && seq >= self.last_seq
     }
@@ -460,6 +463,10 @@ impl Outline {
             return OnDisk::Unnoted(seq, Note::Saved { seq, sha, path });
         }
         if there(&last) {
+            // Nothing was saved since.
+            if self.head.unsaved && last.sha == self.head.sha {
+                return OnDisk::Before;
+            }
             return OnDisk::Holds(last.seq);
         }
         OnDisk::Changed
@@ -1415,6 +1422,7 @@ pub(super) mod tests {
             host_key: "hk".into(),
             path: Some(HERE.into()),
             sha: Some("s0".into()),
+            unsaved: false,
             guest: None,
         }
     }
@@ -2272,6 +2280,24 @@ pub(super) mod tests {
         assert!(!c.all_saved(None));
         // A save that worked before it could be noted.
         assert!(all(&[&one, &begin]).all_saved(Some("a")));
+    }
+
+    /// A document shared with unsaved edits is unsaved until a save, though its file is as it was.
+    #[test]
+    fn what_was_not_saved_when_sharing_began_counts_as_unsaved() {
+        let at = |records: Vec<Record>, now| {
+            let mut contents = contents(records);
+            contents.head.unsaved = true;
+            let outline = contents.outline();
+            let saved = outline.all_saved(Some(now));
+            (outline.on_disk(|p| p == HERE, Some(now)), saved)
+        };
+        assert_eq!(at(vec![], "s0"), (OnDisk::Before, false));
+        assert_eq!(at(vec![], "theirs"), (OnDisk::Changed, false));
+        let begun = save(0, "new", "s0");
+        assert_eq!(at(vec![begun.clone()], "s0"), (OnDisk::Before, false));
+        let both = vec![begun, saved(0, "new")];
+        assert_eq!(at(both, "new"), (OnDisk::Holds(0), true));
     }
 
     /// Wherever Writan stopped during a save, over the same file or to another, what's on disk then

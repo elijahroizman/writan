@@ -880,6 +880,9 @@ export function startRecovery(): () => void {
   started = true
   recoveryHooks.edited = edited
   recoveryHooks.unchanged = (tabId) => schedule(tabId, DELAY, true)
+  recoveryHooks.shared = (tabId) => {
+    if (stored.has(tabId)) schedule(tabId, 0)
+  }
   recoveryHooks.load = load
   recoveryHooks.adopt = adopt
   recoveryHooks.keep = keep
@@ -920,6 +923,7 @@ export function startRecovery(): () => void {
     unadoptedOldIds.clear()
     recoveryHooks.edited = () => {}
     recoveryHooks.unchanged = () => {}
+    recoveryHooks.shared = () => {}
     recoveryHooks.load = async () => []
     recoveryHooks.adopt = () => {}
     recoveryHooks.keep = () => {}
