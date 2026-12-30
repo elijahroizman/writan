@@ -55,6 +55,26 @@ macro_rules! impl_wasm_doc_common {
                 self.view.collab_stage();
             }
 
+            /// What changed here and hasn't come back from the relay, as JSON, for `collabPutBack` in
+            /// another run.
+            #[wasm_bindgen(js_name = collabUnsent)]
+            pub fn collab_unsent(&mut self) -> ::std::string::String {
+                self.view.collab_unsent().to_string()
+            }
+
+            /// The change that's out with the relay, as `collabTake` gave it, to send it again.
+            #[wasm_bindgen(js_name = collabOut)]
+            pub fn collab_out(&mut self) -> ::core::option::Option<::std::string::String> {
+                self.view.collab_out().map(|v| v.to_string())
+            }
+
+            /// Makes those changes this copy's own; returns how many of them it took. `count` is
+            /// where the numbers in its ids go on from.
+            #[wasm_bindgen(js_name = collabPutBack)]
+            pub fn collab_put_back(&mut self, changes: &str, count: f64) -> u32 {
+                $crate::__serde_json::from_str(changes).map_or(0, |changes| self.view.collab_put_back(&changes, count as u64) as u32)
+            }
+
             /// Applies a change from the relay (JSON); returns whether the document changed.
             #[wasm_bindgen(js_name = collabReceive)]
             pub fn collab_receive(&mut self, op: &str) -> bool {

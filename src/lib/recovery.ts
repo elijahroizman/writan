@@ -102,6 +102,13 @@ interface StoredMeta {
   title: string
   base: string | null
   index: number
+  session: string | undefined
+}
+
+/** The session a tab's document is shared in, when its file has everything the copy made now has. */
+const sessionWithAll = (tabId: string) => {
+  const session = collabHooks.session(tabId)
+  return session?.all ? session.id : undefined
 }
 
 let genSeq = 0
@@ -309,7 +316,7 @@ export async function updateDocMetadata(tabId: string, meta: StoredMeta) {
       req.onsuccess = () => {
         const existing = req.result as RecoveredDoc | undefined
         if (!existing || (!existing.server && movedToServer(tabId))) return
-        s.put({ ...existing, path: meta.path, title: meta.title, base: meta.base, index: meta.index, savedAt: Date.now() })
+        s.put({ ...existing, path: meta.path, title: meta.title, base: meta.base, index: meta.index, session: meta.session, savedAt: Date.now() })
       }
     }),
   )
@@ -387,6 +394,7 @@ async function writeFullSnapshot(
   if (supportsWal) editor.resetRecoveryJournal?.()
   // Until this copy is stored, no delta can go on the one before it: the edits just let go of are in neither.
   if (supportsWal) forceFullSnapshot.add(tabId)
+  const session = sessionWithAll(tabId)
   let bytes: Uint8Array | null
   try {
     bytes = editor ? await committed(editor) : tabBytes
@@ -411,6 +419,7 @@ async function writeFullSnapshot(
     index,
     savedAt: Date.now(),
     ...(collabHooks.keeper(tabId) !== null ? { guest: true } : {}),
+    session,
     ...(gen ? { walGen: gen } : {}),
   }
   const staleOldId = unadoptedOldIds.get(tabId)
@@ -438,7 +447,7 @@ async function writeFullSnapshot(
   forceFullSnapshot.delete(tabId)
   if (staleOldId) unadoptedOldIds.delete(tabId)
   if (row && onServer.delete(tabId)) void dropKeys(row).then(() => dropHolds(tabId))
-  storedMeta.set(tabId, { path: now.path, title: now.title, base, index })
+  storedMeta.set(tabId, { path: now.path, title: now.title, base, index, session })
   if (gen) walState.set(tabId, { gen, seq: 0, count: 0, bytes: 0 })
   else {
     walState.delete(tabId)
@@ -447,7 +456,7 @@ async function writeFullSnapshot(
   }
   cancelCompact(tabId)
   if (revAtSnapshot !== undefined && tabAtStart) {
-    revisions.set(tabId, JSON.stringify([revAtSnapshot, now.path, now.title, base]))
+    revisions.set(tabId, JSON.stringify([revAtSnapshot, now.path, now.title, base, session]))
   }
 }
 
@@ -490,6 +499,8 @@ async function store(tabId: string, asRecovered = false) {
   try {
     await storeLocked(tabId, asRecovered)
     await storeEntry(tabId)
+    // What was still on its way to the session's file is there in a moment, and then the copy says so.
+    if (stored.has(tabId) && collabHooks.session(tabId)?.all === false && !timers.has(tabId)) schedule(tabId)
   } finally {
     inFlightTabs.delete(tabId)
     const again = rescheduleAfterFlight.get(tabId)
@@ -558,7 +569,8 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
   }
   const rev = editor?.getRevision?.()
   const base = await diskDigest(tabId)
-  const copyOf = rev === undefined ? null : JSON.stringify([rev, tab.path, tab.title, base])
+  const session = sessionWithAll(tabId)
+  const copyOf = rev === undefined ? null : JSON.stringify([rev, tab.path, tab.title, base, session])
   if (copyOf !== null && stored.has(tabId) && revisions.get(tabId) === copyOf) return
 
   // Fast path A: base snapshot is already stored — append only the tiny op-log delta to WAL.
@@ -572,14 +584,20 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
       const st = walState.get(tabId)!
       const index = tabs.indexOf(now)
       const prevMeta = storedMeta.get(tabId)
-      const nextMeta: StoredMeta = { path: now.path, title: now.title, base, index }
+      const nextMeta: StoredMeta = { path: now.path, title: now.title, base, index, session }
       const metaChanged =
         !prevMeta ||
         prevMeta.path !== nextMeta.path ||
         prevMeta.title !== nextMeta.title ||
         prevMeta.base !== nextMeta.base ||
-        prevMeta.index !== nextMeta.index
+        prevMeta.index !== nextMeta.index ||
+        prevMeta.session !== nextMeta.session
       try {
+        // Before what its session doesn't have goes in, so a crash in between can't leave the two
+        // taken for the same.
+        if (prevMeta?.session && !session) {
+          await updateDocMetadata(tabId, { ...prevMeta, session })
+        }
         if (delta.length > 0) {
           const nextSeq = st.seq + 1
           const letGo = watchLetGo(tabId)
@@ -604,7 +622,7 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
         // Previously committed WAL ops and the failed delta must never be overwritten by a disk base.
         return retryWhole(tabId)
       }
-      if (revAtDrain !== undefined) revisions.set(tabId, JSON.stringify([revAtDrain, now.path, now.title, base]))
+      if (revAtDrain !== undefined) revisions.set(tabId, JSON.stringify([revAtDrain, now.path, now.title, base, session]))
       if (st.count >= COMPACT_OP_LIMIT || st.bytes >= COMPACT_BYTE_LIMIT) scheduleCompact(tabId)
       return
     }
@@ -658,6 +676,7 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
             index,
             savedAt: Date.now(),
             walGen: gen,
+            session,
           }
           const letGo = watchLetGo(tabId)
           try {
@@ -679,9 +698,9 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
             return retryWhole(tabId)
           }
           if (!staysStored(tabId, letGo) || stopped()) return
-          storedMeta.set(tabId, { path: now.path, title: now.title, base, index })
+          storedMeta.set(tabId, { path: now.path, title: now.title, base, index, session })
           walState.set(tabId, { gen, seq: hasDelta ? 1 : 0, count: hasDelta ? 1 : 0, bytes: delta.length })
-          if (revAtDrain !== undefined) revisions.set(tabId, JSON.stringify([revAtDrain, now.path, now.title, base]))
+          if (revAtDrain !== undefined) revisions.set(tabId, JSON.stringify([revAtDrain, now.path, now.title, base, session]))
           return
         }
       }
@@ -755,7 +774,7 @@ function adopt(pairs: [string, string][]) {
     const tab = tabs.find((t) => t.id === tabId)
     const index = tab ? tabs.indexOf(tab) : doc.index
     // Its title says it's a copy by now.
-    const { ops, entry, guest: _guest, ...baseDoc } = doc
+    const { ops, entry, guest: _guest, session: _session, ...baseDoc } = doc
     const gen = baseDoc.walGen ?? (WAL_KINDS.has(doc.kind) ? newWalGen() : undefined)
     const nextDoc: RecoveredDoc = {
       ...baseDoc,
@@ -801,7 +820,7 @@ function adopt(pairs: [string, string][]) {
         if (!liveIds.has(doc.id)) continue
         if (doc.server) onServer.set(doc.id, doc as RecoveredDoc & { path: string; base: string; key: string })
         stored.add(doc.id)
-        storedMeta.set(doc.id, { path: doc.path, title: doc.title, base: doc.base, index: doc.index })
+        storedMeta.set(doc.id, { path: doc.path, title: doc.title, base: doc.base, index: doc.index, session: undefined })
         if (gen) {
           walState.set(doc.id, {
             gen,
@@ -839,6 +858,15 @@ function adopt(pairs: [string, string][]) {
   })()
 }
 
+/** A document `load` gave, whose edits are in its session's file too: its stored copy goes. */
+function drop(id: string) {
+  loaded.delete(id)
+  void enqueue(async () => {
+    await withStore('readwrite', (s) => s.delete(id))
+    await withWal('readwrite', (s) => s.delete(walRangeFor(id)))
+  })
+}
+
 /** Leaves a tab's stored edits where they are, for the next launch, whatever becomes of the tab. */
 export function keep(tabId: string) {
   cancel(tabId)
@@ -855,6 +883,7 @@ export function startRecovery(): () => void {
   recoveryHooks.load = load
   recoveryHooks.adopt = adopt
   recoveryHooks.keep = keep
+  recoveryHooks.drop = drop
   // Its editor has what a crash left unsaved: that can be saved now.
   whenReady((tabId) => {
     const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
@@ -894,6 +923,7 @@ export function startRecovery(): () => void {
     recoveryHooks.load = async () => []
     recoveryHooks.adopt = () => {}
     recoveryHooks.keep = () => {}
+    recoveryHooks.drop = () => {}
     recoveryHooks.online = () => {}
   }
 }

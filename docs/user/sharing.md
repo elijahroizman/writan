@@ -11,7 +11,7 @@ Edit a Word document, presentation or workbook with other people at the same tim
 
 If their words are different, or they see none, click **Deny**. Someone else may be trying to get in between you. The code alone lets nobody in.
 
-The code works until you stop sharing. **New code** replaces it, and people who are already in stay.
+The code works while you have the document open. **New code** replaces it, and people who are already in stay.
 
 ## Join a document
 
@@ -20,7 +20,7 @@ The code works until you stop sharing. **New code** replaces it, and people who 
 
 The file stays with the person sharing, and Writan saves everyone's changes there. To keep one of your own, use **Save As…**.
 
-**Shared with me** on Home lists the documents you've been let into from the app. While someone still shares one, it opens again without a code.
+**Shared with me** on Home lists the documents you've been let into from the app. One opens again without a code, also while the person sharing doesn't have it open.
 
 ## Edit together
 
@@ -29,18 +29,31 @@ The file stays with the person sharing, and Writan saves everyone's changes ther
 - [Comments](word-review.md) are shared, and each has the name of the person who wrote it.
 - If two of you change the same thing at the same moment, such as one cell, the first change counts. The other person gets a note, usually with **Put back** to use theirs instead.
 
-## If the connection drops
+## Close a document you share
 
-Keep editing. A bar above the document says Writan is reconnecting, and your changes go once it's back. You don't have to be let in again.
+Closing the tab or quitting Writan only pauses sharing. Open the same file again and it goes on, also after a crash or an update. The people you let in come back by themselves, and there's a new code for anyone else.
 
-If you quit Writan before then, your copy opens next time as an unsaved document of your own. What you typed in it isn't added to the shared one. A browser keeps nothing after you close the page.
+- Writan first waits a few seconds for the others' last changes.
+- If you choose **Don't Save**, the file stays as it is. The shared version keeps the changes, so they're back when you open it.
+- If something else changed the file meanwhile, it opens as it is now and isn't shared. **Open Shared Version** opens what the others have, in its own tab.
+- If you moved the file, Writan offers the shared version the next time it starts.
+
+Writan keeps a paused document for 14 days after you last had it open. Then it deletes it if your file has everything in it, and asks you if not.
+
+## If you lose the person sharing
+
+Keep editing. A bar above the document says whether they closed it or the connection dropped. Your changes go, and the others' arrive, once it's back. You don't have to be let in again.
+
+You can close the document or quit Writan meanwhile, and a crash loses nothing either. Writan keeps your copy on your computer. After you quit with changes that haven't gone, it opens again by itself. Otherwise, open it from **Shared with me**.
+
+Writan keeps that copy for 14 days after you last had it open, and asks before it deletes changes that never went. A browser keeps nothing after you close the page.
 
 ## Remove someone or stop
 
 Both are in the **Share** panel:
 
 - **Remove**, beside a name, takes that person and their AI agents out at once. The code changes too, so give the new one to anyone who still has to join.
-- **Stop sharing** ends it for everyone. Closing the tab or quitting Writan does the same. Writan first waits a few seconds for the others' last changes.
+- **Stop sharing** ends it for everyone, also for people who aren't there now.
 
 In both cases they keep a copy as it was, and can save it. You can't take that back.
 
@@ -59,13 +72,14 @@ Your name shows to people you share with, and signs your comments and tracked ch
 
 ## Limits
 
-- When you start sharing, your undo history starts over. You can't undo what you did before that.
-- Sharing works only while the person sharing has the document open. Once they stop or quit, you need a new code.
+- When you start sharing, and each time you open the shared document again, your undo history starts over.
+- Everyone's changes go through the computer of the person sharing. While they don't have the document open, the others can't see each other's changes.
 - Everyone needs a version of Writan that edits the same way, which usually means the same version. If yours doesn't match, Writan says what to do. The browser link always opens the right version.
 - Documents with a password can't be shared.
 - One change can be at most 67 MB. A bigger one, such as a huge picture, is taken out again.
 - Carets don't show in a Word document's headers, footers and notes.
 - Writan can't check that you compared the two words. Without that, someone who breaks into Writan's code directory, or is on your local network, could get in between.
-- **Shared with me** keeps what lets you back in on your computer. Anyone who copies that file can open those documents as you while they're shared.
+- **Shared with me** keeps your copies, and what lets you back in, on your computer. Anyone who copies those files can read the documents, and open them as you while they're shared.
+- Without the internet, people find your computer again only while it has the same address on the network.
 
 [Privacy](../../PRIVACY.md#sharing-a-document) says what sharing sends, and where.

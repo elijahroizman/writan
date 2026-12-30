@@ -119,9 +119,13 @@ Sharing sends the document, its name, every change and everyone's cursor to the 
 
 **Over the internet,** the computers connect directly when they can. When they can't, and always for someone in a browser, the traffic goes through relay servers run by n0, the company behind the networking library Writan uses. The relays can't read it. While a session is open, Writan also publishes a key and the address of its relay to n0's directory, so the other computers can find it.
 
+**That key stays the same** from the first time you share, so people you let in can come back after you restart Writan. It's random and says nothing about you, but n0 could tell that two sessions came from the same computer. Opening a document whose sharing is paused connects to these services again, as sharing it did.
+
+**Documents others share with you stay on your computer too,** so you can open them while the other person is away. Writan deletes that copy when sharing ends, when you take the document off **Shared with me**, or 14 days after you last opened it, unless it has changes that never reached them. Then it asks you.
+
 **The code directory** is a small service on Cloudflare, run by Writan's developer, that keeps the codes people type to join. It never receives the document, its name or anyone's name. It stores:
 
-- **For each code:** how to reach the sharing computer, which includes its IP addresses, with a random key for that code and Writan's version. Writan renews the entry every two minutes, and it stops working 10 minutes after the last renewal, for example if Writan quits unexpectedly. It's deleted when you stop sharing, or about a day after it stops working.
+- **For each code:** how to reach the sharing computer, which includes its IP addresses, with a random key for that code and Writan's version. Writan renews the entry every two minutes, and it stops working 10 minutes after the last renewal, for example if Writan quits unexpectedly. It's deleted when you stop sharing or close the document, or about a day after it stops working.
 - **The IP address of a computer that creates a code**, to limit abuse, for about 10 minutes.
 - **The IP address of a computer that tries a wrong code**, to stop guessing, for about a minute.
 

@@ -16,7 +16,7 @@ import {
 } from './state/modals'
 import { Button, KindIcon } from './components/ui'
 import { LazyBoundary } from './components/LazyBoundary'
-import { resetNative, useArrivals, useCollab, useCollecting, useKept, useLost, useUndoLeft } from './collab/state'
+import { resetNative, useArrivals, useCollab, useCollecting, useKept, useLost, usePausedOffers, useUndoLeft } from './collab/state'
 import { canAsk, toggleAsk, useAsk } from './collab/agents/ask'
 import { inOrder, useAgentsStatus } from './collab/agents/status'
 import { Home } from './components/Home'
@@ -303,6 +303,31 @@ function SharingEnded() {
     <div className="collab-banner" role="status">
       <span>{share.message}</span>
       <Button onClick={() => void useWorkspace.getState().save(activeId, { saveAs: true })}>Save a Copy…</Button>
+    </div>
+  )
+}
+
+/**
+ * Above a document this person shared, whose file something else changed while sharing was paused: it
+ * opened as the file is now, and this opens what the others have, in a tab of its own.
+ */
+function SharedVersion() {
+  const activeId = useWorkspace((s) => s.activeId)
+  const session = usePausedOffers((s) => s[activeId])
+  const [opening, setOpening] = useState(false)
+  if (!session) return null
+  return (
+    <div className="collab-banner" role="status">
+      <span>This file was changed outside Writan while sharing was paused, so it isn’t shared now. The shared version is still here, with everyone’s changes.</span>
+      <Button
+        disabled={opening}
+        onClick={() => {
+          setOpening(true)
+          void collabHooks.goOnApart(session).finally(() => setOpening(false))
+        }}
+      >
+        Open Shared Version
+      </Button>
     </div>
   )
 }
@@ -680,7 +705,8 @@ async function keepForRestart(): Promise<boolean> {
   const sent: string[] = []
   for (const tab of guestTabs().filter((t) => !copies.includes(t.id))) {
     if (await collabHooks.settled(tab.id)) {
-      sent.push(tab.id)
+      // One that's kept here opens again as it was, shared.
+      if (!collabHooks.session(tab.id)?.all) sent.push(tab.id)
       continue
     }
     if (!ws().tabs.some((t) => t.id === tab.id)) continue
@@ -710,13 +736,14 @@ const guestTabs = () => useWorkspace.getState().tabs.filter((t) => collabHooks.k
 
 /**
  * Those of the `tabs` that have something the person sharing hasn't got, kept in crash recovery for
- * the next launch. There each is a copy of the person's own: nothing merges it. Without a
- * connection, those in `told` aren't waited for again.
+ * the next launch. There it's shared again if it's kept on this computer (`collabHooks.session`), and
+ * otherwise a copy of the person's own: nothing merges that. Without a connection, those in `told` aren't waited for again.
  */
 async function keepGuestCopies(tabs: DocTab[], told: Set<string>): Promise<string[]> {
   const settled = await Promise.all(tabs.map((t) => collabHooks.settled(t.id, told.has(t.id) && collabHooks.offline(t.id) ? 0 : undefined)))
   const unsent = tabs.filter((g, i) => !settled[i] && useWorkspace.getState().tabs.some((t) => t.id === g.id && t.dirty))
   if (!unsent.length) return []
+  await Promise.all(unsent.map((t) => collabHooks.keepUnsent(t.id)))
   const missing = new Set(await (await import('./lib/recoveryQuit')).keepUnsaved())
   return unsent.map((t) => t.id).filter((id) => !missing.has(id))
 }
@@ -750,6 +777,14 @@ async function confirmCopiesKept(kept: string[], how: 'Quit' | 'Restart'): Promi
   const [one] = tabs.length === 1 ? tabs : []
   const what = one ? `your copy of “${one.title}”, with everything you typed` : `your copies of ${tabs.length} shared documents, with everything you typed`
   const it = one ? 'it’s a document' : 'they’re documents'
+  const whose = hosts.length === 1 ? hosts[0] : 'the others'
+  // They go on being shared, and only arrive later.
+  if (tabs.every((t) => collabHooks.session(t.id)?.all)) {
+    return platform.confirmDialog(`Writan keeps them, and opens ${one ? `“${one.title}”` : `the ${tabs.length} shared documents`} again next time. They go once ${whose === 'The person sharing' ? 'the person sharing' : whose} ${hosts.length === 1 ? 'has it' : 'have them'} open too.`, {
+      title: `${how} before ${whose === 'The person sharing' ? 'the person sharing' : whose} ${hosts.length === 1 ? 'has' : 'have'} your last changes?`,
+      okLabel: how,
+    })
+  }
   return platform.confirmDialog(`Writan keeps ${what}, and opens ${one ? 'it' : 'them'} again next time. Then ${it} of your own: not shared, and what you typed isn’t added to ${hosts.length === 1 && hosts[0] !== 'The person sharing' ? `${hosts[0]}’s` : 'the shared one'}.`, {
     title: `${how} before ${hosts.length === 1 ? `${hosts[0] === 'The person sharing' ? 'the person sharing' : hosts[0]} has` : 'the others have'} your last changes?`,
     okLabel: how,
@@ -1013,6 +1048,7 @@ export default function App() {
             openRequested()
           })
         } else await drainPending()
+        if (platform.isTauri) void import('./collab/checkPaused').then((m) => m.checkPaused())
       })().finally(preloadOfficeEditors)
     }
     unlisteners.push(platform.listen<string>('menu', (id) => void runCommand(id)))
@@ -1165,6 +1201,7 @@ export default function App() {
       {/* One rounded panel under the tabs: the tab in front joins it. */}
       <div className="app-body">
         <SharingEnded />
+        <SharedVersion />
         <div className="app-main">
           {explorer && (
             <Suspense fallback={null}>

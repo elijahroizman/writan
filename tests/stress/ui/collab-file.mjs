@@ -87,10 +87,8 @@ try {
   check('the file was never given up', waited === null, String(waited))
   check('both copies agree', (await settled(() => text(b.page), (t) => t.includes('Ada: '))) === (await text(a.page)))
 
-  await a.page.evaluate(() => {
-    const ws = window.__workspace.useWorkspace.getState()
-    return ws.closeTab(ws.activeId)
-  })
+  await a.page.getByRole('button', { name: 'Shared on your network' }).click()
+  await a.page.getByRole('button', { name: 'Stop sharing' }).click()
   await b.page.locator('.collab-banner').waitFor()
 
   check('the file goes when sharing ends', (await settled(folders, (all) => !all.length)).length === 0)

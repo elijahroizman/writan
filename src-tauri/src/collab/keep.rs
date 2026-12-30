@@ -8,9 +8,9 @@
 //! sends what waited for it. Nothing here waits, so nothing does with the relay's lock held.
 //!
 //! **Sharing never depends on the disk.** When it's full, fails, takes longer than [`LIMIT`], or
-//! more than [`MOST`] waits for it, everything waiting goes out, the file goes away, and sharing goes on without one, as it did
-//! before there were any. The host's page hears `unkept`, with why. It shows nothing yet, since no
-//! session can be resumed yet either.
+//! more than [`MOST`] waits for it, everything waiting goes out, the file goes away, and sharing
+//! goes on without one. The host's page hears `unkept`, with why: this sharing then ends when the
+//! document closes, since there's nothing to go on from. The disk isn't tried again.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use serde_json::value::RawValue;
 
 use super::relay::{ConnId, Outgoing, MAX_FRAME};
-use super::store::{Op, Record, Store, StoreError};
+use super::store::{Closing, Op, Record, Store, StoreError};
 
 /// The longest anything waits for the disk. The slowest sync measured on a busy one took 0.6 s,
 /// and a host that stops waits 3 s for the relay (`QUIET` in `session.ts`).
@@ -50,8 +50,7 @@ struct Waiting {
 /// One session's file, and what waits for it.
 pub struct Keeper {
     phase: Phase,
-    /// The name of the changes so far (`store::chain`), and how many there are.
-    h: String,
+    /// How many of the session's changes it has.
     entries: usize,
     /// The numbers of the last record, and of the last that's on disk. The head is 1.
     last: u64,
@@ -65,16 +64,25 @@ pub struct Keeper {
 
 impl Keeper {
     /// For a session whose file is being made, until [`Keeper::opened`].
-    pub fn new(epoch: String) -> Keeper {
+    pub fn new() -> Keeper {
         Keeper {
             phase: Phase::Opening(Vec::new()),
-            h: epoch,
             entries: 0,
             last: 1,
             kept: 0,
             waiting: VecDeque::new(),
             bytes: 0,
             watched: false,
+        }
+    }
+
+    /// For a session that goes on from its file, which has its first `entries` changes.
+    pub fn resumed(store: Store, entries: usize) -> Keeper {
+        Keeper {
+            phase: Phase::Keeping(store),
+            entries,
+            kept: 1,
+            ..Keeper::new()
         }
     }
 
@@ -103,9 +111,10 @@ impl Keeper {
         added
     }
 
-    /// Adds the relay's next change.
+    /// Adds the relay's next change, by its name.
     pub fn change(
         &mut self,
+        h: &str,
         entry: &RawValue,
         done: impl Fn(u64) -> Done,
     ) -> Result<(), StoreError> {
@@ -113,8 +122,7 @@ impl Keeper {
         if self.is_off() {
             return Ok(());
         }
-        let op = Op::after(&self.h, entry.get()).ok_or(StoreError::OutOfOrder)?;
-        self.h = op.h().to_owned();
+        let op = Op::named(h, entry.get()).ok_or(StoreError::OutOfOrder)?;
         self.add(Record::Op(op), done)
     }
 
@@ -216,10 +224,10 @@ fn size(o: &Outgoing) -> usize {
     }
 }
 
-/// What still goes out of what waited when the session ends: only the goodbyes. A change that
-/// waited is in no copy but its maker's, who is told it didn't arrive, which is right, since it
-/// isn't in the host's file. A welcome could have one in it too, and so could anything else rest
-/// on one.
+/// What still goes out of what waited when the session ends or pauses: only the goodbyes. A change
+/// that waited is in no copy but its maker's. When sharing ends they're told it didn't arrive, which
+/// is right, since it isn't in the host's file. After a pause they send it again. A welcome could
+/// have one in it too, and so could anything else rest on one.
 pub fn after_the_end(waited: Vec<Outgoing>) -> Vec<Outgoing> {
     let mut waited = waited;
     waited.retain(|o| matches!(o, Outgoing::Close(_)));
@@ -256,8 +264,17 @@ pub fn remove(store: Option<Store>) {
     }
 }
 
-/// Before quitting: waits a moment for files to be gone. What isn't goes at the next launch
-/// (`store::clear_left`).
+/// Lets go of a paused session's file, and calls `after` once all of it is on disk.
+pub fn put_away(closing: Closing, after: impl FnOnce() + Send + 'static) {
+    spawn(move || {
+        // What couldn't be written, nobody was told of: whoever made it still has it unsent.
+        let _ = closing.wait();
+        after();
+    });
+}
+
+/// Before quitting: waits a moment for files to be closed, or gone. What isn't gone goes at the
+/// next launch (`paused.rs`).
 pub fn settle(within: Duration) {
     let until = Instant::now() + within;
     let busy = std::mem::take(&mut *BUSY.lock().unwrap());
@@ -272,7 +289,7 @@ mod tests {
 
     #[test]
     fn what_waited_for_someone_whos_gone_doesnt_count_as_waiting() {
-        let mut keeper = Keeper::new("e".into());
+        let mut keeper = Keeper::new();
         let send = |conn| Outgoing::Send(conn, "{}".into());
         // The file is still being made, so everything waits.
         assert!(keeper.pass(vec![send(7)]).is_empty());

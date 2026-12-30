@@ -179,6 +179,11 @@ struct Pending<S> {
     under: Vec<S>,
     /// Which of this copy's changes it is, for [`Lost::ahead`].
     serial: u64,
+    /// The last of those that were joined into it ([`join_waiting`]), or itself. Both are sent along
+    /// (`own`), so that a run which goes on from an earlier [`unsent`] can tell which of those the relay has.
+    upto: u64,
+    /// It's from an earlier run ([`put_back`]).
+    kept: bool,
     /// The agents' changes it takes back, when it's an undo of theirs.
     undoes: Option<Undoes>,
     /// It only brings back what an undo took, for the change after it, which goes on without it.
@@ -200,6 +205,8 @@ impl<S> Pending<S> {
             ahead: Vec::new(),
             under: Vec::new(),
             serial,
+            upto: serial,
+            kept: false,
             undoes,
             back: false,
             cuts: Cuts::default(),
@@ -623,7 +630,7 @@ pub fn take<V: Shared>(v: &mut V) -> Option<Value> {
         r.count += 1;
         p.id = format!("{}:{}", r.client, r.count);
         p.base = r.seq;
-        let mut body = json!({ "steps": steps, "media": media, "extra": std::mem::take(&mut p.extra) });
+        let mut body = json!({ "steps": steps, "media": media, "extra": std::mem::take(&mut p.extra), "own": [p.serial, p.upto] });
         if p.undoes.is_some() {
             body["undo"] = json!(true);
         }
@@ -664,6 +671,7 @@ fn join_waiting<S: Step>(pending: &mut VecDeque<Pending<S>>) {
         }
         if let Some(next) = pending.remove(1) {
             pending[0].cuts.extend(next.cuts);
+            pending[0].upto = next.upto;
         }
     }
 }
@@ -675,6 +683,106 @@ pub fn stage<V: Shared>(v: &mut V) {
     let Some(mut r) = v.replica().take() else { return };
     stage_outbox(v, &mut r);
     *v.replica() = Some(r);
+}
+
+/// The changes made here that haven't come back from the relay, in order, for another run of Writan to
+/// go on with ([`put_back`]): each `{ steps, made, own }`, with `steps` as they'd be sent. The first has
+/// its `id` and `base` too, once it's out with the relay. Of one that doesn't fit any more there's only
+/// what it added to the layer's tables, as in [`take`].
+pub fn unsent<V: Shared>(v: &mut V) -> Value {
+    let Some(mut r) = v.replica().take() else { return json!([]) };
+    stage_outbox(v, &mut r);
+    // The pictures go with the first. Which ones every copy has is still for `take` to note.
+    let mut media = send_media(v.doc(), &mut r.media.clone(), None);
+    let mut out = Vec::new();
+    for p in &r.pending {
+        let mut change = json!({ "made": p.made, "back": p.back, "own": [p.serial, p.upto] });
+        change["steps"] = match (&p.sent, &p.applied) {
+            (Some(sent), _) => {
+                change["id"] = json!(p.id);
+                change["base"] = json!(p.base);
+                sent.clone()
+            }
+            (None, None) if p.extra.is_null() => continue,
+            (None, steps) => {
+                let steps: Vec<Value> = steps.iter().flatten().map(|s| v.send_step(s)).collect();
+                let mut body = json!({ "steps": steps, "media": media.take(), "extra": p.extra });
+                if p.undoes.is_some() {
+                    body["undo"] = json!(true);
+                }
+                body
+            }
+        };
+        out.push(change);
+    }
+    *v.replica() = Some(r);
+    Value::Array(out)
+}
+
+/// The change that's out with the relay, as [`take`] gave it, to send it again.
+pub fn out<V: Shared>(v: &mut V) -> Option<Value> {
+    let p = v.replica().as_ref()?.pending.front()?;
+    p.sent.as_ref().map(|sent| json!({ "id": p.id, "base": p.base, "steps": sent }))
+}
+
+/// Makes `changes`, another run's [`unsent`], this copy's own, when it has just applied the relay's
+/// changes up to the last that run had then. Those that come next can have some of them: they're not made
+/// again ([`has`]). `count` is where this run's numbers go on from, past any that one
+/// used. Returns how many of the changes it took: it stops at one that doesn't fit, since those
+/// after it were made on that.
+pub fn put_back<V: Shared>(v: &mut V, changes: &Value, count: u64) -> usize {
+    let Some(mut r) = v.replica().take() else { return 0 };
+    r.count = r.count.max(count);
+    r.staged = r.staged.max(count);
+    let mut taken = 0;
+    for change in changes.as_array().map_or(&[][..], Vec::as_slice) {
+        let body = &change["steps"];
+        let sent = change["id"].as_str();
+        // What's out with the relay goes past what came since it was sent, as when each of that arrived.
+        // Those waiting are as they were on top of it all. One that's out can have stopped fitting here
+        // and still fit once it's back.
+        let applied = match change["base"].as_u64() {
+            Some(base) => {
+                let client = r.client.clone();
+                apply_sent(v, body, &mut r.media, &r.recent, base, &client).map(joined)
+            }
+            // No other copy has its pictures yet, so they still go with it.
+            None => apply(v, body, &mut r.media.clone(), Some(&[])),
+        };
+        if applied.is_none() && sent.is_none() {
+            break;
+        }
+        v.follow(&body["extra"], &[], applied.as_deref().unwrap_or_default(), false);
+        let (serial, upto) = own_of(change).unwrap_or((r.staged + 1, r.staged + 1));
+        r.staged = r.staged.max(upto);
+        r.pending.push_back(Pending {
+            id: sent.unwrap_or_default().to_string(),
+            base: change["base"].as_u64().unwrap_or(r.seq),
+            made: change["made"].as_u64(),
+            sent: sent.map(|_| body.clone()),
+            applied,
+            back: change["back"] == true,
+            upto,
+            kept: true,
+            ..Pending::new(Vec::new(), body["extra"].clone(), serial, None)
+        });
+        taken += 1;
+    }
+    *v.replica() = Some(r);
+    taken
+}
+
+/// Which of its copy's changes a change is: the first and the last ([`Pending::upto`]).
+fn own_of(change: &Value) -> Option<(u64, u64)> {
+    Some((change["own"][0].as_u64()?, change["own"][1].as_u64()?))
+}
+
+/// Whether the relay's change `id`, which is this copy's `own`, has `p` in it. Only a run that went on from
+/// an earlier [`unsent`] can have some that it didn't send itself. What brings something back has a later
+/// number than those it's put before, and is never joined with others.
+fn has<S>(p: &Pending<S>, id: &str, own: Option<(u64, u64)>) -> bool {
+    let within = |(from, upto)| if p.back { p.serial == upto } else { (from..=upto).contains(&p.serial) };
+    p.sent.is_some() && p.id == id || p.kept && own.is_some_and(within)
 }
 
 /// Stops sharing: the copy goes on as an ordinary document. What's kept to undo agents' changes
@@ -780,7 +888,7 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
             let mine = client == r.client;
             let prev = r.seq;
             // This copy's own change, back from the relay: what it held here if it doesn't apply.
-            let mut back = None;
+            let mut back: Option<(Vec<V::Step>, u64, Vec<u64>)> = None;
             // It had stopped fitting here. If it does fit now, since what was in its way is gone, it's
             // new to what was made here meanwhile, as another copy's change is.
             let mut gone = false;
@@ -789,14 +897,28 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
             let mut aside = false;
             let mut under = Vec::new();
             let mut cuts = Cuts::default();
-            if mine && r.pending.front().is_some_and(|p| p.sent.is_some() && p.id == id) {
+            let own = own_of(&op["steps"]).filter(|_| mine);
+            r.staged = r.staged.max(own.map_or(0, |own| own.1));
+            // Also past those another run sent, whose clock may have been ahead.
+            if let Some(Ok(n)) = id.rsplit_once(':').filter(|_| mine).map(|(_, n)| n.parse()) {
+                r.count = r.count.max(n);
+            }
+            // Those before it were dropped when their turn came.
+            let last = r.pending.iter().rposition(|p| mine && has(p, id, own));
+            for _ in 0..last.map_or(0, |last| last + 1) {
                 let p = r.pending.pop_front().expect("a pending change");
+                let steps = before.remove(0);
+                if let Some((all, ..)) = &mut back {
+                    all.extend(steps.unwrap_or(p.last));
+                    cuts.extend(p.cuts);
+                    continue;
+                }
                 serial = Some(p.serial);
                 undoes = p.undoes;
                 aside = p.back;
                 under = p.under;
                 cuts = p.cuts;
-                back = Some(match before.remove(0) {
+                back = Some(match steps {
                     Some(steps) => (steps, prev, Vec::new()),
                     None => {
                         gone = true;
@@ -804,6 +926,8 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                     }
                 });
             }
+            // One an earlier run made, which this one never had, is as new here as someone else's.
+            gone |= back.is_none();
             let undo = op["steps"]["undo"] == true;
             let applied = apply_sent(v, &op["steps"], &mut r.media, &r.recent, base, &client);
             // Whoever undid the agent's changes hears that they're back.
@@ -1239,6 +1363,8 @@ pub trait TestPeer {
     fn collab_start(&mut self, client: &str);
     fn collab_take(&mut self) -> Option<Value>;
     fn collab_receive(&mut self, op: &Value) -> bool;
+    fn collab_unsent(&mut self) -> Value;
+    fn collab_put_back(&mut self, changes: &Value, count: u64) -> usize;
 }
 
 /// Copies of one shared document and an in-memory relay that orders what they send (for tests).
@@ -1246,6 +1372,8 @@ pub struct TestRoom<V> {
     pub views: Vec<V>,
     pub seq: u64,
     pub queue: Vec<Value>,
+    /// What every copy has had, for one that starts again.
+    pub had: Vec<Value>,
 }
 
 impl<V: TestPeer> TestRoom<V> {
@@ -1253,7 +1381,13 @@ impl<V: TestPeer> TestRoom<V> {
         for (i, v) in views.iter_mut().enumerate() {
             v.collab_start(&format!("c{i}"));
         }
-        Self { views, seq: 0, queue: Vec::new() }
+        Self { views, seq: 0, queue: Vec::new(), had: Vec::new() }
+    }
+
+    /// Copy `i` quits, and goes on as `fresh`, the document as everyone opened it. Everything it kept
+    /// goes through text, as on a disk.
+    pub fn restart(&mut self, i: usize, fresh: V) {
+        go_on(&mut self.views[i], i, fresh, &self.had, self.seq);
     }
 
     pub fn send(&mut self, i: usize) {
@@ -1269,6 +1403,7 @@ impl<V: TestPeer> TestRoom<V> {
             for v in &mut self.views {
                 v.collab_receive(&op);
             }
+            self.had.push(op);
         }
     }
 
@@ -1295,6 +1430,35 @@ impl<V: TestPeer> TestRoom<V> {
     }
 }
 
+/// `was`, copy `i` of a document of which it `had` those changes, quits, and `fresh` takes its place.
+/// `seq` only goes up, so no id comes twice.
+pub fn go_on<V: TestPeer>(was: &mut V, i: usize, mut fresh: V, had: &[Value], seq: u64) {
+    let unsent = was.collab_unsent().to_string();
+    let unsent: Value = serde_json::from_str(&unsent).unwrap();
+    fresh.collab_start(&format!("c{i}"));
+    for op in had {
+        fresh.collab_receive(op);
+    }
+    let taken = fresh.collab_put_back(&unsent, 1000 * (seq + 1));
+    assert_eq!(taken, unsent.as_array().unwrap().len(), "copy {i} lost changes: {unsent}");
+    *was = fresh;
+}
+
+/// Copy `i` crashed: `fresh` once it has the changes it `had`, with what was unsent as it was `noted` a
+/// while before. `run` counts its crashes.
+pub fn after_crash<V: TestPeer>(mut fresh: V, i: usize, had: &[Value], noted: &(usize, Value), run: u64) -> V {
+    fresh.collab_start(&format!("c{i}"));
+    for op in &had[..noted.0] {
+        fresh.collab_receive(op);
+    }
+    // Another run's numbers are lower, as its time is.
+    fresh.collab_put_back(&noted.1, 1_000_000 * run);
+    for op in &had[noted.0..] {
+        fresh.collab_receive(op);
+    }
+    fresh
+}
+
 /// A relay with a clock of its own and a connection to each copy that takes time, for tests of
 /// what a slow connection does. Milliseconds. Copy 0 is the host's.
 pub struct TestNet {
@@ -1307,12 +1471,27 @@ pub struct TestNet {
     down: Vec<VecDeque<(f64, Value)>>,
     /// How many changes each copy sent.
     pub sent: Vec<usize>,
+    /// What each copy has had, for one that starts again.
+    pub had: Vec<Vec<Value>>,
+    /// A copy that isn't connected: what it makes waits.
+    away: Option<usize>,
+    /// How often one crashed.
+    runs: u64,
 }
 
 impl TestNet {
     pub fn new(one_way: &[f64]) -> TestNet {
         let n = one_way.len();
-        TestNet { now: 0.0, one_way: one_way.to_vec(), up: VecDeque::new(), down: vec![VecDeque::new(); n], sent: vec![0; n] }
+        TestNet {
+            now: 0.0,
+            one_way: one_way.to_vec(),
+            up: VecDeque::new(),
+            down: vec![VecDeque::new(); n],
+            sent: vec![0; n],
+            had: vec![Vec::new(); n],
+            away: None,
+            runs: 0,
+        }
     }
 
     /// The random rounds a test goes through: `usual` of them, or `ROUNDS` from `FIRST` on, to look
@@ -1325,6 +1504,9 @@ impl TestNet {
 
     /// Sends what copy `i` has to send, as the page does after each edit and each arrival.
     pub fn flush<V: TestPeer>(&mut self, room: &mut TestRoom<V>, i: usize) {
+        if self.away == Some(i) {
+            return;
+        }
         while let Some(op) = room.views[i].collab_take() {
             self.sent[i] += 1;
             let at = self.now + self.one_way[i];
@@ -1353,12 +1535,41 @@ impl TestNet {
                     self.now = at;
                     let Some((_, op)) = self.down[i].pop_front() else { break };
                     room.views[i].collab_receive(&op);
+                    self.had[i].push(op);
                     self.flush(room, i);
                 }
                 _ => break,
             }
         }
         self.now = self.now.max(t);
+    }
+
+    /// Copy `i` quits, and goes on as `fresh`, the document as everyone opened it. What's on its way still
+    /// gets there.
+    pub fn restart<V: TestPeer>(&mut self, room: &mut TestRoom<V>, i: usize, fresh: V) {
+        go_on(&mut room.views[i], i, fresh, &self.had[i], room.seq);
+    }
+
+    /// What copy `i` writes to its disk now and then: what's unsent, and on how many changes.
+    pub fn note<V: TestPeer>(&self, room: &mut TestRoom<V>, i: usize) -> (usize, Value) {
+        (self.had[i].len(), room.views[i].collab_unsent())
+    }
+
+    /// Copy `i` crashes. What it heard is all on its disk, but what's unsent is as it was `noted`. It goes
+    /// on as `fresh`, not connected until [`Self::back`].
+    pub fn crash<V: TestPeer>(&mut self, room: &mut TestRoom<V>, i: usize, fresh: V, noted: &(usize, Value)) {
+        self.runs += 1;
+        room.views[i] = after_crash(fresh, i, &self.had[i], noted, self.runs);
+        self.away = Some(i);
+    }
+
+    /// It's connected again: first it hears what the relay has, with what it sent before the crash.
+    pub fn back<V: TestPeer>(&mut self, room: &mut TestRoom<V>, i: usize) {
+        while self.up.iter().any(|u| u.1 == i) || !self.down[i].is_empty() {
+            self.until(room, self.now + 1.0);
+        }
+        self.away = None;
+        self.flush(room, i);
     }
 
     /// Runs until nothing is on its way, and returns how long that took.

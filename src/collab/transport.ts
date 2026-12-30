@@ -150,11 +150,45 @@ export async function publish(session: string, local: Invite): Promise<Published
   return published(await invoke<PublishedInfo>('collab_publish', { session, token: local.token, build: BUILD }))
 }
 
-/** Ends hosting: the relay tells everyone and forgets the session. */
-export async function unhost(session: string): Promise<void> {
+/** Ends hosting, or with `pause` until the document is opened again: the relay tells everyone. */
+export async function unhost(session: string, pause = false): Promise<void> {
   if (!isTauri) return
   const { invoke } = await import('@tauri-apps/api/core')
-  await invoke('collab_unshare', { session })
+  await invoke('collab_unshare', { session, pause })
+}
+
+/** A document whose sharing was paused (`GoneOn` in src-tauri/src/collab/mod.rs). */
+export type GoneOn =
+  | {
+      /** It's shared again, and `localUrl` has the document with every change. */
+      state: 'shared'
+      session: string
+      token: string
+      hostKey: string
+      localUrl: string
+      name: string
+      kind: string
+      /** How many of the changes the document's file has; null when it isn't what Writan saved. */
+      saved: number | null
+    }
+  /** Something else changed the file, so its session stays paused. */
+  | { state: 'changed'; session: string }
+
+/** Goes on sharing the document at `path`, which now has the bytes `sha` is the digest of. Null when
+ * its sharing isn't paused. */
+export async function resume(path: string, sha: string): Promise<GoneOn | null> {
+  await resetNative()
+  await listenOnce()
+  const { invoke } = await import('@tauri-apps/api/core')
+  return invoke<GoneOn | null>('collab_resume', { path, sha })
+}
+
+/** Goes on sharing a paused session's document, whatever its file is now. */
+export async function resumeApart(session: string): Promise<GoneOn> {
+  await resetNative()
+  await listenOnce()
+  const { invoke } = await import('@tauri-apps/api/core')
+  return invoke<GoneOn>('collab_resume_apart', { session })
 }
 
 /** Gives an internet-shared session a new code; the old one stops working. */
@@ -209,9 +243,9 @@ export interface Back {
  * Joins a session found with a code (`writan-p2p://…`) as `name`. Resolves once the sharer
  * has let this copy in, with the token for the hello and, for a person, the seat their agents join
  * with. An agent joins with its person's seat (`as`), and closing the Join dialog doesn't give it
- * up.
+ * up. In the app, `keep` has what it hears kept on this computer (`Who` in src-tauri/src/collab/guests.rs).
  */
-export async function connectP2p(url: string, name: string, events: TransportEvents, as?: Back): Promise<{ transport: Transport; token: string; seat: string }> {
+export async function connectP2p(url: string, name: string, events: TransportEvents, as?: Back, keep?: Record<string, string>): Promise<{ transport: Transport; token: string; seat: string }> {
   // Numbered before anything waits, so `cancelJoins` covers it from the start, even when Rust
   // hears the cancel first.
   const attempt = as && !as.attended ? null : ++joinAttempts
@@ -220,7 +254,7 @@ export async function connectP2p(url: string, name: string, events: TransportEve
   const { invoke } = await import('@tauri-apps/api/core')
   let joined: { token: string; seat: string } | undefined
   const { transport } = await native(async (channel) => {
-    const info = await invoke<{ conn: number; token: string; seat: string }>('collab_connect_p2p', { url, name, attempt, seat: as?.seat ?? null, agent: as?.agent ?? null, resume: as?.resume ?? false, engine: BUILD.engine, events: channel })
+    const info = await invoke<{ conn: number; token: string; seat: string }>('collab_connect_p2p', { url, name, attempt, seat: as?.seat ?? null, agent: as?.agent ?? null, resume: as?.resume ?? false, engine: BUILD.engine, keep: keep ?? null, events: channel })
     joined = info
     return info.conn
   }, events)
