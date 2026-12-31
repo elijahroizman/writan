@@ -89,8 +89,13 @@
 .img-stage.tool-line,
 .img-stage.tool-arrow,
 .img-stage.tool-box,
+.img-stage.tool-erase,
 .img-stage.tool-crop {
   cursor: crosshair;
+}
+
+.img-stage.tool-text {
+  cursor: text;
 }
 
 /* Centered while smaller than the window, scrollable from its edges once bigger. */
@@ -114,6 +119,22 @@
 
 .img-overlay {
   pointer-events: none;
+}
+
+/* Set and wrapped the way drawEdit in viewer.ts puts it on the picture. */
+.img-text {
+  position: absolute;
+  width: max-content;
+  min-width: 2ch;
+  font-weight: 600;
+  letter-spacing: normal;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 1;
+  outline: 1px dashed var(--accent);
+  outline-offset: 2px;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .img-toolbar {
@@ -169,8 +190,7 @@
   border-color: var(--accent);
 }
 
-.img-crop-bar .btn,
-.img-text-btn {
+.img-crop-bar .btn {
   height: 28px;
 }
 
@@ -208,7 +228,8 @@
   background: var(--hover);
 }
 
-.img-status {
+.img-status,
+.img-editor > .converted-note {
   position: absolute;
   right: 12px;
   bottom: 8px;
@@ -220,6 +241,14 @@
   font-variant-numeric: tabular-nums;
   pointer-events: none;
   opacity: 0.9;
+}
+
+.img-editor > .converted-note {
+  right: auto;
+  left: 12px;
+  /* Clear of the picture's size and zoom in the other corner. */
+  max-width: calc(100% - 260px);
+  white-space: nowrap;
 }
 
 .img-error {

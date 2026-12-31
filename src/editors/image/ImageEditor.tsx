@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
+import { ConvertedNote } from '../../components/ConvertedNote'
 import { FindBar } from '../../components/Workbench'
 import { documentReady } from '../../lib/analytics/documents'
 import { registerActiveEditorFocus } from '../../lib/editorFocus'
@@ -38,7 +39,11 @@ export default function ImageEditor({ tab, active }: EditorProps) {
     })
     instance.current = viewer
     const unregister = registerEditor(tab.id, {
-      getBytes: () => viewer.getBytes(),
+      getBytes: (to) => viewer.getBytes(to),
+      prepareSave: () => viewer.finishText(),
+      commitPending: async () => viewer.finishText(),
+      busy: () => viewer.typing(),
+      committedBytes: () => viewer.getBytes(),
       preview: viewer.preview,
       // How it's drawn: the previews up to 1.2.0, on white paper, are drawn again.
       previewKey: () => '2',
@@ -80,6 +85,7 @@ export default function ImageEditor({ tab, active }: EditorProps) {
   return (
     <div className="img-editor">
       <div className="img-editor-host" ref={host} />
+      {(tab.dirty || tab.savedFrom) && <ConvertedNote tab={tab} />}
       <FindBar
         open={findOpen}
         onClose={() => {
