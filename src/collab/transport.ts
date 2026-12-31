@@ -198,6 +198,8 @@ export interface Where {
   seat: string
   /** For whoever has it there, who may not know yet. */
   pass?: string
+  /** The proof. When others went on without whoever had it, the last one has the list they lost first. */
+  signed?: { without?: { votes?: [{ turn: number }, ...unknown[]] } | null }[]
   /** It's its owner's. Only this page's. */
   home?: boolean
 }
@@ -217,6 +219,12 @@ export async function readyFor(id: string, offer: string, home: { invite: string
   await listenOnce()
   const { invoke } = await import('@tauri-apps/api/core')
   return invoke<string>('collab_ready', { id, offer, home, build: BUILD })
+}
+
+/** Where others reach this computer for a session it's in as `client` with its copy `id`, as it could have that next. Signed. */
+export async function reached(id: string, client: string): Promise<{ to: string; by: unknown }> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  return invoke('collab_reached', { id, client })
 }
 
 /** An offer that never counted. */

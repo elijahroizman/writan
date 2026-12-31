@@ -22,11 +22,14 @@ pub use tungstenite::{Bytes, Utf8Bytes};
 
 use super::names::{Name, Names};
 use super::store::{self, AsGuest, Contents, Head, History, Note};
-use super::turns::{Place, Step};
-pub use handover::{Offer, Passed, Signs};
+use super::turns::{Keys, Place, Step, Voter};
+pub use handover::{Offer, Passed};
+pub use roster::{known, passed_from, Next, AWAY, NEXT};
 
 #[path = "handover.rs"]
 mod handover;
+#[path = "roster.rs"]
+mod roster;
 
 /// Leading magic byte identifying a binary envelope frame:
 /// `[BINARY_MAGIC][header_len: u32 BE][UTF-8 JSON header][raw binary payload]`.
@@ -173,6 +176,10 @@ struct Member {
     presence: Option<Box<RawValue>>,
     /// Its Writan can have the session when the host leaves (`handover.rs`): an app, that keeps a copy.
     can_host: bool,
+    /// Where that can be reached, once it said so (`roster.rs`).
+    at: Option<Voter>,
+    /// The last it was told of who counts.
+    told: u64,
 }
 
 /// Someone the host let in. The seat itself, which they and their agents come back with, is a
@@ -252,12 +259,26 @@ struct Session {
     host_first: Option<String>,
     /// Someone was asked to have it.
     handing: Option<handover::Handing>,
+    /// Someone proved a later turn to the owner while others were here (`Relay::is_elsewhere`).
+    claimed: bool,
+    /// It went on for whoever came to it, and nobody here has asked for it yet.
+    alone: bool,
+    /// Someone was removed since the turn it's in ([`Session::turn_after_removal`]).
+    is_due: bool,
     /// Someone else has it, as soon as the file here says so.
     leaving: Option<Passed>,
     /// Where it is in the turn it has here, for others.
     at: Place,
     /// For someone who has it for its owner: their own copy, and the way to the owner.
     guest: Option<AsGuest>,
+    /// Where this computer can be reached for it.
+    to: Option<String>,
+    /// Who counts if it's lost, as everyone heard it last, and when this began: the numbers go up from there, so that they
+    /// also do when Writan starts again.
+    said: Option<roster::Said>,
+    started: u64,
+    /// Whose connection was lost a moment ago.
+    missing: Vec<roster::Missing>,
 }
 
 struct GoneMember {
@@ -293,8 +314,17 @@ impl Session {
             host_first: None,
             handing: None,
             leaving: None,
+            claimed: false,
+            alone: false,
+            is_due: false,
             at: Place::default(),
             guest: None,
+            to: None,
+            said: None,
+            started: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |t| t.as_millis() as u64),
+            missing: Vec::new(),
         }
     }
 
@@ -362,6 +392,7 @@ impl Session {
                     first,
                 };
                 self.seats.insert(seat, who);
+                self.is_due |= removed;
             }
             Note::Claim {
                 client,
@@ -424,7 +455,7 @@ impl Session {
                 }
                 self.know_owner();
             }
-            Note::Turn(Step::Held(place)) => self.at = place,
+            Note::Turn(Step::Held(place)) => (self.at, self.is_due) = (place, false),
             // (It isn't here any more then, and comes back with a turn that's held.)
             Note::Passed(_) | Note::Turn(_) => {}
             Note::Back { .. } | Note::End => {}
@@ -506,6 +537,8 @@ struct Conn {
 struct Joined {
     client: String,
     host: bool,
+    /// They said that they're leaving.
+    bye: bool,
 }
 
 pub struct Relay {
@@ -515,8 +548,10 @@ pub struct Relay {
     paused: HashSet<String>,
     /// Where sessions went that this computer passed on, for those who come here for them.
     passed: HashMap<String, Passed>,
-    /// Signs where a session goes, with the key of the address that `Place::to` of the turn here names.
-    signs: Option<Signs>,
+    /// What this computer signs with, as the address that `Place::to` of the turn here names.
+    keys: Option<Keys>,
+    /// What was handled last was only a change or a caret.
+    only_typed: bool,
     conns: HashMap<ConnId, Conn>,
 }
 
@@ -885,7 +920,8 @@ impl Relay {
             sessions: HashMap::new(),
             paused: HashSet::new(),
             passed: HashMap::new(),
-            signs: None,
+            keys: None,
+            only_typed: false,
             conns: HashMap::new(),
         }
     }
@@ -1180,11 +1216,21 @@ impl Relay {
         let host = s.members.iter().find(|m| m.host).map(|m| m.conn);
         let end = json(&serde_json::json!({ "t": "end", "reason": "removed" }));
         out.extend(conns.iter().map(|&c| Outgoing::Send(c, end.clone())));
+        let clients: Vec<String> = clients.into_iter().cloned().collect();
         for conn in conns {
             out.extend(self.disconnect(conn));
             out.push(Outgoing::Close(conn));
         }
         out.extend(host.map(|h| Outgoing::Send(h, removed)));
+        let (keys, s) = (self.keys.as_ref(), self.sessions.get_mut(session));
+        if let Some((keys, s)) = keys.zip(s) {
+            s.missing.retain(|m| !clients.iter().any(|c| m.is(c)));
+            // Before anyone hears of it as well.
+            let held = s.turn_after_removal(session, keys);
+            out.splice(1..1, held.into_iter().flatten());
+            // Whoever is asked to have it was asked for the turn before, with that person in it.
+            out.extend(self.asked_anew(session));
+        }
         out
     }
 
@@ -1292,6 +1338,7 @@ impl Relay {
                 ),
             };
         }
+        self.only_typed = matches!(&*tag.t, "op" | "presence");
         match &*tag.t {
             "op" => match serde_json::from_str::<OpIn>(text) {
                 Ok(op) => match self.hold_back(conn, text) {
@@ -1346,6 +1393,7 @@ impl Relay {
             "settled" => self.settled(conn),
             "hand-over" => self.hand_over(conn),
             "ready" | "cannot" => self.answered(conn, text),
+            "at" => self.says_where(conn, text),
             // The app removes people through `Server::remove`, since its endpoints have to know too.
             "remove" => match serde_json::from_str::<RemoveIn>(text) {
                 Ok(r) => {
@@ -1368,6 +1416,8 @@ impl Relay {
                 Err(e) => vec![error(conn, "bad-message", &format!("Bad hold: {e}"))],
             },
             "bye" => {
+                let joined = self.conns.get_mut(&conn).and_then(|c| c.joined.as_mut());
+                joined.into_iter().for_each(|j| j.bye = true);
                 let mut out = self.disconnect(conn);
                 out.push(Outgoing::Close(conn));
                 out
@@ -1393,6 +1443,9 @@ impl Relay {
         session.let_go(conn);
         if let Some(i) = session.members.iter().position(|m| m.conn == conn) {
             let m = session.members.remove(i);
+            if !joined.bye {
+                Self::is_missing(session, &m);
+            }
             session.was_here(GoneMember {
                 client: m.client,
                 name: m.name,
@@ -1845,12 +1898,16 @@ impl Relay {
             owner,
             presence: None,
             can_host: hello.can_host,
+            at: None,
+            told: 0,
         };
+        session.missing.retain(|m| !m.is(&member.client));
         broadcast(session, None, &join_of(session, &member), &mut out);
         session.members.push(member);
         self.conns.get_mut(&conn).expect("connected").joined = Some(Joined {
             client: hello.client,
             host,
+            bye: false,
         });
         if was_asked {
             out.extend(self.asked_anew(&session_id));

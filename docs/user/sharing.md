@@ -32,8 +32,8 @@ The file stays with the person sharing, and Writan saves everyone's changes ther
 When you close the tab or quit Writan, the others can go on editing without you. Open the same file again and you get everything they did, and share it again yourself. The people you let in come along, and there's a new code for anyone else.
 
 - The document goes to whoever joined first and has the app. They can't let anyone in, remove people or stop sharing: that stays yours.
-- When nobody has the app, or after a crash, sharing pauses instead until you open the file again.
-- If whoever has it can't be reached when you're back, you see your last version. You can edit it, and the changes go together once their Writan is running again. They don't have to open the document.
+- When nobody has the app, sharing pauses instead until you open the file again.
+- If whoever has it can't be reached when you're back, you see your last version and can edit it. After a minute you share it again yourself. What they did comes in once their Writan is running, and the document opens there by itself for that.
 - Writan first waits a few seconds for the others' last changes.
 - If you choose **Don't Save**, the file stays as it is. The shared version keeps the changes, so they're back when you open it.
 - If something else changed the file meanwhile, it opens as it is now and isn't shared. **Open Shared Version** opens what the others have, in its own tab.
@@ -44,6 +44,8 @@ Writan keeps a paused document for 14 days after you last had it open. Then it d
 ## If you lose the person sharing
 
 Keep editing. A bar above the document says whether they closed it or the connection dropped. Your changes go, and the others' arrive, once it's back. You don't have to be let in again.
+
+**If their computer crashes or loses its network, the others go on without them after a minute.** That takes more than half of the people who had it open in the app, the person sharing included. If that's only the two of you, you wait for each other. Everything comes together once they're back, also what they did meanwhile, and they share it again.
 
 You can close the document or quit Writan meanwhile, and a crash loses nothing either. Writan keeps your copy on your computer. After you quit with changes that haven't gone, it opens again by itself. Otherwise, open it from **Shared with me**.
 
@@ -74,7 +76,7 @@ Your name shows to people you share with, and signs your comments and tracked ch
 ## Limits
 
 - When you start sharing, and each time you open the shared document again, your undo history starts over.
-- Everyone's changes go through the computer of the person sharing. While they don't have the document open, the others can't see each other's changes.
+- Everyone's changes go through one computer: that of the person sharing, or of whoever has the document for them. While nobody has it, you can't see each other's changes.
 - Everyone needs a version of Writan that edits the same way, which usually means the same version. If yours doesn't match, Writan says what to do. The browser link always opens the right version.
 - Documents with a password can't be shared.
 - One change can be at most 67 MB. A bigger one, such as a huge picture, is taken out again.

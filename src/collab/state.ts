@@ -377,6 +377,17 @@ if (isTauri) {
   collabHooks.goOn = async (tabId, path, bytes) => (await import('./session')).goOn(tabId, path, bytes)
   collabHooks.goOnApart = async (session) => (await import('./session')).goOnApart(session)
   collabHooks.goOnKept = async (id) => (await import('./session')).openKept(id)
+  collabHooks.bringLeft = async () => {
+    const { invoke } = await import('@tauri-apps/api/core')
+    const { listen } = await import('@tauri-apps/api/event')
+    // Usually there's nothing, and then no code for sharing has to load.
+    const bring = async () => {
+      const left = await invoke<string[] | null>('shared_kept_left', { closed: false }).catch(() => null)
+      if (left?.length) await (await import('./session')).bringLeft(left)
+    }
+    await listen('collab-heard', () => void bring())
+    await bring()
+  }
 }
 
 /** For tabs that are about to stop sharing: whose last changes each waits for, once that has taken

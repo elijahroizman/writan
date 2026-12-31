@@ -22,7 +22,7 @@ mod refusals;
 /// Names Writan's stream to iroh (`ALPN` in p2p.rs).
 const ALPN: &[u8] = b"writan/collab/1";
 /// The host's answers before the relay's messages are at most this long (`MAX_JOIN_FRAME`).
-const MAX_JOIN_FRAME: usize = 64 << 10;
+const MAX_JOIN_FRAME: usize = 256 << 10;
 /// Aligned with the relay's 64 MiB frame cap (`MAX_FRAME` in relay.rs) for uploads and normal frames.
 const MAX_FRAME: usize = 64 << 20;
 /// Welcome frames can bundle a snapshot plus accumulated ops above `MAX_FRAME` (`MAX_INCOMING`

@@ -12,20 +12,21 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use super::errands::{Errand, What as Told, Whereabouts};
+use super::errands::{went, Errand, What as Told, Whereabouts};
 use super::keep;
-use super::p2p::parse_invite;
-use super::relay::{Offer, Passed, Ways};
+use super::lost::Goes;
+use super::p2p::id_of;
+use super::relay::{known, passed_from, Offer, Passed, Ways};
 use super::store::{
     self, Contents, Fate, Head, Left, Note, OnDisk, OpenError, Outline, Record, Store, Way,
 };
-use super::turns::{leads, Place, Step};
+use super::turns::{Keys, Known, Place, Step};
 
 /// How long to wait for a session that was just paused to be on disk. The slowest disk a session
 /// is kept on takes less (`keep::LIMIT`).
@@ -57,6 +58,8 @@ type Sessions = HashMap<String, Session>;
 
 pub struct Paused {
     root: PathBuf,
+    /// What this computer signs with, once it's known.
+    keys: OnceLock<Keys>,
     /// Those read so far.
     sessions: Mutex<Sessions>,
     recent: Mutex<Recent>,
@@ -138,14 +141,43 @@ fn sha_of(path: &Path) -> io::Result<Option<String>> {
     Ok(Some(digest.iter().map(|b| format!("{b:02x}")).collect()))
 }
 
+/// The turn a computer had someone else's session in, and where it is by now, when others went on without it and what it had
+/// wasn't looked at yet.
+fn left(outline: &store::Outline) -> Option<(u64, &Place)> {
+    outline.head.guest.as_ref()?;
+    let held = |n: &Note| matches!(n, Note::Turn(Step::Held(_)));
+    let since = &outline.notes[outline.notes.iter().rposition(held)?..];
+    let passed = |notes: &'_ [Note]| notes.iter().rposition(|n| matches!(n, Note::Passed(_)));
+    let hop = |n: usize| match &since[n] {
+        Note::Passed(passed) => passed.hop.as_ref().map(|hop| (hop, &passed.place)),
+        _ => None,
+    };
+    let (went, place) = hop(passed(since)?)?;
+    // It's told each time that goes to someone else from there, which changes nothing about it.
+    let done = |n: &Note| matches!(n, Note::Turn(Step::Left));
+    let seen = since
+        .iter()
+        .rposition(done)
+        .and_then(|n| passed(&since[..n]));
+    let is_seen = seen
+        .and_then(hop)
+        .is_some_and(|(before, _)| (before.turn, &before.to) == (went.turn, &went.to));
+    (!is_seen).then_some((outline.last_held()?.turn, place))
+}
+
 impl Paused {
     pub fn new(root: PathBuf) -> Arc<Paused> {
         Arc::new(Paused {
             root,
+            keys: OnceLock::new(),
             sessions: Mutex::default(),
             recent: Mutex::default(),
             closed: Condvar::new(),
         })
+    }
+
+    pub fn sign_with(&self, keys: Keys) {
+        let _ = self.keys.set(keys);
     }
 
     pub fn root(&self) -> &Path {
@@ -253,6 +285,32 @@ impl Paused {
         self.sessions().get(session)?.outline.turns().at().cloned()
     }
 
+    /// What's known here of where it was.
+    pub fn knows(&self, session: &str) -> Known {
+        let sessions = self.sessions();
+        let session = sessions.get(session);
+        session.map(|s| self.known_of(s)).unwrap_or_default()
+    }
+
+    fn known_of(&self, s: &Session) -> Known {
+        let Some(keys) = self.keys.get() else {
+            return Known::default();
+        };
+        let turns = s.outline.turns();
+        let guest = s.outline.head.guest.as_ref();
+        let home = guest.and_then(|g| g.home.as_ref());
+        // (Without the way to its owner nobody counts as that.)
+        let home = guest.map(|_| home.map_or("", |home| &*home.invite));
+        let at = turns.holds().or(turns.at()).cloned().unwrap_or_default();
+        known(home, &at, keys)
+    }
+
+    /// The same, also when that's here.
+    pub fn where_now(&self, session: &str) -> Option<Place> {
+        let turns = self.sessions().get(session)?.outline.turns();
+        turns.holds().or(turns.at()).cloned()
+    }
+
     /// Whether a session is on this computer, though not open: this person's `own`, or one they have for its owner.
     pub fn holds(&self, session: &str, own: bool) -> bool {
         let sessions = self.sessions();
@@ -266,6 +324,11 @@ impl Paused {
         let sessions = self.sessions();
         let s = sessions.get(session);
         s.map_or_else(Ways::default, |s| s.outline.ways())
+    }
+
+    /// One of [`Paused::passed`].
+    pub fn passed_on(&self, session: &str) -> Option<Passed> {
+        self.sessions().get(session)?.outline.passed().cloned()
     }
 
     /// The sessions this computer passed on, for whoever comes here for one ([`super::relay::Relay::moved_to`]).
@@ -283,6 +346,39 @@ impl Paused {
         let (store, contents) = Store::open(&self.root, session)?;
         let _ = store.close().wait();
         Ok(contents)
+    }
+
+    /// What this computer had of someone else's sessions when others went on without it, and they can lack something of that.
+    /// Only a page can bring it to where it is now, so `keep` hands it to this person's own copy, which is on the disk after
+    /// that.
+    pub fn bring_left(&self, keep: impl Fn(Contents) -> Result<(), String>) {
+        let mut sessions = self.sessions();
+        for (id, s) in sessions.iter_mut().filter(|(_, s)| !s.alone) {
+            let Some((turn, place)) = left(&s.outline) else {
+                continue;
+            };
+            let done = Note::Turn(Step::Left);
+            let failed = |e| format!("{e:?}");
+            let opened = Store::open(&self.root, id).map_err(|e| format!("{e:?}"));
+            let kept = opened.and_then(|(store, contents)| {
+                let last = contents.ops().next_back().map(|op| (op.seq, op.h.clone()));
+                let last = last.unwrap_or_else(|| (0, contents.head.epoch.clone()));
+                let kept = match place.lacks(turn, &last) {
+                    true => keep(contents),
+                    false => Ok(()),
+                };
+                let written =
+                    kept.and_then(|()| store.write(&Record::Note(done.clone())).map_err(failed));
+                // Also when it can't: it may be looked at again right away.
+                let closed = store.close().wait().map_err(failed);
+                written.and(closed)
+            });
+            match kept {
+                Ok(()) => s.outline.notes.push(done),
+                // Again the next time.
+                Err(e) => eprintln!("writan: couldn't bring what was left: {e}"),
+            }
+        }
     }
 
     /// The session of someone else's document, `id` in Shared with me, when it's on this computer.
@@ -320,44 +416,99 @@ impl Paused {
         if !offer.fits(&copy) {
             return Err(OpenError::Unreadable);
         }
-        let mut sessions = self.sessions();
         let session = offer.session.clone();
-        let (store, had) = if let Some(s) = sessions.get(&session) {
-            if s.alone || s.outline.turns().holds().is_some() {
+        let notes = [Note::Offer(Box::new(offer.at_home(me)))];
+        self.take_on(&session, copy, home, &notes)
+    }
+
+    /// Has a session that nobody passed to this computer: it goes on without whoever had it (`lost.rs`), from this
+    /// person's own `copy`. `home` as in [`Paused::ready`].
+    pub fn go_on(&self, goes: &Goes, copy: Contents, home: Option<Way>) -> Result<(), OpenError> {
+        let client = copy.head.guest.as_ref().map(|g| g.client.clone());
+        let last = copy.ops().next_back().map(|op| (op.seq, op.h.clone()));
+        let last = last.unwrap_or_else(|| (0, copy.head.epoch.clone()));
+        let offer = goes.offer(&client.ok_or(OpenError::None)?, last.clone());
+        let offer = offer.map(|o| Note::Offer(Box::new(o.at_home(goes.place.to.clone()))));
+        let mut place = goes.place.clone();
+        if let Some(signed) = place.signed.pop() {
+            place.signed.push(signed.after(last));
+        }
+        let held = Note::Turn(Step::Held(place));
+        let notes: Vec<Note> = offer.into_iter().chain([held]).collect();
+        self.take_on(&goes.session, copy, home, &notes)?;
+        self.recent
+            .lock()
+            .unwrap()
+            .here
+            .insert(goes.session.clone());
+        Ok(())
+    }
+
+    /// Brings the file of a session here to where this person's `copy` of it is, with `notes` after that. For someone else's
+    /// document it's made when there's none.
+    fn take_on(
+        &self,
+        session: &str,
+        copy: Contents,
+        home: Option<Way>,
+        notes: &[Note],
+    ) -> Result<(), OpenError> {
+        let mut sessions = self.sessions();
+        let owners = !notes
+            .iter()
+            .any(|n| matches!(n, Note::Offer(o) if !o.is_owners()));
+        let (store, before) = if let Some(s) = sessions.get(session) {
+            let turns = s.outline.turns();
+            let old = |n: &Note| matches!(n, Note::Turn(Step::Held(at)) if !turns.is_news(at));
+            if s.alone || turns.holds().is_some() || notes.iter().any(old) {
                 return Err(OpenError::Busy);
             }
-            let (store, before) = Store::open(&self.root, &session)?;
-            (store, before.outline().last_seq)
+            let (store, before) = Store::open(&self.root, session)?;
+            (store, before)
         } else {
             // The owner has one for as long as they share it.
-            let guest = copy.head.guest.clone().filter(|_| !offer.is_owners());
+            let guest = copy.head.guest.clone().filter(|_| !owners);
             let mut guest = guest.ok_or(OpenError::None)?;
             guest.home = home;
             let head = Head {
                 v: store::VERSION,
-                session: session.clone(),
+                session: session.to_owned(),
                 guest: Some(guest),
                 ..copy.head.clone()
             };
-            (Store::create(&self.root, &head, &copy.opening)?, 0)
+            let store = Store::create(&self.root, &head, &copy.opening)?;
+            let empty = Contents {
+                head,
+                opening: Vec::new(),
+                records: Vec::new(),
+                cut: 0,
+            };
+            (store, empty)
         };
+        // It can have been here in a history that others didn't go on with (`docs/internals/two-histories.md`).
+        let same = before.ops().zip(copy.ops()).take_while(|(a, b)| a.h == b.h);
+        let both = same.count() as u64;
+        let last = before.ops().next_back().map_or(0, |op| op.seq);
+        let back = (both < last).then_some(Record::Note(Note::Back { to: both }));
         let later = copy
-            .records
-            .iter()
-            .filter(|r| matches!(r, Record::Op(op) if op.seq > had));
-        let offer = Record::Note(Note::Offer(Box::new(offer.at_home(me))));
-        let written = later.chain([&offer]).try_for_each(|r| store.write(r));
+            .ops()
+            .filter(|op| op.seq > both)
+            .cloned()
+            .map(Record::Op);
+        let notes = notes.iter().cloned().map(Record::Note);
+        let mut all = back.into_iter().chain(later).chain(notes);
+        let written = all.try_for_each(|r| store.write(&r));
         let closed = written.and(store.close().wait());
-        sessions.remove(&session);
+        sessions.remove(session);
         closed.map_err(|e| OpenError::Io(io::Error::other(format!("{e:?}"))))?;
         let mut used = SystemTime::now();
-        let outline = Box::new(store::outline(&self.root, &session, &mut used)?);
+        let outline = Box::new(store::outline(&self.root, session, &mut used)?);
         let s = Session {
             outline,
             used,
             alone: false,
         };
-        sessions.insert(session, s);
+        sessions.insert(session.to_owned(), s);
         Ok(())
     }
 
@@ -378,9 +529,9 @@ impl Paused {
         }
     }
 
-    /// Someone says where a session is. With the pass this computer is ready for, it's here from now on. And its owner
-    /// goes by what whoever has it says themselves (`by_holder`), if they prove it. What's known of it then, and whether
-    /// that was news.
+    /// Someone says where a session is. With the pass this computer is ready for, it's here from now on. And its owner, or
+    /// whoever once had it, goes by what whoever has it says themselves (`by_holder`), if they prove it. What's known of it
+    /// then, and whether that was news.
     pub fn hear(&self, session: &str, place: &Place, by_holder: bool) -> (Whereabouts, bool) {
         let mut sessions = self.sessions();
         let Some(s) = sessions.get_mut(session) else {
@@ -392,29 +543,48 @@ impl Paused {
             return (known, false);
         };
         let turns = s.outline.turns();
-        let id = |invite: &str| Some(parse_invite(invite).ok()?.addr.id);
-        let from = |at: &Place| Some((at.turn, id(&at.to)?));
-        let news = |at: &Place| {
-            (place.turn, &place.to) != (at.turn, &at.to)
-                && from(at).is_some_and(|from| leads(session, from, place, id))
+        let guest = s.outline.head.guest.as_ref();
+        let home = guest.and_then(|g| g.home.as_ref());
+        let owner = home.and_then(|home| id_of(&home.invite));
+        let known = self.known_of(s);
+        let proven = known.check(session, place, id_of).zip(self.keys.get());
+        let passed = proven.map(|(place, keys)| {
+            let passed = passed_from(&s.outline, &place, owner, keys);
+            (place, passed)
+        });
+        // (The same turn can be reached in another way by now.)
+        let is_news = |at: &Place| {
+            // Or whoever has it says it with this person's seat, after someone else said it without.
+            let differs = place.to != at.to || at.seat.is_empty() && !place.seat.is_empty();
+            place.turn > at.turn || place.turn == at.turn && differs
         };
-        let owner = s.outline.head.guest.is_none();
+        // Then the pass is still to come, and this computer waits for that.
+        let is_here = id_of(&place.to)
+            .zip(self.keys.get())
+            .is_some_and(|(to, keys)| keys.of(&to).is_some());
         let offer = s
             .outline
             .offered()
             .filter(|_| turns.opens(place.turn, &place.pass));
-        let held = offer.and_then(|o| o.held(&place.pass, &place.signed, id));
-        let step = if let Some(held) = held {
-            Some(Step::Held(held))
-        } else if owner && by_holder && turns.at().is_some_and(news) {
-            Some(Step::Heard(place.clone()))
+        let held = offer.and_then(|o| o.held(&place.pass, &place.signed, known.owners, id_of));
+        let note = if let Some(held) = held {
+            Some(Note::Turn(Step::Held(held)))
+        } else if turns.holds().is_some_and(|here| place.turn > here.turn) {
+            // Others went on without this computer.
+            passed.map(|(_, passed)| Note::Passed(Box::new(passed)))
+        } else if by_holder && !is_here && turns.at().is_some_and(is_news) {
+            // When those went on from a turn of this computer's, whoever comes here goes there, and not to whom it passed it.
+            passed.and_then(|(place, passed)| match passed.knows_seats() {
+                true => Some(Note::Passed(Box::new(passed))),
+                false => guest.is_none().then_some(Note::Turn(Step::Heard(place))),
+            })
         } else {
             None
         };
-        let news = step.is_some();
-        if let Some(step) = step {
-            let holds = matches!(step, Step::Held(_));
-            if self.note(session, s, Note::Turn(step)).is_err() {
+        let news = note.is_some();
+        if let Some(note) = note {
+            let holds = matches!(note, Note::Turn(Step::Held(_)));
+            if self.note(session, s, note).is_err() {
                 return (Whereabouts::Unclear, false);
             }
             if holds {
@@ -454,6 +624,20 @@ impl Paused {
         })
     }
 
+    /// Whether a session of someone else's is on this computer, or was, and whoever has this seat (its hash) never gets in with
+    /// it. Someone who missed a turn can come with one from before that.
+    pub fn refuses(&self, session: &str, seat: &str) -> bool {
+        let sessions = self.sessions();
+        sessions.get(session).is_some_and(|s| {
+            let theirs = s.outline.head.guest.is_some();
+            let gets_in = match s.outline.passed() {
+                Some(passed) => passed.for_seat(seat).is_some(),
+                None => s.outline.turns().holds().is_none() || s.outline.lets_in(seat),
+            };
+            theirs && !gets_in
+        })
+    }
+
     /// How others have to be able to reach this computer because of a session that went from one to another: it has one of
     /// someone else's or could get one, or someone may come here for one of its own.
     pub fn listens(&self) -> Ways {
@@ -490,7 +674,17 @@ impl Paused {
                         seat: String::new(),
                         ..at.clone()
                     },
+                    seat: String::new(),
                 });
+            }
+            if let Some(at) = turns.holds() {
+                let home = s.outline.head.guest.as_ref().and_then(|g| g.home.as_ref());
+                let owner = home.and_then(|home| id_of(&home.invite));
+                all.extend(
+                    went(id, &at.signed, at)
+                        .into_iter()
+                        .filter(|e| owner.is_none() || id_of(&e.to) != owner),
+                );
             }
             let home = s.outline.head.guest.as_ref().and_then(|g| g.home.as_ref());
             let offer = s.outline.offer();
@@ -500,6 +694,7 @@ impl Paused {
                     to: home.invite.clone(),
                     what: Told::Has,
                     place: at.for_owner(&offer.host_key),
+                    seat: home.seat.clone(),
                 });
             }
         }

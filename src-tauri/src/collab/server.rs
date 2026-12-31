@@ -29,6 +29,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use iroh::EndpointId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener as AsyncTcpListener, TcpStream as AsyncTcpStream};
 use tokio::sync::{mpsc, watch};
@@ -40,12 +41,14 @@ use tungstenite::protocol::WebSocketConfig;
 use super::codes::{self, Found, SharedCodes};
 use super::errands::{Errand, What, Whereabouts, NEWS};
 use super::keep::{self, Done, Keeper};
+use super::lost::{Answer, Ask, Goes, Lost};
 use super::mcp::{self, Mcp, SharedMcp};
+use super::p2p::id_of;
 use super::paused::Paused;
-use super::relay::{Bytes, ConnId, Outgoing, Policy, Relay, Seat, Signs, Ways, MAX_FRAME};
+use super::relay::{Bytes, ConnId, Next, Outgoing, Policy, Relay, Seat, Ways, AWAY, MAX_FRAME};
 use super::socket::{pump, runtime, Cmd, Incoming};
-use super::store::{Head, Note, OnDisk, OpenError, Record, Store, StoreError};
-use super::turns::Place;
+use super::store::{Contents, Head, Note, OnDisk, OpenError, Record, Store, StoreError, Way};
+use super::turns::{Keys, Place};
 
 /// A connection must finish its handshake and send its hello within this long.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -68,6 +71,8 @@ struct State {
     queues: HashMap<ConnId, mpsc::UnboundedSender<Cmd>>,
     next: ConnId,
     keep: Option<Keep>,
+    /// The sessions this computer is in as a guest, which their holder can be lost from.
+    lost: Option<Arc<Mutex<Lost>>>,
 }
 
 /// Makes a session's file.
@@ -166,7 +171,11 @@ impl State {
         });
     }
 
-    fn pass(&mut self, session: &str, out: Vec<Outgoing>) {
+    fn pass(&mut self, session: &str, mut out: Vec<Outgoing>) {
+        out.extend(self.relay.tell_next(session));
+        for client in self.relay.missing_since(session) {
+            self.after(AWAY, session, move |relay, id| relay.is_gone(id, &client));
+        }
         if let Some(lock) = self.relay.asks_since(session) {
             self.after(ANSWERS, session, move |relay, id| {
                 relay.took_too_long(id, &lock)
@@ -228,8 +237,8 @@ impl State {
     fn leave(&mut self, session: &str) {
         let keeper = self.keep.as_ref().and_then(|k| k.sessions.get(session));
         if self.relay.is_leaving(session) && keeper.is_none_or(|k| k.waited().is_none()) {
-            self.relay.has_left(session);
-            self.pass(session, Vec::new());
+            let out = self.relay.has_left(session);
+            self.pass(session, out);
             NEWS.notify_one();
         }
     }
@@ -474,6 +483,12 @@ impl RelayBridge {
         }
     }
 
+    /// Whether nobody gets in with this seat (its hash), of a session that isn't open here ([`Paused::refuses`]).
+    pub fn refuses(&self, session: &str, seat: &str) -> bool {
+        let is_open = self.state.lock().unwrap().relay.has_session(session);
+        !is_open && self.paused().is_some_and(|p| p.refuses(session, seat))
+    }
+
     /// See `Relay::moved_to`.
     pub fn moved_to(&self, session: &str, seat: &str) -> Option<Place> {
         self.state.lock().unwrap().relay.moved_to(session, seat)
@@ -484,34 +499,163 @@ impl RelayBridge {
         state.keep.as_ref().map(|k| k.paused.clone())
     }
 
-    /// Someone says where a session is, which can mean that it's here from now on ([`Paused::hear`]). What this
-    /// computer knows of it then, and whether that's news. Waits for the disk.
+    /// Someone says where a session is, which can mean that it's here from now on ([`Paused::hear`]), or not any more. What
+    /// this computer knows of it then, and whether that's news. Waits for the disk.
     pub fn hear(&self, session: &str, place: &Place, by_holder: bool) -> (Whereabouts, bool) {
-        if let Some(at) = self.state.lock().unwrap().relay.at(session) {
-            return (Whereabouts::Here(at.turn), false);
+        let here = {
+            let mut state = self.state.lock().unwrap();
+            let turn = state.relay.at(session).map(|at| at.turn);
+            turn.map(|turn| {
+                let Some(out) = state.relay.is_elsewhere(session, place) else {
+                    return (turn, false);
+                };
+                state.pass(session, out);
+                let at = state.relay.at(session).filter(|at| at.turn > place.turn);
+                (at.map_or(place.turn, |at| at.turn), true)
+            })
+        };
+        match here {
+            Some((turn, true)) if turn > place.turn => {
+                // Its owner has it in a later turn now. Nobody hears that before it's on disk.
+                self.is_written(session);
+                NEWS.notify_one();
+                return (Whereabouts::Here(turn), false);
+            }
+            Some((turn, false)) => return (Whereabouts::Here(turn), false),
+            Some((turn, true)) => {
+                // Its file can have something to bring there, which is only known once it's closed.
+                self.wait(|state| state.relay.has_session(session));
+                return (Whereabouts::There(turn), true);
+            }
+            None => {}
+        }
+        // Someone who's in it may only have a copy.
+        let lost = self.lost();
+        let told = lost.is_some_and(|l| l.lock().unwrap().is_told(session, place));
+        if told {
+            NEWS.notify_one();
         }
         let Some(paused) = self.paused() else {
-            return (Whereabouts::Unclear, false);
+            return (Whereabouts::Unclear, told);
         };
         let (known, news) = paused.hear(session, place, by_holder);
         if news {
+            let passed = paused.passed_on(session);
             let mut state = self.state.lock().unwrap();
+            // Whoever comes here for it is sent on.
+            let passed = passed.map(|passed| (session.to_owned(), passed));
+            state.relay.were_passed(passed);
             if matches!(known, Whereabouts::Here(_)) && !state.relay.has_session(session) {
                 state.relay.is_back(session);
             }
             NEWS.notify_one();
         }
-        (known, news)
+        let known = match known {
+            Whereabouts::Unknown if told => Whereabouts::There(place.turn),
+            known => known,
+        };
+        (known, news || told)
+    }
+
+    fn lost(&self) -> Option<Arc<Mutex<Lost>>> {
+        self.state.lock().unwrap().lost.clone()
+    }
+
+    /// Waits until everything that was said in a session is in its file.
+    fn is_written(&self, session: &str) {
+        self.wait(|state| {
+            let keep = state.keep.as_ref().and_then(|k| k.sessions.get(session));
+            keep.is_some_and(|k| k.waited().is_some())
+        });
+    }
+
+    /// Waits for as long as something is so, or a slow disk gets.
+    fn wait(&self, is_so: impl Fn(&State) -> bool) {
+        for _ in 0..200 {
+            if !is_so(&self.state.lock().unwrap()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Whether whoever comes from an address was in a session ([`Known::was_in`]). Waits for the disk.
+    fn was_in(
+        &self,
+        session: &str,
+        from: EndpointId,
+        place: Option<&Place>,
+        next: Option<&Next>,
+    ) -> bool {
+        let mut known = self.state.lock().unwrap().relay.knows(session);
+        if let Some(paused) = self.paused() {
+            known.add(paused.knows(session));
+        }
+        if let Some(lost) = self.lost() {
+            known.add(lost.lock().unwrap().knows(session));
+        }
+        let roster = next.and_then(|n| n.roster.as_ref());
+        known.was_in(session, from, place, roster, id_of)
+    }
+
+    /// Someone lost the holder of a session, and asks whether they can go on ([`Lost::is_asked`]). `from` is their address,
+    /// and `now` the time. Waits for the disk.
+    pub fn is_asked(&self, ask: &Ask, from: EndpointId, now: u64) -> Answer {
+        if !self.was_in(&ask.session, from, None, ask.next.as_ref()) {
+            return Answer::No;
+        }
+        let there = |at: &Place| {
+            // Whoever comes there has a seat of their own.
+            let place = Place {
+                pass: String::new(),
+                seat: String::new(),
+                ..at.clone()
+            };
+            (at.turn > ask.from).then_some(Answer::There(place))
+        };
+        if let Some(at) = self.state.lock().unwrap().relay.at(&ask.session) {
+            // It's lost only to them.
+            return there(at).unwrap_or(Answer::Here);
+        }
+        let paused = self.paused().and_then(|p| p.at(&ask.session));
+        if let Some(answer) = paused.as_ref().and_then(there) {
+            return answer;
+        }
+        let lost = self.lost();
+        lost.map_or(Answer::No, |l| l.lock().unwrap().is_asked(ask, from, now))
+    }
+
+    /// Goes on with a session that was lost ([`Paused::go_on`]). Waits for the disk.
+    pub fn go_on_without(
+        &self,
+        goes: &Goes,
+        copy: Contents,
+        home: Option<Way>,
+    ) -> Result<(), OpenError> {
+        self.paused()
+            .ok_or(OpenError::None)?
+            .go_on(goes, copy, home)?;
+        if let Some(lost) = self.lost() {
+            lost.lock().unwrap().has(&goes.session);
+        }
+        self.state.lock().unwrap().relay.is_back(&goes.session);
+        NEWS.notify_one();
+        Ok(())
     }
 
     /// Someone who could have a session, and has a seat there (its hash), comes for one that's on this computer, but not
-    /// open. It goes on for them then, and is handed on unless this person opens it soon. Its token, or `None` when
-    /// it isn't open. Waits for the disk.
-    pub fn wake(&self, session: &str, seat: &str) -> Option<String> {
+    /// open. It goes on for them then, and is handed on unless this person opens it soon. `me` is where they reached this
+    /// computer. Its token, or `None` when it isn't open. Waits for the disk.
+    pub fn wake(&self, session: &str, seat: &str, me: Option<String>) -> Option<String> {
         let _one = OPENING.lock().unwrap();
         let waits = self.paused().is_some_and(|p| p.is_for(session, seat));
         if waits && self.open_paused(session, None, true).is_ok() {
-            let state = self.state.lock().unwrap();
+            // Without that it can't sign that it passes it on.
+            if let Some(me) = me {
+                self.is_at(session, me);
+            }
+            let mut state = self.state.lock().unwrap();
+            state.relay.is_alone(session, true);
             state.after(OPENS, session, |relay, id| relay.nobody_opened(id));
         }
         let state = self.state.lock().unwrap();
@@ -521,18 +665,56 @@ impl RelayBridge {
     /// Whom this computer has to tell something about a session (`errands.rs`). Waits for the disk.
     pub fn errands(&self) -> Vec<Errand> {
         let mut all = self.paused().map(|p| p.errands()).unwrap_or_default();
-        let open = self.state.lock().unwrap().relay.others();
+        let (open, went_on) = {
+            let state = self.state.lock().unwrap();
+            (state.relay.others(), state.relay.went())
+        };
+        all.extend(went_on);
         all.extend(open.into_iter().map(|(session, home, place)| Errand {
             session,
             to: home.invite,
             place,
             what: What::Has,
+            seat: home.seat,
         }));
         all
     }
 
-    /// Whoever an errand was to knows this of the session. Waits for the disk.
-    pub fn told(&self, errand: &Errand, known: &Whereabouts) {
+    /// Where a session is that someone said was at `place`, when this computer knows of a later turn. With no seat of theirs
+    /// there. `from` is their address: only who was in it hears that. Or they have a `seat` here (its hash), as someone with
+    /// one from before the owner's newest number shows nothing with the rest. Waits for the disk.
+    pub fn later(
+        &self,
+        session: &str,
+        place: &Place,
+        from: EndpointId,
+        seat: &str,
+    ) -> Option<Place> {
+        let here = self.state.lock().unwrap().relay.at(session).cloned();
+        // An owner who has it can sign that anew. There's nobody else in that, so anyone may hear it.
+        let owners = self.state.lock().unwrap().relay.says_its_here(session);
+        if let Some(owners) = owners {
+            return Some(owners).filter(|at| at.turn > place.turn);
+        }
+        let at = here.or_else(|| self.paused()?.where_now(session))?;
+        let at = Place {
+            pass: String::new(),
+            seat: String::new(),
+            ..at
+        };
+        let at = Some(at).filter(|at| at.turn > place.turn)?;
+        if self.was_in(session, from, Some(place), None) {
+            return Some(at);
+        }
+        let moved = self.moved_to(session, seat);
+        moved.filter(|at| at.turn > place.turn)
+    }
+
+    /// Whoever an errand was to knows this of the session, and that it's at `later` by now. Waits for the disk.
+    pub fn told(&self, errand: &Errand, known: &Whereabouts, later: Option<&Place>) {
+        if let Some(later) = later {
+            self.hear(&errand.session, later, true);
+        }
         match (errand.what, known) {
             (What::Passed, Whereabouts::Here(turn) | Whereabouts::There(turn))
                 if *turn >= errand.place.turn =>
@@ -545,6 +727,13 @@ impl RelayBridge {
             (What::Has, Whereabouts::Unknown) => self.end_session(&errand.session),
             _ => {}
         }
+    }
+
+    /// Where others can reach this computer for a session that's open here.
+    pub fn is_at(&self, session: &str, to: String) {
+        let mut state = self.state.lock().unwrap();
+        let out = state.relay.is_at(session, to);
+        state.pass(session, out);
     }
 
     /// See `Relay::end_session`. One that isn't open goes too.
@@ -593,14 +782,15 @@ impl RelayBridge {
     pub fn stop(&self) {
         self.settle();
         let mut state = self.state.lock().unwrap();
-        for (_, mut keeper) in state.keep.iter_mut().flat_map(|k| k.sessions.drain()) {
-            if let Some(store) = keeper.give_up().0 {
-                let _ = store.close().wait();
-            }
-        }
+        let keepers = state.keep.iter_mut().flat_map(|k| k.sessions.drain());
+        let stores: Vec<_> = keepers.filter_map(|(_, mut k)| k.give_up().0).collect();
         state.keep = None;
         state.queues.clear();
+        // What's written last says so to the state.
         drop(state);
+        for store in stores {
+            let _ = store.close().wait();
+        }
         // And nothing here has a file open any more.
         keep::settle(keep::LIMIT);
     }
@@ -643,11 +833,17 @@ impl RelayBridge {
         Some((at, changes, state.relay.holds_back(session)))
     }
 
+    #[cfg(test)]
+    pub fn at_for_tests(&self, session: &str) -> Option<Place> {
+        self.state.lock().unwrap().relay.at(session).cloned()
+    }
+
     /// See [`Server::resume`].
     fn go_on(&self, session: &str, file: Option<(&str, &str)>) -> Result<Resumed, OpenError> {
         let _one = OPENING.lock().unwrap();
         // It may have gone on already, for others who came (`wake`).
         if self.paused().is_some_and(|p| p.is_opened(session)) {
+            self.state.lock().unwrap().relay.is_alone(session, false);
             if let Some(resumed) = self.is_open(session) {
                 return Ok(resumed);
             }
@@ -800,6 +996,7 @@ impl Server {
                 queues: HashMap::new(),
                 next: 1,
                 keep: None,
+                lost: None,
             })
         });
         Server {
@@ -996,9 +1193,18 @@ impl Server {
         self.state.lock().unwrap().relay.local(session)
     }
 
+    /// What others ask this computer when they lost a session's holder is about these.
+    pub fn watches(&self, lost: Arc<Mutex<Lost>>) {
+        self.state.lock().unwrap().lost = Some(lost);
+    }
+
     /// See `Relay::sign_with`.
-    pub fn sign_with(&self, signs: Signs) {
-        self.state.lock().unwrap().relay.sign_with(signs);
+    pub fn sign_with(&self, keys: Keys) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(keep) = &state.keep {
+            keep.paused.sign_with(keys.clone());
+        }
+        state.relay.sign_with(keys);
     }
 
     /// Ends a session for everyone in it, as the host's `end` would. One that this person only has for its owner is
@@ -2290,7 +2496,7 @@ mod file_tests {
             bridge.hear("doc", &bring.place, false),
             (Whereabouts::Here(1), false)
         );
-        owners_bridge.told(bring, &Whereabouts::Here(1));
+        owners_bridge.told(bring, &Whereabouts::Here(1), None);
         assert!(owners_bridge.errands().is_empty());
         // Hers tells the owner's.
         let [has] = &bridge.errands()[..] else {

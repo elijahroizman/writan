@@ -60,7 +60,7 @@ use sha2::{Digest, Sha256};
 use super::relay::{
     self, decode_binary_envelope, encode_binary_envelope, Offer, Passed, Ways, MAX_FRAME,
 };
-use super::turns::{Step, Turns};
+use super::turns::{Place, Step, Turns};
 
 /// The format, in the head. A log from a later one is left alone, and so an older Writan leaves
 /// these alone. Those of version 1 were written before sessions could be resumed: the Writan that
@@ -230,7 +230,7 @@ impl History {
         }
     }
 
-    fn last_name(&self) -> String {
+    pub fn last_name(&self) -> String {
         self.name(self.last()).expect("it has its last change")
     }
 
@@ -324,7 +324,7 @@ pub enum Note {
     /// The next turn of the session was offered to this person, with everything before this.
     Offer(Box<Offer>),
     /// The session went on from the last change here, at someone else's.
-    Passed(Passed),
+    Passed(Box<Passed>),
     /// Whatever else there is to say about whose turn it is.
     Turn(Step),
     /// The changes after this one don't count any more: the session went on without them somewhere else
@@ -476,6 +476,14 @@ impl Outline {
         let last = self.notes.iter().rposition(held)?;
         self.notes[..last].iter().rev().find_map(|n| match n {
             Note::Offer(offer) => Some(&**offer),
+            _ => None,
+        })
+    }
+
+    /// The last turn it had, also when it's somewhere else now.
+    pub fn last_held(&self) -> Option<&Place> {
+        self.notes.iter().rev().find_map(|n| match n {
+            Note::Turn(Step::Held(place)) => Some(place),
             _ => None,
         })
     }
@@ -727,8 +735,23 @@ fn add(records: &mut Vec<Record>, next: Record) {
     match next {
         Record::Note(Note::Back { to }) => {
             records.retain(|r| !matches!(r, Record::Op(op) if op.seq > to));
+            for record in records {
+                if let Record::Note(note) = record {
+                    note.go_back(to);
+                }
+            }
         }
         next => records.push(next),
+    }
+}
+
+impl Note {
+    /// The log goes back to change `to`. A save since then is still Writan's own, but what's in the file with a later
+    /// number isn't what the session has with that.
+    fn go_back(&mut self, to: u64) {
+        if let Note::Save { seq, .. } | Note::Saved { seq, .. } = self {
+            *seq = to.min(*seq);
+        }
     }
 }
 
@@ -1443,7 +1466,10 @@ pub fn outline(root: &Path, session: &str, used: &mut SystemTime) -> Result<Outl
     let mut from = BufReader::with_capacity(64 << 10, &mut file);
     let (head, _, _, cut) = read_log(&mut from, meta.len(), |r| match r {
         Record::Op(op) => last_seq = op.seq,
-        Record::Note(Note::Back { to }) => last_seq = to,
+        Record::Note(Note::Back { to }) => {
+            last_seq = to;
+            notes.iter_mut().for_each(|n: &mut Note| n.go_back(to));
+        }
         Record::Note(note) => notes.push(note),
     })?;
     if head.session != session {

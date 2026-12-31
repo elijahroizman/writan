@@ -683,6 +683,9 @@ export const collabHooks = {
   /** Opens the copy kept here of a document someone else shares, by its id in Shared with me, and
    * follows theirs again with what they haven't got yet. The tab's id; null when that can't be. */
   goOnKept: async (_id: string): Promise<string | null> => null,
+  /** From launch on: opens copies of others' documents that have something to bring, though nobody has them open
+   * (`Guests::leave` in src-tauri/src/collab/guests.rs). */
+  bringLeft: async (): Promise<void> => {},
   /** The session a tab shares its document in, or for a guest's its document in Shared with me, and
    * whether what's kept of that on this computer has all of the document. Null when nothing is. */
   session: (_tabId: string): { id: string; all: boolean } | null => null,
@@ -2091,8 +2094,9 @@ async function goOnSharing(docs: RecoveredDoc[], wasActive: string | undefined):
   for (const doc of docs) {
     const { session } = doc
     const at = () => useWorkspace.getState().tabs.find((t) => collabHooks.session(t.id)?.id === session)?.id
-    // One without a file isn't found by it.
-    const tabId = session ? (at() ?? (doc.path ? undefined : await (doc.guest ? collabHooks.goOnKept(session) : collabHooks.goOnApart(session)))) : undefined
+    // One without a file isn't found by it. The id of one in Shared with me has its owner's address in front.
+    const goesOn = () => (session!.includes('/') ? collabHooks.goOnKept(session!) : collabHooks.goOnApart(session!))
+    const tabId = session ? (at() ?? (doc.path ? undefined : await goesOn())) : undefined
     if (!tabId) {
       left.push(doc)
       continue

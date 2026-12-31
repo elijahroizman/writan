@@ -27,6 +27,7 @@ export async function checkPaused(): Promise<void> {
   if (Array.isArray(troubles)) for (const trouble of troubles) await say(trouble)
   const waiting = await call<{ id: string; name: string }[] | null>('shared_kept_check').catch(() => null)
   if (Array.isArray(waiting)) for (const copy of waiting) await sayUnsent(copy)
+  await collabHooks.bringLeft()
 }
 
 /** A copy of someone else's document, with changes they never got (`Waiting` in guests.rs). */

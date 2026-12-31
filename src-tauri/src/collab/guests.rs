@@ -15,7 +15,8 @@
 //! forgotten, and the page then does what it did before there were any: crash recovery keeps the
 //! person's copy as a document of their own.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
@@ -26,12 +27,18 @@ use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
 use super::names::Name;
-use super::relay::{decode_binary_envelope, encode_binary_envelope, Bytes};
+use super::paused::Paused;
+use super::relay::{decode_binary_envelope, encode_binary_envelope, Bytes, Next, NEXT};
 use super::store::{
     self, AsGuest, Contents, Fate, Head, History, Note, Op, OpenError, Record, Store, VERSION,
 };
 
 const UNSENT: &str = "unsent.json";
+/// Who counts when whoever has the session is lost, as the copy heard it last.
+const NEXT_FILE: &str = "next.json";
+/// `true` while it has changes the others lack, though none of them is unsent: they were taken while the session was on this
+/// computer, and others went on without it.
+const LEFT_FILE: &str = "left.json";
 
 /// Which copy a connection is for.
 #[derive(Deserialize, Clone, Debug)]
@@ -172,7 +179,7 @@ impl Guests {
     /// The relay said something to a copy, before the page hears it.
     pub fn hear(&self, who: &Who, heard: Heard) {
         let wanted = match &heard {
-            Heard::Text(text) => text.starts_with(OP) || text.starts_with(WELCOME),
+            Heard::Text(text) => [OP, WELCOME, NEXT].iter().any(|t| text.starts_with(t)),
             Heard::Binary(_) => true,
         };
         if wanted {
@@ -217,10 +224,57 @@ impl Guests {
         self.wait(move |copies| copies.contents(&id))
     }
 
-    /// Keeps a copy of a session that was this person's, and someone else has now, as `who`. One that's here
-    /// already stays: it has all that and more.
+    /// Keeps a copy of a session that was this person's, and someone else has now, as `who`, and has it open. One that's here
+    /// already stays, unless it's from an earlier time and has nothing that the session doesn't.
     pub fn follow(&self, who: Who, session: Contents) -> Result<(), String> {
-        self.wait(move |copies| copies.follow(&who, session))
+        self.wait(move |copies| copies.follow(&who, &session, false).map(drop))
+    }
+
+    /// Others went on without this computer, which had this `session` for its owner. This person's copy of it has to bring
+    /// what's in it, also when Writan stops before that.
+    pub fn leave(&self, session: Contents) -> Result<(), String> {
+        let guest = session.head.guest.clone().ok_or(GONE)?;
+        let who = Who {
+            id: guest.id,
+            client: guest.client,
+            client_key: guest.client_key,
+            engine: session.head.engine.clone(),
+            version: session.head.version.clone(),
+        };
+        self.wait(move |copies| {
+            let was_open = copies.open.contains_key(&who.id);
+            let left = copies.leave(&who, session, was_open);
+            if !was_open {
+                copies.close(&who.id);
+            }
+            left
+        })
+    }
+
+    /// Does that for every session it's due for ([`Paused::bring_left`]). The copies that have everything now, by their ids.
+    pub fn bring_left(&self, paused: &Paused) -> Vec<String> {
+        let ids = RefCell::new(Vec::new());
+        paused.bring_left(|session| {
+            let id = session.head.guest.as_ref().map(|g| g.id.clone());
+            self.leave(session)?;
+            ids.borrow_mut().extend(id);
+            Ok(())
+        });
+        ids.into_inner()
+    }
+
+    /// The copies that still have to do that, by their ids.
+    pub fn left(&self) -> Vec<String> {
+        let left = self.wait(|copies| {
+            let all = store::list(&copies.root).unwrap_or_default().into_iter();
+            let id = |folder: String| {
+                let outline = store::outline(&copies.root, &folder, &mut SystemTime::now()).ok()?;
+                Some(outline.head.guest?.id)
+            };
+            let left = all.filter(|folder| copies.is_marked(folder));
+            Ok(left.filter_map(id).collect())
+        });
+        left.unwrap_or_default()
     }
 
     /// Whether the person has changes to it that never arrived.
@@ -228,6 +282,16 @@ impl Guests {
         let id = id.to_owned();
         let has = self.wait(move |copies| Ok(copies.dir(&id).exists() && copies.has_unsent(&id)));
         has.unwrap_or(false)
+    }
+
+    /// Who counts when whoever has the session is lost (`lost.rs`), as this copy heard it last.
+    pub fn next(&self, id: &str) -> Option<Next> {
+        let id = id.to_owned();
+        let next = self.wait(move |copies| {
+            let next = store::read_beside(&copies.root, &key(&id), NEXT_FILE);
+            next.map_err(|e| e.to_string())
+        });
+        Next::read(std::str::from_utf8(&next.ok()??).ok()?)
     }
 
     /// The document's tab closed. What's kept stays.
@@ -281,6 +345,12 @@ impl Copies {
         let kept = match heard {
             // Its tab closed, and the connection does next.
             Heard::Text(_) if !self.open.contains_key(&who.id) => return,
+            Heard::Text(text) if text.starts_with(NEXT) => {
+                let store = &self.open[&who.id].store;
+                // Without it, it's told anew once it's connected.
+                let _ = store.replace(NEXT_FILE, text.clone().into_bytes(), |_| {});
+                return;
+            }
             Heard::Text(text) => match text.strip_prefix(OP) {
                 Some(rest) => op(rest).map_or(Err(GONE.to_owned()), |(h, entry)| {
                     self.add(&who.id, h, &entry)
@@ -341,6 +411,10 @@ impl Copies {
         }
         // It's the same history as the host's, to the last change.
         if copy.history.name(copy.history.last()) == Some(h) {
+            if self.is_left(&who.id) {
+                let store = &self.open[&who.id].store;
+                let _ = store.replace(LEFT_FILE, b"false".to_vec(), |_| {});
+            }
             Ok(())
         } else {
             Err(GONE.into())
@@ -435,11 +509,66 @@ impl Copies {
         Ok(contents)
     }
 
-    fn follow(&mut self, who: &Who, session: Contents) -> Result<(), String> {
-        if self.open.contains_key(&who.id)
-            || store::list(&self.root).is_ok_and(|l| l.contains(&key(&who.id)))
-        {
-            return Ok(());
+    /// See [`Guests::leave`].
+    fn leave(&mut self, who: &Who, session: Contents, is_open: bool) -> Result<(), String> {
+        let last = session.ops().next_back().map(|op| (op.seq, op.h.clone()));
+        if is_open || self.contents(&who.id).is_ok() {
+            let history = &self.open.get(&who.id).ok_or(GONE)?.history;
+            let is_there = last.is_some_and(|(seq, h)| history.name(seq) == Some(h));
+            // It can have been brought already, by a tab or someone else. A tab can be about to.
+            if !is_there && self.has_all(&who.id, &session, is_open)? {
+                return Ok(());
+            }
+            // Or it never had it, and then it's looked at again once that's closed.
+            if !is_there && is_open {
+                return Err("a tab has it open without that".into());
+            }
+        }
+        let has_it = is_open || self.follow(who, &session, true)?;
+        let copy = self.open.get(&who.id).ok_or(GONE)?;
+        let (tell, told) = channel();
+        let kept = copy
+            .store
+            .replace(LEFT_FILE, b"true".to_vec(), move |kept| {
+                drop(tell.send(kept));
+            });
+        kept.map_err(|e| format!("{e:?}"))?;
+        let kept = told.recv().map_err(|_| GONE)?;
+        kept.map_err(|e| format!("{e:?}"))?;
+        // It opens, so that this goes first.
+        let has_it = has_it.then_some(());
+        has_it.ok_or_else(|| "its copy has something else unsent".into())
+    }
+
+    /// Whether the copy has everything of the session then. With `all`, one that has something else goes for that, unless
+    /// it's unsent. Without, only when it has less.
+    fn follow(&mut self, who: &Who, session: &Contents, all: bool) -> Result<bool, String> {
+        if store::list(&self.root).is_ok_and(|l| l.contains(&key(&who.id))) {
+            let copy = self.contents(&who.id).ok();
+            let copy = copy.filter(|c| c.head.epoch == session.head.epoch);
+            let there = || copy.iter().flat_map(Contents::ops);
+            let same = there().zip(session.ops());
+            let same = same.take_while(|(a, b)| a.h == b.h).count();
+            let new = session.ops().skip(same).map(|op| op.clone().into_entry());
+            let new: Vec<String> = new.collect();
+            let has = there().count();
+            // It may be about to bring that already.
+            let brings = self.unsent(&who.id).ok().flatten();
+            let brings = brings.map_or_else(String::new, |u| u.brings);
+            let is_there = |entry: &String| brings.split('\u{1e}').any(|b| b == entry);
+            if new.iter().all(is_there) || !all && has >= same + new.len() {
+                return Ok(true);
+            }
+            let is_behind = copy.is_some() && same == has && !new.iter().any(is_there);
+            if let Some(copy) = self.open.get_mut(&who.id).filter(|_| is_behind) {
+                // What's unsent stays, on top of that.
+                new.iter().try_for_each(|entry| copy.add(None, entry))?;
+                return Ok(true);
+            }
+            if self.has_unsent(&who.id) {
+                return Ok(false);
+            }
+            self.forget(&who.id);
         }
         let head = Head {
             v: VERSION,
@@ -465,7 +594,8 @@ impl Copies {
             .filter(|r| matches!(r, Record::Op(_)));
         let written = ops.try_for_each(|r| store.append(r, Box::new(|_| {})));
         let closed = written.and(store.close().wait());
-        closed.map_err(|e| format!("{e:?}"))
+        closed.map_err(|e| format!("{e:?}"))?;
+        self.contents(&who.id).map(|_| true)
     }
 
     /// `InvalidData` when what's there can't be read, now or later.
@@ -481,7 +611,32 @@ impl Copies {
 
     /// Whether there are any, or may be.
     fn has_unsent(&self, id: &str) -> bool {
-        !matches!(self.unsent(id), Ok(None))
+        self.is_left(id) || !matches!(self.unsent(id), Ok(None))
+    }
+
+    /// Whether each change of a session is in the copy, or in what it `brings`, whatever number it has there.
+    fn has_all(&mut self, id: &str, session: &Contents, brings: bool) -> Result<bool, String> {
+        let entries =
+            |c: &Contents| -> Vec<String> { c.ops().map(|op| op.clone().into_entry()).collect() };
+        let there = entries(&self.contents(id)?);
+        let unsent = self.unsent(id).map_err(|e| e.to_string())?;
+        let brings = unsent
+            .filter(|_| brings)
+            .map_or_else(String::new, |u| u.brings);
+        let there = there.iter().map(|e| &**e).chain(brings.split('\u{1e}'));
+        let there: HashSet<Name> = there.filter_map(Name::of).collect();
+        let has = |entry: &String| Name::of(entry).is_some_and(|name| there.contains(&name));
+        Ok(entries(session).iter().all(has))
+    }
+
+    /// See [`LEFT_FILE`].
+    fn is_left(&self, id: &str) -> bool {
+        self.is_marked(&key(id))
+    }
+
+    fn is_marked(&self, folder: &str) -> bool {
+        let left = store::read_beside(&self.root, folder, LEFT_FILE);
+        left.is_ok_and(|l| l.as_deref() == Some(b"true"))
     }
 
     fn open(&mut self, id: &str) -> Result<Option<Bytes>, String> {
@@ -931,6 +1086,123 @@ mod tests {
         let both = vec![(2, room.history.name(2).unwrap())];
         assert!(room.guests.back(DOC, both).unwrap().is_none());
         assert_eq!(room.open().unwrap(), Some((4, None)));
+    }
+
+    /// It counts as having something unsent until it's in the session again, so it's neither forgotten nor deleted.
+    #[test]
+    fn a_copy_that_was_left_with_something_opens_until_its_brought() {
+        let mut room = Room::new();
+        room.join();
+        room.heard();
+        let session = room.guests.contents(DOC).unwrap();
+        // A tab that has it brings it anyway.
+        room.guests.leave(session.clone()).unwrap();
+        assert!(room.guests.left().is_empty());
+        room.again();
+        room.guests.leave(session).unwrap();
+        assert_eq!(room.guests.left(), [DOC]);
+        assert!(room.guests.has_unsent(DOC));
+        assert_eq!(room.guests.check(days(15)).len(), 1);
+        room.again();
+        assert_eq!(room.open().unwrap(), Some((1, None)));
+        room.guests.hear(&who(), Heard::Text(room.welcome(1)));
+        room.again();
+        assert!(room.guests.left().is_empty() && !room.guests.has_unsent(DOC));
+    }
+
+    /// The page wrote that down before it heard that it had arrived, and then the tab closed.
+    #[test]
+    fn a_copy_with_something_unsent_still_gets_what_was_left() {
+        let mut there = Room::new();
+        there.join();
+        (0..4).for_each(|_| there.heard());
+        let session = there.guests.contents(DOC).unwrap();
+        // It can be something it brought from elsewhere, too.
+        for brings in ["", r#"{"seq":3,"client":"d","id":"d:1"}"#] {
+            let mut room = Room::new();
+            room.join();
+            (0..2).for_each(|_| room.heard());
+            let unsent = Unsent {
+                brings: brings.into(),
+                ..room.unsent("[1]")
+            };
+            room.guests.keep_unsent(DOC, unsent.clone()).unwrap();
+            (0..2).for_each(|_| drop(room.change()));
+            room.again();
+            room.guests.leave(session.clone()).unwrap();
+            assert_eq!(room.guests.left(), [DOC]);
+            assert_eq!(room.open().unwrap(), Some((4, Some(unsent))));
+            // Now it has all of that.
+            room.again();
+            room.guests.leave(session.clone()).unwrap();
+            assert_eq!(room.open().unwrap().unwrap().0, 4);
+        }
+    }
+
+    /// Two people changed it after the others had gone on, and only one of those changes is here.
+    #[test]
+    fn a_copy_from_another_history_takes_what_was_left_or_says_it_cant() {
+        let mut room = Room::new();
+        room.join();
+        (0..3).for_each(|_| room.heard());
+        let mut session = room.guests.contents(DOC).unwrap();
+        let Some(Record::Op(last)) = session.records.pop() else {
+            panic!("it's the last change");
+        };
+        let other = last
+            .into_entry()
+            .replace(r#""client":"c","id":"c:3""#, r#""client":"d","id":"d:3""#);
+        let mut history = room.history.clone();
+        history.back(2);
+        let h = history.push(&other);
+        session
+            .records
+            .push(Record::Op(Op::named(&h, &other).unwrap()));
+        room.keep("[1]").unwrap();
+        room.again();
+        assert!(room.guests.leave(session.clone()).is_err() && room.guests.left() == [DOC]);
+        // It's in there again, with everything.
+        room.open().unwrap();
+        room.keep("[]").unwrap();
+        room.guests.hear(&who(), Heard::Text(room.welcome(3)));
+        room.again();
+        room.guests.leave(session).unwrap();
+        assert_eq!(room.guests.left(), [DOC]);
+        let kept = room.guests.contents(DOC).unwrap();
+        assert_eq!(kept.ops().next_back().unwrap().h, h);
+    }
+
+    #[test]
+    fn a_tab_without_what_was_left_gets_it_once_its_closed() {
+        let mut there = Room::new();
+        there.join();
+        (0..3).for_each(|_| there.heard());
+        let session = there.guests.contents(DOC).unwrap();
+        let mut room = Room::new();
+        room.join();
+        (0..2).for_each(|_| room.heard());
+        assert!(room.guests.leave(session.clone()).is_err() && room.guests.left().is_empty());
+        room.guests.close(DOC);
+        room.guests.leave(session.clone()).unwrap();
+        assert_eq!(room.guests.left(), [DOC]);
+        // One that brought it has it with another number.
+        let mut room = Room::new();
+        room.join();
+        (0..2).for_each(|_| room.heard());
+        let other = r#"{"seq":3,"client":"d","id":"d:1","base":2,"steps":{"own":[1,1]}}"#;
+        let brought = r#"{"seq":4,"client":"d","id":"d:2","base":3,"steps":{"own":[2,2]},"was":{"client":"c","own":[3,3]}}"#;
+        for entry in [other, brought] {
+            let h = room.history.push(entry);
+            let op = format!(r#"{OP}{h}",{}"#, &entry[1..]);
+            room.guests.hear(&who(), Heard::Text(op));
+        }
+        room.guests.leave(session.clone()).unwrap();
+        assert!(room.guests.left().is_empty());
+        // Nor does it matter to one that's closed by then.
+        room.guests.close(DOC);
+        room.guests.leave(session).unwrap();
+        assert!(room.guests.left().is_empty());
+        assert_eq!(room.guests.contents(DOC).unwrap().ops().count(), 4);
     }
 
     #[test]
