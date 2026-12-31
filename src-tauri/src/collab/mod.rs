@@ -26,6 +26,7 @@ pub mod errands;
 pub mod guests;
 pub(crate) mod keep;
 pub mod mcp;
+mod names;
 pub mod p2p;
 pub mod paused;
 mod random;
@@ -1603,6 +1604,21 @@ pub async fn shared_kept_unsent<R: Runtime>(
 ) -> Result<(), String> {
     let guests = guests(&app).ok_or("Couldn't find Writan's data folder.")?;
     blocking(move || guests.keep_unsent(&id, unsent)).await?
+}
+
+/// The relay has another history than a kept copy: it goes back to what both have, and brings the rest
+/// (`Guests::back`). The copy as from `shared_kept_open`, or empty when they have nothing in common.
+#[tauri::command]
+pub async fn shared_kept_back<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    names: Vec<(u64, String)>,
+) -> Result<tauri::ipc::Response, String> {
+    let guests = guests(&app).ok_or("Couldn't find Writan's data folder.")?;
+    let kept = blocking(move || guests.back(&id, names)).await??;
+    Ok(tauri::ipc::Response::new(
+        kept.map_or_else(Vec::new, |k| k.to_vec()),
+    ))
 }
 
 /// Whether a kept copy has changes that never arrived.

@@ -31,7 +31,7 @@ Read the page for the area. They hold what the code can't show, and most were wr
 | Reading or saving Office files | [Office compiler](docs/internals/office-compiler.md) |
 | Layout, drawing, editing, code that loads on demand | [Office engine](docs/internals/office-engine.md), then [Word](docs/internals/word-engine.md), [PowerPoint](docs/internals/slides-engine.md) or [Excel](docs/internals/sheets-engine.md) |
 | Any edit that can happen while sharing | [Collaboration](docs/internals/collaboration.md) |
-| Codes, connections, guests, the browser version | [Connections](docs/internals/collaboration-connections.md), [handing over](docs/internals/handing-over.md), [web](docs/internals/web.md) |
+| Codes, connections, guests, the browser version | [Connections](docs/internals/collaboration-connections.md), [handing over](docs/internals/handing-over.md), [two versions of one session](docs/internals/two-histories.md), [web](docs/internals/web.md) |
 | Files on servers and other computers | [Servers](docs/internals/servers.md), [remote files](docs/internals/remote-files.md) |
 | PDFs, text recognition, PDF to Word | [PDF and OCR](docs/internals/pdf-and-ocr.md), [PDF to Word](docs/internals/pdf-to-word.md) |
 | What to test, and how to measure speed | [Testing](docs/internals/testing.md) |

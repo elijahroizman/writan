@@ -461,6 +461,16 @@ impl SheetsView {
         taken
     }
 
+    /// Takes the changes of a history that isn't followed any more as this copy's own (`collab::adopt`).
+    pub fn collab_adopt(&mut self, ops: &[Value], unsent: &Value, count: u64) -> usize {
+        let taken = collab::adopt(self, ops, unsent, count);
+        self.others_changed |= taken > 0 || !ops.is_empty();
+        self.calc = None;
+        self.recalculate();
+        self.changed(None);
+        taken
+    }
+
     pub fn collab_receive(&mut self, op: &Value) -> bool {
         self.collab_receive_all(std::slice::from_ref(op))
     }
@@ -4429,6 +4439,9 @@ mod tests {
         fn collab_put_back(&mut self, changes: &serde_json::Value, count: u64) -> usize {
             SheetsView::collab_put_back(self, changes, count)
         }
+        fn collab_adopt(&mut self, ops: &[serde_json::Value], unsent: &serde_json::Value, count: u64) -> usize {
+            SheetsView::collab_adopt(self, ops, unsent, count)
+        }
     }
 
     /// Copies of one workbook, and a relay that orders what they send.
@@ -7679,6 +7692,79 @@ mod tests {
         }
     }
 
+    /// Anything people do in a workbook, `text` too.
+    fn random_edit(v: &mut SheetsView, next: collab::TestDice, text: &str) {
+        let sheet = next(v.sheets().len() as u32) as usize;
+        let cell = CellRef::new(next(8), 1 + next(4));
+        match next(26) {
+            22 => v.set_input(sheet, cell, &format!("=SEQUENCE({},{})", 1 + next(3), 1 + next(2))),
+            23 => v.set_input(sheet, cell, &format!("=A{0}:B{0}", 1 + next(8))),
+            24 => {
+                let formulas = ["=SORT(B1:B4)", "=INDIRECT(\"B1:B3\")", "=UNIQUE(A:A)", "=FILTER(A:A,A:A<>\"\")", "=B2#", "=A:A"];
+                v.set_input(sheet, CellRef::new(cell.row, 6 + cell.col), formulas[next(6) as usize]);
+            }
+            25 => {
+                let range = Range { start: cell, end: CellRef::new(cell.row + next(3), cell.col + next(2)) };
+                let (copied, held) = v.copy(sheet, range, None);
+                v.paste_as(sheet, range, &copied, held, super::super::PasteKind::Values);
+            }
+            20 if v.grid(0).filters.is_empty() => hide_every_other(v),
+            20 | 21 => {
+                let from = next(4);
+                v.delete_visible_rows(0, from..=from + 3);
+            }
+            0 | 1 => v.shift_rows(sheet, next(7), 1 + i64::from(next(2))),
+            2 => v.shift_rows(sheet, next(8), -1),
+            3 => v.shift_cols(sheet, 1 + next(4), if next(2) == 0 { 1 } else { -1 }),
+            4 if v.sheets().len() < 3 => v.add_sheet(),
+            5 | 6 => v.set_input(sheet, cell, &format!("=A{}+B{}", 1 + next(8), 1 + next(8))),
+            7 => v.set_input(sheet, cell, &format!("=Sheet1!B{}", 1 + next(8))),
+            8 => v.format(sheet, Range { start: cell, end: cell }, &FormatPatch { bold: Some(true), ..Default::default() }),
+            9 => _ = v.undo(),
+            10 => _ = v.redo(),
+            11 => v.paste(sheet, Range { start: cell, end: cell }, "p\tq\nr\ts", None),
+            // What's on an item says which.
+            12..=17 => {
+                let items = items_in(v);
+                if let Some((row, n)) = items.get(next(items.len().max(1) as u32) as usize) {
+                    let kind = KINDS[next(KINDS.len() as u32) as usize];
+                    // Each on its own sheet still.
+                    if !kind.starts_with("far") || v.sheets().len() > 1 {
+                        put_on_item(v, kind, *row, *n);
+                    }
+                }
+            }
+            _ => v.set_input(sheet, cell, text),
+        }
+    }
+
+    /// Copies split, both sides go on, and then come together (`collab::adopt`): they all end up the same.
+    #[test]
+    fn random_histories_that_split_come_together() {
+        each_case(collab::TestNet::rounds(60), |round| {
+            let mut next = {
+                let mut seed = (u64::from(round) + 7).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+                move |n: u32| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    (seed % u64::from(n)) as u32
+                }
+            };
+            let mut step = 0;
+            let edit = |v: &mut SheetsView, i: usize, next: collab::TestDice| {
+                step += 1;
+                random_edit(v, next, &format!("w{i}-{step}"));
+            };
+            let split = collab::TestSplit::story(&mut next, || named_items(1).0.views.remove(0), edit, |_, _| {});
+            assert!(split.views.iter().all(|v| !v.collab_pending()), "round {round}");
+            let room = Room(collab::TestRoom { views: split.views, seq: 0, queue: Vec::new(), had: Vec::new() });
+            for i in 1..room.views.len() {
+                assert_eq!(room.normalized(i), room.normalized(0), "round {round}: copy {i}");
+            }
+        });
+    }
+
     /// Three copies, each getting the changes in its own time, type values and formulas, format,
     /// insert and delete rows, columns and sheets, undo and redo: they always end up the same.
     /// Each item keeps what was typed beside it.
@@ -7730,49 +7816,7 @@ mod tests {
                     }
                 } else {
                     let v = &mut room.views[i];
-                    let sheet = next(v.sheets().len() as u32) as usize;
-                    let cell = CellRef::new(next(8), 1 + next(4));
-                    match next(26) {
-                        22 => v.set_input(sheet, cell, &format!("=SEQUENCE({},{})", 1 + next(3), 1 + next(2))),
-                        23 => v.set_input(sheet, cell, &format!("=A{0}:B{0}", 1 + next(8))),
-                        24 => {
-                            let formulas =
-                                ["=SORT(B1:B4)", "=INDIRECT(\"B1:B3\")", "=UNIQUE(A:A)", "=FILTER(A:A,A:A<>\"\")", "=B2#", "=A:A"];
-                            v.set_input(sheet, CellRef::new(cell.row, 6 + cell.col), formulas[next(6) as usize]);
-                        }
-                        25 => {
-                            let range = Range { start: cell, end: CellRef::new(cell.row + next(3), cell.col + next(2)) };
-                            let (text, held) = v.copy(sheet, range, None);
-                            v.paste_as(sheet, range, &text, held, super::super::PasteKind::Values);
-                        }
-                        20 if v.grid(0).filters.is_empty() => hide_every_other(v),
-                        20 | 21 => {
-                            let from = next(4);
-                            v.delete_visible_rows(0, from..=from + 3);
-                        }
-                        0 | 1 => v.shift_rows(sheet, next(7), 1 + i64::from(next(2))),
-                        2 => v.shift_rows(sheet, next(8), -1),
-                        3 => v.shift_cols(sheet, 1 + next(4), if next(2) == 0 { 1 } else { -1 }),
-                        4 if v.sheets().len() < 3 => v.add_sheet(),
-                        5 | 6 => v.set_input(sheet, cell, &format!("=A{}+B{}", 1 + next(8), 1 + next(8))),
-                        7 => v.set_input(sheet, cell, &format!("=Sheet1!B{}", 1 + next(8))),
-                        8 => v.format(sheet, Range { start: cell, end: cell }, &FormatPatch { bold: Some(true), ..Default::default() }),
-                        9 => _ = v.undo(),
-                        10 => _ = v.redo(),
-                        11 => v.paste(sheet, Range { start: cell, end: cell }, "p\tq\nr\ts", None),
-                        // What's on an item says which.
-                        12..=17 => {
-                            let items = items_in(v);
-                            if let Some((row, n)) = items.get(next(items.len().max(1) as u32) as usize) {
-                                let kind = KINDS[next(KINDS.len() as u32) as usize];
-                                // Each on its own sheet still.
-                                if !kind.starts_with("far") || v.sheets().len() > 1 {
-                                    put_on_item(v, kind, *row, *n);
-                                }
-                            }
-                        }
-                        _ => v.set_input(sheet, cell, &format!("w{i}-{step}")),
-                    }
+                    random_edit(v, &mut next, &format!("w{i}-{step}"));
                 }
                 if let Some(op) = room.views[i].collab_take() {
                     log.push(json!({ "seq": log.len() + 1, "client": format!("c{i}"), "id": op["id"], "base": op["base"], "steps": op["steps"] }));

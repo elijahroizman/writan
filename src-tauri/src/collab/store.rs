@@ -65,8 +65,8 @@ use super::turns::{Step, Turns};
 /// The format, in the head. A log from a later one is left alone, and so an older Writan leaves
 /// these alone. Those of version 1 were written before sessions could be resumed: the Writan that
 /// wrote one would have deleted it at its next launch ([`Left::Nothing`]).
-pub const VERSION: u32 = 3;
-/// The first that this Writan can go on with. Version 3 only has more kinds of records.
+pub const VERSION: u32 = 4;
+/// The first that this Writan can go on with. Versions 3 and 4 only have more kinds of records.
 const OLDEST: u32 = 2;
 
 /// A record is at most the biggest frame the relay takes, and what the log adds to it.
@@ -242,6 +242,13 @@ impl History {
         h
     }
 
+    /// Goes back to change `to`, unless that isn't here.
+    pub fn back(&mut self, to: u64) -> bool {
+        let here = to <= self.last();
+        self.names.truncate(to as usize);
+        here
+    }
+
     /// Adds a change that has its name, unless it doesn't go on from the last.
     fn add(&mut self, op: &Op) -> bool {
         let goes_on = self.last() + 1 == op.seq && chain(&self.last_name(), &op.entry) == op.h;
@@ -320,6 +327,9 @@ pub enum Note {
     Passed(Passed),
     /// Whatever else there is to say about whose turn it is.
     Turn(Step),
+    /// The changes after this one don't count any more: the session went on without them somewhere else
+    /// (`guests.rs`). What else was noted since does. Only here, never in [`Contents`].
+    Back { to: u64 },
     /// Sharing ended. The folder goes.
     End,
 }
@@ -692,15 +702,28 @@ fn read_log(
         let Some(record) = Record::decode(&payload) else {
             break;
         };
-        if let Record::Op(op) = &record {
-            if !history.add(op) {
-                break;
-            }
+        let goes_on = match &record {
+            Record::Op(op) => history.add(op),
+            Record::Note(Note::Back { to }) => history.back(*to),
+            Record::Note(_) => true,
+        };
+        if !goes_on {
+            break;
         }
         at += (PREFIX + payload.len()) as u64;
         each(record);
     }
     Ok((head, opening, history, size - at))
+}
+
+/// Adds what a log has next to what it has so far.
+fn add(records: &mut Vec<Record>, next: Record) {
+    match next {
+        Record::Note(Note::Back { to }) => {
+            records.retain(|r| !matches!(r, Record::Op(op) if op.seq > to));
+        }
+        next => records.push(next),
+    }
 }
 
 // ── Writing ──
@@ -840,11 +863,14 @@ impl Writer {
         if q.bytes + payload.len() > MAX_QUEUED {
             return Err(StoreError::Slow);
         }
-        if let Record::Op(op) = record {
-            // The reader would cut the log off at one that doesn't, and lose what's after it.
-            if !q.history.add(op) {
-                return Err(StoreError::OutOfOrder);
-            }
+        // The reader would cut the log off at one that doesn't, and lose what's after it.
+        let goes_on = match record {
+            Record::Op(op) => q.history.add(op),
+            Record::Note(Note::Back { to }) => q.history.back(*to),
+            Record::Note(_) => true,
+        };
+        if !goes_on {
+            return Err(StoreError::OutOfOrder);
         }
         q.size = size;
         q.bytes += payload.len();
@@ -1239,7 +1265,7 @@ impl Store {
         let size = file.metadata()?.len();
         let mut records = Vec::new();
         let mut from = BufReader::with_capacity(64 << 10, &mut file);
-        let (head, opening, history, cut) = read_log(&mut from, size, |r| records.push(r))?;
+        let (head, opening, history, cut) = read_log(&mut from, size, |r| add(&mut records, r))?;
         // It could be the folder of another session, copied.
         if head.session != session {
             return Err(OpenError::Unreadable);
@@ -1411,6 +1437,7 @@ pub fn outline(root: &Path, session: &str, used: &mut SystemTime) -> Result<Outl
     let mut from = BufReader::with_capacity(64 << 10, &mut file);
     let (head, _, _, cut) = read_log(&mut from, meta.len(), |r| match r {
         Record::Op(op) => last_seq = op.seq,
+        Record::Note(Note::Back { to }) => last_seq = to,
         Record::Note(note) => notes.push(note),
     })?;
     if head.session != session {
@@ -1508,6 +1535,19 @@ pub fn fate(saved: bool, used: SystemTime, now: SystemTime) -> Fate {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    /// Makes a log one that a Writan with format `v` made. Both have one digit.
+    pub(in crate::collab) fn set_version(log: &Path, v: u32) {
+        let mut bytes = fs::read(log).unwrap();
+        let len = u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
+        let head = &mut bytes[PREFIX..PREFIX + len];
+        let was = format!(r#"{{"v":{VERSION}"#);
+        let at = head.windows(was.len()).position(|w| w == was.as_bytes());
+        head[at.unwrap() + was.len() - 1] = b'0' + v as u8;
+        let crc = checksum(&(len as u32).to_be_bytes(), head);
+        bytes[4..8].copy_from_slice(&crc.to_be_bytes());
+        fs::write(log, bytes).unwrap();
+    }
     use proptest::prelude::*;
     use std::sync::mpsc::channel;
 
@@ -1727,6 +1767,42 @@ pub(super) mod tests {
             assert_eq!(last_seq(&got), good);
             assert!(got.cut > 0);
         }
+    }
+
+    /// The changes after the one it goes back to are gone, and what else was noted stays. It goes on from there, with
+    /// changes that go on from that one.
+    #[test]
+    fn a_log_that_goes_back_goes_on_from_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::create(tmp.path(), &head(), b"doc").unwrap();
+        let all = ops(3, "x");
+        let removed = Record::Note(Note::Guest {
+            seat: "s".into(),
+            name: "Sam".into(),
+            removed: true,
+            first: None,
+        });
+        for op in &all {
+            append_wait(&store, &Record::Op(op.clone()));
+        }
+        append_wait(&store, &removed);
+        let back = |to| Record::Note(Note::Back { to });
+        assert_eq!(store.write(&back(4)), Err(StoreError::OutOfOrder));
+        append_wait(&store, &back(1));
+        assert_eq!(
+            store.write(&Record::Op(all[2].clone())),
+            Err(StoreError::OutOfOrder)
+        );
+        let other = op(&all[0].h, 2, "y");
+        append_wait(&store, &Record::Op(other.clone()));
+        store.close().wait().unwrap();
+        let mut used = SystemTime::now();
+        let outline = outline(tmp.path(), &head().session, &mut used).unwrap();
+        assert_eq!((outline.last_seq, outline.notes.len()), (2, 1));
+        let (_store, kept) = Store::open(tmp.path(), &head().session).unwrap();
+        let first = Record::Op(all[0].clone());
+        assert_eq!(kept.records, [first, removed, Record::Op(other)]);
+        assert_eq!(kept.cut, 0);
     }
 
     proptest! {

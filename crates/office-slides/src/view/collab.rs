@@ -127,6 +127,14 @@ impl SlidesView {
         taken
     }
 
+    /// Takes the changes of a history that isn't followed any more as this copy's own (`collab::adopt`).
+    pub fn collab_adopt(&mut self, ops: &[Value], unsent: &Value, count: u64) -> usize {
+        let taken = collab::adopt(self, ops, unsent, count);
+        self.others_changed |= taken > 0 || !ops.is_empty();
+        self.sync_caret();
+        taken
+    }
+
     pub fn collab_receive(&mut self, op: &Value) -> bool {
         self.collab_receive_all(std::slice::from_ref(op))
     }
@@ -1431,6 +1439,9 @@ mod tests {
         fn collab_put_back(&mut self, changes: &Value, count: u64) -> usize {
             SlidesView::collab_put_back(self, changes, count)
         }
+        fn collab_adopt(&mut self, ops: &[Value], unsent: &Value, count: u64) -> usize {
+            SlidesView::collab_adopt(self, ops, unsent, count)
+        }
     }
 
     /// Copies of one presentation, and a relay that orders what they send.
@@ -2229,13 +2240,135 @@ mod tests {
         });
     }
 
+    /// Anything people do in a presentation. Returns how many keys to type on after it, in the notes of which slide if not
+    /// in its text.
+    fn random_edit(v: &mut SlidesView, next: collab::TestDice, round: u32) -> (Option<usize>, u32) {
+        let host = &mut office_engine::measure::FixedMeasurer::default();
+        let standard = super::super::tests::standard();
+        let n = v.slides().len() as u32;
+        let slide = next(n) as usize;
+        let mut keys = 1;
+        let mut note = None;
+        match next(19) {
+            0 => _ = v.undo(),
+            1 => _ = v.redo(),
+            12 => {
+                let (w, h) = [(9_144_000, 6_858_000), (12_192_000, 6_858_000), (6_858_000, 9_144_000)][next(3) as usize];
+                v.set_size(w, h, next(2) == 0);
+            }
+            16 | 17 => {
+                v.load_designs();
+                let list = v.design_infos();
+                let at = list[next(list.len() as u32) as usize].index;
+                v.set_active(at);
+                match v.slide(at).unwrap().frames.last().map(|f| f.id) {
+                    Some(id) if next(2) == 0 => v.move_frames(host, &[id], 10.0, next(9) as f64),
+                    Some(id) if next(3) == 0 => v.set_link(id, Some(&format!("https://{}.example/", next(3)))),
+                    Some(_) if next(3) == 0 => _ = v.insert_placeholder("body"),
+                    _ => _ = v.insert_shape("rect", false, [false; 2]),
+                }
+                v.set_active(slide);
+            }
+            18 => {
+                v.load_designs();
+                let list: Vec<_> = v.design_infos().into_iter().filter(|d| !d.master).collect();
+                let at = list[next(list.len() as u32) as usize].index;
+                match next(6) {
+                    3 => _ = v.set_theme_color(at, "accent1", ["#FF0000", "#00FF00", "#0000FF"][next(3) as usize]),
+                    4 if v.design_infos().len() < 16 => {
+                        _ = if next(2) == 0 { v.copy_master(DESIGNS) } else { v.new_master(&standard).unwrap() }
+                    }
+                    5 => {
+                        let masters: Vec<_> = v.design_infos().into_iter().filter(|d| d.master).collect();
+                        let at = masters[next(masters.len() as u32) as usize].index;
+                        match next(2) {
+                            0 => v.move_master(at, next(masters.len() as u32) as usize),
+                            _ => v.delete_master(at),
+                        };
+                    }
+                    0 if list.len() > 1 => _ = v.delete_layout(at),
+                    1 => v.move_layout(at, next(list.len() as u32) as usize),
+                    _ if list.len() < 5 => _ = v.add_layout(at, next(2) == 0),
+                    _ => {}
+                }
+                v.set_active(slide);
+            }
+            14 => _ = v.add_section(slide, Some(&format!("s{round}"))),
+            15 => {
+                let list = v.sections();
+                if let Some(s) = list.get(next(list.len() as u32) as usize) {
+                    match next(3) {
+                        0 => v.rename_section(&s.id, "renamed"),
+                        1 => v.move_section(&s.id, next(list.len() as u32) as usize),
+                        _ => v.remove_section(&s.id, false),
+                    }
+                }
+            }
+            13 => {
+                let show = json!({ "number": next(3) > 0, "footer": format!("f{round}") });
+                v.set_footers(&[slide], &serde_json::from_value(show).unwrap());
+            }
+            2 if n < 6 => v.duplicate_slides(&[slide]),
+            3 if n > 1 => v.delete_slides(&[slide]),
+            4 => v.move_slide(slide, next(n) as usize),
+            5 => {
+                v.set_active(slide);
+                if let Some(id) = v.slides()[slide].frames.first().map(|f| f.id) {
+                    v.move_frames(host, &[id], next(20) as f64, 5.0);
+                }
+            }
+            6 | 7 => {
+                keys = 1 + next(8);
+                note = Some(slide);
+                v.set_notes(slide, "n");
+            }
+            k => {
+                // Often on from where it was, as people type.
+                if next(3) == 0 || k == 8 {
+                    v.set_active(slide);
+                    let frames = v.slides()[slide].frames.len() as u32;
+                    if let Some(f) = v.slides()[slide].frames.get(next(frames) as usize) {
+                        let (id, len) = (f.id, f.paragraphs().first().map_or(0, |p| p.plain_text().len()) as u32);
+                        v.select_text(id, Selection::caret(Pos::new(Path::top(0), next(len + 1))));
+                    }
+                }
+                if k == 9 {
+                    v.enter();
+                }
+                keys = 1 + next(12);
+                v.insert_text("k");
+            }
+        }
+        (note, keys)
+    }
+
+    /// Copies split, both sides go on, and then come together (`collab::adopt`): they all end up the same.
+    #[test]
+    fn random_histories_that_split_come_together() {
+        let texts: &[&[&str]] = &[&["One", "Body text"], &["Two", ""], &["Three", "More"]];
+        let b = deck(texts);
+        each_case(TestNet::rounds(60), |round| {
+            let mut seed = (u64::from(round) + 7).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let mut next = |n: u32| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed % u64::from(n.max(1))) as u32
+            };
+            let edit = |v: &mut SlidesView, _: usize, next: collab::TestDice| _ = random_edit(v, next, round);
+            let room = collab::TestSplit::story(&mut next, || SlidesView::open(&b).unwrap(), edit, |_, _| {});
+            for v in &room.views[1..] {
+                assert_eq!(state(v), state(&room.views[0]), "round {round}");
+            }
+            assert!(room.views.iter().all(|v| !v.collab_pending()), "round {round}");
+        });
+    }
+
     /// Three copies on connections of their own speeds type in text boxes and notes, move shapes
     /// and slides, and undo: they always end up the same, markup and all.
     #[test]
     fn random_edits_on_slow_connections_converge() {
-        let standard = super::super::tests::standard();
         each_case(TestNet::rounds(60), |round| {
-            let mut host = office_engine::measure::FixedMeasurer::default();
             let mut seed = (u64::from(round) + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
             let mut next = |n: u64| {
                 seed ^= seed << 13;
@@ -2280,101 +2413,7 @@ mod tests {
                         _ => {}
                     }
                 }
-                let v = &mut room.views[i];
-                let n = v.slides().len() as u64;
-                let slide = next(n) as usize;
-                let mut keys = 1;
-                let mut note = None;
-                match next(19) {
-                    0 => _ = v.undo(),
-                    1 => _ = v.redo(),
-                    12 => {
-                        let (w, h) = [(9_144_000, 6_858_000), (12_192_000, 6_858_000), (6_858_000, 9_144_000)][next(3) as usize];
-                        v.set_size(w, h, next(2) == 0);
-                    }
-                    16 | 17 => {
-                        v.load_designs();
-                        let list = v.design_infos();
-                        let at = list[next(list.len() as u64) as usize].index;
-                        v.set_active(at);
-                        match v.slide(at).unwrap().frames.last().map(|f| f.id) {
-                            Some(id) if next(2) == 0 => v.move_frames(&mut host, &[id], 10.0, next(9) as f64),
-                            Some(id) if next(3) == 0 => v.set_link(id, Some(&format!("https://{}.example/", next(3)))),
-                            Some(_) if next(3) == 0 => _ = v.insert_placeholder("body"),
-                            _ => _ = v.insert_shape("rect", false, [false; 2]),
-                        }
-                        v.set_active(slide);
-                    }
-                    18 => {
-                        v.load_designs();
-                        let list: Vec<_> = v.design_infos().into_iter().filter(|d| !d.master).collect();
-                        let at = list[next(list.len() as u64) as usize].index;
-                        match next(6) {
-                            3 => _ = v.set_theme_color(at, "accent1", ["#FF0000", "#00FF00", "#0000FF"][next(3) as usize]),
-                            4 if v.design_infos().len() < 16 => {
-                                _ = if next(2) == 0 { v.copy_master(DESIGNS) } else { v.new_master(&standard).unwrap() }
-                            }
-                            5 => {
-                                let masters: Vec<_> = v.design_infos().into_iter().filter(|d| d.master).collect();
-                                let at = masters[next(masters.len() as u64) as usize].index;
-                                match next(2) {
-                                    0 => v.move_master(at, next(masters.len() as u64) as usize),
-                                    _ => v.delete_master(at),
-                                };
-                            }
-                            0 if list.len() > 1 => _ = v.delete_layout(at),
-                            1 => v.move_layout(at, next(list.len() as u64) as usize),
-                            _ if list.len() < 5 => _ = v.add_layout(at, next(2) == 0),
-                            _ => {}
-                        }
-                        v.set_active(slide);
-                    }
-                    14 => _ = v.add_section(slide, Some(&format!("s{round}"))),
-                    15 => {
-                        let list = v.sections();
-                        if let Some(s) = list.get(next(list.len() as u64) as usize) {
-                            match next(3) {
-                                0 => v.rename_section(&s.id, "renamed"),
-                                1 => v.move_section(&s.id, next(list.len() as u64) as usize),
-                                _ => v.remove_section(&s.id, false),
-                            }
-                        }
-                    }
-                    13 => {
-                        let show = json!({ "number": next(3) > 0, "footer": format!("f{round}") });
-                        v.set_footers(&[slide], &serde_json::from_value(show).unwrap());
-                    }
-                    2 if n < 6 => v.duplicate_slides(&[slide]),
-                    3 if n > 1 => v.delete_slides(&[slide]),
-                    4 => v.move_slide(slide, next(n) as usize),
-                    5 => {
-                        v.set_active(slide);
-                        if let Some(id) = v.slides()[slide].frames.first().map(|f| f.id) {
-                            v.move_frames(&mut host, &[id], next(20) as f64, 5.0);
-                        }
-                    }
-                    6 | 7 => {
-                        keys = 1 + next(8);
-                        note = Some(slide);
-                        v.set_notes(slide, "n");
-                    }
-                    k => {
-                        // Often on from where it was, as people type.
-                        if next(3) == 0 || k == 8 {
-                            v.set_active(slide);
-                            let frames = v.slides()[slide].frames.len() as u64;
-                            if let Some(f) = v.slides()[slide].frames.get(next(frames) as usize) {
-                                let (id, len) = (f.id, f.paragraphs().first().map_or(0, |p| p.plain_text().len()) as u64);
-                                v.select_text(id, Selection::caret(Pos::new(Path::top(0), next(len + 1) as u32)));
-                            }
-                        }
-                        if k == 9 {
-                            v.enter();
-                        }
-                        keys = 1 + next(12);
-                        v.insert_text("k");
-                    }
-                }
+                let (note, keys) = random_edit(&mut room.views[i], &mut |n| next(u64::from(n)) as u32, round);
                 net.flush(&mut room, i);
                 for k in 1..keys {
                     net.until(&mut room, net.now + 30.0);

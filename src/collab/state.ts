@@ -22,6 +22,9 @@ export interface CollabDoc {
   collabUnsent(): string
   /** Makes those changes this copy's own. Returns how many it took. `count` is where its ids go on from. */
   collabPutBack(changes: string, count: number): number
+  /** Makes changes of a history that isn't followed any more, anyone's, this copy's to bring (`ops`, the relay's
+   * entries with U+001E between them), and then its own from there, as `collabPutBack` does. */
+  collabAdopt(ops: string, changes: string, count: number): number
   /** The change that's out with the relay, as `collabTake` gave it. */
   collabOut(): string | undefined
   collabReceive(op: string): boolean

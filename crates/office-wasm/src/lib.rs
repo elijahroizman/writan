@@ -75,6 +75,15 @@ macro_rules! impl_wasm_doc_common {
                 $crate::__serde_json::from_str(changes).map_or(0, |changes| self.view.collab_put_back(&changes, count as u64) as u32)
             }
 
+            /// Takes the changes of a history that isn't followed any more as this copy's own: `ops` as they came, with
+            /// U+001E between them, and on top of them what was unsent there, as in `collabPutBack`. Returns how many of that it took.
+            #[wasm_bindgen(js_name = collabAdopt)]
+            pub fn collab_adopt(&mut self, ops: &str, unsent: &str, count: f64) -> u32 {
+                let ops: ::std::vec::Vec<_> = ops.split('\u{1e}').filter_map(|op| $crate::__serde_json::from_str(op).ok()).collect();
+                let Ok(unsent) = $crate::__serde_json::from_str(unsent) else { return 0 };
+                self.view.collab_adopt(&ops, &unsent, count as u64) as u32
+            }
+
             /// Applies a change from the relay (JSON); returns whether the document changed.
             #[wasm_bindgen(js_name = collabReceive)]
             pub fn collab_receive(&mut self, op: &str) -> bool {

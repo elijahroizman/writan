@@ -2074,7 +2074,8 @@ mod file_tests {
     #[test]
     fn nobody_hears_that_its_somewhere_else_before_its_on_disk() {
         for fails in [false, true] {
-            let room = room(SOON / 10, Plan::default());
+            // Slow only once it's asked to be.
+            let room = room(SOON, Plan::default());
             let mut host = room.share("doc").0;
             room.server.has_way("doc", true);
             let bridge = room.server.bridge();
@@ -2094,6 +2095,7 @@ mod file_tests {
             host.send(json!({ "t": "hand-over" }));
             let lock = tom.one("offer")["lock"].clone();
             host.heard();
+            room.limit(SOON / 10);
             room.plan(|p| match fails {
                 true => p.bad_sync = Some(p.syncs + 1),
                 false => p.stuck = true,

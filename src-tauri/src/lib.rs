@@ -485,6 +485,7 @@ pub fn run() {
             collab::collab_answer_paused,
             collab::shared_kept_open,
             collab::shared_kept_unsent,
+            collab::shared_kept_back,
             collab::shared_kept_has_unsent,
             collab::shared_kept_close,
             collab::shared_kept_check,

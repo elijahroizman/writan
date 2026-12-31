@@ -31,6 +31,7 @@ These pages hold decisions, constraints and traps the code can't show. They don'
 - [How copies stay the same](internals/collaboration.md)
 - [Codes and connections](internals/collaboration-connections.md)
 - [Handing a shared document over](internals/handing-over.md)
+- [Two versions of one session](internals/two-histories.md)
 - [The browser version](internals/web.md)
 - [Files on a server](internals/servers.md) and [on other computers](internals/remote-files.md)
 

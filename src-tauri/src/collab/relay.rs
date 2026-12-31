@@ -20,6 +20,7 @@ use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 pub use tungstenite::{Bytes, Utf8Bytes};
 
+use super::names::{Name, Names};
 use super::store::{self, AsGuest, Contents, Head, History, Note};
 use super::turns::{Place, Step};
 pub use handover::{Offer, Passed, Signs};
@@ -219,8 +220,10 @@ struct Session {
     /// kept as text so it's serialized once. Entry `i` has `seq` `i + 1`.
     log: Vec<Box<RawValue>>,
     seq: u64,
-    /// The name of each change in the log, which its copies hear with it.
+    /// The name of the history up to each change in the log, which its copies hear with it.
     history: History,
+    /// What the changes in the log are called: none is taken twice.
+    names: Names,
     /// It went on after its host's Writan closed the document, or stopped.
     resumed: bool,
     /// It's in a file, so it can go on after a pause. `server.rs` says so.
@@ -275,6 +278,7 @@ impl Session {
             log: Vec::new(),
             seq: 0,
             history: History::new(store::new_epoch()),
+            names: Names::default(),
             resumed: false,
             kept: false,
             ways: Ways::default(),
@@ -318,16 +322,23 @@ impl Session {
         self.log.push(entry);
     }
 
-    /// Finds the last change of each client in the log. Without this, one that's sent again because its answer
-    /// was lost would be taken twice.
-    fn know_last(&mut self) {
+    /// Finds the last change of each client in the log, and what they're all called. Without this, one that's sent again
+    /// because its answer was lost would be taken twice.
+    fn know_changes(&mut self) {
         #[derive(Deserialize)]
-        struct Whose {
+        struct Whose<'a> {
             client: String,
             id: String,
+            #[serde(borrow)]
+            steps: &'a RawValue,
+            #[serde(borrow, default)]
+            was: Option<&'a RawValue>,
         }
         for (i, entry) in self.log.iter().enumerate() {
             if let Ok(w) = serde_json::from_str::<Whose>(entry.get()) {
+                if let Some(name) = Name::new(&w.client, w.was, w.steps) {
+                    self.names.add(name);
+                }
                 if let Some(owner) = self.claimed_clients.get_mut(&w.client) {
                     owner.last = Some((w.id, i as u64 + 1));
                 }
@@ -416,7 +427,7 @@ impl Session {
             Note::Turn(Step::Held(place)) => self.at = place,
             // (It isn't here any more then, and comes back with a turn that's held.)
             Note::Passed(_) | Note::Turn(_) => {}
-            Note::End => {}
+            Note::Back { .. } | Note::End => {}
         }
     }
 
@@ -606,6 +617,9 @@ struct OpIn<'a> {
     base: u64,
     #[serde(borrow)]
     steps: &'a RawValue,
+    /// What it's called, when someone else made it (`names.rs`).
+    #[serde(borrow, default)]
+    was: Option<&'a RawValue>,
 }
 
 /// A new name for this copy: the host's, once they type it to share what only their agents were
@@ -716,6 +730,8 @@ struct OpEntry<'a> {
     id: &'a str,
     base: u64,
     steps: &'a RawValue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    was: Option<&'a RawValue>,
 }
 
 #[derive(Serialize)]
@@ -985,7 +1001,7 @@ impl Relay {
                 store::Record::Note(note) => s.take_note(note),
             }
         }
-        s.know_last();
+        s.know_changes();
         self.paused.remove(&head.session);
         self.passed.remove(&head.session);
         self.sessions.insert(head.session, s);
@@ -1655,13 +1671,23 @@ impl Relay {
             // From before changes had names, it can only have seen this one run of the session.
             (Some(seq), None) if returning && !session.resumed && seq <= session.seq => Some(seq),
             (Some(_), None) if !returning => None,
-            (Some(_), _) => {
-                return refuse(
-                    &mut self.conns,
-                    conn,
-                    "resync-required",
-                    "The person sharing no longer has everything that's in this copy.",
-                );
+            (Some(since), _) => {
+                // It goes back to the last change both have, so it hears some of what they're called here.
+                let there = since.min(session.seq);
+                let back = (0..64).map_while(|n| there.checked_sub((1u64 << n) - 1));
+                let names: Vec<(u64, String)> = back
+                    .filter(|seq| *seq > 0)
+                    .chain([0])
+                    .filter_map(|seq| Some((seq, session.history.name(seq)?)))
+                    .collect();
+                self.conns.remove(&conn);
+                let refused = serde_json::json!({
+                    "t": "error",
+                    "code": "resync-required",
+                    "message": "The person sharing no longer has everything that's in this copy.",
+                    "names": names,
+                });
+                return vec![Outgoing::Send(conn, json(&refused)), Outgoing::Close(conn)];
             }
             (None, _) => None,
         };
@@ -1848,6 +1874,16 @@ impl Relay {
                 return vec![Outgoing::Send(conn, frame)];
             }
         }
+        // Or someone else brought it first, or a part of it. Whoever sends this has heard that, or will before this
+        // answer, and doesn't have it to send any more then.
+        let name = Name::new(client, op.was, op.steps);
+        if name.as_ref().is_some_and(|n| session.names.have(n)) {
+            let known = serde_json::json!({ "t": "known", "id": op.id });
+            return vec![Outgoing::Send(conn, json(&known))];
+        }
+        if let Some(name) = name {
+            session.names.add(name);
+        }
         session.seq += 1;
         if let Some(last) = last {
             *last = Some((op.id.clone(), session.seq));
@@ -1858,6 +1894,7 @@ impl Relay {
             id: &op.id,
             base: op.base,
             steps: op.steps,
+            was: op.was,
         });
         let frame = op_frame(&session.history.push(&entry), &entry);
         let mut out = Vec::with_capacity(session.members.len());
@@ -2251,6 +2288,80 @@ mod tests {
         let again = r.handle(3, change);
         assert_eq!(to(&again, 3)[0]["seq"], 1);
         assert_eq!(r.debug_session_state(S).unwrap().0, 1);
+    }
+
+    /// None is taken twice, by its own name or by whoever brings it, and whoever sends it hears that. Also after the session
+    /// went on from its file.
+    #[test]
+    fn a_change_someone_brought_already_counts_once() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        join(&mut r, 2, &guest_hello("g"));
+        let own = |id: &str, own: [u64; 2]| {
+            json!({ "t": "op", "id": id, "base": 0, "steps": { "own": own } }).to_string()
+        };
+        let brings = |id: &str, client: &str, own: [u64; 2]| {
+            let was = json!({ "client": client, "own": own });
+            json!({ "t": "op", "id": id, "base": 0, "steps": { "own": [90, 90] }, "was": was })
+                .to_string()
+        };
+        let took = |out: &[Outgoing]| to(out, 2).iter().any(|m| m["t"] == "op");
+        assert!(took(&r.handle(2, &own("g:1", [1, 2]))));
+        assert!(took(&r.handle(2, &brings("g:2", "lost", [5, 6]))));
+        // The same numbers of someone else's are another change.
+        assert!(took(&r.handle(2, &brings("g:3", "other", [5, 6]))));
+        let known = |r: &mut Relay, conn: ConnId, text: &str| {
+            let out = r.handle(conn, text);
+            assert_eq!(out.len(), 1, "{text}");
+            assert_eq!(to(&out, conn)[0]["t"], "known");
+        };
+        known(&mut r, 1, &brings("h:1", "lost", [5, 6]));
+        // Also only a part of one, either way.
+        known(&mut r, 1, &brings("h:2", "lost", [6, 8]));
+        known(&mut r, 1, &brings("h:3", "g", [2, 2]));
+        assert_eq!(r.debug_session_state(S).unwrap().0, 3);
+
+        let (head, _) = r.head(S).unwrap();
+        let ops = r.sessions[S]
+            .log
+            .iter()
+            .scan(History::new(head.epoch.clone()), |h, e| {
+                let name = h.push(e.get());
+                Some(store::Record::Op(store::Op::named(&name, e.get()).unwrap()))
+            });
+        let kept = Contents {
+            opening: b"doc".to_vec(),
+            records: ops.collect(),
+            cut: 0,
+            head,
+        };
+        let mut r = Relay::new(Policy::Open);
+        r.resume(kept);
+        join(&mut r, 1, &host_hello("h"));
+        known(&mut r, 1, &brings("h:9", "lost", [5, 5]));
+    }
+
+    /// Whoever comes with another history hears what this one's changes are called: the last at their number, and then
+    /// fewer and fewer, down to none.
+    #[test]
+    fn a_copy_with_another_history_hears_names_to_go_back_to() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        for i in 1..=12 {
+            r.handle(
+                1,
+                &format!(r#"{{"t":"op","id":"h:{i}","base":0,"steps":[]}}"#),
+            );
+        }
+        let mut hello: Value = serde_json::from_str(&guest_hello("g")).unwrap();
+        (hello["since"], hello["h"]) = (json!(10), json!("0123456789abcdef"));
+        let out = join(&mut r, 2, &hello.to_string());
+        let history = &r.sessions[S].history;
+        let names = [10, 9, 7, 3, 0].map(|seq| json!([seq, history.name(seq)]));
+        assert_eq!(to(&out, 2)[0]["names"], json!(names));
+        hello["since"] = json!(40);
+        let out = join(&mut r, 3, &hello.to_string());
+        assert_eq!(to(&out, 3)[0]["names"][0][0], 12);
     }
 
     #[test]

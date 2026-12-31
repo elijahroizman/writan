@@ -255,6 +255,9 @@ interface Link {
 interface Unsent {
   seq: number
   h: string
+  /** What came after that in a history that isn't followed any more, for this copy to bring (`together`), with
+   * U+001E between them. */
+  brings?: string
   /** The engine's JSON, as text. */
   changes: string
 }
@@ -477,6 +480,12 @@ function peerOf(p: Record<string, unknown>): Peer {
   const owner = agent && typeof p.owner === 'string' && p.owner ? p.owner : undefined
   const name = owner && !ownAgents.has(client) ? `${owner}’s ${p.name as string}` : (p.name as string)
   return { client, name, color: p.color as string, host: !!p.host, ...(agent ? { agent } : {}), ...(owner ? { owner } : {}), ...(agent && typeof p.person === 'string' ? { person: p.person } : {}) }
+}
+
+/** Whose change it is: someone else can have brought it, from a history that isn't followed any more. */
+function madeBy(op: Record<string, unknown>): string | null {
+  const by = (op.was as { client?: unknown } | undefined)?.client ?? op.client
+  return typeof by === 'string' ? by : null
 }
 
 /** Someone's place, from a presence message or a welcome's peer. */
@@ -726,7 +735,7 @@ function handleMessage(
       const seenSeq = Math.max(link.seq, link.queuedSeq)
       const texts = ops.length ? rawItems(rawData, 'ops') : []
       const fresh = ops
-        .map((op, i) => ({ data: texts[i], client: typeof op.client === 'string' ? op.client : null, seq: Number(op.seq) || 0 }))
+        .map((op, i) => ({ data: texts[i], client: madeBy(op), seq: Number(op.seq) || 0 }))
         .filter((op) => opened || op.seq > seenSeq)
       if (opened) link.queue = fresh
       else for (const op of fresh) link.queue.push(op)
@@ -742,17 +751,28 @@ function handleMessage(
       if (msg.client !== link.client) for (const f of changeListeners.get(link.tabId) ?? []) f(msg.client as string)
       if (stopping.has(link.tabId)) stopping.get(link.tabId)!.heard = Date.now()
       if (!link.live || !link.engine) {
-        link.queue.push({ data: rawData, client: typeof msg.client === 'string' ? msg.client : null, seq: Number(msg.seq) || 0 })
+        link.queue.push({ data: rawData, client: madeBy(msg), seq: Number(msg.seq) || 0 })
         link.queuedSeq = Number(msg.seq) || link.queuedSeq
         return
       }
-      const agent = agentBehind(link, typeof msg.client === 'string' ? msg.client : null)
+      const by = madeBy(msg)
+      const agent = agentBehind(link, by)
       if (agent) link.engine.doc.collabWatch(agent.client)
       if (link.engine.doc.collabReceive(rawData)) link.engine.refresh()
       link.seq = Number(msg.seq) || link.seq
       if (agent) noteAgentEdit(link.tabId, agent, link.seq)
-      if (msg.client !== link.client) for (const f of appliedListeners.get(link.tabId) ?? []) f(msg.client as string, link.seq, 0)
+      if (by !== link.client) for (const f of appliedListeners.get(link.tabId) ?? []) f(by, link.seq, 0)
       // The next change made here goes once the last one is back.
+      flush(link)
+      return
+    case 'known':
+      // Someone else brought this change first. That came before this, and then it isn't here to send any more. If it
+      // is, something is wrong with what it's called, and nothing made here would ever go.
+      link.sent.delete(msg.id as string)
+      if (link.engine?.doc.collabOut()?.includes(`"id":"${msg.id as string}"`)) {
+        if (link.role === 'guest') return void apart(link)
+        return finish(link, 'disconnected', ERRORS['bad-message'] ?? 'Something went wrong with sharing.', true)
+      }
       flush(link)
       return
     case 'join': {
@@ -854,7 +874,7 @@ function handleMessage(
       if (code === 'removed' && link.recovering) return removed(link)
       // It hangs up next, which has this copy try again.
       if (code === 'paused' && link.recovering) return waitForHost(link)
-      if (code === 'resync-required' && link.recovering) return void apart(link)
+      if (code === 'resync-required' && link.recovering) return void together(link, msg.names)
       if (code === 'no-session' && link.recovering) return stopped(link)
       if (OVER.includes(code)) over(link)
       return finish(link, 'disconnected', ERRORS[code] ?? (msg.message as string) ?? 'Something went wrong with sharing.')
@@ -1429,8 +1449,7 @@ async function openCopy(id: string, now?: string): Promise<string | null> {
     const link: Link = { ...newLink(personName()), client: msg.client, clientKey: msg.clientKey, shared: id, seat, invite: { url: invite, token: '', p2p: true }, h: msg.h, queuedSeq: msg.seq, unsent: msg.unsent, recovering: true, home, at: way.meanwhile }
     // It's on this computer, from when whoever had it left.
     link.here = (await held(id).catch(() => null)) ?? undefined
-    const ops = (kept.msg.ops as Record<string, unknown>[]).length ? rawItems(kept.text, 'ops') : []
-    link.queue = ops.map((data, i) => ({ data, client: null, seq: i + 1 }))
+    link.queue = queued(kept)
     const entry = () => useSharedWithMe.getState().documents.find((d) => d.id === id)
     // Right after launch it may not have been read yet.
     if (!entry()) await loadSharedWithMe()
@@ -1541,8 +1560,54 @@ function reconnectFatal(message: string): boolean {
 }
 
 /**
- * The host lost changes this copy has, as when an older copy of their files was put back. The two
- * can't go on together, so this copy stays as a document of its own, and theirs opens beside it.
+ * The session went on without changes this copy has. This copy goes back to the last one both have (the relay says what
+ * some are called there), and brings those it had after that. Its tab opens again with all it had, so the person only
+ * notices that undo starts over.
+ */
+async function together(link: Link, names: unknown) {
+  const { tabId, shared: id, engine } = link
+  if (link.closed || isWeb || !id || !engine || link.agent || !Array.isArray(names)) return apart(link)
+  drop(link)
+  const { connection } = link
+  finishTyping(tabId)
+  engine.doc.collabStage()
+  await keepUnsent(link)
+  const kept = link.unkept ? null : await backTo(id, names)
+  // It closed, or opened another file, meanwhile.
+  if (link.closed || link.engine !== engine || link.connection !== connection) return
+  if (!kept) return apart(link)
+  // With what was typed since it was written down.
+  const changes = engine.doc.collabUnsent()
+  engine.collab = null
+  link.engine = null
+  link.sent.clear()
+  Object.assign(link, { ...kept.at, seq: 0, unsent: { ...kept.unsent, changes } })
+  useWorkspace.getState().reloadBytes(tabId, kept.bytes)
+}
+
+/** Has the kept copy go back like that (`Guests::back`). Null when the two have nothing in common, or it can't. */
+async function backTo(id: string, names: unknown[]) {
+  try {
+    const { invoke } = await import('@tauri-apps/api/core')
+    const kept = decodeBinaryEnvelope(new Uint8Array(await invoke<ArrayBuffer>('shared_kept_back', { id, names })))
+    if (!kept) return null
+    const msg = kept.msg as { seq: number; h: string; unsent: Unsent }
+    return { bytes: kept.payload, unsent: msg.unsent, at: { h: msg.h, queuedSeq: msg.seq, queue: queued(kept) } }
+  } catch (err) {
+    console.warn(err)
+    return null
+  }
+}
+
+/** The changes of a kept copy, to apply. Whose each is doesn't matter for those. */
+function queued(kept: { msg: Record<string, unknown>; text: string }): Link['queue'] {
+  const ops = (kept.msg.ops as unknown[]).length ? rawItems(kept.text, 'ops') : []
+  return ops.map((data, i) => ({ data, client: null, seq: i + 1 }))
+}
+
+/**
+ * The host lost changes this copy has, as when an older copy of their files was put back, and this copy can't bring them.
+ * So it stays as a document of its own, and theirs opens beside it.
  */
 async function apart(link: Link) {
   if (link.closed || !link.invite) return
@@ -2087,7 +2152,7 @@ function catchUp(link: Link, unsent: Unsent | null) {
   const at = unsent ? link.queue.findIndex((op) => op.seq > unsent.seq) : -1
   receive(link, doc, at < 0 ? link.queue : link.queue.slice(0, at))
   // Also with none: the relay knows this client's numbers, and would take the same ones for changes it has.
-  const taken = doc.collabPutBack(unsent?.changes ?? '[]', Date.now())
+  const taken = unsent?.brings ? doc.collabAdopt(unsent.brings, unsent.changes, Date.now()) : doc.collabPutBack(unsent?.changes ?? '[]', Date.now())
   if (unsent) {
     const left = (JSON.parse(unsent.changes) as unknown[]).length - taken
     if (left) void showMessage(`${left === 1 ? 'One change' : `${left} changes`} you made before you closed it couldn’t be put back.`, 'Something is missing')

@@ -160,6 +160,16 @@ impl WordView {
         taken
     }
 
+    /// Takes the changes of a history that isn't followed any more as this copy's own (`collab::adopt`).
+    pub fn collab_adopt(&mut self, ops: &[Value], unsent: &Value, count: u64) -> usize {
+        self.kept.clear();
+        let taken = collab::adopt(self, ops, unsent, count);
+        self.others_changed |= taken > 0 || !ops.is_empty();
+        self.stale = true;
+        self.revision += 1;
+        taken
+    }
+
     pub fn collab_receive(&mut self, op: &Value) -> bool {
         self.collab_receive_all(std::slice::from_ref(op))
     }
@@ -1728,6 +1738,9 @@ mod tests {
         fn collab_put_back(&mut self, changes: &Value, count: u64) -> usize {
             WordView::collab_put_back(self, changes, count)
         }
+        fn collab_adopt(&mut self, ops: &[Value], unsent: &Value, count: u64) -> usize {
+            WordView::collab_adopt(self, ops, unsent, count)
+        }
     }
 
     /// Copies of one document, and a relay that orders what they send.
@@ -2101,6 +2114,173 @@ mod tests {
                 assert_eq!(whole(v), whole(&room.views[0]), "round {round}");
             }
         });
+    }
+
+    /// Copies split, both sides type on, and then come together: everyone ends up the same, and every word that
+    /// anyone had heard or typed is there once, unless someone is told that it didn't fit.
+    #[test]
+    fn random_histories_that_split_come_together() {
+        let b = bytes(&["Alpha one two", "Beta", "Gamma three four", "Delta"]);
+        // One letter each, so nothing can be typed in the middle.
+        let words = |v: &WordView| -> Vec<char> { texts(v).concat().chars().filter(|c| *c >= '\u{4e00}').collect() };
+        each_case(TestNet::rounds(300), |round| {
+            let (mut typed, mut heard) = (0, std::collections::BTreeSet::new());
+            let edit = |v: &mut WordView, _: usize, next: collab::TestDice| {
+                let p = next(v.blocks(StoryId::Body).len() as u32);
+                if next(3) == 0 {
+                    let text = &texts(v)[p as usize];
+                    caret(v, p, text.floor_char_boundary(next(text.len() as u32 + 1) as usize) as u32);
+                }
+                if next(8) == 0 {
+                    v.enter();
+                } else {
+                    typed += 1;
+                    v.insert_text(&char::from_u32(0x4e00 + typed).unwrap().to_string());
+                }
+            };
+            let mut next = super::super::layout_tests::random(u64::from(round) + 11);
+            let room =
+                collab::TestSplit::story(&mut next, || WordView::open(&b).unwrap(), edit, |room, i| heard.extend(words(&room.views[i])));
+            for v in &room.views[1..] {
+                assert_eq!(whole(v), whole(&room.views[0]), "round {round}");
+            }
+            assert!(room.views.iter().all(|v| !v.collab_pending()), "round {round}");
+            let lost: Vec<String> = room.views.iter().map(|v| v.collab_lost().to_string()).chain(room.told).collect();
+            let mut there = words(&room.views[0]);
+            there.sort_unstable();
+            let twice: Vec<char> = there.windows(2).filter(|w| w[0] == w[1]).map(|w| w[0]).collect();
+            assert!(twice.is_empty(), "round {round}: {twice:?} are there twice\n{:#?}", texts(&room.views[0]));
+            for w in heard {
+                let times = words(&room.views[0]).iter().filter(|t| **t == w).count();
+                let told = lost.iter().any(|l| l.contains(w));
+                assert!(times == 1 || times == 0 && told, "round {round}: {w} is there {times} times\n{:#?}", texts(&room.views[0]));
+            }
+        });
+    }
+
+    /// Two letters went as one change, and their author crashed with only the first on disk and went on elsewhere with
+    /// that. Whoever comes there with both can't bring the second any more, so they're told, and can put it back.
+    #[test]
+    fn a_change_that_is_there_in_part_is_told() {
+        let mut room = collab::TestSplit::new((0..3).map(|_| WordView::open(&bytes(&["One"])).unwrap()).collect());
+        let types = |v: &mut WordView, what: &str| {
+            caret(v, 0, text::len(pos::para(v.blocks(StoryId::Body), &Path::top(0)).unwrap()));
+            v.insert_text(what);
+        };
+        types(&mut room.views[0], "x");
+        room.send(0);
+        types(&mut room.views[0], "a");
+        room.note(0);
+        types(&mut room.views[0], "b");
+        room.arrive(0);
+        room.hear(0, 1);
+        room.send(0);
+        room.arrive(0);
+        assert_eq!(room.lines[0].len(), 2);
+        room.hear(1, 2);
+        assert_eq!(texts(&room.views[1]), ["Onexab"]);
+        room.crash(0, WordView::open(&bytes(&["One"])).unwrap());
+        assert_eq!(texts(&room.views[0]), ["Onexa"]);
+        room.split(&[0, 2]);
+        room.send(0);
+        room.arrive(0);
+        room.over(1, WordView::open(&bytes(&["One"])).unwrap(), 0);
+        assert_eq!(texts(&room.views[1]), ["Onexab"]);
+        room.settle();
+        assert!(room.views.iter().all(|v| texts(v) == ["Onexa"]), "{:?}", room.views.iter().map(texts).collect::<Vec<_>>());
+        let lost = room.views[1].collab_lost();
+        assert_eq!((lost.as_array().unwrap().len(), &lost[0]["text"]), (1, &json!("Onexab")), "{lost}");
+        assert!(room.views[1].collab_restore(lost[0]["id"].as_u64().unwrap()));
+        room.settle();
+        assert!(room.views.iter().all(|v| texts(v) == ["Onexab"]), "{:?}", room.views.iter().map(texts).collect::<Vec<_>>());
+    }
+
+    /// What someone types after they went back has other numbers than what they bring of their own, also when their clock
+    /// went back too, which new numbers go by. Else it's taken for a part of that, and gone.
+    #[test]
+    fn typing_after_going_back_is_new() {
+        let mut room = collab::TestSplit::new((0..2).map(|_| WordView::open(&bytes(&["One"])).unwrap()).collect());
+        let types = |v: &mut WordView, what: &str| {
+            caret(v, 0, text::len(pos::para(v.blocks(StoryId::Body), &Path::top(0)).unwrap()));
+            v.insert_text(what);
+        };
+        let goes = |room: &mut collab::TestSplit<WordView>| {
+            room.send(0);
+            room.arrive(0);
+        };
+        types(&mut room.views[0], "x");
+        room.send(0);
+        for letter in ["a", "b"] {
+            types(&mut room.views[0], letter);
+            room.views[0].collab_stage();
+        }
+        room.arrive(0);
+        room.hear(0, 1);
+        goes(&mut room);
+        assert_eq!(room.lines[0][1]["steps"]["own"], json!([2, 3]));
+        room.hear(0, 1);
+        let unsent = room.views[0].collab_unsent();
+        let mut v = WordView::open(&bytes(&["One"])).unwrap();
+        v.collab_start("c0");
+        v.collab_receive(&room.lines[0][0]);
+        v.collab_adopt(&room.lines[0][1..], &unsent, 0);
+        types(&mut v, "z");
+        room.lines[0].truncate(1);
+        room.got[0] = 1;
+        room.views[0] = v;
+        room.settle();
+        assert!(room.views.iter().all(|v| texts(v) == ["Onexabz"]), "{:?}", room.views.iter().map(texts).collect::<Vec<_>>());
+    }
+
+    /// The same with everything else people do in the same few paragraphs.
+    #[test]
+    fn random_histories_of_all_kinds_come_together() {
+        let b = bytes(&["The quick brown fox", "", "jumps over"]);
+        each_case(TestNet::rounds(200), |round| {
+            let edit = |v: &mut WordView, i: usize, next: collab::TestDice| {
+                let mut host = office_engine::measure::FixedMeasurer::default();
+                let p = next(v.blocks(StoryId::Body).len() as u32);
+                let len = match &v.blocks(StoryId::Body)[p as usize] {
+                    Block::Paragraph(para) => text::len(para),
+                    _ => 0,
+                };
+                if next(3) == 0 {
+                    caret(v, p, next(len + 1));
+                }
+                match next(14) {
+                    0 => v.enter(),
+                    1 => _ = v.undo(),
+                    2 => _ = v.redo(),
+                    3 if len > 3 => {
+                        v.set_selection(Selection { anchor: Pos::new(Path::top(p), 0), focus: Pos::new(Path::top(p), 3) });
+                        v.format(&|r| r.bold = Some(true));
+                    }
+                    4 | 5 => v.backspace(false),
+                    6 => v.list(Some([ListKind::Bullets, ListKind::Numbers][next(2) as usize])),
+                    7 => {
+                        v.edit_header_footer(0, [StoryKind::Header, StoryKind::Footer][next(2) as usize]);
+                        v.insert_text("h");
+                        v.exit_header_footer();
+                    }
+                    8 => {
+                        _ = v.insert_note(&mut host, [NoteKind::Footnote, NoteKind::Endnote][next(2) as usize]);
+                        v.exit_header_footer();
+                    }
+                    9 => v.set_tracking(next(2) == 0),
+                    _ => v.insert_text(["a", "b", "c", "d", "e"][i]),
+                }
+            };
+            let mut next = super::super::layout_tests::random(u64::from(round) + 77);
+            let room = collab::TestSplit::story(&mut next, || WordView::open(&b).unwrap(), edit, |_, _| {});
+            for v in &room.views[1..] {
+                assert_eq!(whole(v), whole(&room.views[0]), "round {round}");
+            }
+            assert!(room.views.iter().all(|v| !v.collab_pending()), "round {round}");
+        });
+    }
+
+    fn whole(v: &WordView) -> Vec<String> {
+        v.blocks(StoryId::Body).iter().map(|b| blocks_fingerprint(std::slice::from_ref(b))).collect()
     }
 
     /// What a copy shows, with `|` where its caret is.
@@ -2698,16 +2878,25 @@ mod tests {
     }
 
     /// The agent's empty paragraph goes and the person's comes back in its place, which nobody can see.
-    /// Someone who quits before it went goes on with it as an undo, which gives way to what a person changed at the same
-    /// time.
+    /// It goes to the others as an undo, which gives way to what a person changed at the same time, also when
+    /// this copy quit before it went, or brings it from a history that isn't followed any more.
     #[test]
     fn an_undo_of_an_agents_changes_stays_one_in_another_run() {
         let mut room = with_agent(&["One"]);
         insert(&mut room.views[1], 1, &["Added"]);
         room.sync();
         assert_eq!(room.views[0].collab_undo("c1", 0, false).changed, 1);
+        let unsent = room.views[0].collab_unsent();
+        assert_eq!(unsent[0]["steps"]["undo"], json!(true));
         room.restart(0, WordView::open(&bytes(&["One"])).unwrap());
-        assert_eq!(room.views[0].collab_take().unwrap()["steps"]["undo"], json!(true));
+        let out = room.views[0].collab_take().unwrap();
+        assert_eq!(out["steps"]["undo"], json!(true));
+        let mut fresh = WordView::open(&bytes(&["One"])).unwrap();
+        fresh.collab_start("c2");
+        fresh.collab_adopt(&[room.had[0].clone(), out], &json!([]), 1000);
+        let first = fresh.collab_take().unwrap();
+        assert_eq!((&first["steps"]["undo"], &first["was"]["client"]), (&Value::Null, &room.had[0]["client"]));
+        assert_eq!(fresh.collab_unsent()[1]["steps"]["undo"], json!(true));
     }
 
     #[test]
@@ -2757,6 +2946,28 @@ mod tests {
         room.sync();
         assert_eq!(undo_agent(&mut room), (1, 0));
         assert_eq!(read(&room.views[0]), ["", "", "", "mine"]);
+    }
+
+    /// What a waiting change has to bring back goes before it, with a later number. The two around that number don't
+    /// become one change then: the relay would think it had it, and drop it.
+    #[test]
+    fn changes_around_what_one_brings_back_keep_numbers_of_their_own() {
+        let mut room = Room::new(&["alpha", "beta"], 3);
+        room.views[0].collab_watch("c1");
+        insert(&mut room.views[1], 2, &["The agent wrote"]);
+        room.sync();
+        caret(&mut room.views[2], 0, 5);
+        room.views[2].insert_text(" first");
+        room.send(2);
+        caret(&mut room.views[2], 2, 15);
+        room.views[2].insert_text(" x");
+        room.views[0].collab_undo("c1", 0, false);
+        room.send(0);
+        room.deliver();
+        assert_eq!(texts(&room.views[2]), ["alpha first", "beta", "The agent wrote x"]);
+        room.views[2].insert_text("y");
+        room.sync();
+        assert_eq!(room.agree(), ["alpha first", "beta", "The agent wrote xy"]);
     }
 
     /// People type while undos of an agent's changes are on their way: nothing typed goes, and

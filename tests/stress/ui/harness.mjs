@@ -405,8 +405,9 @@ export async function joinAsApp(context, page, { invite, keep, refusal }) {
         case 'shared_with_me_forget':
           await ask('forget', args)
           return null
-        case 'shared_kept_open': {
-          const kept = await ask('kept_open', { doc: args.id })
+        case 'shared_kept_open':
+        case 'shared_kept_back': {
+          const kept = await ask(cmd.replace('shared_', ''), { ...args, doc: args.id })
           return kept ? Uint8Array.from(atob(kept), (c) => c.charCodeAt(0)).buffer : new ArrayBuffer(0)
         }
         case 'shared_kept_check':
@@ -516,10 +517,14 @@ export async function appPair(name) {
       await went
       await starts(b.page)
     },
-    /** Ada's Writan stops dead, and starts again. */
-    async hostCrashes() {
-      await a.page.evaluate(() => window.__writeRecovery())
+    /** The file of the session at Ada's. */
+    hostLog: () => join(dir, 'host', readdirSync(join(dir, 'host')).find((n) => n.startsWith('host-')), 'log'),
+    /** Ada's Writan stops dead, and starts again. With `between`, that's what happens to her computer's files meanwhile, and
+     * her page's crash recovery has nothing. */
+    async hostCrashes(between) {
+      if (!between) await a.page.evaluate(() => window.__writeRecovery())
       await relay.kill()
+      await between?.()
       const went = a.page.reload()
       relay = await startRelay(hostArgs, { port: relay.port })
       await went
@@ -924,8 +929,9 @@ export async function appsTogether(name, count) {
             case 'shared_with_me_forget':
             case 'shared_with_me_moved':
               return ask(cmd.replace('shared_with_me_', ''), args)
-            case 'shared_kept_open': {
-              const kept = await ask('kept_open', { doc: args.id })
+            case 'shared_kept_open':
+            case 'shared_kept_back': {
+              const kept = await ask(cmd.replace('shared_', ''), { ...args, doc: args.id })
               return kept ? Uint8Array.from(atob(kept), (c) => c.charCodeAt(0)).buffer : new ArrayBuffer(0)
             }
             case 'shared_kept_check':
