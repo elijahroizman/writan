@@ -461,10 +461,14 @@ impl SheetsView {
         taken
     }
 
-    /// Applies a change the relay ordered, then works the formulas out again, as a local
-    /// change does.
     pub fn collab_receive(&mut self, op: &Value) -> bool {
-        let changed = collab::receive(self, op);
+        self.collab_receive_all(std::slice::from_ref(op))
+    }
+
+    /// Applies changes the relay ordered, then works the formulas out again, as a local
+    /// change does.
+    pub fn collab_receive_all(&mut self, ops: &[Value]) -> bool {
+        let changed = collab::receive(self, ops);
         self.removed.clear();
         if self.replica.as_mut().is_some_and(|r| r.take_changed_by_others()) {
             self.others_changed = true;
@@ -4416,6 +4420,9 @@ mod tests {
         fn collab_receive(&mut self, op: &serde_json::Value) -> bool {
             SheetsView::collab_receive(self, op)
         }
+        fn collab_receive_all(&mut self, ops: &[serde_json::Value]) -> bool {
+            SheetsView::collab_receive_all(self, ops)
+        }
         fn collab_unsent(&mut self) -> serde_json::Value {
             SheetsView::collab_unsent(self)
         }
@@ -5935,6 +5942,35 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// What's lost to one of very many changes that come at once can be put back like any other.
+    #[test]
+    fn what_a_long_time_offline_costs_can_be_put_back() {
+        let mut room = items();
+        let mut ops = Vec::new();
+        for n in 0..=600 {
+            let (cell, text) = if n == 600 { ("B5".into(), "theirs".into()) } else { (format!("D{}", n + 1), format!("{n}")) };
+            room.views[0].set_input(0, at(&cell), &text);
+            let op = room.views[0].collab_take().unwrap();
+            let op = json!({ "seq": n + 1, "client": "c0", "id": op["id"], "base": op["base"], "steps": op["steps"] });
+            room.views[0].collab_receive(&op);
+            ops.push(op);
+        }
+        for work in [0, usize::MAX] {
+            let mut v = items().0.views.remove(1);
+            v.set_input(0, at("B5"), "mine");
+            v.collab_stage();
+            v.replica.as_mut().unwrap().set_work(work);
+            v.collab_receive_all(&ops);
+            assert_eq!(says(&v, "B5"), "theirs");
+            // It's told when its turn to go comes.
+            assert!(v.collab_take().is_none());
+            let lost = v.collab_lost();
+            assert_eq!((&lost[0]["restore"], &lost[0]["at"]), (&json!(true), &json!("B5")), "{lost}");
+            assert!(v.collab_restore(lost[0]["id"].as_u64().unwrap()));
+            assert_eq!(says(&v, "B5"), "mine");
+        }
     }
 
     /// When rows one put in can't be undone, or redone, the same press goes on to the change before them,
@@ -7670,9 +7706,7 @@ mod tests {
                         run += 1;
                         let fresh = named_items(1).0.views.remove(0);
                         room.views[1] = collab::after_crash(fresh, 1, &log[..got[1]], &noted, run);
-                        for op in &log[got[1]..] {
-                            room.views[1].collab_receive(op);
-                        }
+                        room.views[1].collab_receive_all(&log[got[1]..]);
                         got[1] = log.len();
                     }
                     noted = (got[1], room.views[1].collab_unsent());
@@ -7686,8 +7720,13 @@ mod tests {
                 }
                 if next(2) == 0 {
                     if got[i] < log.len() {
-                        room.views[i].collab_receive(&log[got[i]]);
-                        got[i] += 1;
+                        // Often several at once, as after a while without a connection.
+                        let to = if next(3) == 0 { log.len() } else { got[i] + 1 };
+                        // Every other time all at once, as after a very long while.
+                        let work = if to.is_multiple_of(2) { 0 } else { usize::MAX };
+                        room.views[i].replica.as_mut().unwrap().set_work(work);
+                        room.views[i].collab_receive_all(&log[got[i]..to]);
+                        got[i] = to;
                     }
                 } else {
                     let v = &mut room.views[i];

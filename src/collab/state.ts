@@ -25,6 +25,8 @@ export interface CollabDoc {
   /** The change that's out with the relay, as `collabTake` gave it. */
   collabOut(): string | undefined
   collabReceive(op: string): boolean
+  /** The same for many, with U+001E between them: far faster than one after another when changes made here wait. */
+  collabReceiveAll(ops: string): boolean
   collabPending(): boolean
   /** Changes made here that someone else's change to the same thing beat, as JSON (`Lost[]`). */
   collabLost(): string

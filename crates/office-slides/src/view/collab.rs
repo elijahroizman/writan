@@ -128,7 +128,11 @@ impl SlidesView {
     }
 
     pub fn collab_receive(&mut self, op: &Value) -> bool {
-        let changed = collab::receive(self, op);
+        self.collab_receive_all(std::slice::from_ref(op))
+    }
+
+    pub fn collab_receive_all(&mut self, ops: &[Value]) -> bool {
+        let changed = collab::receive(self, ops);
         if self.replica.as_mut().is_some_and(|r| r.take_changed_by_others()) {
             self.others_changed = true;
         }
@@ -1418,6 +1422,9 @@ mod tests {
         fn collab_receive(&mut self, op: &Value) -> bool {
             SlidesView::collab_receive(self, op)
         }
+        fn collab_receive_all(&mut self, ops: &[Value]) -> bool {
+            SlidesView::collab_receive_all(self, ops)
+        }
         fn collab_unsent(&mut self) -> Value {
             SlidesView::collab_unsent(self)
         }
@@ -2242,9 +2249,19 @@ mod tests {
             let delays = [0.1, 10.0 + next(100) as f64, 100.0 + next(400) as f64];
             let mut net = TestNet::new(&delays);
             let mut noted = (0, json!([]));
+            let mut away = false;
             for _ in 0..40 {
                 net.until(&mut room, net.now + next(120) as f64);
                 let i = next(3) as usize;
+                // In some rounds, one is offline for a while.
+                if round % 4 == 2 && next(10) == 0 {
+                    if away {
+                        net.back(&mut room, 2);
+                    } else {
+                        net.leave(2);
+                    }
+                    away = !away;
+                }
                 // Every other round, copies quit in the middle of it all and go on where they were.
                 if round % 2 == 1 && next(8) == 0 {
                     let was = state(&room.views[i]);
@@ -2371,6 +2388,9 @@ mod tests {
                     }
                     net.flush(&mut room, i);
                 }
+            }
+            if away {
+                net.back(&mut room, 2);
             }
             net.settle(&mut room);
             room.agree();

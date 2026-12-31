@@ -161,17 +161,21 @@ impl WordView {
     }
 
     pub fn collab_receive(&mut self, op: &Value) -> bool {
+        self.collab_receive_all(std::slice::from_ref(op))
+    }
+
+    pub fn collab_receive_all(&mut self, ops: &[Value]) -> bool {
         let comments = self.comments_now();
         let member = self.member();
         self.kept.clear();
-        let changed = collab::receive(self, op);
+        let changed = collab::receive(self, ops);
         if !self.replica.as_ref().is_some_and(|r| r.is_out()) {
             self.kept_out.clear();
         }
         self.follow_member(member);
         self.settle_pending();
         // Someone else's comment is a change to save, like their typing.
-        let own = self.replica.as_ref().is_some_and(|r| op["client"] == r.client());
+        let own = self.replica.as_ref().is_some_and(|r| ops.iter().all(|op| op["client"] == r.client()));
         self.others_changed |= self.comments_changed(comments) && !own;
         if self.replica.as_mut().is_some_and(|r| r.take_changed_by_others()) {
             self.others_changed = true;
@@ -1715,6 +1719,9 @@ mod tests {
         fn collab_receive(&mut self, op: &Value) -> bool {
             WordView::collab_receive(self, op)
         }
+        fn collab_receive_all(&mut self, ops: &[Value]) -> bool {
+            WordView::collab_receive_all(self, ops)
+        }
         fn collab_unsent(&mut self) -> Value {
             WordView::collab_unsent(self)
         }
@@ -2691,6 +2698,18 @@ mod tests {
     }
 
     /// The agent's empty paragraph goes and the person's comes back in its place, which nobody can see.
+    /// Someone who quits before it went goes on with it as an undo, which gives way to what a person changed at the same
+    /// time.
+    #[test]
+    fn an_undo_of_an_agents_changes_stays_one_in_another_run() {
+        let mut room = with_agent(&["One"]);
+        insert(&mut room.views[1], 1, &["Added"]);
+        room.sync();
+        assert_eq!(room.views[0].collab_undo("c1", 0, false).changed, 1);
+        room.restart(0, WordView::open(&bytes(&["One"])).unwrap());
+        assert_eq!(room.views[0].collab_take().unwrap()["steps"]["undo"], json!(true));
+    }
+
     #[test]
     fn undoing_an_agents_changes_that_leave_the_text_as_it_is_is_no_change() {
         let mut room = with_agent(&["One"]);
@@ -2993,9 +3012,19 @@ mod tests {
             let mut room = Room::new(&["The quick brown fox", "", "jumps over"], 3);
             let delays = [0.1, 10.0 + next(100) as f64, 100.0 + next(400) as f64];
             let mut net = TestNet::new(&delays);
+            let mut away = false;
             for _ in 0..60 {
                 net.until(&mut room, net.now + next(120) as f64);
                 let i = next(3) as usize;
+                // In every other round, one is offline for a while.
+                if round % 2 == 1 && next(10) == 0 {
+                    if away {
+                        net.back(&mut room, 2);
+                    } else {
+                        net.leave(2);
+                    }
+                    away = !away;
+                }
                 let v = &mut room.views[i];
                 let p = next(v.blocks(StoryId::Body).len() as u64) as u32;
                 let len = texts(v)[p as usize].len() as u64;
@@ -3033,6 +3062,9 @@ mod tests {
                     }
                     net.flush(&mut room, i);
                 }
+            }
+            if away {
+                net.back(&mut room, 2);
             }
             net.settle(&mut room);
             room.agree();

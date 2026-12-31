@@ -31,6 +31,7 @@ import { MAX_CHANGE,
   useCollecting,
   usePausedOffers,
   usePresence,
+  type CollabDoc,
   type CollabEngine,
   type Lost,
   type Peer,
@@ -491,21 +492,43 @@ function agentBehind(link: Link, client: string | null): Peer | null {
   return peer?.agent ? peer : null
 }
 
+/** How long `receive` goes on taking one person's changes at a time, and the most text it gives the engine at once. */
+const APART_MS = 300
+const AT_ONCE = 8 << 20
+
+/** Applies changes as the relay ordered them, all at once: with all someone typed offline for an hour waiting here, one
+ * after another takes minutes. Whoever keeps track of whose changes are whose (`heard`) hears after each person's, until
+ * that takes too long: then they don't hear whose the rest are. An agent's copy, which has little waiting, hears after
+ * each change. */
+function receive(link: Link, doc: CollabDoc, ops: Link['queue'], heard?: Iterable<Applied>) {
+  const until = performance.now() + APART_MS
+  for (let i = 0; i < ops.length; ) {
+    const { client } = ops[i]
+    const apart = !!heard && (!!link.agent || performance.now() < until)
+    let end = i + 1
+    for (let size = ops[i].data.length; end < ops.length; end++) {
+      size += ops[end].data.length
+      if (size > AT_ONCE || (apart && (link.agent || ops[end].client !== client))) break
+    }
+    const run = ops.slice(i, end)
+    i = end
+    doc.collabReceiveAll(run.map((op) => op.data).join('\x1e'))
+    const whose = run.every((op) => op.client === client) ? client : null
+    if (heard && whose !== link.client) for (const f of heard) f(whose, run.at(-1)!.seq, ops.length - end)
+  }
+}
+
 /** Goes live once the relay has welcomed this copy and its engine is open. */
 function start(link: Link) {
   const engine = link.engine
   if (!engine || !link.welcomed || link.live || link.closed) return
   link.live = true
-  // Applied one after another as the relay ordered them; whoever keeps track of whose changes
-  // are whose hears after each.
-  const heard = appliedListeners.get(link.tabId)
   for (const client of new Set(link.queue.map((op) => op.client))) if (agentBehind(link, client)) engine.doc.collabWatch(client!)
-  link.queue.forEach((op, i) => {
-    engine.doc.collabReceive(op.data)
+  receive(link, engine.doc, link.queue, appliedListeners.get(link.tabId))
+  for (const op of link.queue) {
     const agent = agentBehind(link, op.client)
     if (agent) noteAgentEdit(link.tabId, agent, op.seq)
-    if (heard && op.client && op.client !== link.client) for (const f of heard) f(op.client, op.seq, link.queue.length - 1 - i)
-  })
+  }
   link.queue = []
   link.seq = link.queuedSeq
   // A change that was out with the relay when the connection dropped goes again, unless the
@@ -886,15 +909,18 @@ export function nameOf(id: string, client: string): string | null {
   return share?.peers.find((p) => p.client === client)?.name ?? link?.gone.get(client)?.name ?? null
 }
 
+/** Whose change was applied, null for several people's at once, the relay's number for the last of them, and how many are
+ * still to be applied. */
+export type Applied = (client: string | null, seq: number, left: number) => void
+
 /** Heard after someone else's change is applied, by a shared document's id. */
-const appliedListeners = new Map<string, Set<(client: string, seq: number, left: number) => void>>()
+const appliedListeners = new Map<string, Set<Applied>>()
 
 /**
- * Calls `f` after each change someone else made has been applied to document `id`, with whose it
- * was and the relay's number for it: the changes from before this copy joined too, with how many
- * of those are still to be applied. Returns the undo.
+ * Calls `f` after a change someone else made has been applied to document `id`. After a while without a connection, and
+ * for the changes from before this copy joined, that can be many at once (`receive`). Returns the undo.
  */
-export function onApplied(id: string, f: (client: string, seq: number, left: number) => void): () => void {
+export function onApplied(id: string, f: Applied): () => void {
   const set = appliedListeners.get(id) ?? new Set()
   set.add(f)
   appliedListeners.set(id, set)
@@ -2058,9 +2084,8 @@ function catchUp(link: Link, unsent: Unsent | null) {
   const { doc } = link.engine!
   const changed = !!unsent || link.queue.length > 0
   link.unsent = undefined
-  const receive = (ops: Link['queue']) => ops.forEach((op) => doc.collabReceive(op.data))
   const at = unsent ? link.queue.findIndex((op) => op.seq > unsent.seq) : -1
-  receive(at < 0 ? link.queue : link.queue.slice(0, at))
+  receive(link, doc, at < 0 ? link.queue : link.queue.slice(0, at))
   // Also with none: the relay knows this client's numbers, and would take the same ones for changes it has.
   const taken = doc.collabPutBack(unsent?.changes ?? '[]', Date.now())
   if (unsent) {
@@ -2069,7 +2094,7 @@ function catchUp(link: Link, unsent: Unsent | null) {
     link.unsentThere = true
     link.unsentKept = !left
   }
-  if (at >= 0) receive(link.queue.slice(at))
+  if (at >= 0) receive(link, doc, link.queue.slice(at))
   link.queue = []
   link.seq = link.queuedSeq
   // It goes again once the host is there, unless they have it.

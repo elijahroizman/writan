@@ -40,10 +40,16 @@ pub struct Undone {
 }
 
 impl Undoes {
+    /// Of an undo made in an earlier run of Writan, where it isn't known any more whose changes it took back. It still
+    /// goes as an undo, but undoing one of those agents again doesn't take it along.
+    pub(crate) fn of_another_run() -> Undoes {
+        Undoes { clients: String::new(), from: 0 }
+    }
+
     /// Whether everything it took back is among the changes by `clients` from `from` on, so that
     /// undoing those is undoing this too.
     pub(crate) fn within(&self, clients: &str, from: u64) -> bool {
-        self.from >= from && clients.contains(&self.clients)
+        !self.clients.is_empty() && self.from >= from && clients.contains(&self.clients)
     }
 }
 

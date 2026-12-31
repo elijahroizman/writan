@@ -191,6 +191,7 @@ const ALL_SCENARIOS = [
   { name: 'AI agent editing a shared Word document', type: 'docx-agent', file: 'normal-document.docx', seconds: [10, 12], metrics: [ms('receiveMs', 25), ms('receiveMedianMs', 1), ms('receiveP90Ms', 2, 1.35), ...mt, ...mem] },
   { name: 'Word numbered contract, a clause put in at the top', type: 'docx-clauses', seconds: [9, 15], metrics: [ms('renumberMedianMs', 4), { ...ms('relistMs', 10), mainCannot: noLists }, ...mt, ...mem] },
   { name: 'guest typing in a shared Word document, 200 ms from the relay', type: 'docx-guest', file: 'normal-document.docx', seconds: [27, 27], metrics: [ms('arriveMs', 300), ms('keyMedianMs', 1), ...mt, ...mem] },
+  { name: 'guest back in a shared Word document after typing offline', type: 'docx-return', file: 'normal-document.docx', seconds: [12, 12], metrics: [ms('returnMs', 25), ...mt, ...mem] },
   { name: 'Word typing above a table', type: 'docx-typing', seconds: [16, 16], metrics: [ms('medianKeyMs', 1), ms('p95KeyMs', 2), ...mem] },
   { name: 'normal Word document from a server, typing', type: 'docx-server', seconds: [69, 77], metrics: [ms('medianKeyMs', 1), ms('p95KeyMs', 2), bytes('keptBytes', 1024, 1.1), ...mt, ...mem] },
   { name: 'Word large table, typing and scrolling', type: 'docx-large-table', seconds: [12, 19], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('cellKeyMedianMs', 1), ms('cellKeyP95Ms', 2, 1.35), ms('headingKeyMedianMs', 1), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },

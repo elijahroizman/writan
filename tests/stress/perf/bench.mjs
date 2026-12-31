@@ -639,6 +639,49 @@ try {
     }, Number(process.env.RTT_MS) || 200)
     const { mainThread, ...rest } = stats
     console.log(JSON.stringify({ type, file, appMs, ...rest, mainThread: summarizeMainThread({ typing: mainThread }), errors: logs, failures }, null, 2))
+  } else if (type === 'docx-return') {
+    // A guest who kept typing without a connection comes back: what they typed goes past all that someone else
+    // wrote meanwhile.
+    const file = target ?? `${root}generated/normal-document.docx`
+    await open(page, file)
+    await page.waitForFunction(() => window.__docxEditor && !window.__docxEditor.progressive)
+    const stats = await page.evaluate(async () => {
+      const editor = window.__docxEditor
+      const { doc } = editor
+      const typed = (words) => [...words].forEach((c) => {
+        editor.run({ cmd: 'insertText', text: c })
+        doc.collabStage()
+      })
+      const says = (words) => doc.paragraphs().includes(words)
+      const theirs = 'Someone else went on with the summary while the guest was in a tunnel. '.repeat(4)
+      const mine = 'The guest wrote all of this on a train that had no connection at the time. '.repeat(6)
+      // Someone else's typing, made here as their copy would, then taken back.
+      const ops = []
+      doc.collabStart('other')
+      editor.run({ cmd: 'move', to: 'docEnd', extend: false })
+      for (const c of theirs) {
+        editor.run({ cmd: 'insertText', text: c })
+        const change = JSON.stringify({ ...JSON.parse(doc.collabTake()), seq: ops.length + 1, client: 'other' })
+        ops.push(change)
+        doc.collabReceive(change)
+      }
+      while (editor.run({ cmd: 'undo' }) === true);
+      doc.collabStop()
+      if (says(theirs.trim())) throw Error('Their typing is still there')
+      doc.collabStart('guest')
+      editor.run({ cmd: 'move', to: 'docStart', extend: false })
+      typed(mine)
+      const phase = await window.__perfProbe.measure(() => {
+        // As the page does with what's in the relay's welcome (session.ts).
+        if (doc.collabReceiveAll) doc.collabReceiveAll(ops.join('\x1e'))
+        else for (const op of ops) doc.collabReceive(op)
+        editor.refresh()
+      })
+      if (!says(theirs.trim()) || !says(mine.trim())) throw Error('Not everything typed is there')
+      return { returnMs: phase.ms, mainThread: phase.mainThread }
+    })
+    const { mainThread, ...rest } = stats
+    console.log(JSON.stringify({ type, file, appMs, ...rest, mainThread: summarizeMainThread({ total: mainThread }), errors: logs, failures }, null, 2))
   } else if (type === 'docx-frames') {
     // How far apart the frames are while a page is drawn again and again: typing, moving the caret and
     // scrolling, one step each frame.

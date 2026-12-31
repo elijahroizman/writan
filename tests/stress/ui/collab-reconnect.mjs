@@ -65,6 +65,21 @@ try {
   check('both copies have what both typed meanwhile, once', both(ta) && ta === tb && ta.split('offline').length === 2, JSON.stringify([ta, tb]))
   check('the bar is gone', (await banner.count()) === 0)
 
+  // ── A long time without a connection: hundreds of letters wait on one side, and as many come from the other.
+  await dropped(b.page, 'drop')
+  const letters = (page, words) => page.evaluate((words) => [...words].forEach((c) => window.__docxEditor.run({ cmd: 'insertText', text: c })), words)
+  const [far, near] = ['Written far from any network. '.repeat(12), 'Written at the desk meanwhile. '.repeat(12)]
+  await b.page.evaluate(() => window.__docxEditor.run({ cmd: 'move', to: 'docStart', extend: false }))
+  await a.page.evaluate(() => window.__docxEditor.run({ cmd: 'move', to: 'docEnd', extend: false }))
+  await letters(b.page, far)
+  await letters(a.page, near)
+  await dropped(b.page, 'reconnect')
+  // The page breaks it into lines.
+  const flat = async (page) => (await text(page)).replace(/\s+/g, ' ')
+  const all = (t) => t.includes(far.trim()) && t.includes(near.trim())
+  const [la, lb] = [await settled(() => flat(a.page), all), await settled(() => flat(b.page), all)]
+  check('hundreds of letters from each are in both copies, whole and once', all(la) && la === lb && la.split('Written far').length === 13 && la.split('Written at').length === 13, JSON.stringify([la, lb]))
+
   // ── A picture too big to share, then a small one, both put in offline.
   await dropped(b.page, 'drop')
   await insertPicture(b.page, 55 << 20)
