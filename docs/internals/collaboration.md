@@ -6,7 +6,7 @@ Sharing covers `docx`, `pptx` and `xlsx` only (`SHAREABLE` in `src/collab/state.
 
 ## Three parts
 
-- **The relay** (`src-tauri/src/collab/relay.rs`) puts changes in one order and sends each to every copy, its sender included. It never reads a change, so it needs no engine. It has no sockets and no Tauri either.
+- **The relay** (`src-tauri/src/collab/relay.rs`) puts changes in one order and sends each to every copy, its sender included. Of a change it only reads [what it's called](two-histories.md#what-a-change-is-called), so it needs no engine. It has no sockets and no Tauri either.
 - **The engine** (`crates/office-engine/src/collab.rs`, and `view/collab.rs` in each of `crates/office-word`, `crates/office-slides` and `crates/office-sheets`) applies the changes. Every copy opens the same bytes, then applies the same changes in the same order. The host's tab reloads those bytes too when sharing starts.
 - **The page** (`src/collab/session.ts`) carries changes between the two, and holds everything about joining, leaving and saving.
 
@@ -16,9 +16,9 @@ Nothing compares the copies' documents. If they drift apart, nobody is told, so 
 
 A change is a list of undo steps. Each step has a fingerprint of what it replaced and the new content. A copy applies a step only if that content is still there, so when two people change the same thing, the first in the relay's order counts. The second merges with it or is dropped, by every copy alike.
 
-**One change is out at a time.** A copy sends its next change only when the last one has come back, with that as its `base`. So every change ordered between a change's base and the change itself came from other copies. Moving a step past them in order depends on this. So does sending a change again after a dropped connection: the relay remembers only the last id of each copy.
+**One change is out at a time.** A copy sends its next change only when the last one has come back, with that as its `base`. So every change ordered between a change's base and the change itself came from other copies. Moving a step past them in order depends on this. So does sending a change again after a dropped connection: the relay finds the last change of each copy by its id, and answers where it went.
 
-**Waiting changes stay apart until their turn.** Then those that only carry on typing in the same place join the first (`join_waiting`). Joining earlier would make one conflict cost everything typed since. For the same reason a copy that's offline stages each edit as it's made (`collabStage`).
+**Waiting changes stay apart until their turn.** Then those that only carry on typing in the same place join the first (`join_waiting`), as long as [their numbers follow each other](two-histories.md#what-a-change-is-called). Joining earlier would make one conflict cost everything typed since. For the same reason a copy that's offline stages each edit as it's made (`collabStage`).
 
 **An arrival goes under what's pending.** The engine takes the pending changes back, applies the arrival, and puts them on again. When one no longer fits, every change made here after it goes as well, since it was made on what's gone and could land on something that only looks the same.
 

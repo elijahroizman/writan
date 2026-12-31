@@ -58,7 +58,7 @@ iroh asks the other side for a sign of life every 5 seconds, and both give up af
 - **The change that was out goes again first**, unless the answer has it. What was typed meanwhile follows. The relay recognizes a change sent twice by its id. Without that, a new paragraph would appear twice.
 - An agent's copy doesn't come back by itself. The agent joins again.
 
-**Every change has a name:** a hash of everything up to it (`History` in `src-tauri/src/collab/store.rs`). A number alone can't tell two histories apart. When the host doesn't have the change a copy names, as when an old backup of the host's files was put back, the relay refuses it with `resync-required`. The two can't go on together, so that copy stays as a document of the guest's own, and the host's opens beside it.
+**The history up to every change has a name:** a hash of all of it (`History` in `src-tauri/src/collab/store.rs`). A number alone can't tell two histories apart. When the host doesn't have the one a copy names, as when an old backup of the host's files was put back, the relay refuses it with `resync-required`. The copy then [goes back to what both have, and brings the rest](two-histories.md).
 
 ## Pausing and going on
 

@@ -40,8 +40,8 @@ pub struct Undone {
 }
 
 impl Undoes {
-    /// Of an undo made in an earlier run of Writan, where it isn't known any more whose changes it took back. It still
-    /// goes as an undo, but undoing one of those agents again doesn't take it along.
+    /// Of a change made in an earlier run, or by someone else, where which ones it took back isn't known any more:
+    /// it goes as an undo does, but undoing one of those agents again doesn't take it along.
     pub(crate) fn of_another_run() -> Undoes {
         Undoes { clients: String::new(), from: 0 }
     }

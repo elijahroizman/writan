@@ -334,6 +334,7 @@ impl Paused {
             let mut guest = guest.ok_or(OpenError::None)?;
             guest.home = home;
             let head = Head {
+                v: store::VERSION,
                 session: session.clone(),
                 guest: Some(guest),
                 ..copy.head.clone()

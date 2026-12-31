@@ -56,6 +56,7 @@ mod collab {
     pub mod guests;
     mod keep;
     pub mod mcp;
+    mod names;
     pub mod p2p;
     pub mod paused;
     mod random;
@@ -316,6 +317,11 @@ fn answer_guest(guests: &Guests, cmd: &str, command: &Value) -> Result<Value, St
         }
         "kept_open" => {
             let kept = guests.open(doc)?;
+            return Ok(kept.map(|kept| BASE64.encode(&*kept)).into());
+        }
+        "kept_back" => {
+            let names = serde_json::from_value(command["names"].clone());
+            let kept = guests.back(doc, names.map_err(|e| e.to_string())?)?;
             return Ok(kept.map(|kept| BASE64.encode(&*kept)).into());
         }
         "kept_unsent" => {

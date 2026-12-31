@@ -25,9 +25,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
+use super::names::Name;
 use super::relay::{decode_binary_envelope, encode_binary_envelope, Bytes};
 use super::store::{
-    self, AsGuest, Contents, Fate, Head, History, Op, OpenError, Record, Store, VERSION,
+    self, AsGuest, Contents, Fate, Head, History, Note, Op, OpenError, Record, Store, VERSION,
 };
 
 const UNSENT: &str = "unsent.json";
@@ -51,13 +52,17 @@ pub struct Who {
 pub struct Unsent {
     pub seq: u64,
     pub h: String,
+    /// Changes that came after that one in a history that isn't followed any more, anyone's, which this copy has to bring
+    /// to the one that is: the relay's entries with U+001E between them, which is in no JSON ([`Guests::back`]). The person's own are on top.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub brings: String,
     /// The engine's JSON, as text: JavaScript can't hold all its numbers.
     pub changes: String,
 }
 
 impl Unsent {
     fn is_empty(&self) -> bool {
-        self.changes.trim() == "[]"
+        self.brings.is_empty() && self.changes.trim() == "[]"
     }
 }
 
@@ -196,6 +201,14 @@ impl Guests {
     pub fn open(&self, id: &str) -> Result<Option<Bytes>, String> {
         let id = id.to_owned();
         self.wait(move |copies| copies.open(&id))
+    }
+
+    /// The relay has another history, of which these are some of the `names`, with their numbers. The copy goes back to the
+    /// last change both have, and what it had after that becomes unsent ([`Unsent::brings`]), so that nothing is lost. Then
+    /// it opens as with [`Guests::open`]. `None` when they have nothing in common.
+    pub fn back(&self, id: &str, names: Vec<(u64, String)>) -> Result<Option<Bytes>, String> {
+        let id = id.to_owned();
+        self.wait(move |copies| copies.back(&id, &names))
     }
 
     /// A copy as it's kept, with everything it heard so far, to go on with as its host.
@@ -356,6 +369,58 @@ impl Copies {
         asked.map_err(|e| format!("{e:?}"))
     }
 
+    fn back(&mut self, id: &str, names: &[(u64, String)]) -> Result<Option<Bytes>, String> {
+        let history = &self.open.get(id).ok_or(GONE)?.history;
+        let both = |(seq, h): &&(u64, String)| history.name(*seq).as_ref() == Some(h);
+        let Some((to, h)) = names.iter().filter(both).max_by_key(|n| n.0) else {
+            return Ok(None);
+        };
+        let unsent = self.unsent(id).map_err(|e| e.to_string())?;
+        let last = history.last();
+        // The page has just written it, on top of all there is.
+        let changes = match unsent {
+            None => "[]".to_owned(),
+            Some(u) if u.seq == last && u.brings.is_empty() => u.changes,
+            Some(_) => return Err(GONE.into()),
+        };
+        let kept = self.contents(id)?;
+        // An older Writan would cut off one of its own files at the record for that, and lose the rest.
+        if kept.head.v < VERSION {
+            return Ok(None);
+        }
+        let beyond = kept.records.into_iter();
+        let beyond: Vec<String> = beyond
+            .filter_map(|r| match r {
+                Record::Op(op) if op.seq > *to => Some(op.into_entry()),
+                _ => None,
+            })
+            .collect();
+        // One without a name would be there once for everyone who brings it.
+        if !beyond.iter().all(|entry| Name::of(entry).is_some()) {
+            return Ok(None);
+        }
+        let unsent = Unsent {
+            seq: *to,
+            h: h.clone(),
+            brings: beyond.join("\u{1e}"),
+            changes,
+        };
+        let json = serde_json::to_vec(&unsent).map_err(|e| e.to_string())?;
+        let store = &self.open.get(id).ok_or(GONE)?.store;
+        // In this order: stopped in between, it has all of it twice, by the same names, and does this again.
+        let (tell, told) = channel();
+        let too = tell.clone();
+        let failed = |e| format!("{e:?}");
+        let kept = store.replace(UNSENT, json, move |kept| drop(tell.send(kept)));
+        kept.map_err(failed)?;
+        told.recv().map_err(|_| GONE)?.map_err(failed)?;
+        let back = Record::Note(Note::Back { to: *to });
+        let kept = store.append(&back, move |kept| drop(too.send(kept)));
+        kept.map_err(failed)?;
+        told.recv().map_err(|_| GONE)?.map_err(failed)?;
+        self.open(id)
+    }
+
     fn contents(&mut self, id: &str) -> Result<Contents, String> {
         // What waits is written before the store lets go.
         if let Some(copy) = self.open.remove(id) {
@@ -377,6 +442,7 @@ impl Copies {
             return Ok(());
         }
         let head = Head {
+            v: VERSION,
             session: key(&who.id),
             token: String::new(),
             host_key: String::new(),
@@ -612,7 +678,7 @@ mod tests {
         fn change(&mut self) -> String {
             let seq = self.log.len() + 1;
             let entry = format!(
-                r#"{{"seq":{seq},"client":"c","id":"c:{seq}","base":0,"steps":{{"n":-0}}}}"#
+                r#"{{"seq":{seq},"client":"c","id":"c:{seq}","base":0,"steps":{{"n":-0,"own":[{seq},{seq}]}}}}"#
             );
             let h = self.history.push(&entry);
             self.log.push(entry.clone());
@@ -642,6 +708,7 @@ mod tests {
             Unsent {
                 seq: self.history.last(),
                 h: self.h(),
+                brings: String::new(),
                 changes: changes.into(),
             }
         }
@@ -764,8 +831,67 @@ mod tests {
         Unsent {
             seq,
             h: room.history.name(seq).unwrap(),
+            brings: String::new(),
             changes: "[1]".into(),
         }
+    }
+
+    /// The relay goes on with another history from change 2. The copy goes back to that and keeps what it had after it to
+    /// bring, also when it stops before its log is back.
+    #[test]
+    fn a_copy_goes_back_to_what_both_have_and_keeps_the_rest() {
+        let mut room = Room::new();
+        room.join();
+        (0..4).for_each(|_| room.heard());
+        room.keep("[7]").unwrap();
+        let name = |room: &Room, seq| (seq, room.history.name(seq).unwrap());
+        let mut theirs = vec![(4, "0123456789abcdef".to_owned()), (3, "00".to_owned())];
+        // Nothing in common changes nothing.
+        assert!(room.guests.back(DOC, theirs.clone()).unwrap().is_none());
+        assert_eq!(room.open().unwrap(), Some((4, Some(room.unsent("[7]")))));
+        theirs.extend([name(&room, 2), name(&room, 0)]);
+        let brings = Unsent {
+            brings: format!("{}\u{1e}{}", room.log[2], room.log[3]),
+            changes: "[7]".into(),
+            ..room_unsent(&room, 2)
+        };
+        // Stopped once what's unsent was written: all of it is there twice.
+        room.guests.keep_unsent(DOC, brings.clone()).unwrap();
+        assert_eq!(room.open().unwrap(), Some((4, Some(brings.clone()))));
+        // The page then writes what's left on top of all there is, and it goes again.
+        room.keep("[7]").unwrap();
+        let kept = room.guests.back(DOC, theirs).unwrap();
+        assert!(kept.is_some());
+        room.again();
+        assert_eq!(room.open().unwrap(), Some((2, Some(brings.clone()))));
+        // It goes on with the other history from there.
+        room.log.truncate(2);
+        room.history.back(2);
+        room.log.push(room.log[0].replacen("1", "3", 1));
+        let last = room.log.last().unwrap().clone();
+        room.history.push(&last);
+        room.guests.hear(&who(), Heard::Text(room.welcome(2)));
+        assert_eq!(room.open().unwrap(), Some((3, Some(brings))));
+        room.keep("[]").unwrap();
+        assert_eq!(room.open().unwrap(), Some((3, None)));
+    }
+
+    /// What it had after that is written down before the log goes back: when that fails, the log has it all still.
+    #[test]
+    fn a_copy_that_cant_write_what_it_brings_doesnt_go_back() {
+        let mut room = Room::new();
+        room.join();
+        (0..4).for_each(|_| room.heard());
+        room.guests.settle();
+        room.guests = Guests::new(room.tmp.path().join("guests"));
+        assert!(room.open().unwrap().is_some());
+        // Nothing can take the place of a folder that has something in it.
+        std::fs::create_dir_all(room.file(UNSENT).join("in the way")).unwrap();
+        let both = vec![(2, room.history.name(2).unwrap())];
+        assert!(room.guests.back(DOC, both).is_err());
+        std::fs::remove_dir_all(room.file(UNSENT)).unwrap();
+        room.again();
+        assert_eq!(room.open().unwrap(), Some((4, None)));
     }
 
     #[test]
