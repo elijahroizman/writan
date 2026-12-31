@@ -302,17 +302,15 @@ try {
     check(`${name}: right half is blue`, near(await colorOf(page, canvas, 0.8, 0.5), BLUE), JSON.stringify(await colorOf(page, canvas, 0.8, 0.5)))
   }
 
-  // ── A picture with see-through parts converts to PNG, as JPG has none. It's checked once the picture is shown.
+  // ── A picture with see-through parts converts to PNG, as JPG has none.
   const view = '.view[data-active="true"]'
   await open(page, paths['see-through.webp'])
   await page.waitForSelector(`${view} .img-picture`, { timeout: 20000 })
-  const seeThrough = await page
-    .waitForFunction((sel) => document.querySelector(sel)?.textContent === 'Convert to PNG', `${view} .img-text-btn`, { timeout: 5000 })
-    .then(() => 'Convert to PNG')
-    .catch(() => page.locator(`${view} .img-text-btn`).textContent())
-  check('a see-through WebP opens with "Convert to PNG"', seeThrough === 'Convert to PNG', String(seeThrough))
+  await page.locator(`${view} .img-toolbar button[title="More"]`).click()
+  const convert = page.locator(`${view} .img-menu-item`).first()
+  check('a see-through WebP has "Convert to PNG" in its menu', (await convert.textContent()) === 'Convert to PNG', String(await convert.textContent()))
   const tabCount = await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.length)
-  await page.locator(`${view} .img-text-btn`).click()
+  await convert.click()
   await page.waitForFunction((n) => window.__workspace.useWorkspace.getState().tabs.length > n, tabCount, { timeout: 10000 })
   const copy = await page.evaluate(async () => {
     const tab = window.__workspace.useWorkspace.getState().tabs.at(-1)

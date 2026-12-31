@@ -2,8 +2,7 @@ import { create } from 'zustand'
 import { digest } from '../lib/digest'
 import type { DocKind } from '../lib/kinds'
 import { KINDS, isKnownKind, kindFromPath, stripExtension } from '../lib/kinds'
-import type { OldFormat } from '../engine/import/format'
-import { convertedFrom, newName } from '../lib/oldFormats'
+import { convertedFrom, newName, pictureExtensions, type OldFormat } from '../lib/oldFormats'
 import { asFileType, isProtected, isTemplate, ownCopy, saveExtensions } from '../lib/officeTypes'
 import * as platform from '../lib/platform'
 import { isOffline, isRemotePath, isServerPath } from '../lib/remote'
@@ -190,7 +189,8 @@ export interface RecentFile {
 
 /** What every editor exposes to the shell (save, find, zoom, print). */
 export interface EditorHandle {
-  getBytes(): Promise<Uint8Array>
+  /** `to` is the path these are saved to when it isn't the file's own: a picture is written as the type that names. */
+  getBytes(to?: string): Promise<Uint8Array>
   /** CSV export from live values; `undefined` defers to the conversion worker. */
   exportCsv?(): Uint8Array | undefined
   /** Markdown from live values, for Copy as Markdown; `undefined` defers to the conversion worker. */
@@ -1423,13 +1423,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           if (!tab || !editor || (opts?.onlyIf && !opts.onlyIf(tab))) return false
           let path = opts?.to ?? tab.path
           // One converted from an older format goes beside its file, without asking.
-          const old = path === tab.path ? convertedFrom(tab) : null
+          // A picture without edits has nothing to put in another type.
+          const old = path === tab.path && (tab.kind !== 'image' || tab.dirty) ? convertedFrom(tab) : null
           let beside = !!old && !opts?.saveAs
           // What the person typed was the older type's name, and nothing asked about a file that has the new one.
           let renamed = false
           const pick = async () => {
-            const picked = await platform.pickSavePath(tab.title, tab.kind, saveNear(tab), await saveExtensions(tab.path, tab.bytes))
+            const offered = tab.kind === 'image' ? pictureExtensions(tab) : await saveExtensions(tab.path, tab.bytes)
+            const picked = await platform.pickSavePath(tab.title, tab.kind, saveNear(tab), offered)
             if (!picked) return null
+            // A copy of a picture without edits keeps its type.
+            if (tab.kind === 'image' && !tab.dirty && picked.toLowerCase().endsWith(`.${offered?.[0]}`)) return picked
             const typed = convertedFrom({ kind: tab.kind, path: picked, bytes: null })
             renamed = !!typed
             return typed ? newName(picked, typed) : picked
@@ -1447,7 +1451,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             const editsBefore = edits.get(tab.id) ?? 0
             const revisionBefore = editor.getRevision?.()
             // An editor takes the bytes before its first await, so nothing comes between.
-            const taking = editor.getBytes()
+            const taking = editor.getBytes(savePath === tab.path ? undefined : savePath)
             const note = collabHooks.saving(tab.id)
             const bytes = await toWrite(await asFileType(await taking, savePath, savePath === tab.path), password)
             // Asked about the very bytes this writes: an edit can come at any moment before or after.
@@ -1481,7 +1485,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             const title = stripExtension(platform.basename(savedPath))
             const dirty = (edits.get(tab.id) ?? 0) !== editsBefore || editor.getRevision?.() !== revisionBefore || getEditor(tab.id) !== editor
             if (!dirty) editor.markSaved?.()
-            set({ tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, path: savedPath, title, password, dirty, recovered: dirty && !!t.recovered, startsDirty: dirty ? t.startsDirty : undefined, importedFrom: undefined, ...(savedPath === t.path ? {} : { savedFrom: beside && t.path ? platform.basename(t.path) : undefined }) } : t)) })
+            set({ tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, path: savedPath, title, password, dirty, recovered: dirty && !!t.recovered, startsDirty: dirty ? t.startsDirty : undefined, importedFrom: undefined, ...(savedPath === t.path ? {} : { ...(t.kind === 'image' ? { bytes: null } : {}), savedFrom: beside && t.path ? platform.basename(t.path) : undefined }) } : t)) })
             addRecent(savedPath, tab.kind)
             previewHooks.saved(tab.id)
             track('document_saved', { kind: usageKind(tab.kind), autosave: !!opts?.quiet })

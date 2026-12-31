@@ -16,7 +16,7 @@ What Writan opens, what it saves, and what can get lost on the way.
 | [Images](images.md) | `.png` `.jpg` `.jpeg` `.heic` `.heif` `.webp` `.avif` `.gif` `.bmp` `.tif` `.tiff` `.ico` `.svg` `.emf` `.wmf` |
 | [LaTeX](latex.md) | `.tex`, once you turn on **Settings › General › Write LaTeX** |
 
-Saving keeps a file's own type, apart from the older formats below. To turn one type into another, see [Export and print](export-and-print.md).
+Saving keeps a file's own type, apart from the older formats below and [pictures that aren't PNG or JPEG](images.md#edit-other-kinds-of-picture). To turn one type into another, see [Export and print](export-and-print.md).
 
 ## Older Office formats and OpenDocument
 

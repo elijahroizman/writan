@@ -14,15 +14,21 @@ Writan opens PNG, JPEG, HEIC, WebP, AVIF, GIF, BMP, TIFF, icons, SVG, and Window
 
 ## Mark up, crop and turn
 
-The toolbar has tools to highlight, draw, and add lines, arrows and boxes, and buttons to turn the picture. Hold Shift to keep a stroke straight, or a line or arrow level, upright or at 45°.
+The toolbar has tools to highlight, draw, and add lines, arrows, boxes and text, and buttons to turn the picture. Hold Shift to keep a stroke straight, or a line or arrow level, upright or at 45°.
 
-To crop, pick the select tool, drag over the part to keep and click **Crop**. To copy only that part, press ⌘C instead.
+To add text, pick **Text**, click where it goes and type. Click elsewhere or press Esc when you're done. The color buttons change it while you type. Zoom in for smaller text, or out for bigger.
 
-Saving writes your changes into the same file. Marks become part of the picture: once you close it, you can't undo them.
+**Eraser** takes out whole marks: click one, or drag across several.
+
+To crop, pick the select tool, drag over the part to keep and click **Crop**. To copy only that part, press ⌘C instead. To copy the whole picture, right-click it and pick **Copy**.
+
+Saving writes your changes into the same file. Marks become part of the picture: once you close it, you can't undo or erase them.
 
 ## Edit other kinds of picture
 
-Only PNG and JPEG files can be edited. For any other kind, click **Convert to JPG** in the toolbar. It opens a copy in a new tab for you to edit and save. A picture with see-through parts offers **Convert to PNG** instead, because JPG can't keep them.
+You can mark up every kind of picture Writan opens. PNG and JPEG files are saved as they are, which includes macOS screenshots.
+
+Writan can't write the other kinds, so your edits go to a new file beside the original, which stays as it was. A HEIC photo gets a JPG, and the rest get a PNG: `Photo.jpg` next to `Photo.heic`, or `Photo 2.jpg` if that name is taken.
 
 ## Work on several pictures
 
@@ -46,7 +52,8 @@ If the same picture is used in several places in the document, it changes in all
 
 ## Limits
 
-- A GIF shows only its first frame, and a TIFF only its first page.
+- A GIF shows only its first frame, and a TIFF only its first page. An edited copy has only that one.
+- See-through parts of a HEIC picture turn white when you edit it.
 - AVIF needs a recent system, such as macOS 13 or later.
 - Pictures in Excel workbooks and PDFs can't be opened for editing. Neither can pictures that float over the text in Word.
 - In Windows drawings (EMF), text turned on its side, such as a chart's axis title, is squashed together.

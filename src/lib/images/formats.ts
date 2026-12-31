@@ -96,6 +96,9 @@ export function pictureFormat(bytes: Uint8Array, hint = ''): PictureFormat | nul
   return sniffPicture(bytes) ?? formatFromHint(hint)
 }
 
+/** What an edited picture is written as: itself, or a photo's HEIC as JPEG and the rest as PNG, which loses nothing. */
+export const writtenAs = (f: PictureFormat | null): 'png' | 'jpeg' => (f === 'jpeg' || f === 'heic' ? 'jpeg' : 'png')
+
 /** Drawn from instructions rather than pixels, so they can be drawn at any size. */
 export const isVector = (f: PictureFormat | null) => f === 'svg' || f === 'emf' || f === 'wmf'
 
