@@ -553,6 +553,7 @@ pub fn run() {
             agents::agents_sync,
             agent_launch::agents_launch,
             agent_launch::agents_stop,
+            agent_launch::agents_ask,
             system_fonts::system_font,
             themes::themes_read,
             omarchy_icons::omarchy_icon,

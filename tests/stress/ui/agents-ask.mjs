@@ -1,4 +1,4 @@
-// Ask at the caret: select text, press ⌘J (Ctrl+J here), type what you want and press Enter.
+// Ask at the caret with the provider from Settings: select text, press ⌘J (Ctrl+J here), type what you want and press Enter.
 // Writan starts the agent (faked here: this script records the launch and then plays the agent,
 // speaking MCP to the relay at the address Writan gave it), the agent's caret says it's working
 // with a stop button, and the run's end takes the agent out again.
@@ -18,16 +18,18 @@ const { browser, page, logs } = await launch({
     localStorage.setItem('workspace.agentsBridgeKey', 'agents-test-key')
     localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token' }))
     window.__launches = []
+    window.__connected = []
     window.__stops = []
     window.__launchError = null
     const listeners = []
     window.__ended = (payload) => listeners.forEach((f) => f({ payload }))
-    // The app's side of asking (src-tauri/src/agent_launch.rs and agents.rs), which ask.ts takes
+    // The app's side of asking (src-tauri/src/agent_launch.rs and agents.rs), which provider.ts takes
     // from here in a development build.
     window.__askNative = {
       listen: async (event, f) => event === 'agent-run-ended' && listeners.push(f),
       invoke: async (cmd, args) => {
-        if (cmd === 'agents_installed') return { mcp: ['claude', 'codex', 'grok', 'hermes', 'pi'].includes(args.agent), skill: true, present: true }
+        if (cmd === 'agents_installed') return { mcp: window.__connected.includes(args.agent), present: args.agent !== 'antigravity' }
+        if (cmd === 'agents_install_mcp') return void window.__connected.push(args.agent)
         if (cmd === 'agents_launch') {
           if (window.__launchError) throw window.__launchError
           // Finding the command can take a while (a login shell); the run counts from then on.
@@ -97,10 +99,32 @@ try {
   await page.keyboard.press('Control+J')
   const box = page.getByRole('dialog', { name: 'Ask an agent' })
   await box.waitFor()
-  check('⌘J opens the box', await box.isVisible())
-  await box.getByRole('radio', { name: 'Codex' }).waitFor()
-  const offered = await box.getByRole('radio').evaluateAll((r) => r.map((x) => x.getAttribute('aria-label')))
-  check('it offers only the connected agents', offered.join() === 'Claude Code,Codex,Grok Build,Hermes Agent,Pi', offered.join())
+  check('with no provider chosen it says where to choose one', (await box.innerText()).includes('Choose a provider'))
+  await box.getByRole('button', { name: 'Open Settings' }).click()
+  const provider = page.locator('.settings-row').getByRole('button', { name: /^(Choose a provider|Provider: )/ })
+  const menu = page.getByRole('menu')
+  const item = (name) => menu.getByRole('menuitemcheckbox', { name, exact: true })
+  await provider.click()
+  const offered = (await menu.locator('.menu-item').allTextContents()).join()
+  check('Settings offers the installed providers', offered === 'Claude Code,Codex,Grok Build,None', offered)
+  if (shots) await shot(page, `${shots}/provider-menu.png`)
+  await item('Claude Code').click()
+  check('and shows the chosen one', (await provider.innerText()).trim() === 'Claude Code')
+  if (shots) await shot(page, `${shots}/provider-settings.png`)
+  const choose = async (label) => {
+    await page.evaluate(() => window.__ask.settings(true))
+    await provider.click()
+    await item(label).click()
+    await menu.waitFor({ state: 'hidden' })
+    await page.evaluate(() => window.__ask.settings(false))
+  }
+  await page.evaluate(() => window.__ask.settings(false))
+  await page.locator('.docx-content-mount').click({ position: { x: 200, y: 120 } })
+  await page.keyboard.press('Control+End')
+  await page.keyboard.press('Shift+Home')
+  await page.keyboard.press('Control+J')
+  await box.waitFor()
+  check('then ⌘J opens the box, ready to type in', await box.getByLabel('What should the agent do?').evaluate((el) => el === document.activeElement))
   await page.keyboard.type('Make this a table')
   await page.keyboard.press('Escape')
   await box.waitFor({ state: 'hidden' })
@@ -111,7 +135,6 @@ try {
 
   await page.keyboard.press('Control+J')
   await box.waitFor()
-  check('the box starts with the first connected agent', (await box.getByRole('radio', { name: 'Claude Code' }).getAttribute('aria-checked')) === 'true')
   await page.keyboard.type('Make this a table with a total row')
   if (shots) await shot(page, `${shots}/ask-box.png`, page.locator('.view[data-active="true"]'))
   await page.keyboard.press('Enter')
@@ -119,7 +142,7 @@ try {
   await page.waitForFunction(() => window.__launches.length === 1)
   const [l] = await launches()
   const tab = await page.evaluate(() => window.__workspace.useWorkspace.getState().activeId)
-  check('Enter starts Claude Code', l.agent === 'claude', JSON.stringify(l))
+  check('Enter starts the chosen provider', l.agent === 'claude', JSON.stringify(l))
   check('at the MCP address, with the run in it', l.url === `${relay.mcp}?agent=claude&ask=${l.run}`, l.url)
   check('the prompt names the document', l.prompt.includes(`document "${tab}"`), l.prompt)
   check('and what was asked', l.prompt.includes('Make this a table with a total row'), l.prompt)
@@ -151,14 +174,14 @@ try {
   await page.getByRole('button', { name: 'Close', exact: true }).click()
 
   // Stop, from the caret.
+  await choose('Codex')
   await page.keyboard.press('Control+J')
   await box.waitFor()
-  await box.getByRole('radio', { name: 'Codex' }).click()
   await page.keyboard.type('Translate this into French')
   await page.keyboard.press('Enter')
   await page.waitForFunction(() => window.__launches.length === 2)
   const l2 = (await launches())[1]
-  check('the picked agent starts', l2.agent === 'codex' && l2.url.includes('?agent=codex&ask='), l2.url)
+  check('another provider starts', l2.agent === 'codex' && l2.url.includes('?agent=codex&ask='), l2.url)
   const codex = await agentAt(l2.url)
   await codex.call('read_document', { document: tab })
   // The note has the same button until the caret shows.
@@ -184,14 +207,14 @@ try {
   check('a run stopped while its command is found never starts', (await launches()).length === 2 && (await page.locator('.ask-note').count()) === 0)
   await page.evaluate(() => (window.__launchDelay = 0))
 
-  // Grok Build, Hermes Agent and Pi, like Antigravity, can't be given an address for one run:
-  // each comes at the address it was set up with, under its own MCP client name, and is known as
-  // the run's agent when it joins.
-  for (const [id, product, name, client] of [['pi', 'Pi', 'Pi', 'pi'], ['grok', 'Grok Build', 'Grok', 'grok-shell-writan'], ['hermes', 'Hermes Agent', 'Hermes', 'hermes-agent']]) {
+  // Grok Build, like Antigravity, can't be given an address for one run: Writan sets it up with its
+  // address, and it's known as the run's agent when it joins.
+  await choose('Grok Build')
+  check('choosing a provider that needs it connects it', (await page.evaluate(() => window.__connected.join())) === 'grok')
+  for (const [id, product, name, client] of [['grok', 'Grok Build', 'Grok', 'grok-shell-writan']]) {
     const before = (await launches()).length
     await page.keyboard.press('Control+J')
     await box.waitFor()
-    await box.getByRole('radio', { name: product }).click()
     await page.keyboard.type('Shorten this')
     await page.keyboard.press('Enter')
     await page.waitForFunction((n) => window.__launches.length === n, before + 1)
@@ -216,8 +239,8 @@ try {
   await box.waitFor()
   await page.keyboard.type('Shorten this')
   await page.keyboard.press('Enter')
-  await page.waitForFunction(() => window.__launches.length === 6)
-  const l4 = (await launches())[5]
+  await page.waitForFunction(() => window.__launches.length === 4)
+  const l4 = (await launches())[3]
   // Closed without asking about saving it.
   await page.evaluate((tab) => {
     const ws = window.__workspace.useWorkspace

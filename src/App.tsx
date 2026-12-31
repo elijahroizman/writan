@@ -37,6 +37,7 @@ import { engineKindOf, type EngineKind } from './engine/kind'
 import { blurNonModalOverlay } from './lib/editorFocus'
 import * as platform from './lib/platform'
 import { flushAutosave, holdAutosave, startAutosave } from './lib/autosave'
+import { startNaming } from './lib/autoTitle'
 import { isRemotePath, isServerPath, startRemote } from './lib/remote'
 import { openFrom, useServersOn, watchForServers } from './state/servers'
 import { useAi } from './state/ai'
@@ -1126,6 +1127,7 @@ export default function App() {
     // Off since last time: make sure the background MCP server stopped, in case stopping it failed.
     else if (platform.isTauri) void inOrder((invoke) => invoke('agents_disable')).catch(() => {})
     const stopAnalytics = startAnalytics()
+    const stopNaming = startNaming()
     const stopAutosave = startAutosave()
     const stopFolderPalette = startFolderPalette()
     // The person's other computers, and their agents' way into documents opened from them.
@@ -1149,6 +1151,7 @@ export default function App() {
       stopAgents?.()
       stopAnalytics()
       stopAutosave()
+      stopNaming()
       stopRecovery?.()
       stopFolderPalette()
       stopRemote()

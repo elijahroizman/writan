@@ -1225,6 +1225,18 @@
   object-fit: contain;
 }
 
+/* In a button, beside its text. */
+.agent-logo.small {
+  width: 18px;
+  height: 18px;
+  align-self: center;
+}
+
+.agent-logo.small img {
+  width: 12px;
+  height: 12px;
+}
+
 .agent-logo.generic {
   background: var(--press);
   color: var(--fg-muted);

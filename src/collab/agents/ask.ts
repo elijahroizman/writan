@@ -1,26 +1,20 @@
 // Ask at the caret: the person selects something in a Word document, presentation or workbook,
-// presses ⌘J and types what they want. Writan starts the agent they connected, as a run of its own
-// command line with no window (src-tauri/src/agent_launch.rs), told which document and what's
-// selected. The agent joins the document through Writan's MCP server like any agent, and its
+// presses ⌘J and types what they want. Writan starts the provider they chose in Settings
+// (state/provider.ts) as an agent, a run of its provider's own command line with no window
+// (src-tauri/src/agent_launch.rs), told which document and what's selected. The agent joins the document through Writan's MCP server like any agent, and its
 // caret shows it's working, with a button that stops it (cursors.tsx). Nothing goes anywhere
 // until the person presses Enter.
 
 import { create } from 'zustand'
-import { isTauri } from '../../lib/platform'
 import { useAi } from '../../state/ai'
+import { canUseProviders, chosen, native, type Provider } from '../../state/provider'
 import { isLocked, useWorkspace } from '../../state/workspace'
 import { tabEngines } from '../state'
-import type { AgentId } from './identity'
 import { useAgentsStatus } from './status'
-
-/** The agents Writan can start: the ones whose command line runs a job with no window and lets
- * it use Writan's tools without asking (agent_launch.rs). */
-export const ASK_AGENTS = ['claude', 'codex', 'antigravity', 'grok', 'hermes', 'pi'] as const satisfies readonly AgentId[]
-export type AskAgent = (typeof ASK_AGENTS)[number]
 
 /** Agents that can't be given an address of their own for one run, so their session is known by
  * which agent it is and when it came. */
-const NO_RUN_ADDRESS: ReadonlySet<string> = new Set<AskAgent>(['antigravity', 'grok', 'hermes', 'pi'])
+const NO_RUN_ADDRESS: ReadonlySet<string> = new Set<Provider>(['antigravity', 'grok'])
 
 /** Where on screen the box opens: the selection's line, in window pixels, and the document's
  * pane it stays inside of. */
@@ -34,7 +28,7 @@ export interface Anchor {
 
 export interface Ask {
   id: string
-  agent: AskAgent
+  agent: Provider
   tab: string
   anchor: Anchor
   /** What the person typed, to ask again if it fails. */
@@ -49,9 +43,9 @@ export interface Ask {
 }
 
 interface AskState {
-  /** The box, while it's open, and what had the focus before it. `text` and `agent` are a
-   * failed ask's, to change or send again. */
-  asking: { id: number; tab: string; anchor: Anchor; focus: HTMLElement | null; text?: string; agent?: AskAgent; selection?: string } | null
+  /** The box, while it's open, and what had the focus before it. `text` is a failed ask's, to
+   * change or send again. */
+  asking: { id: number; tab: string; anchor: Anchor; focus: HTMLElement | null; text?: string; selection?: string } | null
   asks: Record<string, Ask>
 }
 
@@ -62,28 +56,12 @@ export const useAsk = create<AskState>(() => ({ asking: null, asks: {} }))
 
 const KINDS = new Set(['docx', 'pptx', 'xlsx'])
 
-/** The app's side of asking (src-tauri/src/agent_launch.rs, agents.rs). */
-interface Native {
-  invoke<T>(cmd: string, args: Record<string, unknown>): Promise<T>
-  listen<T>(event: string, f: (e: { payload: T }) => void): Promise<unknown>
-}
-
-/** A browser test's stand-in for the app's side (tests/stress/ui/agents-ask.mjs), in development builds. */
-const stand = (): Native | undefined => (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS ? (window as { __askNative?: Native }).__askNative : undefined)
-
-async function native(): Promise<Native> {
-  const fake = stand()
-  if (fake) return fake
-  const [{ invoke }, { listen }] = await Promise.all([import('@tauri-apps/api/core'), import('@tauri-apps/api/event')])
-  return { invoke, listen }
-}
-
 /** Whether Ask works in the tab in front. */
 export function canAsk(): boolean {
   const ws = useWorkspace.getState()
   const tab = ws.tabs.find((t) => t.id === ws.activeId)
   // Agents can't open one with a password (`openToAgents`).
-  return (isTauri || !!stand()) && !!tab && KINDS.has(tab.kind) && tab.password === undefined && !isLocked(tab)
+  return canUseProviders() && !!tab && KINDS.has(tab.kind) && tab.password === undefined && !isLocked(tab)
 }
 
 /** Opens the box at the selection in the tab in front, or closes it. After an ask that failed there,
@@ -94,7 +72,7 @@ export function toggleAsk() {
   const tab = useWorkspace.getState().activeId
   const failed = Object.values(useAsk.getState().asks).findLast((a) => a.tab === tab && a.state === 'failed')
   const focus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  useAsk.setState({ asking: { id: ++boxes, tab, anchor: anchorIn(tab), focus, ...(failed ? { text: failed.instruction, agent: failed.agent } : {}) } })
+  useAsk.setState({ asking: { id: ++boxes, tab, anchor: anchorIn(tab), focus, ...(failed ? { text: failed.instruction } : {}) } })
   if (failed) dismissAsk(failed.id)
 }
 
@@ -104,7 +82,7 @@ export function askAgain(id: string) {
   const a = useAsk.getState().asks[id]
   if (!a) return
   const focus = document.activeElement instanceof HTMLElement && !document.activeElement.closest('.ask-note') ? document.activeElement : null
-  useAsk.setState({ asking: { id: ++boxes, tab: a.tab, anchor: a.anchor, focus, text: a.instruction, agent: a.agent, selection: a.selection } })
+  useAsk.setState({ asking: { id: ++boxes, tab: a.tab, anchor: a.anchor, focus, text: a.instruction, selection: a.selection } })
   dismissAsk(id)
 }
 
@@ -139,41 +117,22 @@ function anchorIn(tab: string): Anchor {
   return { left: area.left + area.width / 2 - 200, top: area.top + 48, bottom: area.top + 48, ...bounds }
 }
 
-const LAST = 'workspace.askAgent'
-
-/** The agent picked last, if there was one. */
-export function lastAgent(): AskAgent | null {
-  try {
-    const id = localStorage.getItem(LAST)
-    return ASK_AGENTS.find((a) => a === id) ?? null
-  } catch {
-    return null
-  }
-}
-
-function remember(agent: AskAgent) {
-  try {
-    localStorage.setItem(LAST, agent)
-  } catch {
-    // Not kept: the next box starts with the first connected agent.
-  }
-}
-
-/** The agents Writan's MCP server is set up in (Settings › AI agents › Connect). */
-export async function connectedAgents(): Promise<AskAgent[]> {
+/** Antigravity and Grok Build find Writan's tools only once they're set up with them, as Connect in
+ * Settings does. The others are told where they are on each run. */
+export async function connectIfNeeded(agent: Provider, url: string): Promise<void> {
+  if (!NO_RUN_ADDRESS.has(agent)) return
   const { invoke } = await native()
-  const found = await Promise.all(ASK_AGENTS.map((agent) => invoke<{ mcp: boolean }>('agents_installed', { agent }).then((i) => i.mcp, () => false)))
-  return ASK_AGENTS.filter((_, i) => found[i])
+  if (!(await invoke<{ mcp: boolean }>('agents_installed', { agent })).mcp) await invoke('agents_install_mcp', { agent, url })
 }
 
-/** Asks `agent` to do `instruction` at the selection in `tab`, or `about` an earlier one. Resolves once the ask is under way. */
-export async function ask(tab: string, agent: AskAgent, instruction: string, anchor: Anchor, about?: string): Promise<void> {
+/** Asks the chosen provider to do `instruction` at the selection in `tab`, or `about` an earlier one. Resolves once the ask is under way. */
+export async function ask(tab: string, instruction: string, anchor: Anchor, about?: string): Promise<void> {
   const local = useAgentsStatus.getState().local
   if (!useAi.getState().agents || useAgentsStatus.getState().state !== 'on' || !local) throw new Error('Turn on Let agents into your documents in Settings › AI agents.')
+  const agent = chosen()
   const { documents } = await import('./tools')
   const doc = documents().find((d) => d.document === tab)
   if (!doc) throw new Error('Agents can’t work in this document.')
-  remember(agent)
   const id = crypto.randomUUID()
   const selection = about ?? (await selectionIn(tab, doc.kind))
   const prompt = promptFor(doc.document, doc.title, instruction, selection)
@@ -191,7 +150,10 @@ export async function ask(tab: string, agent: AskAgent, instruction: string, anc
   await listening()
   // Finding the command can take a few seconds (a login shell): the note shows meanwhile, with Stop.
   void native()
-    .then(({ invoke }) => invoke('agents_launch', { run: id, agent, url, prompt, cwd }))
+    .then(async ({ invoke }) => {
+      await connectIfNeeded(agent, local)
+      await invoke('agents_launch', { run: id, agent, url, prompt, cwd })
+    })
     .catch((err) => ended(id, 'failed', String((err as Error)?.message ?? err)))
 }
 

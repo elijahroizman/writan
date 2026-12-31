@@ -1,42 +1,30 @@
 // Ask at the caret (collab/agents/ask.ts): the box at the selection where the person types what
-// they want and picks the agent, and, until the agent's caret shows in the document, a note in its
+// they want, and, until the agent's caret shows in the document, a note in its
 // place that it's starting, with Stop. A run that fails says why there.
 
 import { ArrowUp, Square, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
-import { ask, askAgain, closeAsk, connectedAgents, dismissAsk, lastAgent, stopAsk, useAsk, type Anchor, type Ask, type AskAgent } from '../collab/agents/ask'
+import { ask, askAgain, closeAsk, dismissAsk, stopAsk, useAsk, type Anchor, type Ask } from '../collab/agents/ask'
 import { AGENTS } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
 import { useAi } from '../state/ai'
+import { useProvider } from '../state/provider'
 import { useSettings } from '../state/settings'
 import { useWorkspace } from '../state/workspace'
 import { Spinner } from './ui'
 import './ask.css'
 
-/** Room for three agents' logos and a line of what to do. */
 const WIDTH = 420
-/** What each logo past three adds (ask.css: `.ask-agent` and the gap). */
-const LOGO = 30
 
 /** Fixed-position style for something at `anchor`, kept inside the document's pane where it's
- * wide enough, and inside the window. Wider than WIDTH only where the pane has room. */
-function at(anchor: Anchor, wide: number, height: number): CSSProperties {
+ * wide enough, and inside the window. */
+function at(anchor: Anchor, height: number): CSSProperties {
   const right = Math.min(window.innerWidth, anchor.paneRight)
-  const width = Math.min(wide, Math.max(WIDTH, right - anchor.paneLeft - 24))
-  const left = Math.max(12, Math.max(anchor.paneLeft + 12, Math.min(anchor.left - 14, right - width - 12)))
+  const left = Math.max(12, Math.max(anchor.paneLeft + 12, Math.min(anchor.left - 14, right - WIDTH - 12)))
   // Under the line, or above it when there's no room under.
   const below = anchor.bottom + 8
   const top = below + height > window.innerHeight - 12 ? Math.max(12, anchor.top - height - 8) : below
-  return { left, top, width }
-}
-
-function Logo({ agent }: { agent: AskAgent }) {
-  const a = AGENTS[agent]
-  return (
-    <span className="ask-logo" aria-hidden>
-      <img src={a.logo} alt="" draggable={false} style={{ transform: `scale(${a.logoScale ?? 1})` }} />
-    </span>
-  )
+  return { left, top, width: WIDTH }
 }
 
 export default function AskLayer() {
@@ -49,7 +37,7 @@ export default function AskLayer() {
   }, [asking, active])
   return (
     <>
-      {asking && <AskBox key={`${asking.tab} ${asking.id}`} tab={asking.tab} anchor={asking.anchor} text={asking.text} agent={asking.agent} selection={asking.selection} />}
+      {asking && <AskBox key={`${asking.tab} ${asking.id}`} tab={asking.tab} anchor={asking.anchor} text={asking.text} selection={asking.selection} />}
       {Object.values(asks)
         .filter((a) => a.tab === active)
         .map((a) => (
@@ -59,10 +47,9 @@ export default function AskLayer() {
   )
 }
 
-/** `text`, `agent` and `selection` are a failed ask's, to change or send again. */
-function AskBox({ tab, anchor, text: before = '', agent: asked, selection }: { tab: string; anchor: Anchor; text?: string; agent?: AskAgent; selection?: string }) {
-  const [agents, setAgents] = useState<AskAgent[] | null>(null)
-  const [agent, setAgent] = useState<AskAgent | null>(null)
+/** `text` and `selection` are a failed ask's, to change or send again. */
+function AskBox({ tab, anchor, text: before = '', selection }: { tab: string; anchor: Anchor; text?: string; selection?: string }) {
+  const agent = useProvider((s) => s.provider)
   const [text, setText] = useState(before)
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
@@ -72,19 +59,7 @@ function AskBox({ tab, anchor, text: before = '', agent: asked, selection }: { t
   const allowed = useAi((s) => s.agents)
   const on = useAgentsStatus((s) => s.state) === 'on' && allowed
 
-  useEffect(() => {
-    let live = true
-    void connectedAgents().then((found) => {
-      if (!live) return
-      setAgents(found)
-      const last = asked ?? lastAgent()
-      setAgent(last && found.includes(last) ? last : (found[0] ?? null))
-    })
-    return () => {
-      live = false
-    }
-  }, [])
-  useEffect(() => input.current?.focus(), [agents])
+  useEffect(() => input.current?.focus(), [])
   // Like a menu: a click anywhere else, or Esc wherever the focus is, closes it.
   useEffect(() => {
     const down = (e: PointerEvent) => {
@@ -124,7 +99,7 @@ function AskBox({ tab, anchor, text: before = '', agent: asked, selection }: { t
     setSending(true)
     setError(null)
     try {
-      await ask(tab, agent, text, anchor, selection)
+      await ask(tab, text, anchor, selection)
       closeAsk()
     } catch (err) {
       setError(String((err as Error)?.message ?? err))
@@ -132,16 +107,10 @@ function AskBox({ tab, anchor, text: before = '', agent: asked, selection }: { t
     }
   }
 
-  const blocked = !on ? 'Let agents into your documents in Settings › AI agents first.' : agents && !agents.length ? 'Connect an agent in Settings › AI agents first.' : null
+  const blocked = !on ? 'Let agents into your documents in Settings › AI agents first.' : !agent ? 'Choose a provider in Settings › AI agents first.' : null
 
   return (
-    <div
-      ref={box}
-      className="ask-box"
-      role="dialog"
-      aria-label="Ask an agent"
-      style={at(anchor, WIDTH + LOGO * Math.max(0, (agents?.length ?? 0) - 3), height)}
-    >
+    <div ref={box} className="ask-box" role="dialog" aria-label="Ask an agent" style={at(anchor, height)}>
       {blocked ? (
         <div className="ask-blocked">
           <span>{blocked}</span>
@@ -151,34 +120,12 @@ function AskBox({ tab, anchor, text: before = '', agent: asked, selection }: { t
         </div>
       ) : (
         <div className="ask-row">
-          {agents && agents.length > 1 && (
-            <div className="ask-agents" role="radiogroup" aria-label="Agent">
-              {agents.map((a) => (
-                <button
-                  key={a}
-                  type="button"
-                  role="radio"
-                  aria-checked={a === agent}
-                  className={`ask-agent ${a === agent ? 'on' : ''}`}
-                  title={AGENTS[a].product}
-                  aria-label={AGENTS[a].product}
-                  onClick={() => {
-                    setAgent(a)
-                    input.current?.focus()
-                  }}
-                >
-                  <Logo agent={a} />
-                </button>
-              ))}
-            </div>
-          )}
-          {agents && agents.length === 1 && agent && <Logo agent={agent} />}
           <textarea
             ref={input}
             className="ask-input"
             rows={1}
             value={text}
-            disabled={!agents || sending}
+            disabled={sending}
             placeholder={agent ? `Ask ${AGENTS[agent].name} to…` : 'Ask…'}
             aria-label="What should the agent do?"
             onChange={(e) => setText(e.target.value)}
@@ -234,8 +181,8 @@ function AskNote({ ask: a }: { ask: Ask }) {
   const starting = a.state === 'starting' || a.state === 'working'
   if (a.state === 'working' && caretShown) return null
   return (
-    <div className={`ask-note ${a.state}`} role="status" style={at(a.anchor, WIDTH, 44)}>
-      <Logo agent={a.agent} />
+    <div className={`ask-note ${a.state}`} role="status" style={at(a.anchor, 44)}>
+      {starting && <Spinner size={14} />}
       <span className="ask-note-text">{a.state === 'working' ? `${name} is working…` : starting ? `${name} is starting…` : a.state === 'failed' ? `${name} couldn’t do it. ${a.note ?? ''}` : a.note}</span>
       {starting ? (
         <button type="button" className="ask-note-button" onClick={() => void stopAsk(a.id)} aria-label={`Stop ${name}`} title={`Stop ${name}`}>

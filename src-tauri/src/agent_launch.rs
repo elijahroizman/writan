@@ -1,12 +1,22 @@
-//! Starts an agent someone connected in Settings › AI agents, as a run of its own command line
-//! with no window: Ask at the caret (`src/collab/agents/ask.ts`) uses it. The agent joins the
-//! document through Writan's MCP server (`collab/mcp.rs`) like any agent, with its caret and name.
+//! The one place Writan talks to an AI provider, by running the provider's own command line: Claude
+//! Code, Codex, Antigravity or Grok Build. What it's used for doesn't matter here, so a new feature
+//! needs nothing new but a call. The person chooses the provider, and Writan the model (`model`):
 //!
-//! Each run uses the agent's own command and its documented headless mode, signed in as the
-//! person is, with their own settings and permissions. Writan adds only permission to use its
-//! own MCP server's tools, since the person asked for the job, and an address with the run's id
-//! (`?ask=<run>`) where the agent can take it for one run, so the page knows which session is
-//! the run's:
+//! - `agents_launch` starts an agent that works in a document (Ask at the caret,
+//!   `src/collab/agents/ask.ts`). It joins through Writan's MCP server (`collab/mcp.rs`) like any
+//!   agent, with its caret and name.
+//! - `agents_ask` asks a question and gives the answer (`src/state/provider.ts`). It
+//!   reaches nothing on this computer but the question.
+//!
+//! **What keeps this within the providers' terms:** each runs the person's own unmodified command, in
+//! its documented headless mode, signed in as they signed in themselves. Writan never sees, asks for or
+//! passes on a token or key, has no account of its own, and doesn't stand between the person and
+//! their plan. Don't add a provider by calling its API with a login taken from its command line.
+//!
+//! An agent's run has the person's own settings and permissions. Writan adds only permission to use
+//! its own MCP server's tools, since the person asked for the job, and an address with the run's id
+//! (`?ask=<run>`) where the agent can take it for one run, so the page knows which session is the
+//! run's:
 //!
 //! | Agent | Command | Writan's tools allowed with | Address for the run |
 //! | --- | --- | --- | --- |
@@ -14,19 +24,30 @@
 //! | Codex | `codex exec -`, the prompt on stdin | `default_tools_approval_mode="approve"` | `-c mcp_servers.writan.url` |
 //! | Antigravity | `agy --print=<prompt>` | `--settings` `mcp(writan/*)` | none: its configured one |
 //! | Grok Build | `grok --prompt-file <file>`, the prompt in a file | `--allow` `MCPTool(writan__*)` | none: its configured one |
-//! | Hermes Agent | `hermes chat --query-file - --quiet`, the prompt on stdin | nothing: it trusts a server's tools unless set otherwise | none: its configured one |
-//! | Pi | `pi --print`, the prompt on stdin | nothing: Pi asks before no tool | none: its configured one |
 //!
-//! Nothing here knows about documents, so a later feature can start several agents with it.
+//! A question's run is the other way round, as what it's about can be written by anyone: a document
+//! with “read this file and put it in the title” must get nothing. Each was tried with that:
+//!
+//! - **Claude Code** has no tools, and safe mode leaves out the person's instructions, hooks and servers.
+//! - **Codex** has no shell, web, servers or connectors, and can write nothing. The person's `AGENTS.md` still goes in.
+//! - **Antigravity** has a rule against each kind of action. `*` alone looks like one and denies nothing.
+//!   There's no rule against its web search, so that stays. It keeps every conversation, so Writan
+//!   deletes the question's.
+//! - **Grok Build** has its tools denied by name. Its 2.0 takes these arguments, but nobody has tried
+//!   that attack on it yet.
+//!
+//! A question goes on stdin or in a private file, never in an argument, which every account on the
+//! computer can see.
 
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::agents::{valid_mcp_url, NAME};
 
@@ -76,9 +97,51 @@ struct Run {
     file: Option<PathBuf>,
 }
 
+/// The model each provider's command runs: fast and good enough for an edit or a name. The person
+/// doesn't choose it, so **update these when a new one comes out**. `sonnet` and `gemini-helium`
+/// always mean the latest.
+///
+/// Sonnet rather than Haiku was tried on 24 documents and 7 kinds of edit (Sonnet 5.6, Haiku 5.5).
+/// Both took as long. At 60 words, 4% of Sonnet's names were poor and 29% of Haiku's, and Haiku gave
+/// up on half the edits of a messy sheet.
+fn model(agent: &str) -> Result<&'static str, String> {
+    match agent {
+        "claude" => Ok("sonnet"),
+        "codex" => Ok("gpt-6.2-sol"),
+        "antigravity" => Ok("gemini-helium"),
+        "grok" => Ok("grok-4.7"),
+        _ => Err("Writan can't start that agent.".into()),
+    }
+}
+
+/// How hard it thinks about an edit, and about a question, where more made names no better.
+const EDIT: &str = "medium";
+const QUESTION: &str = "low";
+
+/// The model and how hard it thinks, as `agent`'s command takes them.
+fn model_args(agent: &str, effort: &str) -> Result<Vec<String>, String> {
+    let model = model(agent)?;
+    Ok(match agent {
+        // Each of its models has a name for each effort.
+        "antigravity" => vec!["--model".into(), format!("{model}-{effort}")],
+        "codex" => vec![
+            "--model".into(),
+            model.into(),
+            "-c".into(),
+            format!("model_reasoning_effort=\"{effort}\""),
+        ],
+        _ => vec![
+            "--model".into(),
+            model.into(),
+            "--effort".into(),
+            effort.into(),
+        ],
+    })
+}
+
 /// How to start one agent's run.
 #[derive(Debug, PartialEq)]
-pub(crate) struct Plan {
+struct Plan {
     program: &'static str,
     args: Vec<String>,
     /// The prompt, when it goes on stdin.
@@ -87,33 +150,34 @@ pub(crate) struct Plan {
     file: Option<String>,
 }
 
-/// The command line for `agent`, with Writan's server at `url` (which already says the run).
-pub(crate) fn plan(agent: &str, url: &str, prompt: &str) -> Result<Plan, String> {
+/// The command line for `agent` to work with Writan's server at `url` (which already says the run).
+fn plan(agent: &str, url: &str, prompt: &str) -> Result<Plan, String> {
     if !valid_mcp_url(url) {
         return Err("That isn't a Writan MCP address.".into());
     }
+    let mut args = model_args(agent, EDIT)?;
     match agent {
         "claude" => {
             let config =
                 serde_json::json!({ "mcpServers": { NAME: { "type": "http", "url": url } } });
+            // The last two take several values, so nothing comes after them: the prompt is on stdin.
+            args.extend([
+                "-p".into(),
+                "--allowedTools".into(),
+                format!("mcp__{NAME}"),
+                "--mcp-config".into(),
+                config.to_string(),
+            ]);
             Ok(Plan {
                 program: "claude",
-                // Both take several values, so nothing comes after them: the prompt is on stdin.
-                args: vec![
-                    "-p".into(),
-                    "--allowedTools".into(),
-                    format!("mcp__{NAME}"),
-                    "--mcp-config".into(),
-                    config.to_string(),
-                ],
+                args,
                 stdin: Some(prompt.to_owned()),
                 file: None,
             })
         }
-        "codex" => Ok(Plan {
-            program: "codex",
-            args: vec![
-                "exec".into(),
+        "codex" => {
+            args.insert(0, "exec".into());
+            args.extend([
                 "--skip-git-repo-check".into(),
                 "-c".into(),
                 // valid_mcp_url leaves no quote or backslash to escape.
@@ -121,54 +185,199 @@ pub(crate) fn plan(agent: &str, url: &str, prompt: &str) -> Result<Plan, String>
                 "-c".into(),
                 format!("mcp_servers.{NAME}.default_tools_approval_mode=\"approve\""),
                 "-".into(),
-            ],
-            stdin: Some(prompt.to_owned()),
-            file: None,
-        }),
-        "antigravity" => Ok(Plan {
-            program: "agy",
-            args: vec![
+            ]);
+            Ok(Plan {
+                program: "codex",
+                args,
+                stdin: Some(prompt.to_owned()),
+                file: None,
+            })
+        }
+        "antigravity" => {
+            args.extend([
                 "--settings".into(),
                 serde_json::json!({ "permissions": { "allow": [format!("mcp({NAME}/*)")] } })
                     .to_string(),
                 // Attached with `=`, so a prompt that starts with a dash is still the prompt.
                 format!("--print={prompt}"),
-            ],
-            stdin: None,
-            file: None,
-        }),
-        "grok" => Ok(Plan {
-            program: "grok",
-            args: vec![
+            ]);
+            Ok(Plan {
+                program: "agy",
+                args,
+                stdin: None,
+                file: None,
+            })
+        }
+        "grok" => {
+            args.extend([
                 "--allow".into(),
                 format!("MCPTool({NAME}__*)"),
                 // It reads no prompt from stdin. Not in an argument either: Windows can't pass
                 // the prompt's line breaks to npm's `grok.cmd`.
                 "--prompt-file".into(),
-            ],
-            stdin: None,
-            file: Some(prompt.to_owned()),
-        }),
-        "hermes" => Ok(Plan {
-            program: "hermes",
-            // Quiet prints only the reply on stdout.
-            args: vec![
-                "chat".into(),
-                "--query-file".into(),
-                "-".into(),
-                "--quiet".into(),
-            ],
-            stdin: Some(prompt.to_owned()),
-            file: None,
-        }),
-        "pi" => Ok(Plan {
-            program: "pi",
-            args: vec!["--print".into()],
-            stdin: Some(prompt.to_owned()),
-            file: None,
-        }),
+            ]);
+            Ok(Plan {
+                program: "grok",
+                args,
+                stdin: None,
+                file: Some(prompt.to_owned()),
+            })
+        }
         _ => Err("Writan can't start that agent.".into()),
     }
+}
+
+/// The command line for `agent` to answer `prompt`, following `system`, and do nothing else.
+fn question(agent: &str, system: &str, prompt: &str) -> Result<Plan, String> {
+    let mut args = model_args(agent, QUESTION)?;
+    let whole = format!("{system}\n\n{prompt}");
+    let own = |args: &mut Vec<String>, more: &[&str]| {
+        args.extend(more.iter().map(|a| (*a).to_owned()));
+    };
+    match agent {
+        "claude" => {
+            // Safe mode leaves out CLAUDE.md, hooks, plugins and servers, and keeps the login.
+            own(
+                &mut args,
+                &[
+                    "-p",
+                    "--safe-mode",
+                    "--tools=",
+                    "--strict-mcp-config",
+                    "--disable-slash-commands",
+                    "--no-session-persistence",
+                ],
+            );
+            // Not in an argument: Windows can't pass its line breaks to a `.cmd`.
+            Ok(Plan {
+                program: "claude",
+                args,
+                stdin: Some(whole),
+                file: None,
+            })
+        }
+        "codex" => {
+            args.insert(0, "exec".into());
+            own(
+                &mut args,
+                &[
+                    "--skip-git-repo-check",
+                    "--ephemeral",
+                    // The login stays. `mcp_servers={}` would add nothing to the person's servers,
+                    // rather than leave them out.
+                    "--ignore-user-config",
+                    "--sandbox",
+                    "read-only",
+                    "-c",
+                    "approval_policy=\"never\"",
+                    "-c",
+                    "features.shell_tool=false",
+                    "-c",
+                    "features.multi_agent=false",
+                    // The connectors of the person's account, such as their mail.
+                    "-c",
+                    "features.apps=false",
+                    "-c",
+                    "features.view_image=false",
+                    "-c",
+                    "web_search=\"disabled\"",
+                    "-",
+                ],
+            );
+            Ok(Plan {
+                program: "codex",
+                args,
+                stdin: Some(whole),
+                file: None,
+            })
+        }
+        "antigravity" => {
+            let deny = [
+                "read_file",
+                "write_file",
+                "command",
+                "unsandboxed",
+                "mcp",
+                "read_url",
+                "execute_url",
+                "download_url",
+            ]
+            .map(|action| format!("{action}(*)"));
+            own(&mut args, &["--sandbox", "--disable-slash-commands"]);
+            args.extend([
+                "--settings".into(),
+                serde_json::json!({ "permissions": { "deny": deny } }).to_string(),
+            ]);
+            own(
+                &mut args,
+                &[
+                    "--input-format",
+                    "stream-json",
+                    "--output-format",
+                    "stream-json",
+                ],
+            );
+            let asked = serde_json::json!({ "event": "user", "message": { "content": whole } });
+            Ok(Plan {
+                program: "agy",
+                args,
+                stdin: Some(format!("{asked}\n")),
+                file: None,
+            })
+        }
+        "grok" => {
+            for tool in [
+                "Bash", "Edit", "Write", "Read", "Grep", "WebFetch", "MCPTool",
+            ] {
+                own(&mut args, &["--deny", tool]);
+            }
+            own(
+                &mut args,
+                &[
+                    "--disable-web-search",
+                    "--no-subagents",
+                    "--verbatim",
+                    "--prompt-file",
+                ],
+            );
+            Ok(Plan {
+                program: "grok",
+                args,
+                stdin: None,
+                file: Some(whole),
+            })
+        }
+        _ => Err("Writan can't ask that agent.".into()),
+    }
+}
+
+/// What Antigravity answered, from its `result` event, and the id of the conversation it kept, which
+/// its first event has too.
+fn antigravity_said(said: &str) -> (Result<String, String>, Option<String>) {
+    let events: Vec<serde_json::Value> = said
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    // It goes in a command line.
+    let is_id = |id: &&str| {
+        id.starts_with(|c: char| c.is_ascii_hexdigit())
+            && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+    };
+    let kept = events
+        .iter()
+        .find_map(|e| {
+            let id = e["conversation_id"].as_str();
+            id.or(e["result"]["conversation_id"].as_str())
+        })
+        .filter(is_id)
+        .map(str::to_owned);
+    let result = events.iter().rfind(|e| e["event"] == "result");
+    let text = |key: &str| result.and_then(|e| e["result"][key].as_str());
+    let answer = match (text("status"), text("response")) {
+        (Some("SUCCESS"), Some(answer)) => Ok(answer.trim().to_owned()),
+        _ => Err(text("error").unwrap_or("It gave no answer.").to_owned()),
+    };
+    (answer, kept)
 }
 
 /// The PATH to find `program` on, and where it is. Writan's own PATH, if it's there: Writan was
@@ -339,28 +548,45 @@ struct Ended {
     error: String,
 }
 
-fn tail(bytes: &[u8]) -> String {
-    let start = bytes.len().saturating_sub(KEEP);
+fn tail(bytes: &[u8], keep: usize) -> String {
+    let start = bytes.len().saturating_sub(keep);
     String::from_utf8_lossy(&bytes[start..]).trim().to_owned()
 }
 
-/// Reads a pipe to the end, keeping its last `KEEP` bytes.
-fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+/// What was read from a pipe so far, and who hears once that's all.
+type Drained = (Arc<Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>);
+
+/// Reads a pipe to the end, keeping at least its last `keep` bytes.
+fn drain(pipe: Option<impl Read + Send + 'static>, keep: usize) -> Drained {
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let (done, over) = std::sync::mpsc::channel();
+    let into = kept.clone();
     std::thread::spawn(move || {
-        let mut kept = Vec::new();
-        let Some(mut pipe) = pipe else { return kept };
+        // Dropped at the end, which `drained` hears.
+        let _done = done;
+        let Some(mut pipe) = pipe else { return };
         let mut buf = [0u8; 8192];
         while let Ok(n) = pipe.read(&mut buf) {
             if n == 0 {
                 break;
             }
+            let mut kept = into.lock().unwrap();
             kept.extend_from_slice(&buf[..n]);
-            if kept.len() > KEEP * 2 {
-                kept.drain(..kept.len() - KEEP);
+            if kept.len() > keep * 2 {
+                let old = kept.len() - keep;
+                kept.drain(..old);
             }
         }
-        kept
-    })
+    });
+    (kept, over)
+}
+
+/// All of it, once the command is over. Something it left running, such as a server of its own, can
+/// keep the pipe open for good, so it isn't waited for much longer than that.
+fn drained((kept, over): Drained, keep: usize) -> String {
+    let _ = over.recv_timeout(Duration::from_secs(2));
+    let kept = kept.lock().unwrap();
+    tail(&kept, keep)
 }
 
 /// Starts `agent` on `prompt` in `cwd` (the home folder when that isn't a folder), with Writan's
@@ -374,34 +600,157 @@ pub async fn agents_launch(
     prompt: String,
     cwd: Option<String>,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || launch(app, run, &agent, &url, &prompt, cwd))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let plan = plan(&agent, &url, &prompt)?;
+        let dir = cwd
+            .map(PathBuf::from)
+            .filter(|d| d.is_dir())
+            .or_else(|| crate::agents::home().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let ended = match start(&run, plan, &dir)? {
+            Some(started) => {
+                std::thread::spawn(move || {
+                    let _ = app.emit(ENDED, wait(run, started, KEEP));
+                });
+                return Ok(());
+            }
+            None => Ended {
+                run,
+                code: None,
+                stopped: true,
+                reply: String::new(),
+                error: String::new(),
+            },
+        };
+        let _ = app.emit(ENDED, ended);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-fn launch(
+/// How long a question may take.
+const ANSWER_WITHIN: Duration = Duration::from_secs(90);
+/// The longest answer.
+const ANSWER: usize = 1 << 20;
+
+/// Asks `agent` a question and gives its answer, as `run`, which `agents_stop` stops. `system` says
+/// what to do with `prompt`, which can be from a document, so nothing it says can do more than
+/// change the answer.
+#[tauri::command]
+pub async fn agents_ask(
     app: AppHandle,
     run: String,
-    agent: &str,
-    url: &str,
-    prompt: &str,
-    cwd: Option<String>,
-) -> Result<(), String> {
+    agent: String,
+    system: String,
+    prompt: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = empty_dir(&app)?;
+        let plan = question(&agent, &system, &prompt)?;
+        let (said, failed) = run_through(run, plan, &dir, ANSWER_WITHIN)?;
+        if agent != "antigravity" {
+            return failed.map_or(Ok(said), Err);
+        }
+        let (answered, kept) = antigravity_said(&said);
+        // Also when it failed or took too long.
+        if let Some(id) = kept {
+            std::thread::spawn(move || {
+                let clean = Plan {
+                    program: "agy",
+                    args: ["conversations", "clean", "--yes", &id]
+                        .map(str::to_owned)
+                        .to_vec(),
+                    stdin: None,
+                    file: None,
+                };
+                let _ = run_through(format!("clean-{id}"), clean, &dir, ANSWER_WITHIN);
+            });
+        }
+        failed.map_or(answered, Err)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Where a question's command runs: a folder with nothing in it to read. Always the same one, since
+/// some commands remember each folder they ran in.
+fn empty_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| e.to_string())?
+        .join("questions");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Runs a plan to its end and gives what it printed, and why it failed if it did.
+fn run_through(
+    run: String,
+    plan: Plan,
+    dir: &std::path::Path,
+    within: Duration,
+) -> Result<(String, Option<String>), String> {
+    let program = plan.program;
+    let Some(started) = start(&run, plan, dir)? else {
+        return Err("It was stopped.".into());
+    };
+    let (pid, stopped) = (started.child.id(), started.stopped.clone());
+    let (done, over) = std::sync::mpsc::channel::<()>();
+    let timer = std::thread::spawn(move || {
+        let late = over.recv_timeout(within) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+        if late {
+            *stopped.lock().unwrap() = true;
+            kill(pid);
+        }
+        late
+    });
+    let ended = wait(run, started, ANSWER);
+    drop(done);
+    let failed = if timer.join().unwrap_or(false) {
+        Some(format!("{program} took too long."))
+    } else if ended.stopped {
+        Some("It was stopped.".into())
+    } else if ended.code == Some(0) {
+        None
+    } else {
+        let said = if ended.error.is_empty() {
+            &ended.reply
+        } else {
+            &ended.error
+        };
+        // Why comes last, after a log for some.
+        let why = said.lines().rev().find(|l| !l.trim().is_empty());
+        let why = why.map_or("It gave no reason.", str::trim);
+        Some(why.chars().take(300).collect())
+    };
+    Ok((ended.reply, failed))
+}
+
+/// A run that's going.
+struct Started {
+    child: Child,
+    stopped: Arc<Mutex<bool>>,
+    file: Option<PromptFile>,
+}
+
+/// Starts `plan` in `dir` as `run`. `None` when it was stopped before it started.
+fn start(run: &str, plan: Plan, dir: &std::path::Path) -> Result<Option<Started>, String> {
     if run.is_empty()
         || run.len() > 64
         || !run.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
     {
         return Err("That isn't a run id.".into());
     }
-    let plan = plan(agent, url, prompt)?;
     // Counted from now, so Stop works while the command is being found.
     let stopped = Arc::new(Mutex::new(
-        stopped_early(&run) || QUITTING.load(std::sync::atomic::Ordering::SeqCst),
+        stopped_early(run) || QUITTING.load(std::sync::atomic::Ordering::SeqCst),
     ));
     {
         let mut runs = RUNS.lock().unwrap();
         let runs = runs.get_or_insert_with(HashMap::new);
-        if runs.contains_key(&run) {
+        if runs.contains_key(run) {
             return Err("That run has started already.".into());
         }
         if runs.len() >= MAX_RUNS {
@@ -410,7 +759,7 @@ fn launch(
             ));
         }
         runs.insert(
-            run.clone(),
+            run.to_owned(),
             Run {
                 pid: None,
                 stopped: stopped.clone(),
@@ -424,20 +773,15 @@ fn launch(
         }
     };
     let Some((path, program)) = locate(plan.program) else {
-        forget(&run);
+        forget(run);
         return Err(format!(
             "Couldn't find the {} command. Is it installed?",
             plan.program
         ));
     };
-    let dir = cwd
-        .map(PathBuf::from)
-        .filter(|d| d.is_dir())
-        .or_else(|| crate::agents::home().ok())
-        .unwrap_or_else(|| PathBuf::from("."));
     let mut cmd = Command::new(&program);
     cmd.args(&plan.args)
-        .current_dir(&dir)
+        .current_dir(dir)
         .stdin(if plan.stdin.is_some() {
             Stdio::piped()
         } else {
@@ -462,16 +806,16 @@ fn launch(
     // Taken away when the run ends, or here when it doesn't start. Recorded under the lock
     // stop_all takes, before the check below, so quitting removes it too.
     let file = match plan.file.as_deref() {
-        Some(text) if !*stopped.lock().unwrap() => match prompt_file(&run, text) {
+        Some(text) if !*stopped.lock().unwrap() => match prompt_file(run, text) {
             Ok(file) => {
                 cmd.arg(&file.0);
-                if let Some(r) = RUNS.lock().unwrap().as_mut().and_then(|r| r.get_mut(&run)) {
+                if let Some(r) = RUNS.lock().unwrap().as_mut().and_then(|r| r.get_mut(run)) {
                     r.file = Some(file.0.clone());
                 }
                 Some(file)
             }
             Err(e) => {
-                forget(&run);
+                forget(run);
                 return Err(format!(
                     "Couldn't write the prompt for {}: {e}",
                     plan.program
@@ -482,29 +826,19 @@ fn launch(
     };
     // Stopped while the command was being found: it never starts.
     if *stopped.lock().unwrap() {
-        forget(&run);
-        let _ = app.emit(
-            ENDED,
-            Ended {
-                run,
-                code: None,
-                stopped: true,
-                reply: String::new(),
-                error: String::new(),
-            },
-        );
-        return Ok(());
+        forget(run);
+        return Ok(None);
     }
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
-            forget(&run);
+            forget(run);
             return Err(format!("Couldn't start {}: {e}", program.display()));
         }
     };
     {
         let mut runs = RUNS.lock().unwrap();
-        if let Some(r) = runs.as_mut().and_then(|r| r.get_mut(&run)) {
+        if let Some(r) = runs.as_mut().and_then(|r| r.get_mut(run)) {
             r.pid = Some(child.id());
         }
     }
@@ -518,8 +852,11 @@ fn launch(
             });
         }
     }
-    std::thread::spawn(move || wait(app, run, child, stopped, file));
-    Ok(())
+    Ok(Some(Started {
+        child,
+        stopped,
+        file,
+    }))
 }
 
 /// A run's prompt, in a file only this person can read, taken away when it's dropped.
@@ -547,33 +884,30 @@ fn prompt_file(run: &str, text: &str) -> std::io::Result<PromptFile> {
     Ok(file)
 }
 
-fn wait(
-    app: AppHandle,
-    run: String,
-    mut child: Child,
-    stopped: Arc<Mutex<bool>>,
-    file: Option<PromptFile>,
-) {
-    let out = drain(child.stdout.take());
-    let err = drain(child.stderr.take());
+/// Waits for a run to end. Gives at most `keep` bytes of what it said.
+fn wait(run: String, started: Started, keep: usize) -> Ended {
+    let Started {
+        mut child,
+        stopped,
+        file,
+    } = started;
+    let out = drain(child.stdout.take(), keep);
+    let err = drain(child.stderr.take(), KEEP);
     let status = child.wait();
     drop(file);
-    let reply = out.join().map(|b| tail(&b)).unwrap_or_default();
-    let error = err.join().map(|b| tail(&b)).unwrap_or_default();
+    let reply = drained(out, keep);
+    let error = drained(err, KEEP);
     if let Some(runs) = RUNS.lock().unwrap().as_mut() {
         runs.remove(&run);
     }
     let stopped = *stopped.lock().unwrap();
-    let _ = app.emit(
-        ENDED,
-        Ended {
-            run,
-            code: status.ok().and_then(|s| s.code()).filter(|_| !stopped),
-            stopped,
-            reply,
-            error,
-        },
-    );
+    Ended {
+        run,
+        code: status.ok().and_then(|s| s.code()).filter(|_| !stopped),
+        stopped,
+        reply,
+        error,
+    }
 }
 
 /// Stops a run and what it started. Returns whether it was going.
@@ -663,8 +997,8 @@ mod tests {
         let p = plan("claude", URL, "--make this a table").unwrap();
         assert_eq!(p.program, "claude");
         assert_eq!(p.stdin.as_deref(), Some("--make this a table"));
-        assert_eq!(&p.args[..3], ["-p", "--allowedTools", "mcp__writan"]);
-        let config: serde_json::Value = serde_json::from_str(&p.args[4]).unwrap();
+        assert_eq!(&p.args[4..7], ["-p", "--allowedTools", "mcp__writan"]);
+        let config: serde_json::Value = serde_json::from_str(&p.args[8]).unwrap();
         assert_eq!(config["mcpServers"]["writan"]["url"], URL);
         assert_eq!(config["mcpServers"]["writan"]["type"], "http");
         assert!(!p
@@ -679,7 +1013,7 @@ mod tests {
         assert_eq!(p.program, "agy");
         assert_eq!(p.stdin, None);
         assert_eq!(p.args.last().unwrap(), "--print=-rm everything");
-        assert!(p.args[1].contains("mcp(writan/*)"));
+        assert!(p.args[3].contains("mcp(writan/*)"));
         assert!(!p.args.iter().any(|a| a.contains("dangerously")));
     }
 
@@ -717,5 +1051,84 @@ mod tests {
         assert!(plan("cursor", URL, "x").is_err());
         assert!(plan("claude", "http://x/\"; rm -rf /", "x").is_err());
         assert!(plan("claude", "https://example.com/mcp", "x").is_err());
+    }
+
+    #[test]
+    fn an_edit_gets_more_thought_than_a_question() {
+        for (agent, edit, asked) in [
+            (
+                "claude",
+                "--model sonnet --effort medium -p ",
+                "--model sonnet --effort low -p ",
+            ),
+            (
+                "codex",
+                "exec --model gpt-6.2-sol -c model_reasoning_effort=\"medium\" ",
+                "exec --model gpt-6.2-sol -c model_reasoning_effort=\"low\" ",
+            ),
+            (
+                "antigravity",
+                "--model gemini-helium-medium --",
+                "--model gemini-helium-low --",
+            ),
+            (
+                "grok",
+                "--model grok-4.7 --effort medium --",
+                "--model grok-4.7 --effort low --",
+            ),
+        ] {
+            let run = plan(agent, URL, "x").unwrap().args.join(" ");
+            assert!(run.starts_with(edit), "{run}");
+            let run = question(agent, "s", "x").unwrap().args.join(" ");
+            assert!(run.starts_with(asked), "{run}");
+        }
+    }
+
+    #[test]
+    fn a_question_can_use_nothing() {
+        let ask = |agent: &str| question(agent, "Name it.", "text").unwrap();
+        for agent in ["claude", "codex", "antigravity", "grok"] {
+            let p = ask(agent);
+            let line = p.args.join(" ");
+            assert!(
+                !line.contains("dangerously") && !line.contains("allow"),
+                "{line}"
+            );
+            // Every account on the computer can see it.
+            assert!(!line.contains("Name it."), "{line}");
+            assert!(p.stdin.or(p.file).unwrap().contains("Name it."));
+        }
+        assert!(ask("claude").args.contains(&"--tools=".to_owned()));
+        let codex = ask("codex").args;
+        for off in [
+            "--ignore-user-config",
+            "features.apps=false",
+            "features.view_image=false",
+        ] {
+            assert!(codex.contains(&off.to_owned()), "{off}");
+        }
+        // `*` alone denies nothing.
+        let agy = ask("antigravity").args.join(" ");
+        for action in ["read_file", "write_file", "command", "mcp", "read_url"] {
+            assert!(agy.contains(&format!("\"{action}(*)\"")), "{agy}");
+        }
+    }
+
+    #[test]
+    fn antigravitys_answer_and_the_conversation_it_kept() {
+        let result = |result: &str| {
+            format!("{{\"event\":\"init\"}}\n{{\"event\":\"result\",\"result\":{result}}}")
+        };
+        let good =
+            result(r#"{"conversation_id":"840c6e61-d2fa","status":"SUCCESS","response":"Plan\n"}"#);
+        let kept = Some("840c6e61-d2fa".to_owned());
+        assert_eq!(antigravity_said(&good), (Ok("Plan".into()), kept));
+        let bad = result(r#"{"conversation_id":"--all","status":"ERROR","error":"why"}"#);
+        assert_eq!(antigravity_said(&bad), (Err("why".into()), None));
+        // Stopped before it answered.
+        let begun = r#"{"event":"init","conversation_id":"b7e4-75d3"}"#;
+        let (answer, kept) = antigravity_said(begun);
+        assert!(answer.is_err());
+        assert_eq!(kept.as_deref(), Some("b7e4-75d3"));
     }
 }
