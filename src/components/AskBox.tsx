@@ -8,7 +8,7 @@ import { ask, askAgain, closeAsk, dismissAsk, stopAsk, useAsk, type Anchor, type
 import { AGENTS } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
 import { useAi } from '../state/ai'
-import { useModel, type Provider } from '../state/model'
+import { useProvider } from '../state/provider'
 import { useSettings } from '../state/settings'
 import { useWorkspace } from '../state/workspace'
 import { Spinner } from './ui'
@@ -25,15 +25,6 @@ function at(anchor: Anchor, height: number): CSSProperties {
   const below = anchor.bottom + 8
   const top = below + height > window.innerHeight - 12 ? Math.max(12, anchor.top - height - 8) : below
   return { left, top, width: WIDTH }
-}
-
-function Logo({ agent }: { agent: Provider }) {
-  const a = AGENTS[agent]
-  return (
-    <span className="ask-logo" aria-hidden>
-      <img src={a.logo} alt="" draggable={false} style={{ transform: `scale(${a.logoScale ?? 1})` }} />
-    </span>
-  )
 }
 
 export default function AskLayer() {
@@ -58,7 +49,7 @@ export default function AskLayer() {
 
 /** `text` and `selection` are a failed ask's, to change or send again. */
 function AskBox({ tab, anchor, text: before = '', selection }: { tab: string; anchor: Anchor; text?: string; selection?: string }) {
-  const agent = useModel((s) => (s.choice?.model ? s.choice.provider : undefined))
+  const agent = useProvider((s) => s.provider)
   const [text, setText] = useState(before)
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
@@ -116,7 +107,7 @@ function AskBox({ tab, anchor, text: before = '', selection }: { tab: string; an
     }
   }
 
-  const blocked = !on ? 'Let agents into your documents in Settings › AI agents first.' : !agent ? 'Choose a model in Settings › AI agents first.' : null
+  const blocked = !on ? 'Let agents into your documents in Settings › AI agents first.' : !agent ? 'Choose a provider in Settings › AI agents first.' : null
 
   return (
     <div ref={box} className="ask-box" role="dialog" aria-label="Ask an agent" style={at(anchor, height)}>
@@ -129,7 +120,6 @@ function AskBox({ tab, anchor, text: before = '', selection }: { tab: string; an
         </div>
       ) : (
         <div className="ask-row">
-          {agent && <Logo agent={agent} />}
           <textarea
             ref={input}
             className="ask-input"
@@ -192,7 +182,7 @@ function AskNote({ ask: a }: { ask: Ask }) {
   if (a.state === 'working' && caretShown) return null
   return (
     <div className={`ask-note ${a.state}`} role="status" style={at(a.anchor, 44)}>
-      <Logo agent={a.agent} />
+      {starting && <Spinner size={14} />}
       <span className="ask-note-text">{a.state === 'working' ? `${name} is working…` : starting ? `${name} is starting…` : a.state === 'failed' ? `${name} couldn’t do it. ${a.note ?? ''}` : a.note}</span>
       {starting ? (
         <button type="button" className="ask-note-button" onClick={() => void stopAsk(a.id)} aria-label={`Stop ${name}`} title={`Stop ${name}`}>

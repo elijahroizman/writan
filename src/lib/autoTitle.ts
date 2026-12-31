@@ -1,14 +1,14 @@
-// Names a new document after what's in it, with the model chosen in Settings › AI agents
-// (state/model.ts), so its tab says what it is and Save suggests that. Only a document made in Writan
+// Names a new document after what's in it, with the provider chosen in Settings › AI agents
+// (state/provider.ts), so its tab says what it is and Save suggests that. Only a document made in Writan
 // that has no file yet and that nobody named, and nothing says so when it doesn't work.
 //
-// When, and with what words, was tried on 24 documents of every sort with Claude Haiku 5.5, whose
-// names Claude Sonnet 5.6 scored against the whole text. Of the names from the first 60 words, one in
-// four was poor, from 200 one in eight, and from everything, about 350 words, one in sixteen. So a
-// document gets a name early, which is mostly right, and another once there's a page to go by. Slides
-// and sheets say what they are in fewer words.
+// When, and with what words, was tried on 24 documents of every sort with Claude Sonnet 5.6 at low
+// effort, whose names Claude Opus 5.6 scored against the whole text, from 1 to 5: 4.2 from the first 60
+// words and 4.5 from 250. Smaller models gain more from the second. So a document gets a name early,
+// which is mostly right, and another once there's a page to go by. Slides and sheets say what they are
+// in fewer words.
 
-import { askModel, canUseModels, useModel } from '../state/model'
+import { askModel, canUseProviders, useProvider } from '../state/provider'
 import { canRename, changingPassword, getEditor, notBack, onEdited, useWorkspace, type DocTab } from '../state/workspace'
 import { KINDS } from './kinds'
 
@@ -50,7 +50,7 @@ function open(id: string): DocTab | null {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === id)
   // Nor one that's getting a password, before it's saved with it.
   const ours = tab && tab.password === undefined && !changingPassword.has(id) && !tab.path && !tab.near && canRename(tab) && !notBack(tab) && (isUntitled(tab) || tab.title === namings.get(id)?.given)
-  return ours && useModel.getState().choice?.model ? tab : null
+  return ours && useProvider.getState().provider ? tab : null
 }
 
 /** Words, or in a script without spaces, every two letters. A number by itself says nothing. */
@@ -135,7 +135,7 @@ function edited(id: string) {
 
 /** Names documents from now on. Returns what stops it. */
 export function startNaming(): () => void {
-  if (!canUseModels()) return () => {}
+  if (!canUseProviders()) return () => {}
   const stopEdits = onEdited(edited)
   const stopTabs = useWorkspace.subscribe((now, before) => {
     if (now.tabs === before.tabs) return

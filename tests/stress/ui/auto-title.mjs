@@ -1,12 +1,11 @@
-// A new document is named after its text by the model from Settings (src/lib/autoTitle.ts): not before
+// A new document is named after its text by the provider from Settings (src/lib/autoTitle.ts): not before
 // there's enough of it, once more when there's a page, and never one that has a file or that somebody
 // named. The model is played by this script.
 import { launch, start, check, done, settled, tabs } from './harness.mjs'
 
 const { browser, page, logs } = await launch({
   init: () => {
-    localStorage.setItem('workspace.model', JSON.stringify({ provider: 'claude', model: { id: 'haiku', name: 'Haiku 5.5', family: 'haiku' }, effort: 'low' }))
-    localStorage.setItem('workspace.modelChecked', String(Date.now()))
+    localStorage.setItem('workspace.provider', 'claude')
     window.__asked = []
     window.__answer = 'Team Offsite: Budget.'
     window.__askNative = {
@@ -45,7 +44,7 @@ try {
   await paste(` ${text(40, 'plan')}`)
   check('with enough it gets a name that a file can have', await isNamed('Team Offsite - Budget'), await titles())
   const [first] = await asked()
-  check('from the chosen model, asked about the text alone', first.agent === 'claude' && first.pick.model === 'haiku' && first.prompt.startsWith('<document>\noffsite0') && !('cwd' in first), JSON.stringify(first).slice(0, 200))
+  check('from the chosen provider, asked about the text alone', first.agent === 'claude' && first.prompt.startsWith('<document>\noffsite0') && !('cwd' in first), JSON.stringify(first).slice(0, 200))
   await paste(` ${text(60, 'more')}`)
   await pause()
   check('it isn’t asked again for a little more', (await asked()).length === 1)
@@ -83,7 +82,7 @@ try {
   await make('txt')
   await paste(text(90))
   await pause()
-  check('nothing is asked without a chosen model', (await asked()).length === 4)
+  check('nothing is asked without a chosen provider', (await asked()).length === 4)
 } catch (err) {
   check('ran to the end', false, String(err?.stack ?? err))
 } finally {

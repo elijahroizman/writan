@@ -39,21 +39,17 @@ What you and others did stays. If someone has since changed the same part, that 
 
 Do this before you close the document or the agent joins it again. After that, use [version history](saving.md).
 
-## Choose a model for Writan
+## Choose a provider for Writan
 
-Writan can do two things with AI by itself: [what you ask at the caret](#ask-at-the-caret), and [naming new documents](#names-for-new-documents). Both use one model, which you choose under **Model** in **Settings › AI agents**. Until you do, Writan uses none.
+Writan can do two things with AI by itself: [what you ask at the caret](#ask-at-the-caret), and [naming new documents](#names-for-new-documents). Choose who does them under **Provider** in **Settings › AI agents**: Claude Code, Codex, Antigravity or Grok Build, if it's installed on this computer. Until you do, Writan uses none.
 
-- **Provider** lists Claude Code, Codex, Antigravity and Grok Build, if they're installed on this computer. Choosing Antigravity or Grok Build also connects it.
-- **Model** lists the current models your plan with that provider has. When a new version of yours comes out, Writan moves on to it.
-- **Thinking** sets how long it may think. More is slower and uses more of your plan.
-
-Writan runs the provider's own command, signed in as you, so what it does counts toward your plan there.
+Writan picks a fast model of that provider: Claude Sonnet, GPT Sol, Gemini Helium or Grok. It runs the provider's own command, signed in as you, so what it does counts toward your plan there. Choosing Antigravity or Grok Build also connects it.
 
 ## Names for new documents
 
-Once you've chosen a model, a new document gets a name after its text: at about 60 words, and a better one at about 250. Presentations and workbooks need fewer. The name shows in the tab, and **Save** suggests it.
+Once you've chosen a provider, a new document gets a name after its text: at about 60 words, and a better one at about 250. Presentations and workbooks need fewer. The name shows in the tab, and **Save** suggests it.
 
-It stops once you save the document or [rename it](tabs-and-windows.md#rename-a-document). The model gets the first two pages of text and nothing else. To turn this off, set **Provider** to **None**.
+It stops once you save the document or [rename it](tabs-and-windows.md#rename-a-document). The provider gets the first two pages of text and nothing else. To turn this off, choose **None** as the provider.
 
 ## Ask at the caret
 
@@ -61,7 +57,7 @@ It stops once you save the document or [rename it](tabs-and-windows.md#rename-a-
 2. Press ⌘J, or choose **Ask an agent at the selection…** in the command palette (⌘K).
 3. Type what you want, and press Enter.
 
-Writan starts [the model you chose](#choose-a-model-for-writan) in the background, in the document's folder. It gets your request, the document's name and what you selected. A note shows that it's working, with a button to stop it, and later its reply. If it fails, **Try again** brings back what you typed.
+Writan starts [the provider you chose](#choose-a-provider-for-writan) in the background, in the document's folder. It gets your request, the document's name and what you selected. A note shows that it's working, with a button to stop it, and later its reply. If it fails, **Try again** brings back what you typed.
 
 It runs as you, with your own agent settings, and may use Writan's tools without asking. It can't ask you anything, so it can't do a step that needs your approval, such as running a command your settings don't allow.
 

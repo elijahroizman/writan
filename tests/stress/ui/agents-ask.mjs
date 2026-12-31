@@ -1,4 +1,4 @@
-// Ask at the caret with the model from Settings: select text, press ⌘J (Ctrl+J here), type what you want and press Enter.
+// Ask at the caret with the provider from Settings: select text, press ⌘J (Ctrl+J here), type what you want and press Enter.
 // Writan starts the agent (faked here: this script records the launch and then plays the agent,
 // speaking MCP to the relay at the address Writan gave it), the agent's caret says it's working
 // with a stop button, and the run's end takes the agent out again.
@@ -20,23 +20,16 @@ const { browser, page, logs } = await launch({
     window.__launches = []
     window.__connected = []
     window.__stops = []
-    const model = (id, name, efforts, effort = null) => ({ id, name, family: id.replace(/-[\d.]+/, ''), efforts, effort })
-    window.__models = {
-      claude: [model('opus', 'Opus 5.6', ['low', 'medium', 'high']), model('haiku', 'Haiku 5.5', ['low', 'medium'])],
-      codex: [model('gpt-6.2-sol', 'GPT-6.2 Sol', ['low', 'high'], 'low')],
-      grok: [model('grok-4.7', 'Grok 4.7', [])],
-    }
     window.__launchError = null
     const listeners = []
     window.__ended = (payload) => listeners.forEach((f) => f({ payload }))
-    // The app's side of asking (src-tauri/src/agent_launch.rs and agents.rs), which model.ts takes
+    // The app's side of asking (src-tauri/src/agent_launch.rs and agents.rs), which provider.ts takes
     // from here in a development build.
     window.__askNative = {
       listen: async (event, f) => event === 'agent-run-ended' && listeners.push(f),
       invoke: async (cmd, args) => {
         if (cmd === 'agents_installed') return { mcp: window.__connected.includes(args.agent), present: args.agent !== 'antigravity' }
         if (cmd === 'agents_install_mcp') return void window.__connected.push(args.agent)
-        if (cmd === 'agents_models') return window.__models[args.agent]
         if (cmd === 'agents_launch') {
           if (window.__launchError) throw window.__launchError
           // Finding the command can take a while (a login shell); the run counts from then on.
@@ -106,24 +99,23 @@ try {
   await page.keyboard.press('Control+J')
   const box = page.getByRole('dialog', { name: 'Ask an agent' })
   await box.waitFor()
-  check('with no model chosen it says where to choose one', (await box.innerText()).includes('Choose a model'))
+  check('with no provider chosen it says where to choose one', (await box.innerText()).includes('Choose a provider'))
   await box.getByRole('button', { name: 'Open Settings' }).click()
-  const row = (label) => page.locator('.settings-row', { hasText: label }).locator('select')
-  await row('Provider').waitFor()
-  await page.waitForFunction(() => document.querySelectorAll('.settings-row select')[0]?.options.length > 1)
-  const labels = (label) => row(label).locator('option').allTextContents().then((t) => t.join())
-  check('Settings offers only the installed providers', (await labels('Provider')) === 'None,Claude Code,Codex,Grok Build', await labels('Provider'))
-  await row('Provider').selectOption({ label: 'Claude Code' })
-  await row('Thinking').waitFor()
-  check('and the models the provider lists', (await labels('Model')) === 'Opus 5.6,Haiku 5.5', await labels('Model'))
-  await row('Thinking').selectOption({ label: 'Low' })
-  await row('Model').selectOption({ label: 'Haiku 5.5' })
-  check('with how hard it thinks', (await labels('Thinking')) === 'Low,Medium' && (await row('Thinking').inputValue()) === 'low')
-  if (shots) await shot(page, `${shots}/model-settings.png`)
+  const provider = page.locator('.settings-row').getByRole('button', { name: /^(Choose a provider|Provider: )/ })
+  const menu = page.getByRole('menu')
+  const item = (name) => menu.getByRole('menuitemcheckbox', { name, exact: true })
+  await provider.click()
+  const offered = (await menu.locator('.menu-item').allTextContents()).join()
+  check('Settings offers the installed providers', offered === 'Claude Code,Codex,Grok Build,None', offered)
+  if (shots) await shot(page, `${shots}/provider-menu.png`)
+  await item('Claude Code').click()
+  check('and shows the chosen one', (await provider.innerText()).trim() === 'Claude Code')
+  if (shots) await shot(page, `${shots}/provider-settings.png`)
   const choose = async (label) => {
     await page.evaluate(() => window.__ask.settings(true))
-    await row('Provider').selectOption({ label })
-    await row('Model').waitFor()
+    await provider.click()
+    await item(label).click()
+    await menu.waitFor({ state: 'hidden' })
     await page.evaluate(() => window.__ask.settings(false))
   }
   await page.evaluate(() => window.__ask.settings(false))
@@ -150,7 +142,7 @@ try {
   await page.waitForFunction(() => window.__launches.length === 1)
   const [l] = await launches()
   const tab = await page.evaluate(() => window.__workspace.useWorkspace.getState().activeId)
-  check('Enter starts the chosen model', l.agent === 'claude' && l.pick.model === 'haiku' && l.pick.effort === 'low', JSON.stringify(l))
+  check('Enter starts the chosen provider', l.agent === 'claude', JSON.stringify(l))
   check('at the MCP address, with the run in it', l.url === `${relay.mcp}?agent=claude&ask=${l.run}`, l.url)
   check('the prompt names the document', l.prompt.includes(`document "${tab}"`), l.prompt)
   check('and what was asked', l.prompt.includes('Make this a table with a total row'), l.prompt)

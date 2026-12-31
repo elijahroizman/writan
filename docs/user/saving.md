@@ -4,7 +4,7 @@ Writan saves files as you work, keeps earlier versions of them, and brings unsav
 
 ## Make a new file
 
-Press ⌘N, pick a kind and, if you like, type a name. Home has a button for each kind too. A new file isn't on your disk until you save it with ⌘S. If you've [chosen a model](ai-agents.md#names-for-new-documents), Writan names it after its text.
+Press ⌘N, pick a kind and, if you like, type a name. Home has a button for each kind too. A new file isn't on your disk until you save it with ⌘S. If you've [chosen a provider](ai-agents.md#names-for-new-documents), Writan names it after its text.
 
 New Word documents are US Letter in countries that use it, and A4 elsewhere.
 

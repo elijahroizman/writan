@@ -1,13 +1,13 @@
 // Ask at the caret: the person selects something in a Word document, presentation or workbook,
-// presses ⌘J and types what they want. Writan starts the model they chose in Settings
-// (state/model.ts) as an agent, a run of its provider's own command line with no window
+// presses ⌘J and types what they want. Writan starts the provider they chose in Settings
+// (state/provider.ts) as an agent, a run of its provider's own command line with no window
 // (src-tauri/src/agent_launch.rs), told which document and what's selected. The agent joins the document through Writan's MCP server like any agent, and its
 // caret shows it's working, with a button that stops it (cursors.tsx). Nothing goes anywhere
 // until the person presses Enter.
 
 import { create } from 'zustand'
 import { useAi } from '../../state/ai'
-import { canUseModels, chosen, native, pickOf, type Provider } from '../../state/model'
+import { canUseProviders, chosen, native, type Provider } from '../../state/provider'
 import { isLocked, useWorkspace } from '../../state/workspace'
 import { tabEngines } from '../state'
 import { useAgentsStatus } from './status'
@@ -61,7 +61,7 @@ export function canAsk(): boolean {
   const ws = useWorkspace.getState()
   const tab = ws.tabs.find((t) => t.id === ws.activeId)
   // Agents can't open one with a password (`openToAgents`).
-  return canUseModels() && !!tab && KINDS.has(tab.kind) && tab.password === undefined && !isLocked(tab)
+  return canUseProviders() && !!tab && KINDS.has(tab.kind) && tab.password === undefined && !isLocked(tab)
 }
 
 /** Opens the box at the selection in the tab in front, or closes it. After an ask that failed there,
@@ -125,12 +125,11 @@ export async function connectIfNeeded(agent: Provider, url: string): Promise<voi
   if (!(await invoke<{ mcp: boolean }>('agents_installed', { agent })).mcp) await invoke('agents_install_mcp', { agent, url })
 }
 
-/** Asks the chosen model to do `instruction` at the selection in `tab`, or `about` an earlier one. Resolves once the ask is under way. */
+/** Asks the chosen provider to do `instruction` at the selection in `tab`, or `about` an earlier one. Resolves once the ask is under way. */
 export async function ask(tab: string, instruction: string, anchor: Anchor, about?: string): Promise<void> {
   const local = useAgentsStatus.getState().local
   if (!useAi.getState().agents || useAgentsStatus.getState().state !== 'on' || !local) throw new Error('Turn on Let agents into your documents in Settings › AI agents.')
-  const choice = chosen()
-  const agent = choice.provider
+  const agent = chosen()
   const { documents } = await import('./tools')
   const doc = documents().find((d) => d.document === tab)
   if (!doc) throw new Error('Agents can’t work in this document.')
@@ -153,7 +152,7 @@ export async function ask(tab: string, instruction: string, anchor: Anchor, abou
   void native()
     .then(async ({ invoke }) => {
       await connectIfNeeded(agent, local)
-      await invoke('agents_launch', { run: id, agent, pick: pickOf(choice), url, prompt, cwd })
+      await invoke('agents_launch', { run: id, agent, url, prompt, cwd })
     })
     .catch((err) => ended(id, 'failed', String((err as Error)?.message ?? err)))
 }

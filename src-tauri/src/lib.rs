@@ -1,5 +1,4 @@
 mod agent_launch;
-mod agent_models;
 mod agents;
 mod analytics;
 mod audience;
@@ -555,7 +554,6 @@ pub fn run() {
             agent_launch::agents_launch,
             agent_launch::agents_stop,
             agent_launch::agents_ask,
-            agent_models::agents_models,
             system_fonts::system_font,
             themes::themes_read,
             omarchy_icons::omarchy_icon,

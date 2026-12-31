@@ -1,13 +1,12 @@
 //! The one place Writan talks to an AI provider, by running the provider's own command line: Claude
 //! Code, Codex, Antigravity or Grok Build. What it's used for doesn't matter here, so a new feature
-//! needs nothing new but a call:
+//! needs nothing new but a call. The person chooses the provider, and Writan the model (`model`):
 //!
 //! - `agents_launch` starts an agent that works in a document (Ask at the caret,
 //!   `src/collab/agents/ask.ts`). It joins through Writan's MCP server (`collab/mcp.rs`) like any
 //!   agent, with its caret and name.
-//! - `agents_ask` asks a question and gives the answer (`src/state/model.ts`). It
+//! - `agents_ask` asks a question and gives the answer (`src/state/provider.ts`). It
 //!   reaches nothing on this computer but the question.
-//! - `agents_models` lists the models to choose from (`agent_models.rs`).
 //!
 //! **What keeps this within the providers' terms:** each runs the person's own unmodified command, in
 //! its documented headless mode, signed in as they signed in themselves. Writan never sees, asks for or
@@ -34,7 +33,8 @@
 //! - **Antigravity** has a rule against each kind of action. `*` alone looks like one and denies nothing.
 //!   There's no rule against its web search, so that stays. It keeps every conversation, so Writan
 //!   deletes the question's.
-//! - **Grok Build** has its tools denied by name, from its documentation: nobody has tried that yet.
+//! - **Grok Build** has its tools denied by name. Its 2.0 takes these arguments, but nobody has tried
+//!   that attack on it yet.
 //!
 //! A question goes on stdin or in a private file, never in an argument, which every account on the
 //! computer can see.
@@ -97,75 +97,65 @@ struct Run {
     file: Option<PathBuf>,
 }
 
-/// The model to use, and how hard it thinks, as `agents_models` named them. Left out, the
-/// command's own choice.
-#[derive(serde::Deserialize, Default, Clone)]
-pub struct Pick {
-    pub model: Option<String>,
-    pub effort: Option<String>,
+/// The model each provider's command runs: fast and good enough for an edit or a name. The person
+/// doesn't choose it, so **update these when a new one comes out**. `sonnet` and `gemini-helium`
+/// always mean the latest.
+///
+/// Sonnet rather than Haiku was tried on 24 documents and 7 kinds of edit (Sonnet 5.6, Haiku 5.5).
+/// Both took as long. At 60 words, 4% of Sonnet's names were poor and 29% of Haiku's, and Haiku gave
+/// up on half the edits of a messy sheet.
+fn model(agent: &str) -> Result<&'static str, String> {
+    match agent {
+        "claude" => Ok("sonnet"),
+        "codex" => Ok("gpt-6.2-sol"),
+        "antigravity" => Ok("gemini-helium"),
+        "grok" => Ok("grok-4.7"),
+        _ => Err("Writan can't start that agent.".into()),
+    }
 }
 
-impl Pick {
-    /// Both go in a command line, on Windows perhaps through a `.cmd`.
-    fn check(&self) -> Result<(), String> {
-        let plain = |s: &String| {
-            s.len() <= 100
-                && s.starts_with(|c: char| c.is_ascii_alphanumeric())
-                && s.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "-_.:/@[]".contains(c))
-        };
-        if [&self.model, &self.effort].into_iter().flatten().all(plain) {
-            Ok(())
-        } else {
-            Err("That isn't a model.".into())
-        }
-    }
+/// How hard it thinks about an edit, and about a question, where more made names no better.
+const EDIT: &str = "medium";
+const QUESTION: &str = "low";
 
-    /// As each command takes them.
-    fn args(&self, agent: &str) -> Vec<String> {
-        let mut args = Vec::new();
-        match (agent, &self.model, &self.effort) {
-            // Each of its models has a name for each effort.
-            ("antigravity", Some(model), Some(effort)) => {
-                args.extend(["--model".into(), format!("{model}-{effort}")]);
-            }
-            ("antigravity", Some(model), None) => args.extend(["--model".into(), model.clone()]),
-            ("antigravity", None, _) => {}
-            (_, model, effort) => {
-                if let Some(model) = model {
-                    args.extend(["--model".into(), model.clone()]);
-                }
-                match (agent, effort) {
-                    ("codex", Some(e)) => {
-                        args.extend(["-c".into(), format!("model_reasoning_effort=\"{e}\"")]);
-                    }
-                    (_, Some(e)) => args.extend(["--effort".into(), e.clone()]),
-                    _ => {}
-                }
-            }
-        }
-        args
-    }
+/// The model and how hard it thinks, as `agent`'s command takes them.
+fn model_args(agent: &str, effort: &str) -> Result<Vec<String>, String> {
+    let model = model(agent)?;
+    Ok(match agent {
+        // Each of its models has a name for each effort.
+        "antigravity" => vec!["--model".into(), format!("{model}-{effort}")],
+        "codex" => vec![
+            "--model".into(),
+            model.into(),
+            "-c".into(),
+            format!("model_reasoning_effort=\"{effort}\""),
+        ],
+        _ => vec![
+            "--model".into(),
+            model.into(),
+            "--effort".into(),
+            effort.into(),
+        ],
+    })
 }
 
 /// How to start one agent's run.
 #[derive(Debug, PartialEq)]
-pub(crate) struct Plan {
-    pub(crate) program: &'static str,
-    pub(crate) args: Vec<String>,
+struct Plan {
+    program: &'static str,
+    args: Vec<String>,
     /// The prompt, when it goes on stdin.
-    pub(crate) stdin: Option<String>,
+    stdin: Option<String>,
     /// The prompt, when it goes in a file whose path is the last argument.
-    pub(crate) file: Option<String>,
+    file: Option<String>,
 }
 
 /// The command line for `agent` to work with Writan's server at `url` (which already says the run).
-pub(crate) fn plan(agent: &str, pick: &Pick, url: &str, prompt: &str) -> Result<Plan, String> {
+fn plan(agent: &str, url: &str, prompt: &str) -> Result<Plan, String> {
     if !valid_mcp_url(url) {
         return Err("That isn't a Writan MCP address.".into());
     }
-    pick.check()?;
-    let mut args = pick.args(agent);
+    let mut args = model_args(agent, EDIT)?;
     match agent {
         "claude" => {
             let config =
@@ -238,9 +228,8 @@ pub(crate) fn plan(agent: &str, pick: &Pick, url: &str, prompt: &str) -> Result<
 }
 
 /// The command line for `agent` to answer `prompt`, following `system`, and do nothing else.
-fn question(agent: &str, pick: &Pick, system: &str, prompt: &str) -> Result<Plan, String> {
-    pick.check()?;
-    let mut args = pick.args(agent);
+fn question(agent: &str, system: &str, prompt: &str) -> Result<Plan, String> {
+    let mut args = model_args(agent, QUESTION)?;
     let whole = format!("{system}\n\n{prompt}");
     let own = |args: &mut Vec<String>, more: &[&str]| {
         args.extend(more.iter().map(|a| (*a).to_owned()));
@@ -607,13 +596,12 @@ pub async fn agents_launch(
     app: AppHandle,
     run: String,
     agent: String,
-    pick: Pick,
     url: String,
     prompt: String,
     cwd: Option<String>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let plan = plan(&agent, &pick, &url, &prompt)?;
+        let plan = plan(&agent, &url, &prompt)?;
         let dir = cwd
             .map(PathBuf::from)
             .filter(|d| d.is_dir())
@@ -643,8 +631,8 @@ pub async fn agents_launch(
 
 /// How long a question may take.
 const ANSWER_WITHIN: Duration = Duration::from_secs(90);
-/// The longest answer, of a question or a list of models. Codex's list is a megabyte.
-const ANSWER: usize = 16 << 20;
+/// The longest answer.
+const ANSWER: usize = 1 << 20;
 
 /// Asks `agent` a question and gives its answer, as `run`, which `agents_stop` stops. `system` says
 /// what to do with `prompt`, which can be from a document, so nothing it says can do more than
@@ -654,13 +642,12 @@ pub async fn agents_ask(
     app: AppHandle,
     run: String,
     agent: String,
-    pick: Pick,
     system: String,
     prompt: String,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let dir = empty_dir(&app)?;
-        let plan = question(&agent, &pick, &system, &prompt)?;
+        let plan = question(&agent, &system, &prompt)?;
         let (said, failed) = run_through(run, plan, &dir, ANSWER_WITHIN)?;
         if agent != "antigravity" {
             return failed.map_or(Ok(said), Err);
@@ -677,7 +664,7 @@ pub async fn agents_ask(
                     stdin: None,
                     file: None,
                 };
-                let _ = answer(format!("clean-{id}"), clean, &dir, ANSWER_WITHIN);
+                let _ = run_through(format!("clean-{id}"), clean, &dir, ANSWER_WITHIN);
             });
         }
         failed.map_or(answered, Err)
@@ -688,7 +675,7 @@ pub async fn agents_ask(
 
 /// Where a question's command runs: a folder with nothing in it to read. Always the same one, since
 /// some commands remember each folder they ran in.
-pub(crate) fn empty_dir(app: &AppHandle) -> Result<PathBuf, String> {
+fn empty_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
         .app_cache_dir()
@@ -696,17 +683,6 @@ pub(crate) fn empty_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .join("questions");
     std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
     Ok(dir)
-}
-
-/// Runs a plan to its end and gives what it printed, or why it failed.
-pub(crate) fn answer(
-    run: String,
-    plan: Plan,
-    dir: &std::path::Path,
-    within: Duration,
-) -> Result<String, String> {
-    let (said, failed) = run_through(run, plan, dir, within)?;
-    failed.map_or(Ok(said), Err)
 }
 
 /// Runs a plan to its end and gives what it printed, and why it failed if it did.
@@ -1018,11 +994,11 @@ mod tests {
 
     #[test]
     fn claude_gets_the_prompt_on_stdin_and_only_writans_tools() {
-        let p = plan("claude", &Pick::default(), URL, "--make this a table").unwrap();
+        let p = plan("claude", URL, "--make this a table").unwrap();
         assert_eq!(p.program, "claude");
         assert_eq!(p.stdin.as_deref(), Some("--make this a table"));
-        assert_eq!(&p.args[..3], ["-p", "--allowedTools", "mcp__writan"]);
-        let config: serde_json::Value = serde_json::from_str(&p.args[4]).unwrap();
+        assert_eq!(&p.args[4..7], ["-p", "--allowedTools", "mcp__writan"]);
+        let config: serde_json::Value = serde_json::from_str(&p.args[8]).unwrap();
         assert_eq!(config["mcpServers"]["writan"]["url"], URL);
         assert_eq!(config["mcpServers"]["writan"]["type"], "http");
         assert!(!p
@@ -1033,11 +1009,11 @@ mod tests {
 
     #[test]
     fn antigravity_takes_the_prompt_attached_to_its_flag() {
-        let p = plan("antigravity", &Pick::default(), URL, "-rm everything").unwrap();
+        let p = plan("antigravity", URL, "-rm everything").unwrap();
         assert_eq!(p.program, "agy");
         assert_eq!(p.stdin, None);
         assert_eq!(p.args.last().unwrap(), "--print=-rm everything");
-        assert!(p.args[1].contains("mcp(writan/*)"));
+        assert!(p.args[3].contains("mcp(writan/*)"));
         assert!(!p.args.iter().any(|a| a.contains("dangerously")));
     }
 
@@ -1072,52 +1048,45 @@ mod tests {
 
     #[test]
     fn refuses_other_agents_and_addresses() {
-        let any = Pick::default();
-        assert!(plan("cursor", &any, URL, "x").is_err());
-        assert!(plan("claude", &any, "http://x/\"; rm -rf /", "x").is_err());
-        assert!(plan("claude", &any, "https://example.com/mcp", "x").is_err());
-        for model in ["--dangerously-skip-permissions", "a b", "a\"&calc", ""] {
-            assert!(plan("claude", &pick(model, "low"), URL, "x").is_err());
-        }
-    }
-
-    fn pick(model: &str, effort: &str) -> Pick {
-        Pick {
-            model: Some(model.into()),
-            effort: Some(effort.into()),
-        }
+        assert!(plan("cursor", URL, "x").is_err());
+        assert!(plan("claude", "http://x/\"; rm -rf /", "x").is_err());
+        assert!(plan("claude", "https://example.com/mcp", "x").is_err());
     }
 
     #[test]
-    fn the_picked_model_and_effort_go_in_each_command() {
-        let args = |agent: &str, model: &str| {
-            let run = plan(agent, &pick(model, "high"), URL, "x").unwrap();
-            let asked = question(agent, &pick(model, "high"), "s", "x").unwrap();
-            [run.args.join(" "), asked.args.join(" ")]
-        };
-        for (agent, model, want) in [
-            ("claude", "opus", "--model opus --effort high -p "),
+    fn an_edit_gets_more_thought_than_a_question() {
+        for (agent, edit, asked) in [
+            (
+                "claude",
+                "--model sonnet --effort medium -p ",
+                "--model sonnet --effort low -p ",
+            ),
             (
                 "codex",
-                "gpt-6.2-sol",
-                "exec --model gpt-6.2-sol -c model_reasoning_effort=\"high\" ",
+                "exec --model gpt-6.2-sol -c model_reasoning_effort=\"medium\" ",
+                "exec --model gpt-6.2-sol -c model_reasoning_effort=\"low\" ",
             ),
             (
                 "antigravity",
-                "gemini-4-neon",
-                "--model gemini-4-neon-high --",
+                "--model gemini-helium-medium --",
+                "--model gemini-helium-low --",
             ),
-            ("grok", "grok-4.7", "--model grok-4.7 --effort high --"),
+            (
+                "grok",
+                "--model grok-4.7 --effort medium --",
+                "--model grok-4.7 --effort low --",
+            ),
         ] {
-            for line in args(agent, model) {
-                assert!(line.starts_with(want), "{line}");
-            }
+            let run = plan(agent, URL, "x").unwrap().args.join(" ");
+            assert!(run.starts_with(edit), "{run}");
+            let run = question(agent, "s", "x").unwrap().args.join(" ");
+            assert!(run.starts_with(asked), "{run}");
         }
     }
 
     #[test]
     fn a_question_can_use_nothing() {
-        let ask = |agent: &str| question(agent, &Pick::default(), "Name it.", "text").unwrap();
+        let ask = |agent: &str| question(agent, "Name it.", "text").unwrap();
         for agent in ["claude", "codex", "antigravity", "grok"] {
             let p = ask(agent);
             let line = p.args.join(" ");
