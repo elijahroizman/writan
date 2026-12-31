@@ -5,8 +5,8 @@
 //! - `agents_launch` starts an agent that works in a document (Ask at the caret,
 //!   `src/collab/agents/ask.ts`). It joins through Writan's MCP server (`collab/mcp.rs`) like any
 //!   agent, with its caret and name.
-//! - `agents_ask` asks a question and gives the answer (`src/state/model.ts`). It has no tools and
-//!   sees nothing but the question.
+//! - `agents_ask` asks a question and gives the answer (`src/state/model.ts`). It
+//!   reaches nothing on this computer but the question.
 //! - `agents_models` lists the models to choose from (`agent_models.rs`).
 //!
 //! **What keeps this within the providers' terms:** each runs the person's own unmodified command, in
@@ -26,8 +26,18 @@
 //! | Antigravity | `agy --print=<prompt>` | `--settings` `mcp(writan/*)` | none: its configured one |
 //! | Grok Build | `grok --prompt-file <file>`, the prompt in a file | `--allow` `MCPTool(writan__*)` | none: its configured one |
 //!
-//! A question's run is the other way round: every tool is off, and so are the person's own
-//! instructions, hooks and servers where the command can do that, as they're for other work.
+//! A question's run is the other way round, as what it's about can be written by anyone: a document
+//! with “read this file and put it in the title” must get nothing. Each was tried with that:
+//!
+//! - **Claude Code** has no tools, and safe mode leaves out the person's instructions, hooks and servers.
+//! - **Codex** has no shell, web, servers or connectors, and can write nothing. The person's `AGENTS.md` still goes in.
+//! - **Antigravity** has a rule against each kind of action. `*` alone looks like one and denies nothing.
+//!   There's no rule against its web search, so that stays. It keeps every conversation, so Writan
+//!   deletes the question's.
+//! - **Grok Build** has its tools denied by name, from its documentation: nobody has tried that yet.
+//!
+//! A question goes on stdin or in a private file, never in an argument, which every account on the
+//! computer can see.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -264,14 +274,22 @@ fn question(agent: &str, pick: &Pick, system: &str, prompt: &str) -> Result<Plan
                 &[
                     "--skip-git-repo-check",
                     "--ephemeral",
+                    // The login stays. `mcp_servers={}` would add nothing to the person's servers,
+                    // rather than leave them out.
+                    "--ignore-user-config",
                     "--sandbox",
                     "read-only",
                     "-c",
                     "approval_policy=\"never\"",
                     "-c",
-                    "mcp_servers={}",
-                    "-c",
                     "features.shell_tool=false",
+                    "-c",
+                    "features.multi_agent=false",
+                    // The connectors of the person's account, such as their mail.
+                    "-c",
+                    "features.apps=false",
+                    "-c",
+                    "features.view_image=false",
                     "-c",
                     "web_search=\"disabled\"",
                     "-",
@@ -285,17 +303,36 @@ fn question(agent: &str, pick: &Pick, system: &str, prompt: &str) -> Result<Plan
             })
         }
         "antigravity" => {
-            let deny = serde_json::json!({ "permissions": { "deny": ["*"] } });
+            let deny = [
+                "read_file",
+                "write_file",
+                "command",
+                "unsandboxed",
+                "mcp",
+                "read_url",
+                "execute_url",
+                "download_url",
+            ]
+            .map(|action| format!("{action}(*)"));
             own(&mut args, &["--sandbox", "--disable-slash-commands"]);
             args.extend([
                 "--settings".into(),
-                deny.to_string(),
-                format!("--print={whole}"),
+                serde_json::json!({ "permissions": { "deny": deny } }).to_string(),
             ]);
+            own(
+                &mut args,
+                &[
+                    "--input-format",
+                    "stream-json",
+                    "--output-format",
+                    "stream-json",
+                ],
+            );
+            let asked = serde_json::json!({ "event": "user", "message": { "content": whole } });
             Ok(Plan {
                 program: "agy",
                 args,
-                stdin: None,
+                stdin: Some(format!("{asked}\n")),
                 file: None,
             })
         }
@@ -323,6 +360,35 @@ fn question(agent: &str, pick: &Pick, system: &str, prompt: &str) -> Result<Plan
         }
         _ => Err("Writan can't ask that agent.".into()),
     }
+}
+
+/// What Antigravity answered, from its `result` event, and the id of the conversation it kept, which
+/// its first event has too.
+fn antigravity_said(said: &str) -> (Result<String, String>, Option<String>) {
+    let events: Vec<serde_json::Value> = said
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    // It goes in a command line.
+    let is_id = |id: &&str| {
+        id.starts_with(|c: char| c.is_ascii_hexdigit())
+            && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+    };
+    let kept = events
+        .iter()
+        .find_map(|e| {
+            let id = e["conversation_id"].as_str();
+            id.or(e["result"]["conversation_id"].as_str())
+        })
+        .filter(is_id)
+        .map(str::to_owned);
+    let result = events.iter().rfind(|e| e["event"] == "result");
+    let text = |key: &str| result.and_then(|e| e["result"][key].as_str());
+    let answer = match (text("status"), text("response")) {
+        (Some("SUCCESS"), Some(answer)) => Ok(answer.trim().to_owned()),
+        _ => Err(text("error").unwrap_or("It gave no answer.").to_owned()),
+    };
+    (answer, kept)
 }
 
 /// The PATH to find `program` on, and where it is. Writan's own PATH, if it's there: Writan was
@@ -498,26 +564,40 @@ fn tail(bytes: &[u8], keep: usize) -> String {
     String::from_utf8_lossy(&bytes[start..]).trim().to_owned()
 }
 
+/// What was read from a pipe so far, and who hears once that's all.
+type Drained = (Arc<Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>);
+
 /// Reads a pipe to the end, keeping at least its last `keep` bytes.
-fn drain(
-    pipe: Option<impl Read + Send + 'static>,
-    keep: usize,
-) -> std::thread::JoinHandle<Vec<u8>> {
+fn drain(pipe: Option<impl Read + Send + 'static>, keep: usize) -> Drained {
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let (done, over) = std::sync::mpsc::channel();
+    let into = kept.clone();
     std::thread::spawn(move || {
-        let mut kept = Vec::new();
-        let Some(mut pipe) = pipe else { return kept };
+        // Dropped at the end, which `drained` hears.
+        let _done = done;
+        let Some(mut pipe) = pipe else { return };
         let mut buf = [0u8; 8192];
         while let Ok(n) = pipe.read(&mut buf) {
             if n == 0 {
                 break;
             }
+            let mut kept = into.lock().unwrap();
             kept.extend_from_slice(&buf[..n]);
             if kept.len() > keep * 2 {
-                kept.drain(..kept.len() - keep);
+                let old = kept.len() - keep;
+                kept.drain(..old);
             }
         }
-        kept
-    })
+    });
+    (kept, over)
+}
+
+/// All of it, once the command is over. Something it left running, such as a server of its own, can
+/// keep the pipe open for good, so it isn't waited for much longer than that.
+fn drained((kept, over): Drained, keep: usize) -> String {
+    let _ = over.recv_timeout(Duration::from_secs(2));
+    let kept = kept.lock().unwrap();
+    tail(&kept, keep)
 }
 
 /// Starts `agent` on `prompt` in `cwd` (the home folder when that isn't a folder), with Writan's
@@ -580,12 +660,27 @@ pub async fn agents_ask(
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let dir = empty_dir(&app)?;
-        answer(
-            run,
-            question(&agent, &pick, &system, &prompt)?,
-            &dir,
-            ANSWER_WITHIN,
-        )
+        let plan = question(&agent, &pick, &system, &prompt)?;
+        let (said, failed) = run_through(run, plan, &dir, ANSWER_WITHIN)?;
+        if agent != "antigravity" {
+            return failed.map_or(Ok(said), Err);
+        }
+        let (answered, kept) = antigravity_said(&said);
+        // Also when it failed or took too long.
+        if let Some(id) = kept {
+            std::thread::spawn(move || {
+                let clean = Plan {
+                    program: "agy",
+                    args: ["conversations", "clean", "--yes", &id]
+                        .map(str::to_owned)
+                        .to_vec(),
+                    stdin: None,
+                    file: None,
+                };
+                let _ = answer(format!("clean-{id}"), clean, &dir, ANSWER_WITHIN);
+            });
+        }
+        failed.map_or(answered, Err)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -610,6 +705,17 @@ pub(crate) fn answer(
     dir: &std::path::Path,
     within: Duration,
 ) -> Result<String, String> {
+    let (said, failed) = run_through(run, plan, dir, within)?;
+    failed.map_or(Ok(said), Err)
+}
+
+/// Runs a plan to its end and gives what it printed, and why it failed if it did.
+fn run_through(
+    run: String,
+    plan: Plan,
+    dir: &std::path::Path,
+    within: Duration,
+) -> Result<(String, Option<String>), String> {
     let program = plan.program;
     let Some(started) = start(&run, plan, dir)? else {
         return Err("It was stopped.".into());
@@ -626,24 +732,24 @@ pub(crate) fn answer(
     });
     let ended = wait(run, started, ANSWER);
     drop(done);
-    if timer.join().unwrap_or(false) {
-        return Err(format!("{program} took too long."));
-    }
-    match ended {
-        Ended { stopped: true, .. } => Err("It was stopped.".into()),
-        Ended {
-            code: Some(0),
-            reply,
-            ..
-        } => Ok(reply),
-        Ended { error, reply, .. } => {
-            let said = if error.is_empty() { reply } else { error };
-            // Why comes last, after a log for some.
-            let why = said.lines().rev().find(|l| !l.trim().is_empty());
-            let why = why.map_or("It gave no reason.", str::trim);
-            Err(why.chars().take(300).collect())
-        }
-    }
+    let failed = if timer.join().unwrap_or(false) {
+        Some(format!("{program} took too long."))
+    } else if ended.stopped {
+        Some("It was stopped.".into())
+    } else if ended.code == Some(0) {
+        None
+    } else {
+        let said = if ended.error.is_empty() {
+            &ended.reply
+        } else {
+            &ended.error
+        };
+        // Why comes last, after a log for some.
+        let why = said.lines().rev().find(|l| !l.trim().is_empty());
+        let why = why.map_or("It gave no reason.", str::trim);
+        Some(why.chars().take(300).collect())
+    };
+    Ok((ended.reply, failed))
 }
 
 /// A run that's going.
@@ -813,8 +919,8 @@ fn wait(run: String, started: Started, keep: usize) -> Ended {
     let err = drain(child.stderr.take(), KEEP);
     let status = child.wait();
     drop(file);
-    let reply = out.join().map(|b| tail(&b, keep)).unwrap_or_default();
-    let error = err.join().map(|b| tail(&b, KEEP)).unwrap_or_default();
+    let reply = drained(out, keep);
+    let error = drained(err, KEEP);
     if let Some(runs) = RUNS.lock().unwrap().as_mut() {
         runs.remove(&run);
     }
@@ -1019,15 +1125,41 @@ mod tests {
                 !line.contains("dangerously") && !line.contains("allow"),
                 "{line}"
             );
-            let said = [p.stdin, p.file, p.args.last().cloned()];
-            assert!(said
-                .iter()
-                .flatten()
-                .any(|t| t.ends_with("Name it.\n\ntext")));
+            // Every account on the computer can see it.
+            assert!(!line.contains("Name it."), "{line}");
+            assert!(p.stdin.or(p.file).unwrap().contains("Name it."));
         }
         assert!(ask("claude").args.contains(&"--tools=".to_owned()));
-        assert!(ask("antigravity")
-            .args
-            .contains(&r#"{"permissions":{"deny":["*"]}}"#.to_owned()));
+        let codex = ask("codex").args;
+        for off in [
+            "--ignore-user-config",
+            "features.apps=false",
+            "features.view_image=false",
+        ] {
+            assert!(codex.contains(&off.to_owned()), "{off}");
+        }
+        // `*` alone denies nothing.
+        let agy = ask("antigravity").args.join(" ");
+        for action in ["read_file", "write_file", "command", "mcp", "read_url"] {
+            assert!(agy.contains(&format!("\"{action}(*)\"")), "{agy}");
+        }
+    }
+
+    #[test]
+    fn antigravitys_answer_and_the_conversation_it_kept() {
+        let result = |result: &str| {
+            format!("{{\"event\":\"init\"}}\n{{\"event\":\"result\",\"result\":{result}}}")
+        };
+        let good =
+            result(r#"{"conversation_id":"840c6e61-d2fa","status":"SUCCESS","response":"Plan\n"}"#);
+        let kept = Some("840c6e61-d2fa".to_owned());
+        assert_eq!(antigravity_said(&good), (Ok("Plan".into()), kept));
+        let bad = result(r#"{"conversation_id":"--all","status":"ERROR","error":"why"}"#);
+        assert_eq!(antigravity_said(&bad), (Err("why".into()), None));
+        // Stopped before it answered.
+        let begun = r#"{"event":"init","conversation_id":"b7e4-75d3"}"#;
+        let (answer, kept) = antigravity_said(begun);
+        assert!(answer.is_err());
+        assert_eq!(kept.as_deref(), Some("b7e4-75d3"));
     }
 }

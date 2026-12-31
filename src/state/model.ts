@@ -23,7 +23,7 @@ export interface Model {
 
 export interface Choice {
   provider: Provider
-  /** Null until its models are known: the command's own. */
+  /** Null until its models are known. Nothing is asked before then. */
   model: Pick<Model, 'id' | 'name' | 'family'> | null
   effort: string | null
 }
@@ -72,7 +72,7 @@ export async function native(): Promise<Native> {
 /** The providers whose command is on this computer. */
 export async function installedProviders(): Promise<Provider[]> {
   const { invoke } = await native()
-  const found = await Promise.all(PROVIDERS.map((agent) => invoke<{ present: boolean }>('agents_installed', { agent }).then((i) => i.present, () => false)))
+  const found = await Promise.all(PROVIDERS.map((agent) => invoke<{ present: boolean }>('agents_installed', { agent }).then((i) => i.present).catch(() => false)))
   return PROVIDERS.filter((_, i) => found[i])
 }
 
@@ -82,12 +82,19 @@ export async function modelsOf(provider: Provider): Promise<Model[]> {
   return invoke<Model[]>('agents_models', { run: crypto.randomUUID(), agent: provider })
 }
 
-/** A choice of one of `models`: what was chosen, or the version that took its place, or else the first. */
-export function chosenFrom(models: Model[], provider: Provider, was: Choice | null): Choice {
-  const had = was?.provider === provider ? was : null
-  const m = models.find((m) => m.id === had?.model?.id) ?? models.find((m) => m.family === had?.model?.family) ?? models[0]
-  const wants = [had?.effort, m.effort, 'medium']
-  return { provider, model: { id: m.id, name: m.name, family: m.family }, effort: wants.find((e) => e && m.efforts.includes(e)) ?? m.efforts[0] ?? null }
+/** `m` as the choice, thinking as hard as before if it can. */
+export function choiceOf(provider: Provider, m: Model, was: Choice | null): Choice {
+  const effort = [was?.effort, m.effort, 'medium'].find((e) => e && m.efforts.includes(e)) ?? m.efforts[0] ?? null
+  return { provider, model: { id: m.id, name: m.name, family: m.family }, effort }
+}
+
+/** The choice among the `models` there are now: the same one, the version that took its place, or for
+ * someone who only picked a provider the first. Null when it's gone with nothing after it: that's for
+ * the person to choose. */
+export function chosenFrom(models: Model[], was: Choice): Choice | null {
+  const { model } = was
+  const m = model ? (models.find((m) => m.id === model.id) ?? models.find((m) => m.family === model.family)) : models[0]
+  return m ? choiceOf(was.provider, m, was) : null
 }
 
 const DAY = 24 * 60 * 60 * 1000
@@ -100,8 +107,9 @@ async function keepCurrent() {
     if (!choice || Date.now() - Number(localStorage.getItem(CHECKED) ?? 0) < DAY) return
     localStorage.setItem(CHECKED, String(Date.now()))
     const models = await modelsOf(choice.provider)
-    // Not when the person chose another meanwhile. One that's gone with nothing after it stays, and says so when it's used.
-    if (useModel.getState().choice === choice && models.some((m) => m.family === choice.model?.family)) setChoice(chosenFrom(models, choice.provider, choice))
+    const now = chosenFrom(models, choice)
+    // Not when the person chose another meanwhile. One that's gone stays, and says so when it's used.
+    if (now && useModel.getState().choice === choice) setChoice(now)
   } catch {
     // Tomorrow, then.
   }
@@ -113,14 +121,14 @@ export const pickOf = (choice: Choice) => ({ model: choice.model?.id ?? null, ef
 /** The chosen model, for something that's about to run it. */
 export function chosen(): Choice {
   const { choice } = useModel.getState()
-  if (!choice) throw new Error('Choose a model in Settings › AI agents.')
+  if (!choice?.model) throw new Error('Choose a model in Settings › AI agents.')
   void keepCurrent()
   return choice
 }
 
 /**
- * Asks the chosen model a question and gives its answer. It can't use any tool, and gets only this:
- * `system` says what to do, and `prompt` what with, which may be text from a document.
+ * Asks the chosen model a question and gives its answer. It gets only this, and can't reach anything
+ * else on the computer: `system` says what to do, and `prompt` what with, which may be text from a document.
  */
 export async function askModel(system: string, prompt: string): Promise<string> {
   const choice = chosen()

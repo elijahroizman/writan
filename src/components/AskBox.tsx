@@ -58,7 +58,7 @@ export default function AskLayer() {
 
 /** `text` and `selection` are a failed ask's, to change or send again. */
 function AskBox({ tab, anchor, text: before = '', selection }: { tab: string; anchor: Anchor; text?: string; selection?: string }) {
-  const agent = useModel((s) => s.choice?.provider)
+  const agent = useModel((s) => (s.choice?.model ? s.choice.provider : undefined))
   const [text, setText] = useState(before)
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)

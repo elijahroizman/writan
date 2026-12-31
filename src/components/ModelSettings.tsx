@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { connectIfNeeded } from '../collab/agents/ask'
 import { AGENTS } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
-import { canUseModels, chosenFrom, installedProviders, modelsOf, setChoice, useModel, type Model, type Provider } from '../state/model'
+import { canUseModels, choiceOf, chosenFrom, installedProviders, modelsOf, setChoice, useModel, type Model, type Provider } from '../state/model'
 import { SelectField, SettingsRow, SettingsSection, Spinner } from './ui'
 
 const EFFORTS: Record<string, string> = { none: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Maximum' }
@@ -43,7 +43,9 @@ export function ModelSettings() {
         listed.set(provider, found)
         if (!live) return
         setModels(found)
-        setChoice(chosenFrom(found, provider, useModel.getState().choice))
+        const { choice } = useModel.getState()
+        const now = choice && chosenFrom(found, choice)
+        if (now) setChoice(now)
       },
       (err) => live && setFailed(String((err as Error)?.message ?? err)),
     )
@@ -70,7 +72,7 @@ export function ModelSettings() {
       {provider && !failed && (
         <SettingsRow label="Model">
           {models ? (
-            <SelectField value={choice.model?.id ?? null} options={models.map((m) => ({ value: m.id, label: m.name }))} onChange={(id) => setChoice(chosenFrom(models.filter((m) => m.id === id), provider, choice))} />
+            <SelectField value={model?.id ?? choice.model?.name ?? null} options={models.map((m) => ({ value: m.id, label: m.name }))} onChange={(id) => setChoice(choiceOf(provider, models.find((m) => m.id === id)!, choice))} />
           ) : (
             <Spinner size={16} />
           )}

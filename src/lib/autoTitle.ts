@@ -9,7 +9,7 @@
 // and sheets say what they are in fewer words.
 
 import { askModel, canUseModels, useModel } from '../state/model'
-import { canRename, getEditor, notBack, onEdited, useWorkspace, type DocTab } from '../state/workspace'
+import { canRename, changingPassword, getEditor, notBack, onEdited, useWorkspace, type DocTab } from '../state/workspace'
 import { KINDS } from './kinds'
 
 /** How many words a document has when it gets its name, and when it gets a better one. */
@@ -48,8 +48,9 @@ const isUntitled = (tab: DocTab) => {
 /** The tab, if it's still for this to name. */
 function open(id: string): DocTab | null {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === id)
-  const ours = tab && !tab.path && !tab.near && canRename(tab) && !notBack(tab) && (isUntitled(tab) || tab.title === namings.get(id)?.given)
-  return ours && useModel.getState().choice ? tab : null
+  // Nor one that's getting a password, before it's saved with it.
+  const ours = tab && tab.password === undefined && !changingPassword.has(id) && !tab.path && !tab.near && canRename(tab) && !notBack(tab) && (isUntitled(tab) || tab.title === namings.get(id)?.given)
+  return ours && useModel.getState().choice?.model ? tab : null
 }
 
 /** Words, or in a script without spaces, every two letters. A number by itself says nothing. */
@@ -93,7 +94,9 @@ function later(id: string, wait = PAUSE) {
 async function name(id: string, naming: Naming) {
   const tab = open(id)
   const editor = getEditor(id)
-  if (!tab || naming.asking) return
+  if (!tab) return
+  if (naming.asking) return later(id)
+  if (naming.asked >= MOST) return
   if (!editor || (editor.busy?.() && !editor.committedBytes)) return later(id)
   naming.asking = true
   try {

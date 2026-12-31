@@ -157,6 +157,7 @@ If you choose **Share on Tailscale**, devices on your tailnet can also read and 
 - **Ask at the caret** gives the model you chose your request, the document's name and what you selected.
 - **Naming new documents** gives the model you chose the first 6,000 characters of a document you make, up to four times, until you save or rename it. It happens by itself, but only after you choose a model under **Model** in **Settings › AI agents**. **None** there stops it.
 - Both go through the provider's own command on your computer, with your account there. Writan never sees your login there.
+- A question about a name can't read files, run commands or open web pages. Antigravity can still search the web. Writan deletes the question from Antigravity's history on your computer, unless you quit Writan before the answer. Grok Build may keep it in its own.
 - An agent can ask Writan to download a picture from a web address to put in a document.
 
 What an agent does with your documents, including what it sends to its own provider, is up to the agent.
