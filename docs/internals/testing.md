@@ -10,7 +10,7 @@ Run `npm run check:changed` before each push. It looks at what differs from `ori
 | `src/` | The browser tests of that feature | Every browser test, the web build and the performance comparison |
 | An engine in `crates/` | `cargo test -p <crate>` in `crates/` | Crates that depend on it, real files, LibreOffice and Microsoft's validator |
 | What a saved Office file contains | Also [the validator](#microsofts-validator) | The same |
-| How a page, sheet or slide is drawn | Also look at it, at 2x | |
+| How a page, sheet or slide is drawn | Also look at it | |
 | `src-tauri/` | `cargo test` in `src-tauri/` | Lint on all three systems, text recognition and sharing tests on macOS and Windows, files over SSH |
 | Sharing or the relay | The [sharing tests](#browser-tests) | The same |
 | `src-tauri/linux/` or packaging scripts | `scripts/check-linux-packages.sh` and `scripts/check-linux-nightly.sh` (need Docker) | The same |

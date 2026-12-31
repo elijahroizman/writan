@@ -39,7 +39,7 @@ async function openDialog(page, { allowError = false } = {}) {
 
 const sent = (page) => page.evaluate(() => window.sentReports.length)
 
-const { browser, page, logs } = await launch({ init: recordReports, viewport: { width: 1400, height: 1000 } })
+const { browser, page, logs } = await launch({ scale: 2, init: recordReports, viewport: { width: 1400, height: 1000 } })
 try {
   await start(page)
   await open(page, path)

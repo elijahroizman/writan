@@ -87,9 +87,8 @@ export async function acquireBrowser({ engine = ENGINE, scrollbars = false } = {
 
 // `scrollbars` shows classic scrollbars, which take room as on a Mac with a mouse or on Windows.
 // The inspector shows every block, so tests reach them all; `defaultBlocks` leaves it as people first see it.
-// `scale` is 2, as on a Retina Mac, so screenshots are sharp: at 1x a line of the document is 11
-// pixels tall and looks faint and blurred on the screen of whoever reads it. SCALE=1 overrides it.
-export async function launch({ scale = Number(process.env.SCALE) || 2, viewport = { width: 1400, height: 900 }, tauri = true, init, initArg, scrollbars = false, timezoneId, locale, defaultBlocks = false } = {}) {
+// SCALE=2 draws as a Retina screen does, for a bug that shows only there.
+export async function launch({ scale = Number(process.env.SCALE) || 1, viewport = { width: 1400, height: 900 }, tauri = true, init, initArg, scrollbars = false, timezoneId, locale, defaultBlocks = false } = {}) {
   const browser = await acquireBrowser({ engine: ENGINE, scrollbars })
   const context = await browser.newContext({ viewport, deviceScaleFactor: scale, timezoneId, locale })
   const page = await context.newPage()
@@ -678,9 +677,8 @@ export async function open(page, paths) {
 
 /**
  * Saves a screenshot of `target` (a selector or a locator) to `path`, or of the whole window
- * without one. Crop to the part the picture is about: the whole window at 2x is 2800 pixels wide,
- * and chat apps and models shrink a picture that big, which blurs it again. It throws when the
- * window cuts the part off: launch() it with a viewport big enough to hold it.
+ * without one. Crop to the part the picture is about. It throws when the window cuts the part off:
+ * launch() it with a viewport big enough to hold it.
  */
 export async function shot(page, path, target) {
   const el = typeof target === 'string' ? page.locator(target).first() : target
