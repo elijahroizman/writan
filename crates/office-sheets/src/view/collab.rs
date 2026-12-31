@@ -5892,6 +5892,51 @@ mod tests {
         }
     }
 
+    /// An undo that puts back what a formula reads, or a sheet as it was before the formula was worked out,
+    /// works it out again. So does a redo.
+    #[test]
+    fn undoing_works_the_formulas_out_again() {
+        let mut bad = Vec::new();
+        type Edit = fn(&mut SheetsView);
+        let changes: [(&str, &str, Edit); 4] = [
+            ("a column nothing refers to", "=LEN(A1)", |v| v.shift_cols(0, 5, -1)),
+            ("a row nothing refers to", "=LEN(A1)", |v| v.shift_rows(0, 30, -1)),
+            ("hidden rows", "=SUBTOTAL(103,A1:A5)", |v| {
+                v.toggle_filter(0, Range::parse("A1:A5").unwrap()).unwrap();
+                v.set_filter(0, at("A1"), &["item2".to_string()], None).unwrap();
+            }),
+            ("merged cells", "=SEQUENCE(3)", |v| v.toggle_merge(0, Range::parse("C2:D2").unwrap())),
+        ];
+        for (what, formula, change) in changes {
+            for meanwhile in [false, true] {
+                let mut room = items();
+                room.views[1].set_input(0, at("C1"), formula);
+                change(&mut room.views[1]);
+                if meanwhile {
+                    room.views[0].set_input(0, at("B5"), "theirs");
+                    room.send(0);
+                }
+                room.sync();
+                let mut same = |room: &mut Room, done: &str| {
+                    let mut again = room.views[1].doc.clone();
+                    crate::calc::CalcEngine::build(&again).0.evaluate_all(&mut again, None, &[], None);
+                    let (now, want) = (says(&room.views[1], "C1"), again);
+                    let want = crate::conditional::sheets(&want)[0].cell(at("C1")).map(|c| c.value.clone());
+                    let got = room.views[1].sheets()[0].cell(at("C1")).map(|c| c.value.clone());
+                    if got != want || now.is_empty() {
+                        bad.push(format!("{what}, meanwhile {meanwhile}, {done}: {got:?} and not {want:?}"));
+                    }
+                };
+                same(&mut room, "made");
+                assert!(room.views[1].undo());
+                same(&mut room, "undone");
+                assert!(room.views[1].redo());
+                same(&mut room, "redone");
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
     /// When rows one put in can't be undone, or redone, the same press goes on to the change before them,
     /// which is where they are.
     #[test]

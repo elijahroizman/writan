@@ -753,7 +753,11 @@ impl SheetsView {
             let all = self.undo_stays == Stays::Nothing;
             self.undo_stays = self.undo_stays.max(stayed);
             self.calc = None;
-            plan.full = e.steps.iter().any(|s| matches!(s, CStep::Cells { .. }) || step_changes_values(s));
+            // Also for a step that changed no result when it was made. A sheet comes back with the results it had when
+            // the step was made, or none, rows can be hidden from SUBTOTAL, and merged cells in an array's way.
+            plan.full = e.steps.iter().any(|s| {
+                matches!(s, CStep::Cells { .. } | CStep::Sheet { .. } | CStep::Rows { .. } | CStep::Merges { .. }) || step_changes_values(s)
+            });
             // Others may have moved the cells since.
             if let (true, Some((sheet, at))) = (mixed, done.iter().find_map(first_cell)) {
                 sel = SheetSel { sheet, anchor: at, focus: at };
