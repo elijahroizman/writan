@@ -12,7 +12,7 @@ Click a theme's name to use it for light and dark. Click one of its two circles 
 
 To change theme without opening Settings, press ⌃⌘T on a Mac or Ctrl+Alt+A on Windows and Linux.
 
-If a theme's text would be hard to read, Writan uses the nearest shade that isn't.
+If a theme's text or scrollbars would be hard to see, Writan uses the nearest shade that isn't.
 
 ## Keep pages white in dark mode
 

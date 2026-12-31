@@ -122,7 +122,6 @@
   max-height: 232px;
   padding: 4px;
   font-family: var(--font-mono);
-  scrollbar-width: thin;
 }
 
 .cm-tooltip.cm-tooltip-autocomplete.tex-complete > ul > li {

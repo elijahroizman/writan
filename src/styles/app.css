@@ -55,6 +55,7 @@
   --focus-strong: color-mix(in srgb, var(--accent) 75%, #fff);
   /* The accent as an icon or text on its soft fill: lighter in the dark, so it reads. */
   --accent-ink: color-mix(in srgb, var(--accent) 68%, #fff);
+  --scrollbar: rgba(237, 237, 238, 0.38);
   --shadow-pop: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 18px 48px rgba(0, 0, 0, 0.7);
   --page-shadow: 0 1px 2px rgba(0, 0, 0, 0.6), 0 12px 32px rgba(0, 0, 0, 0.45);
   /* Word, PowerPoint, Excel and PDF pages, and the light text documents' black turns into
@@ -90,6 +91,7 @@
      clears 4:1 in every built-in theme and keeps the theme's hue. */
   --focus-strong: color-mix(in srgb, var(--accent) 75%, #000);
   --accent-ink: color-mix(in srgb, var(--accent) 70%, #000);
+  --scrollbar: rgba(24, 24, 26, 0.48);
   --shadow-pop: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 18px 48px rgba(0, 0, 0, 0.14);
   --page-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(0, 0, 0, 0.07);
 }
@@ -143,15 +145,14 @@ button {
   outline-offset: -2px;
 }
 
-/* A Mac keeps its native scrollbars. Windows and Linux hide them and draw their own (src/lib/scrollbars.ts). */
-.overlay-scrollbars ::-webkit-scrollbar {
-  display: none;
+/* Writan draws its own scrollbars (src/lib/scrollbars.ts). A box that sets scrollbar-width gets the web view's back. */
+* {
+  scrollbar-width: none;
 }
 
-/* Chromium draws its own scrollbar on a box that sets scrollbar-width, whatever the rule above says. */
-.overlay-scrollbars .update-notes,
-.overlay-scrollbars .cm-tooltip.cm-tooltip-autocomplete.tex-complete > ul {
-  scrollbar-width: auto;
+/* For WebKit before 18.2, which doesn't know scrollbar-width. */
+::-webkit-scrollbar {
+  display: none;
 }
 
 .app {
@@ -432,11 +433,6 @@ button {
   padding: 0 10px;
   overflow-x: auto;
   overflow-y: hidden;
-  scrollbar-width: none;
-}
-
-.tabs-scroll::-webkit-scrollbar {
-  display: none;
 }
 
 .tabs-scroll > .tab {
@@ -666,7 +662,6 @@ button {
   font-size: 12px;
   line-height: 18px;
   overflow-wrap: anywhere;
-  scrollbar-width: thin;
   user-select: text;
   -webkit-user-select: text;
 }

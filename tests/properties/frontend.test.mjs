@@ -808,6 +808,7 @@ function assertReadable(vars, what) {
   at('--fg-muted', Object.keys(surfaces), 4.5)
   at('--fg-faint', ['panel', 'block', 'canvas', 'field', 'raised'], 3)
   at('--accent-ink', ['panel', 'block', 'softOnPanel', 'softOnBlock'], 4.5)
+  at('--scrollbar', ['panel', 'block', 'canvas', 'raised'], 3)
   for (const k of ['panel', 'block']) assert.ok(ratio(accent, surfaces[k]) >= 2.99, `${what}: the accent on ${k} is ${ratio(accent, surfaces[k]).toFixed(2)}:1`)
   assert.ok(ratio(get('--accent-fg', accent), accent) >= 3, `${what}: text on the accent is ${ratio(get('--accent-fg', accent), accent).toFixed(2)}:1`)
   // The round 3 layering: the title bar under the panel, blocks over it.

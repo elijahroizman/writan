@@ -158,7 +158,6 @@
   background: var(--raised);
   box-shadow: var(--shadow-pop);
   overflow-x: auto;
-  scrollbar-width: none;
 }
 
 .img-toolbar[hidden],
