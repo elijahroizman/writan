@@ -885,12 +885,51 @@ mod tests {
         room.guests.settle();
         room.guests = Guests::new(room.tmp.path().join("guests"));
         assert!(room.open().unwrap().is_some());
-        // Nothing can take the place of a folder that has something in it.
-        std::fs::create_dir_all(room.file(UNSENT).join("in the way")).unwrap();
+        // Only writing fails: it's written under this name first.
+        let new = room.file(UNSENT).with_extension("new");
+        std::fs::create_dir_all(new.join("in the way")).unwrap();
         let both = vec![(2, room.history.name(2).unwrap())];
         assert!(room.guests.back(DOC, both).is_err());
-        std::fs::remove_dir_all(room.file(UNSENT)).unwrap();
+        std::fs::remove_dir_all(new).unwrap();
         room.again();
+        assert_eq!(room.open().unwrap(), Some((4, None)));
+    }
+
+    /// From before changes said their numbers.
+    #[test]
+    fn a_change_without_a_name_isnt_brought() {
+        let mut room = Room::new();
+        room.join();
+        (0..3).for_each(|_| room.heard());
+        let entry = r#"{"seq":4,"client":"c","id":"c:4","base":0,"steps":{"n":-0}}"#;
+        let h = room.history.push(entry);
+        room.log.push(entry.to_owned());
+        let op = format!(r#"{OP}{h}",{}"#, &entry[1..]);
+        room.guests.hear(&who(), Heard::Text(op));
+        room.heard();
+        room.keep("[7]").unwrap();
+        let name = |room: &Room, seq| (seq, room.history.name(seq).unwrap());
+        let theirs = vec![name(&room, 3), name(&room, 1)];
+        assert!(room.guests.back(DOC, theirs).unwrap().is_none());
+        room.again();
+        assert_eq!(room.open().unwrap(), Some((5, Some(room.unsent("[7]")))));
+        // It isn't in the way when both have it.
+        let theirs = vec![name(&room, 4)];
+        assert!(room.guests.back(DOC, theirs).unwrap().is_some());
+    }
+
+    /// An older Writan would cut its file off there, and lose the rest.
+    #[test]
+    fn a_copy_an_older_writan_made_doesnt_go_back() {
+        let mut room = Room::new();
+        room.join();
+        (0..4).for_each(|_| room.heard());
+        room.guests.settle();
+        store::tests::set_version(&room.file("log"), VERSION - 1);
+        room.again();
+        assert_eq!(room.open().unwrap(), Some((4, None)));
+        let both = vec![(2, room.history.name(2).unwrap())];
+        assert!(room.guests.back(DOC, both).unwrap().is_none());
         assert_eq!(room.open().unwrap(), Some((4, None)));
     }
 

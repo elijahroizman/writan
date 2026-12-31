@@ -905,12 +905,12 @@ pub fn adopt<V: Shared>(v: &mut V, ops: &[Value], unsent: &Value, count: u64) ->
         let (back, steps) = applied.unwrap_or_default();
         v.follow(&body["extra"], &back, &steps, false);
         let steps = joined((back, steps));
+        let was = Name::of(op);
+        r.keep_clear(was.as_ref());
         if steps.is_empty() && body["extra"].is_null() {
             continue;
         }
         let undo = body["undo"] == true;
-        let was = Name::of(op);
-        r.keep_clear(was.as_ref());
         r.staged += 1;
         let of = Arc::new(steps.clone());
         all.push_back(Applied { seq, client, steps: of, serial: None, undo, undoes: None });

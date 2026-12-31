@@ -1535,6 +1535,19 @@ pub fn fate(saved: bool, used: SystemTime, now: SystemTime) -> Fate {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    /// Makes a log one that a Writan with format `v` made. Both have one digit.
+    pub(in crate::collab) fn set_version(log: &Path, v: u32) {
+        let mut bytes = fs::read(log).unwrap();
+        let len = u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
+        let head = &mut bytes[PREFIX..PREFIX + len];
+        let was = format!(r#"{{"v":{VERSION}"#);
+        let at = head.windows(was.len()).position(|w| w == was.as_bytes());
+        head[at.unwrap() + was.len() - 1] = b'0' + v as u8;
+        let crc = checksum(&(len as u32).to_be_bytes(), head);
+        bytes[4..8].copy_from_slice(&crc.to_be_bytes());
+        fs::write(log, bytes).unwrap();
+    }
     use proptest::prelude::*;
     use std::sync::mpsc::channel;
 
