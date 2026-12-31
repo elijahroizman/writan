@@ -102,7 +102,7 @@ At launch, `Paused::check` deletes a session last used 14 days ago if the docume
 
 ### With crash recovery
 
-Both keep a shared document's last edits. The session's file has everything the relay took, and crash recovery is a second behind. So crash recovery notes when the session has all of its copy (`RecoveredDoc.session`), and that copy is dropped once the session goes on. A copy that had more opens beside the shared one. What was half typed in a cell is only in crash recovery, and is put back in the shared document.
+Both keep a shared document's last edits. The session's file has everything the relay took, and crash recovery is a second behind. So crash recovery notes when the session has all of its copy (`RecoveredDoc.session`), and that copy is dropped once the session goes on. A copy that had more opens beside the shared one. What was half typed in a cell is only in crash recovery, and is put back in the shared document. That copy stays until the tab has one of its own, since Writan can crash again before.
 
 ## When sharing stops
 

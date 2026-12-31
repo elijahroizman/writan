@@ -102,6 +102,11 @@ try {
   check('the workbook is shared again', (await live(a.page)) && (await settled(() => cell(at), (t) => t === 'entered')) === 'entered')
   const typing = await settled(() => a.page.locator('.sg-editor').inputValue({ timeout: 1000 }).catch(() => null), (t) => t === 'half typed')
   check('and what was being typed is back in its cell', typing === 'half typed' && (await tabs(a.page)).length === 1, String(typing))
+  // Its stored copy only goes once there's another.
+  await restart()
+  await a.page.waitForFunction(() => window.__sheets)
+  const twice = await settled(() => a.page.locator('.sg-editor').inputValue({ timeout: 1000 }).catch(() => null), (t) => t === 'half typed')
+  check('also when Writan crashes again right away', twice === 'half typed' && (await live(a.page)) && (await tabs(a.page)).length === 1, String(twice))
   await a.page.locator('.sg-editor').press('Enter')
   check('to go on with', (await settled(() => cell(at + 1), (t) => t === 'half typed')) === 'half typed')
   // A number JavaScript writes another way: someone who comes later has to get the same one.

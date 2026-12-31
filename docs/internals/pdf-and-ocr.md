@@ -105,6 +105,8 @@ A comment is a mark's `/Contents`, and a reply is a note with `/IRT`. The rules 
 
 `src/editors/pdf/recoveryWal.ts` journals edits and replays them in order after the password prompt. If one fails, the replay stops there, keeps what it applied and warns the person, because later edits can depend on the failed one.
 
+A PDF's tab has its editor before the password is typed, and what that editor gives then is the file without the edits. Ask `notBack` before saving or storing it.
+
 An edit that can't be tied to exactly one annotation needs a full snapshot. So do pages inserted from other files, restored pages, and stamp pictures over 256 KiB.
 
 ## Layers

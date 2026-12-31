@@ -284,6 +284,12 @@ export const registerEditor = (tabId: string, handle: EditorHandle) => {
 }
 export const getEditor = (tabId: string) => handles.get(tabId)
 
+/**
+ * Whether a crash left something of a tab that isn't back yet, as while its password is asked for: edits, or
+ * what was being typed. Its bytes don't have that, and its editor, if it's there already, doesn't either.
+ */
+export const notBack = (tab: DocTab) => !!tab.recoveryOps?.length || !!tab.openEntry
+
 /** Tabs whose editor loads in the background though nobody has looked at them yet, for an AI
  * agent to work in (App.tsx `EditorSlot`). */
 export const useWoken = create<Record<string, true>>(() => ({}))
@@ -727,8 +733,9 @@ export const recoveryHooks = {
   adopt: (_pairs: [string, string][]) => {},
   /** Leave a tab's stored edits for the next launch, whatever becomes of the tab. */
   keep: (_tabId: string) => {},
-  /** One of the documents `load` gave is somewhere else too, so it doesn't have to be stored. */
-  drop: (_id: string) => {},
+  /** One of the documents `load` gave is somewhere else too, so it doesn't have to be stored. With a tab, once
+   * that's stored itself: what was being typed is in it, and nowhere else. */
+  drop: (_id: string, _tabId?: string) => {},
   /** A server can be reached again. */
   online: (_server: string) => {},
 }
@@ -1343,7 +1350,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     save: async (id, opts) => {
       const first = activeDoc(id)
-      if (!first || !getEditor(first.id)) return false
+      if (!first || !getEditor(first.id) || notBack(first)) return false
       if (pictureWriters.has(first.id) && !opts?.to) {
         // A picture out of a document goes back into it, or, with Save As, to a file of its own apart from the tab.
         while (saving.has(first.id)) await saving.get(first.id)
@@ -2011,11 +2018,15 @@ async function goOnSharing(docs: RecoveredDoc[], wasActive: string | undefined):
       left.push(doc)
       continue
     }
-    recoveryHooks.drop(doc.id)
     if (doc.id === wasActive) activeId = tabId
     if (!doc.path) opened.push(tabId)
+    if (!doc.entry) recoveryHooks.drop(doc.id)
     // What was still being typed isn't in there. It's where it was once every change is.
-    if (doc.entry) void collabHooks.caughtUp(tabId).then(() => useWorkspace.setState((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, openEntry: doc.entry as string } : t)) })))
+    else
+      void collabHooks.caughtUp(tabId).then(() => {
+        useWorkspace.setState((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, openEntry: doc.entry as string, dirty: true } : t)) }))
+        recoveryHooks.drop(doc.id, useWorkspace.getState().tabs.some((t) => t.id === tabId) ? tabId : undefined)
+      })
   }
   // Each came to the front as it opened. After quitting, which closes the rest, the last one stays there.
   if (wasActive && opened.includes(useWorkspace.getState().activeId)) useWorkspace.setState({ activeId })

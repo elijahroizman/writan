@@ -7,7 +7,7 @@ import { isTauri, SaveConflict } from './platform'
 import type { AutosaveSettings } from '../state/settings'
 import { useSettings } from '../state/settings'
 import type { DocTab } from '../state/workspace'
-import { autosaveHooks, getEditor, saveError, useWorkspace } from '../state/workspace'
+import { autosaveHooks, getEditor, notBack, saveError, useWorkspace } from '../state/workspace'
 
 /** Keep typing and it still saves at least this often. */
 const MAX_WAIT = 30_000
@@ -151,7 +151,7 @@ async function run(tabId: string, timed = false): Promise<boolean> {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   if (!tab) return true
   if (!tab.dirty) return true
-  if (autosaveBlocker(tab) || !tab.path || !getEditor(tabId)) {
+  if (autosaveBlocker(tab) || !tab.path || !getEditor(tabId) || notBack(tab)) {
     // What blocks it (the file open in a second tab) can end, so a failed one goes on waiting.
     if (failures.has(tabId)) retryLater(tabId)
     return false
