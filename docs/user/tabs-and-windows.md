@@ -16,6 +16,12 @@ The tab with the Writan logo is Home (⌘T). It has a button for each kind of ne
 - Drag a tab to move it. ⇧⌘T reopens the last one you closed.
 - Right-click a tab for more, such as **Duplicate tab**, **Version history…** and **Close other tabs**.
 
+## Rename a document
+
+Right-click its tab, or its card on Home, and choose **Rename…**. The file on your disk gets the new name, stays in its folder and keeps its extension and [version history](saving.md#go-back-to-an-earlier-version). A document you haven't saved yet takes the name in its tab, and **Save** suggests it.
+
+If you share the document, the others see the new name the next time they open it. You can't rename a document someone else shares with you. A Word document [linked to a workbook](linked-excel.md) you rename has to be linked again.
+
 Quitting closes your tabs. See [what opens when Writan starts](saving.md#what-opens-when-writan-starts).
 
 ## Find any command

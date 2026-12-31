@@ -126,6 +126,10 @@ const toWrite = async (document: Uint8Array, password: string | undefined) => (p
 /** A tab's password for its file as it was just read again: none if the file no longer has one. */
 const passwordFor = (tab: DocTab, file: Uint8Array) => (isProtected(file) ? tab.password : undefined)
 
+/** Whether a tab's document can be renamed here: not someone else's, one still waiting for its server,
+ * or a picture that goes back into a document. */
+export const canRename = (tab: DocTab) => collabHooks.keeper(tab.id) === null && !tab.embeddedIn && !tab.waiting && !tab.path?.startsWith('browser:')
+
 /** The tab `openPaths` just showed for a file: the file's own, or the document made from a template. */
 export function tabOpenedFrom(path: string): DocTab | undefined {
   const { tabs, activeId } = useWorkspace.getState()
@@ -355,7 +359,7 @@ export function ensureTabLoaded(tabId: string): Promise<void> {
       // Checked again after every await: recovery can adopt the tab at any of them.
       const stillShell = () => {
         const t = useWorkspace.getState().tabs.find((t) => t.id === tabId)
-        return !!t?.deferred && !t.recovered && !t.dirty
+        return !!t?.deferred && !t.recovered && !t.dirty && t.path === path
       }
       if (!stillShell()) return
       // A server that can't be reached says nothing about the file: the tab waits for it.
@@ -651,6 +655,10 @@ export const collabHooks = {
   /** The bytes to save such a tab's document at a path were taken just now: how to note each time
    * they're written. Null when there's nothing to note. */
   saving: (_tabId: string): NoteSave | null => null,
+  /** A tab's file is about to get another name. For one that shares its document: how to note where
+   * it goes, right before it does, which gives what to call after, with whether it did. `not yet` when
+   * that can't be noted now, and null when there's nothing to note. */
+  moving: (_tabId: string): ((path: string) => Promise<(moved: boolean) => void>) | 'not yet' | null => null,
   /** Whether this tab shares its document with others, who'd lose it if the tab loaded other bytes. */
   hosting: (_tabId: string): boolean => false,
   /** Whether that only pauses when the tab closes, with everyone's changes kept on this computer. */
@@ -839,6 +847,12 @@ interface WorkspaceState {
    * answers false to save nothing.
    */
   save(id?: string, opts?: { saveAs?: boolean; to?: string; quiet?: boolean; unasked?: boolean; label?: string; password?: string | null; onlyIf?: (tab: DocTab) => boolean }): Promise<boolean>
+  /**
+   * Calls a document `name`: the file `on` leads to, with every tab that has it, or a tab without a
+   * file, by its id. The file keeps its extension. Fails with why, for the person, and then
+   * everything has its old name.
+   */
+  rename(on: { path: string } | { tabId: string }, name: string): Promise<void>
   /**
    * Put an earlier version back: unsaved changes are saved first (so they're in the history
    * too), then the version is saved over the file, named `label`, and the tab reloads it.
@@ -1534,6 +1548,63 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       }
       if (saved && !opts?.quiet) await sayLeftOut(first.id)
       return saved
+    },
+
+    rename: async (on, name) => {
+      const path = 'path' in on ? on.path : (get().tabs.find((t) => t.id === on.tabId)?.path ?? null)
+      if (path === null) {
+        if ('tabId' in on && name.trim()) set({ tabs: get().tabs.map((t) => (t.id === on.tabId ? { ...t, title: name.trim() } : t)) })
+        return
+      }
+      const { folder, stem: old, ext } = splitName(path)
+      // The extension isn't shown, but people type it.
+      let stem = name.trim()
+      if (ext && stem.toLowerCase().endsWith(ext.toLowerCase())) stem = stem.slice(0, -ext.length).trim()
+      if (!stem || stem === old) return
+      const to = `${folder}${stem}${ext}`
+      const open = () => get().tabs.filter((t) => t.path === path)
+      await collabHooks.handedOver(path)
+      // Read under its old name first, or that would fail.
+      await Promise.all(open().map((t) => pendingDeferredLoads.get(t.id)))
+      // The server holds the version unsaved edits were made on by the file's name.
+      if (isServerPath(path)) for (const t of open()) if (t.dirty && !(await get().save(t.id))) throw new Error('Save it first, then rename it.')
+      if (!open().some((t) => collabHooks.moving(t.id)) && (await collabHooks.paused(path))) throw new Error('Its sharing is paused. Open it to go on sharing, then rename it from its tab.')
+      while (open().some((t) => saving.has(t.id))) await Promise.all(open().map((t) => saving.get(t.id)))
+      const tabs = open()
+      // Registered without another await, so a save that comes now waits, and goes to the new name.
+      const job = withSaveLock(path, async () => {
+        const note = tabs.map((t) => collabHooks.moving(t.id)).find((n) => n)
+        if (note === 'not yet') throw new Error('Its sharing isn’t ready. Save it, then try again.')
+        const noted = await note?.(to)
+        try {
+          await platform.renameFile(path, `${stem}${ext}`)
+        } catch (err) {
+          noted?.(false)
+          throw err
+        }
+        noted?.(true)
+        // Another tab of the same file is called “Report (2)”.
+        const title = (was: string) => (was.startsWith(old) && /^( \(\d+\))?$/.test(was.slice(old.length)) ? stem + was.slice(old.length) : stem)
+        const recents = get().recents.map((r) => (r.path === path ? { ...r, path: to } : r))
+        set({
+          tabs: get().tabs.map((t) => (t.path === path ? { ...t, path: to, title: title(t.title) } : t.near === path ? { ...t, near: to } : t)),
+          // One that was there before, and is gone.
+          recents: recents.filter((r, i) => recents.findIndex((x) => x.path === r.path) === i),
+          closedPaths: get().closedPaths.map((p) => (p === path ? to : p)),
+        })
+        localStorage.setItem(STORAGE.recents, JSON.stringify(get().recents))
+        void import('../lib/previews/store').then((m) => m.movePreview(path, to)).catch(() => {})
+        if (openFolderOf(to)) useFolder.getState().refresh()
+      })
+      for (const t of tabs) saving.set(t.id, job.catch(() => {}))
+      try {
+        await job
+      } finally {
+        for (const t of tabs) saving.delete(t.id)
+      }
+      // Shown for the first time while its file moved, so there was nothing to read.
+      const { activeId, split } = get()
+      for (const t of get().tabs) if (t.path === to && t.deferred && (t.id === activeId || split?.includes(t.id))) void ensureTabLoaded(t.id)
     },
 
     restoreVersion: async (id, bytes, label) => {

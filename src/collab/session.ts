@@ -141,6 +141,7 @@ function newLink(name: string): Link {
     queuedSeq: 0,
     h: undefined,
     path: null,
+    onDisk: null,
     saves: 0,
     noting: new Map(),
   }
@@ -242,9 +243,11 @@ interface Link {
   gone: Map<string, Peer>
   /** For a host sharing what only its agents were in: getting its code, once. */
   publishing?: Promise<void>
-  /** For a host: the document's file as the session's file knows it; how many saves it noted; and
-   * what waits for the relay to note one, by its number. */
+  /** For a host: the document's file as the session's file knows it; the last save there, as the
+   * number of changes it has and its digest; how many saves it noted; and what waits for the relay to
+   * note one, by its number. */
   path: string | null
+  onDisk: { seq: number; sha: string } | null
   saves: number
   noting: Map<number, () => void>
   /** Until the welcome: gives up joining, for `finish`. */
@@ -1159,7 +1162,9 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
       // For the session's file (src-tauri/src/collab/store.rs): where the document is saved, and
       // what's there.
       link.path = path ?? null
-      file = path ? { path, sha: await diskDigest(tabId), unsaved } : {}
+      const sha = path ? await diskDigest(tabId) : null
+      link.onDisk = sha ? { seq: 0, sha } : null
+      file = path ? { path, sha, unsaved } : {}
       editor.prepareSave?.()
       const revision = editor.getRevision?.()
       const written = await editor.getBytes()
@@ -1223,7 +1228,7 @@ export async function goOn(tabId: string, path: string, bytes: Uint8Array): Prom
       return null
     }
     if (on.state === 'moved') return await followOwnDocument(on, [path, await digest(bytes)], () => tabId)
-    return (await hostAgain(on, path, () => tabId)).bytes
+    return (await hostAgain(on, [path, await digest(bytes)], () => tabId)).bytes
   } catch (err) {
     const { title = '' } = useWorkspace.getState().tabs.find((t) => t.id === tabId) ?? {}
     void showMessage(`${String((err as Error)?.message ?? err)} The document opens as it was last saved.`, `Couldn’t go on sharing “${title}”`)
@@ -1282,8 +1287,8 @@ export function forgetOffer(tabId: string) {
 
 /** Follows a session of this computer's again as its host. `open` gives the tab it's in, once the
  * relay sent the document. */
-async function hostAgain(on: GoneOn & { state: 'shared' }, path: string | null, open: (doc: Opened) => string | null): Promise<Opened> {
-  const link: Link = { ...newLink(personName() || 'The person sharing'), role: 'host', session: on.session, path, saved: on.saved, invite: { url: on.localUrl, token: on.token } }
+async function hostAgain(on: GoneOn & { state: 'shared' }, file: [string, string] | null, open: (doc: Opened) => string | null): Promise<Opened> {
+  const link: Link = { ...newLink(personName() || 'The person sharing'), role: 'host', session: on.session, path: file?.[0] ?? null, onDisk: file && { seq: on.saved ?? 0, sha: file[1] }, saved: on.saved, invite: { url: on.localUrl, token: on.token } }
   const doc = await new Promise<Opened>((resolve, reject) => {
     const opened = (doc: Opened) => {
       const tabId = open(doc)
@@ -1865,7 +1870,7 @@ async function isBack(link: Link, at: Held) {
   const connection = ++link.connection
   const current = () => !link.closed && link.connection === connection
   link.owns = link.at = link.shared = link.offer = undefined
-  Object.assign(link, { role: 'host', session: at.session, path: owns?.file?.[0] ?? null, saved: at.saved, seat: undefined, invite: { url: at.localUrl, token: at.token }, token: at.token })
+  Object.assign(link, { role: 'host', session: at.session, path: owns?.file?.[0] ?? null, onDisk: owns?.file ? { seq: at.saved ?? 0, sha: owns.file[1] } : null, saved: at.saved, seat: undefined, invite: { url: at.localUrl, token: at.token }, token: at.token })
   const events: TransportEvents = {
     message: (data) => {
       if (current() || link.handing) onMessage(link, data)
@@ -2376,29 +2381,50 @@ function saving(tabId: string): ((path: string, bytes: Uint8Array, old: string |
   if (link?.role !== 'host' || !link.live) return null
   if (!link.engine || link.engine.doc.collabPending()) return null
   const seq = link.seq
-  return async (path, bytes, old) => {
-    const sha = await digest(bytes)
-    const id = ++link.saves
-    // Only when the document moves to another file (Save As).
-    const to = path === link.path ? {} : { path }
-    const send = (msg: Record<string, unknown>) => link.transport?.send(JSON.stringify({ ...msg, seq, sha, ...to }))
-    await new Promise<void>((resolve) => {
-      // A slow disk holds up only this save, and only this long.
-      const timer = window.setTimeout(() => link.noting.get(id)?.(), NOTE_WITHIN)
-      link.noting.set(id, () => {
-        window.clearTimeout(timer)
-        link.noting.delete(id)
-        resolve()
-      })
-      send({ t: 'save', id, old })
+  return async (path, bytes, old) => noteSave(link, path, { seq, sha: await digest(bytes) }, old)
+}
+collabHooks.saving = saving
+
+/** Notes that the document's file is about to be the one at `path`, with `has` in it. Gives what to call once it is. */
+async function noteSave(link: Link, path: string, has: { seq: number; sha: string }, old: string | null): Promise<() => void> {
+  const id = ++link.saves
+  // Only when the document moves to another file (Save As, or another name).
+  const to = path === link.path ? {} : { path }
+  const send = (msg: Record<string, unknown>) => link.transport?.send(JSON.stringify({ ...msg, ...has, ...to }))
+  await new Promise<void>((resolve) => {
+    // A slow disk holds up only this save, and only this long.
+    const timer = window.setTimeout(() => link.noting.get(id)?.(), NOTE_WITHIN)
+    link.noting.set(id, () => {
+      window.clearTimeout(timer)
+      link.noting.delete(id)
+      resolve()
     })
-    return () => {
-      send({ t: 'saved' })
-      link.path = path
+    send({ t: 'save', id, old })
+  })
+  return () => {
+    send({ t: 'saved' })
+    link.path = path
+    link.onDisk = has
+  }
+}
+
+/** A shared document's file gets another name. It's noted as a save of what's in it already, so the
+ * session's file finds it under either name, wherever a crash comes. */
+collabHooks.moving = (tabId) => {
+  const link = links.get(tabId)
+  if (link?.role !== 'host' || link.closed) return null
+  const { path: from, onDisk } = link
+  if (!link.live || !from || !onDisk) return 'not yet'
+  return async (path) => {
+    const there = await noteSave(link, path, onDisk, onDisk.sha)
+    return (moved) => {
+      if (moved) return there()
+      // It stays where it was, and the name it nearly got may be another document's.
+      there()
+      void noteSave(link, from, onDisk, onDisk.sha).then((back) => back())
     }
   }
 }
-collabHooks.saving = saving
 
 /** Stops sharing, or leaves, once the changes on their way have arrived. */
 export async function stopOnceDone(tabId: string): Promise<void> {

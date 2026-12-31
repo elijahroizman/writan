@@ -407,6 +407,7 @@ pub fn run() {
             files::read_file,
             files::write_file,
             files::write_file_supports_cas,
+            files::rename_file,
             files::path_info,
             files::same_file,
             files::list_dir,

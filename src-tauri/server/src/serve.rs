@@ -275,6 +275,15 @@ fn small(access: &impl Access, req: Request) -> Answer {
             (Some(a), Some(b)) => files::same_file(a, b),
             _ => false,
         })),
+        Request::Rename { path, name } => {
+            let to = files::renamed(&path, &name);
+            let (from, target) = (reach(access, &path)?, reach(access, &to)?);
+            let _one = access.state().lock()?;
+            files::rename(&from, &target)?;
+            // The file has its new name either way.
+            let _ = history::moved(&root, &from.to_string_lossy(), &target.to_string_lossy());
+            Ok(Value::Null)
+        }
         Request::History { path } => {
             let full = reach(access, &path)?;
             Ok(json!(history::list(&root, &full.to_string_lossy())))

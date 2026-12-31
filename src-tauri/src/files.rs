@@ -30,7 +30,13 @@ pub fn read_file(path: String, hold: Option<bool>) -> Result<Response, String> {
         .map_err(|e| format!("Couldn't open “{}”: {e}", display_name(&path)))
 }
 
-struct HistoryJob {
+enum HistoryJob {
+    Save(SavedVersion),
+    /// Says when every save before it is in version history.
+    Reached(std::sync::mpsc::Sender<()>),
+}
+
+struct SavedVersion {
     root: PathBuf,
     path: PathBuf,
     bytes: Option<Vec<u8>>,
@@ -48,6 +54,13 @@ fn history_worker() -> &'static std::sync::mpsc::SyncSender<HistoryJob> {
             .name("writan-history".into())
             .spawn(move || {
                 while let Ok(job) = rx.recv() {
+                    let job = match job {
+                        HistoryJob::Save(job) => job,
+                        HistoryJob::Reached(done) => {
+                            let _ = done.send(());
+                            continue;
+                        }
+                    };
                     if let Err(e) = crate::history::record_with_hash_opt(
                         &job.root,
                         &job.path,
@@ -134,7 +147,7 @@ pub fn write_file<R: tauri::Runtime>(
         let pin = crate::history::try_pin_existing_object(&root, &digest);
         let payload = pin.is_none().then(|| bytes.clone());
         // Bounded FIFO worker keeps saves responsive while capping queued buffers.
-        let _ = history_worker().send(HistoryJob {
+        let _ = history_worker().send(HistoryJob::Save(SavedVersion {
             root,
             path,
             bytes: payload,
@@ -143,9 +156,39 @@ pub fn write_file<R: tauri::Runtime>(
             hash: digest.clone(),
             label,
             disk,
-        });
+        }));
     }
     Ok(digest)
+}
+
+/// Calls the file at `path` `name`, in the same folder, never over another file. Its versions go along.
+#[tauri::command(async)]
+pub fn rename_file<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    path: String,
+    name: String,
+) -> Result<(), String> {
+    if let Some((id, there)) = crate::remote::split(&path) {
+        return crate::remote::client::block(crate::remote::client::rename(
+            id.into(),
+            there.into(),
+            name,
+        ));
+    }
+    // A save still on its way into version history goes under the name it was saved with.
+    let (done, reached) = std::sync::mpsc::channel();
+    if history_worker().send(HistoryJob::Reached(done)).is_ok() {
+        let _ = reached.recv();
+    }
+    let to = renamed(&path, &name);
+    rename(path.as_ref(), to.as_ref())?;
+    // The file has its new name either way.
+    if let Some(root) = crate::history::history_root(&app) {
+        if let Err(e) = crate::history::moved(&root, &path, &to) {
+            eprintln!("version history: {e}");
+        }
+    }
+    Ok(())
 }
 
 /// Lets the frontend verify at runtime that `write_file` enforces `x-expected-sha256`

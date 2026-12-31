@@ -883,6 +883,16 @@ pub async fn same_file(id: String, a: String, b: String) -> Result<bool, String>
     parse(request(&id, &Request::SameFile { a, b }).await?)
 }
 
+/// Calls the file at `path` on computer `id` `name`, in the same folder.
+pub async fn rename(id: String, path: String, name: String) -> Result<(), String> {
+    if proto_of(&id).await? < 5 {
+        return Err("Update Writan on that computer to rename its files from here.".into());
+    }
+    request(&id, &Request::Rename { path, name })
+        .await
+        .map(|_| ())
+}
+
 /// A folder's entries, with paths this app opens.
 pub async fn list(id: String, path: String, hidden: bool) -> Result<Vec<DirEntry>, String> {
     let mut entries: Vec<DirEntry> = parse(request(&id, &Request::List { path, hidden }).await?)?;

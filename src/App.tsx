@@ -10,6 +10,7 @@ import {
   useNewFile,
   usePalette,
   usePasswordDialog,
+  useRenaming,
   useSharePanel,
   useThemeEditor,
   useVersionHistory,
@@ -67,6 +68,7 @@ const ConvertModal = preloadable(() => import('./components/ConvertDialog').then
 const TexInstall = lazy(() => import('./components/TexInstall').then((m) => ({ default: m.TexInstall })))
 const TexRemove = lazy(() => import('./components/TexInstall').then((m) => ({ default: m.TexRemove })))
 const JoinDialog = preloadable(() => import('./components/Share').then((m) => ({ default: m.JoinDialog })))
+const RenameDialog = lazy(() => import('./components/RenameDialog').then((m) => ({ default: m.RenameDialog })))
 const PasswordDialog = lazy(() => import('./components/PasswordDialog').then((m) => ({ default: m.PasswordDialog })))
 const RenderReportDialog = lazy(() => import('./components/RenderReportDialog').then((m) => ({ default: m.RenderReportDialog })))
 const ImageSetSidebar = preloadable(() => import('./components/ImageSet').then((m) => ({ default: m.ImageSetSidebar })))
@@ -998,6 +1000,7 @@ export default function App() {
   const shareJoining = useSharePanel((s) => s.joining)
   const renderReportOpen = useRenderReport((s) => !!s.tabId)
   const passwordOpen = usePasswordDialog((s) => !!s.tabId)
+  const renaming = useRenaming((s) => s.on)
   const texOffer = useTex((s) => s.offer)
   const texRemoval = useTex((s) => !!s.removal)
   const focus = useFocus((s) => s.on)
@@ -1165,7 +1168,7 @@ export default function App() {
     window.addEventListener('keydown', preload, true)
     const stop = listenForShortcuts({
       tabId: () => useWorkspace.getState().activeId,
-      paused: () => useSettings.getState().open || useSetup.getState().open || useNewFile.getState().open || !!useVersionHistory.getState().tabId || useSharePanel.getState().joining || !!usePasswordDialog.getState().tabId || !!useName.getState().asking,
+      paused: () => useSettings.getState().open || useSetup.getState().open || useNewFile.getState().open || !!useVersionHistory.getState().tabId || useSharePanel.getState().joining || !!usePasswordDialog.getState().tabId || !!useRenaming.getState().on || !!useName.getState().asking,
       paletteOpen: () => usePalette.getState().open,
       goToTab: (index) => {
         const ws = useWorkspace.getState()
@@ -1260,6 +1263,11 @@ export default function App() {
       {renderReportOpen && (
         <Suspense fallback={null}>
           <RenderReportDialog />
+        </Suspense>
+      )}
+      {renaming && (
+        <Suspense fallback={null}>
+          <RenameDialog on={renaming} />
         </Suspense>
       )}
       {passwordOpen && (

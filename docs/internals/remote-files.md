@@ -59,6 +59,8 @@ Agents there use that computer's own MCP server. While its own Writan page isn't
 - Version history isn't shown for these files. Versions of what's saved from elsewhere are kept there, in `remote-files/` in Writan's data folder. An older Writan there can't keep the current file, so **Replace** refuses.
 - Phones and the web build can't open files on other computers.
 
+- A paired computer whose Writan is older than `Rename` (`PROTO` 5) can't have its files renamed from here.
+
 ## Tests
 
 `src-tauri/examples/remote_peer.rs` plays both sides without a window, on one computer or two, and says how at its top. Give each side its own `HOME` and `XDG_DATA_HOME`, or it uses your real settings. `tests/stress/ui/remote-files.mjs` covers the page with a fake backend.

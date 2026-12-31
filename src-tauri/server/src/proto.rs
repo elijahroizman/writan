@@ -13,8 +13,8 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// The protocol's number, in `Hello`. A paired computer from before `Open` and `Save` sends none,
-/// one before `SameFile` sends 2, and one before `Documents` sends 3.
-pub const PROTO: u32 = 4;
+/// one before `SameFile` sends 2, one before `Documents` sends 3, and one before `Rename` sends 4.
+pub const PROTO: u32 = 5;
 
 /// A request's JSON is at most this long.
 pub const MAX_REQUEST: usize = 64 << 10;
@@ -69,6 +69,12 @@ pub enum Request {
     SameFile {
         a: String,
         b: String,
+    },
+    /// Calls the file at `path` `name`, in the same folder, never over another file. Its versions go
+    /// along. Since `PROTO` 5.
+    Rename {
+        path: String,
+        name: String,
     },
     /// The whole file in one frame after the answer. Before `PROTO` 2.
     Read {

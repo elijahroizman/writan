@@ -117,6 +117,18 @@ async fn opens_saves_and_keeps_versions() {
     let read = json!({ "op": "historyRead", "path": file, "id": versions[1]["id"] });
     let (_, mut s) = ask(&h, read).await;
     assert_eq!(pieces(&mut s).await, old);
+    // They go along to its new name.
+    let renamed = file.with_file_name("small.bin");
+    let (r, _) = ask(
+        &h,
+        json!({ "op": "rename", "path": file, "name": "small.bin" }),
+    )
+    .await;
+    assert_eq!(r.error, None);
+    assert!(renamed.exists() && !file.exists());
+    let (r, _) = ask(&h, json!({ "op": "history", "path": renamed })).await;
+    assert_eq!(r.value.as_array().unwrap().len(), 2);
+    let file = renamed;
     let base = json!({ "op": "base", "path": file, "sha256": sha256_hex(b"never") });
     let (r, _) = ask(&h, base).await;
     assert_eq!(r.code.as_deref(), Some(proto::GONE));

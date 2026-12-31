@@ -97,6 +97,19 @@ export async function putPreview(path: string, picture: Picture, colors: string 
   changed()
 }
 
+/** The file at `from` is at `to` now, and looks the same. */
+export async function movePreview(from: string, to: string): Promise<void> {
+  await run('readwrite', (s) => {
+    const had = s.get(from)
+    had.onsuccess = () => {
+      if (!had.result) return
+      s.put({ ...(had.result as Preview), path: to })
+      s.delete(from)
+    }
+  })
+  changed()
+}
+
 /** Removes the previews of files that left Recent; `null` removes all of them. */
 export async function forgetPreviews(paths: string[] | null): Promise<void> {
   await run('readwrite', (s) => {
