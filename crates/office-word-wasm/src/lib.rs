@@ -624,6 +624,13 @@ impl WordDoc {
         self.view.over_drawing(&mut m, page, x, y)
     }
 
+    /// Whether a click at a point on a page selects a picture.
+    #[wasm_bindgen(js_name = overPicture)]
+    pub fn over_picture(&mut self, page: usize, x: f64, y: f64) -> bool {
+        let mut m = JsMeasurer(&self.host);
+        self.view.over_picture(&mut m, page, x, y)
+    }
+
     /// Body marks intersecting pages `from_page..=to_page` (0-based), as
     /// `[[page, x, y, width, height, set, id], ...]`.
     #[wasm_bindgen(js_name = marksInPages)]

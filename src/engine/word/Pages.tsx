@@ -583,14 +583,10 @@ export function Pages({ engine, zoom, scroller, pictureItems }: Props) {
 
   /** Selects the picture at a point, and says what can be done with it. */
   const pictureAt = (x: number, y: number): MenuEntry[] => {
-    if (!pictureItems || !document.elementsFromPoint(x, y).some((el) => el.closest('.im'))) return []
     const at = pagePoint(x, y)
-    const text = !engine.state.image && !engine.state.drawing && JSON.parse(engine.doc.selection())
+    if (!pictureItems || !engine.doc.overPicture(at.page, at.x, at.y)) return []
     run({ cmd: 'click', page: at.page, x: at.x, y: at.y, extend: false, count: 1 }, false)
-    if (engine.state.image) return pictureItems()
-    // One behind the text, or in a header while the body is edited, isn't what was clicked.
-    if (text) run({ cmd: 'select', anchor: text.anchor, focus: text.focus }, false)
-    return []
+    return pictureItems()
   }
 
   // Right-click: what a picture offers, corrections for a misspelled word, and the history of the paragraph.

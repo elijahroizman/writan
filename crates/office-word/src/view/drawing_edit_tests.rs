@@ -1135,3 +1135,35 @@ fn a_picture_in_the_text_takes_a_line_and_shows_it() {
     again.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
     assert!(!again.paint_format(&look, false));
 }
+
+#[test]
+fn a_picture_is_asked_about_without_clicking() {
+    let picture = |attrs: &str, x| anchored(attrs, &at(("column", x), ("paragraph", 100)), (120, 60), PICTURE);
+    let inline = format!(
+        r#"<w:p><w:r><w:t>before </w:t></w:r><w:r><w:drawing><wp:inline><wp:extent cx="1143000" cy="571500"/><wp:docPr id="1" name="P"/><a:graphic>{PICTURE}</a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+    );
+    let lines = (0..12).map(|i| para(&format!("line {i} of the text"))).collect::<String>();
+    let sources = [
+        inline + &text_box(300, 100),
+        picture(OVER, 20) + &text_box(200, 100) + &lines,
+        picture(r#"behindDoc="1""#, 20) + &text_box(60, 110) + &lines,
+    ];
+    let mut pictures = 0;
+    for (n, source) in sources.iter().enumerate() {
+        for in_box in [false, true] {
+            for (x, y) in (0..24).flat_map(|i| (0..16).map(move |j| (100.0 + 20.0 * i as f64, 90.0 + 16.0 * j as f64))) {
+                let (mut v, mut host) = open(source, "");
+                if in_box {
+                    click_text(&mut v, &mut host, "Boxed");
+                }
+                let was = (v.story, v.selection().clone(), v.open.is_some());
+                let over = v.over_picture(&mut host, 0, x, y);
+                assert_eq!((v.story, v.selection().clone(), v.open.is_some()), was, "asking changes nothing");
+                v.click(&mut host, 0, x, y, false, 1);
+                assert_eq!(over, v.state().image.is_some(), "document {n}, in the box: {in_box}, at {x}, {y}");
+                pictures += over as usize;
+            }
+        }
+    }
+    assert!(pictures > 60, "{pictures}");
+}

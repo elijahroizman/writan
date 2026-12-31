@@ -601,6 +601,25 @@ impl WordView {
         }
     }
 
+    /// Whether a click at a point selects a picture. Asking changes nothing, where the click would leave a
+    /// text box or move the caret when there's none.
+    pub fn over_picture(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> bool {
+        let story = match self.under(host, page, x, y) {
+            Under::Text(_) => return false,
+            Under::Drawing(id) => return self.picture_of(self.host_story(), &id).is_some(),
+            Under::OpenText => self.story,
+            Under::Nothing => self.host_story(),
+        };
+        let was = std::mem::replace(&mut self.story, story);
+        let at = self.image_at(host, page, x, y).map(|s| s.anchor);
+        let picture = at.is_some_and(|at| {
+            let p = pos::para(self.blocks(story), &at.path);
+            p.and_then(|p| Some(matches!(p.content[text::inline_at(p, at.offset)?.0], Inline::Image(_)))).unwrap_or(false)
+        });
+        self.story = was;
+        picture
+    }
+
     /// Whether there's a line with text on it at a point, however far along it.
     fn on_text(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> bool {
         let Some(at) = self.hit(host, page, x, y) else { return false };
@@ -708,15 +727,26 @@ impl WordView {
     }
 
     fn picked_element(&self) -> Option<&Element> {
-        let id = self.selected_drawing()?;
-        let Inline::Raw { xml } = &pos::para(self.blocks(self.story), &id.path)?.content[id.inline] else { return None };
+        self.element_of(self.story, &self.selected_drawing()?)
+    }
+
+    fn element_of(&self, story: StoryId, id: &DrawingId) -> Option<&Element> {
+        let Inline::Raw { xml } = &pos::para(self.blocks(story), &id.path)?.content[id.inline] else { return None };
         at(xml, &places_in(xml).into_iter().nth(id.nth)?.at)
     }
 
-    /// The selected drawing when it's a picture on its own, not one in a group: the drawing, and its `pic:pic`.
-    pub(super) fn selected_picture(&self) -> Option<(&Element, &Element)> {
-        let drawing = self.picked_element().filter(|el| el.in_ns(ns::WP) && self.picked_in.is_empty())?;
+    /// The drawing `id` when it's a picture on its own, not one in a group: the drawing, and its `pic:pic`.
+    fn picture_of(&self, story: StoryId, id: &DrawingId) -> Option<(&Element, &Element)> {
+        let drawing = self.element_of(story, id).filter(|el| el.in_ns(ns::WP))?;
         Some((drawing, drawings::content(drawing).filter(|c| c.is(ns::PIC, "pic"))?))
+    }
+
+    /// `picture_of` the selected drawing.
+    pub(super) fn selected_picture(&self) -> Option<(&Element, &Element)> {
+        if !self.picked_in.is_empty() {
+            return None;
+        }
+        self.picture_of(self.story, &self.selected_drawing()?)
     }
 
     /// The pictures beside the body's text that show the linked chart `tag`.
