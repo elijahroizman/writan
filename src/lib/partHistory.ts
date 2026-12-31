@@ -222,7 +222,7 @@ export function followSharedEdits(
   doc: LiveDoc,
   session: {
     onOthersChange(id: string, f: (client: string) => void): () => void
-    onApplied(id: string, f: (client: string, seq: number, left: number) => void): () => void
+    onApplied(id: string, f: (client: string | null, seq: number, left: number) => void): () => void
     peer(id: string, client: string): { name: string; agent?: string } | null
   },
 ): () => void {
@@ -248,7 +248,7 @@ export function followSharedEdits(
   }
   const stopBefore = session.onOthersChange(tabId, () => note({ kind: 'you' }))
   const stopAfter = session.onApplied(tabId, (client) => {
-    const peer = session.peer(tabId, client)
+    const peer = client === null ? null : session.peer(tabId, client)
     note(peer ? { kind: 'peer', name: peer.name, ...(peer.agent ? { agent: peer.agent } : {}) } : { kind: 'peer', name: 'Someone' })
   })
   return () => {

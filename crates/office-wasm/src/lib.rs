@@ -81,6 +81,14 @@ macro_rules! impl_wasm_doc_common {
                 $crate::__serde_json::from_str(op).is_ok_and(|op| self.view.collab_receive(&op))
             }
 
+            /// The same for many, with U+001E between them, which is in no JSON: so one that can't be read costs only
+            /// itself. With changes of this copy's waiting, it takes far less time than one after another.
+            #[wasm_bindgen(js_name = collabReceiveAll)]
+            pub fn collab_receive_all(&mut self, ops: &str) -> bool {
+                let ops = ops.split('\u{1e}').filter_map(|op| $crate::__serde_json::from_str(op).ok());
+                self.view.collab_receive_all(&ops.collect::<::std::vec::Vec<_>>())
+            }
+
             /// Whether changes made here haven't come back from the relay yet.
             #[wasm_bindgen(js_name = collabPending)]
             pub fn collab_pending(&self) -> bool {

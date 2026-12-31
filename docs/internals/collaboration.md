@@ -22,6 +22,8 @@ A change is a list of undo steps. Each step has a fingerprint of what it replace
 
 **An arrival goes under what's pending.** The engine takes the pending changes back, applies the arrival, and puts them on again. When one no longer fits, every change made here after it goes as well, since it was made on what's gone and could land on something that only looks the same.
 
+**After a long time offline, arrivals are taken in groups** (`collabReceiveAll`). What's pending goes past each arrival on its own while that's quick, since it merges best. But an hour of typing on both sides took minutes that way, with the window frozen. Then it goes past up to 256 of them at once. Every copy still ends up the same, and what no longer fits is still told, but it can be another change than it would have been.
+
 **What a dropped change added to a layer's tables is still sent**, because later changes may refer to it.
 
 ## Rules for a new kind of edit
