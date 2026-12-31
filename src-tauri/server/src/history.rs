@@ -945,6 +945,35 @@ pub fn delete(root: &Path, path: &str, id: &str) -> Result<(), String> {
     write_versions(root, &log, removed).map_err(|e| e.to_string())
 }
 
+/// The file at `from` is at `to` now: its versions go along. A file that was at `to` before and is
+/// gone keeps its versions there, among them.
+pub fn moved(root: &Path, from: &str, to: &str) -> std::io::Result<()> {
+    if from == to {
+        return Ok(());
+    }
+    let active = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = WRITE_DONE
+        .wait_while(active, |paths| paths.contains(from) || paths.contains(to))
+        .unwrap_or_else(|e| e.into_inner());
+    let old = read_log(root, from);
+    if old.versions.is_empty() {
+        return Ok(());
+    }
+    let mut new = read_log(root, to);
+    new.disk = old.disk;
+    new.versions.extend(old.versions);
+    new.versions.sort_by_key(|v| std::cmp::Reverse(v.time));
+    // Written before the other goes, so the versions are always in one of them.
+    write_log(root, &new)?;
+    write_log(
+        root,
+        &Log {
+            path: from.to_owned(),
+            ..Log::default()
+        },
+    )
+}
+
 /// How much space every file's history takes, in bytes.
 pub fn usage(root: &Path) -> u64 {
     fs::read_dir(root)
@@ -1083,6 +1112,40 @@ mod tests {
             b"theirs, longer"
         );
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn versions_go_along_when_a_file_gets_another_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("history");
+        let (a, b) = (dir.path().join("a.md"), dir.path().join("b.md"));
+        let names = [a.to_str().unwrap(), b.to_str().unwrap()];
+        // A file that was there before, and is gone.
+        fs::write(&b, b"old b").unwrap();
+        record(&root, &b, b"old b", None, stamp(&b)).unwrap();
+        fs::remove_file(&b).unwrap();
+        for text in [&b"one"[..], b"two"] {
+            fs::write(&a, text).unwrap();
+            record(&root, &a, text, None, stamp(&a)).unwrap();
+        }
+        fs::rename(&a, &b).unwrap();
+        moved(&root, names[0], names[1]).unwrap();
+        assert!(list(&root, names[0]).is_empty());
+        let texts = |path: &str| {
+            let mut all: Vec<_> = list(&root, path)
+                .iter()
+                .map(|v| read(&root, path, &v.id).unwrap())
+                .collect();
+            all.sort();
+            all
+        };
+        assert_eq!(
+            texts(names[1]),
+            [b"old b".to_vec(), b"one".to_vec(), b"two".to_vec()]
+        );
+        // Nothing else changed the file, so its next save keeps no version of it as it is.
+        remember_original(&root, &b);
+        assert_eq!(list(&root, names[1]).len(), 3);
     }
 
     #[test]

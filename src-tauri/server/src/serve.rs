@@ -275,6 +275,22 @@ fn small(access: &impl Access, req: Request) -> Answer {
             (Some(a), Some(b)) => files::same_file(a, b),
             _ => false,
         })),
+        Request::Rename { path, name } => {
+            let from = reach(access, &path)?;
+            // Where its new name leads, which is the old one when only its capitals change.
+            let there = reach(access, &files::renamed(&path, &name))?;
+            if there.parent() != from.parent() {
+                return Err(Failed::from(
+                    "It's a link to a file in another folder.".to_owned(),
+                ));
+            }
+            let _one = access.state().lock()?;
+            files::rename(&from, &name)?;
+            let to = from.with_file_name(&name);
+            // The file has its new name either way.
+            let _ = history::moved(&root, &from.to_string_lossy(), &to.to_string_lossy());
+            Ok(Value::Null)
+        }
         Request::History { path } => {
             let full = reach(access, &path)?;
             Ok(json!(history::list(&root, &full.to_string_lossy())))

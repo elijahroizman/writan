@@ -6,9 +6,9 @@
 // window.__fake.failWrite = 'message' makes every write_file reject with that message.
 import { chromium, webkit } from 'playwright'
 import { spawn } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { engineId } from '../../../scripts/engine-id.mjs'
 
@@ -233,6 +233,7 @@ export async function startRelay(args = [], { port: wanted = 0 } = {}) {
 export async function shareAsApp(context, page, relay) {
   await context.exposeBinding('__relay', (_, cmd, args) => relay().command(cmd, args))
   await context.exposeBinding('__write', (_, path, data) => writeFileSync(path, Buffer.from(data, 'base64')))
+  await context.exposeBinding('__rename', (_, path, name) => renameSync(path, join(dirname(path), name)))
   await page.addInitScript(() => {
     const real = window.__TAURI_INTERNALS__.invoke
     const native = (window.__native = { conns: new Map(), last: 0, sessions: new Map(), publish: null, hang: null })
@@ -307,6 +308,11 @@ export async function shareAsApp(context, page, relay) {
           window.__fake.writes.push({ path, size: bytes.length, at: Date.now() })
           return null
         }
+        case 'rename_file':
+          if (native.hang === 'before') await new Promise(() => {})
+          await window.__rename(args.path, args.name)
+          if (native.hang === 'after') await new Promise(() => {})
+          return null
       }
       return real(cmd, args, opts)
     }
@@ -624,6 +630,15 @@ function fakeTauri() {
           bytes.mtime = ++fake.clock
           fake.files.set(path, bytes)
           fake.writes.push({ path, size: bytes.length, at: Date.now() })
+          return null
+        }
+        case 'rename_file': {
+          const to = args.path.replace(/[^/]*$/, () => args.name)
+          if (fake.renameDelay) await new Promise((r) => setTimeout(r, fake.renameDelay))
+          if (fake.files.has(to)) throw `There's already a file called “${args.name}” there.`
+          if (!fake.files.has(args.path)) throw `“${args.path}” isn't there anymore.`
+          fake.files.set(to, fake.files.get(args.path))
+          fake.files.delete(args.path)
           return null
         }
         case 'plugin:opener|open_url':

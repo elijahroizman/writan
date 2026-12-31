@@ -97,6 +97,27 @@ try {
   await open(a.page, file)
   check('what wasn’t saved is back when it’s opened again, unsaved', (await live(a.page)) && (await has(a.page, 'Unsaved.')) && (await settled(() => tabs(a.page), ([t]) => t.dirty))[0].dirty)
 
+  // ── Renamed, with changes that aren't saved
+  const rename = (path, name) => a.page.evaluate(([path, name]) => window.__workspace.useWorkspace.getState().rename({ path }, name), [path, name])
+  const renamed = join(dir, 'Renamed.docx')
+  await rename(file, 'Renamed')
+  const [now] = await tabs(a.page)
+  check('a shared document can be renamed', now.path === renamed && now.title === 'Renamed' && now.dirty && existsSync(renamed) && !existsSync(file), JSON.stringify(now))
+  await restart()
+  check('after a crash it goes on under its new name', (await live(a.page)) && (await has(a.page, 'Unsaved.')) && (await tabs(a.page))[0].path === renamed && (await back()))
+  await save(a.page)
+  // Noted, and then the file stays where it was.
+  await a.page.evaluate(() => (window.__native.hang = 'before'))
+  void rename(renamed, 'Plan').catch(() => {})
+  await a.page.waitForTimeout(400)
+  await restart()
+  check('and when it crashes before the file has another name', (await live(a.page)) && (await tabs(a.page))[0].path === renamed && (await back()))
+  await rename(renamed, 'Plan')
+  await close(a.page)
+  check('a closed one that people wait for isn’t renamed', await rename(file, 'Other').then(() => false, (e) => String(e).includes('Its sharing is paused')))
+  await open(a.page, file)
+  await live(a.page)
+
   // ── Saved under another name
   const final = join(dir, 'Final.docx')
   await a.page.evaluate((to) => window.__workspace.useWorkspace.getState().save(undefined, { to }), final)

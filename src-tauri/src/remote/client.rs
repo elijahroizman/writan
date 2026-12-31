@@ -883,6 +883,41 @@ pub async fn same_file(id: String, a: String, b: String) -> Result<bool, String>
     parse(request(&id, &Request::SameFile { a, b }).await?)
 }
 
+/// Calls the file at `path` on computer `id` `name`, in the same folder.
+pub async fn rename(id: String, path: String, name: String) -> Result<(), String> {
+    if proto_of(&id).await? < 5 {
+        return Err("Update Writan on that computer to rename its files from here.".into());
+    }
+    let to = writan_server::files::renamed(&path, &name);
+    let req = &Request::Rename {
+        path: path.clone(),
+        name,
+    };
+    let tries = std::sync::atomic::AtomicU32::new(0);
+    let id = id.as_str();
+    let done = twice(id, || async {
+        tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (mut send, mut recv) = stream(id).await?;
+        send_request(&mut send, req).await?;
+        finish(&mut send).await?;
+        receive(&mut recv, ANSWER).await
+    })
+    .await;
+    let Err(e) = done else { return Ok(()) };
+    // The first try can have done it, with only its answer lost.
+    if tries.into_inner() > 1 {
+        // Not `info`, where a paired computer that can't be reached has no files.
+        let there = |path: String| async {
+            let asked = request(id, &Request::Info { path }).await;
+            asked.and_then(parse::<PathInfo>).map(|i| i.exists)
+        };
+        if there(to).await == Ok(true) && there(path).await == Ok(false) {
+            return Ok(());
+        }
+    }
+    Err(words(e))
+}
+
 /// A folder's entries, with paths this app opens.
 pub async fn list(id: String, path: String, hidden: bool) -> Result<Vec<DirEntry>, String> {
     let mut entries: Vec<DirEntry> = parse(request(&id, &Request::List { path, hidden }).await?)?;

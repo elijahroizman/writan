@@ -72,6 +72,6 @@ Versions are on the computer the file is on, in Writan's own folder and not besi
 ## Limits
 
 - Autosave, version history and **Restore** need a file that has been saved once.
-- A file that's moved or renamed outside Writan starts a new history.
+- A file that's moved, or renamed outside Writan, starts a new history. [Rename it in Writan](tabs-and-windows.md#rename-a-document) to keep it.
 - A slide whose chart, diagram or video changed since can't be restored on its own. Restore the whole version instead.
 - Clearing Writan's data deletes the copies of your unsaved edits.

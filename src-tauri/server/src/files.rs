@@ -445,6 +445,107 @@ pub fn atomic_write_noclobber(path: &Path, bytes: &[u8]) -> std::io::Result<()> 
     atomic_write_with(path, true, |file| file.write_all(bytes), || Ok(()))
 }
 
+/// `path` with its file called `name` instead.
+pub fn renamed(path: &str, name: &str) -> String {
+    let start = path.rfind(['/', '\\']).map_or(0, |i| i + 1);
+    format!("{}{name}", &path[..start])
+}
+
+/// Whether `name` can be a file's, and nothing else: no other folder, and on Windows no stream or
+/// device.
+fn is_file_name(name: &str) -> bool {
+    let anywhere = !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', '\0']);
+    if !cfg!(windows) {
+        return anywhere;
+    }
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    let device = ["con", "prn", "aux", "nul"]
+        .iter()
+        .any(|d| stem.eq_ignore_ascii_case(d))
+        || (stem.len() == 4
+            && ["com", "lpt"]
+                .iter()
+                .any(|d| stem[..3].eq_ignore_ascii_case(d))
+            && stem.ends_with(|c: char| c.is_ascii_digit()));
+    anywhere
+        && !device
+        && !name.contains(['<', '>', ':', '"', '|', '?', '*'])
+        && !name.contains(|c: char| c.is_control())
+        && !name.ends_with(['.', ' '])
+}
+
+/// Moves a file to a name in the same folder, unless something has that name.
+#[cfg(not(windows))]
+fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    // It isn't a temporary file: it must stay if this doesn't work.
+    let mut file = tempfile::TempPath::try_from_path(from)?;
+    file.disable_cleanup(true);
+    match file.persist_noclobber(to) {
+        Ok(()) => Ok(()),
+        // Not every disk can do that in one step, such as a USB stick on a Mac.
+        Err(e)
+            if e.error.kind() != std::io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(to).is_err() =>
+        {
+            fs::rename(from, to)
+        }
+        Err(e) => Err(e.error),
+    }
+}
+
+/// Moves a file to a name in the same folder, unless something has that name. `fs::rename` replaces
+/// what's there, and `tempfile` changes the file's attributes, even when it then fails.
+#[cfg(windows)]
+fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    }
+    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: both are strings that end in a zero and outlive the call, which only reads them.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Calls the file at `from` `name`, in the same folder. Never over another file.
+pub fn rename(from: &Path, name: &str) -> Result<(), String> {
+    if !is_file_name(name) {
+        return Err(format!("A file can't be called “{name}”."));
+    }
+    let to = from.with_file_name(name);
+    let failed = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => {
+            format!("There's already a file called “{name}” there.")
+        }
+        std::io::ErrorKind::NotFound => {
+            format!(
+                "“{}” isn't there anymore.",
+                display_name(&from.to_string_lossy())
+            )
+        }
+        _ if cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)) => {
+            "It's open in another app. Close it there, then try again.".into()
+        }
+        _ => format!("It couldn't be renamed: {e}"),
+    };
+    if from == to {
+        return Ok(());
+    }
+    if fs::symlink_metadata(from).map_err(failed)?.is_dir() {
+        return Err("It's a folder.".into());
+    }
+    // Only its capitals change, where the disk takes both for one name.
+    let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+    if lower(from) == lower(&to) && same_file(from, &to) {
+        return fs::rename(from, &to).map_err(failed);
+    }
+    move_new(from, &to).map_err(failed)
+}
+
 /// Why a save failed, in words; the original file is untouched in every case.
 pub fn save_error(e: &std::io::Error) -> String {
     use std::io::ErrorKind;
@@ -778,6 +879,37 @@ mod tests {
             .is_symlink());
         assert_eq!(fs::read(&target).unwrap(), b"two");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_gets_another_name_but_never_another_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        fs::write(at("a.docx"), b"a").unwrap();
+        fs::write(at("b.docx"), b"b").unwrap();
+        rename(&at("a.docx"), "Plan.docx").unwrap();
+        assert!(!at("a.docx").exists());
+        assert_eq!(fs::read(at("Plan.docx")).unwrap(), b"a");
+        // Only its capitals.
+        rename(&at("Plan.docx"), "plan.docx").unwrap();
+        let names = || {
+            let mut all: Vec<_> = fs::read_dir(dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            all.sort();
+            all
+        };
+        assert_eq!(names(), ["b.docx", "plan.docx"]);
+        assert!(rename(&at("plan.docx"), "b.docx").is_err());
+        assert!(rename(&at("gone.docx"), "c.docx").is_err());
+        for bad in ["", "..", "sub/c.docx"] {
+            assert!(rename(&at("plan.docx"), bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(names(), ["b.docx", "plan.docx"]);
+        assert_eq!(fs::read(at("b.docx")).unwrap(), b"b");
+        assert_eq!(fs::read(at("plan.docx")).unwrap(), b"a");
+        assert_eq!(renamed(r"C:\Docs\a.docx", "b.docx"), r"C:\Docs\b.docx");
     }
 
     #[test]

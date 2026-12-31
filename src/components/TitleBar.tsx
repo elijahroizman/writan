@@ -1,4 +1,4 @@
-import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FileWarning, FolderOpen, History, Menu, Minus, PanelLeft, PanelRight, Plus, Save, SaveOff, Square, Users, X } from 'lucide-react'
+import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FileWarning, FolderOpen, History, Menu, Minus, PanelLeft, PanelRight, Pencil, Plus, Save, SaveOff, Square, Users, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { showDialog } from '../lib/dialogs'
 import { autosaveBlock, retryAutosave, useAutosaveStatus } from '../lib/autosave'
@@ -9,13 +9,13 @@ import { displayPath, isRemotePath, isServerPath } from '../lib/remote'
 import { useEnabledKinds } from '../state/latex'
 import { useSettings } from '../state/settings'
 import { keysFor, withKeys } from '../state/shortcuts'
-import { HOME_TAB_ID, SPLIT_KINDS, stripEntries, useWorkspace } from '../state/workspace'
+import { canRename, HOME_TAB_ID, SPLIT_KINDS, stripEntries, useWorkspace } from '../state/workspace'
 import type { DocKind } from '../lib/kinds'
 import { commandAvailable, pickSplit, runCommand } from '../App'
 import { keeperOf, useCollab } from '../collab/state'
 import { convertedFrom, newName } from '../lib/oldFormats'
 import { canExportMarkdown, canIncludeInPdfBundle, targetsForKind } from '../lib/convertMeta'
-import { showSharePanel, showVersionHistory, useConvertDialog } from '../state/modals'
+import { showSharePanel, showVersionHistory, useConvertDialog, useRenaming } from '../state/modals'
 import { useRenderReport } from '../state/renderReport'
 import { AgentUndoButton } from './AgentUndoButton'
 import { canShare, ShareButton, ShareFaces } from './ShareButton'
@@ -94,6 +94,11 @@ const TabItem = memo(function TabItem({ id, group, title, kind, path, dirty, act
     </div>
   )
 })
+
+const renameTab = (id: string) => {
+  const tab = useWorkspace.getState().tabs.find((t) => t.id === id)
+  if (tab) useRenaming.setState({ on: tab.path ? { path: tab.path } : { tabId: id } })
+}
 
 /** Hyprland tiles the window on Omarchy, so the tab strip doesn't move it or maximize it there. */
 const dragRegion = isOmarchy ? {} : { 'data-tauri-drag-region': true }
@@ -416,6 +421,7 @@ export function TitleBar() {
           anchor={tabMenu}
           onClose={() => setTabMenu(null)}
           items={[
+            ...(tabs.some((t) => t.id === tabMenu.id && canRename(t)) ? [{ label: 'Rename…', icon: <Pencil size={14} />, onSelect: () => renameTab(tabMenu.id) }] : []),
             { label: 'Duplicate tab', icon: <Copy size={14} />, shortcut: keysFor('duplicate-tab'), onSelect: () => void duplicateTab(tabMenu.id) },
             { label: 'This document looks wrong…', icon: <FileWarning size={14} />, onSelect: () => {
               useWorkspace.getState().activate(tabMenu.id)

@@ -8,7 +8,7 @@ import { relativeTime } from '../lib/relativeTime'
 import { displayPath, isRemotePath, useRemote } from '../lib/remote'
 import { openFrom } from '../state/servers'
 import { folderName, useFolder } from '../state/folder'
-import { showJoinDialog, usePalette } from '../state/modals'
+import { showJoinDialog, usePalette, useRenaming } from '../state/modals'
 import { keysFor, withKeys } from '../state/shortcuts'
 import { useEnabledKinds } from '../state/latex'
 import type { RecentFile } from '../state/workspace'
@@ -237,6 +237,7 @@ export const Home = memo(function Home() {
           onClose={() => setMenu(null)}
           items={[
             { label: 'Open', onSelect: () => open(menu.file) },
+            ...(menu.file.kind !== 'folder' ? [{ label: 'Rename…', onSelect: () => useRenaming.setState({ on: { path: menu.file.path } }) }] : []),
             ...(isTauri && !isRemotePath(menu.file.path)
               ? [
                   {

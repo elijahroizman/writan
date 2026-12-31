@@ -158,6 +158,11 @@ export const useSharePanel = create<{ tabId: string | null; joining: boolean }>(
 export const showSharePanel = (tabId = useWorkspace.getState().activeId) => useSharePanel.setState({ tabId })
 export const showJoinDialog = () => useSharePanel.setState({ joining: true, tabId: null })
 
+// ── Renaming
+
+/** What's being renamed: a document's file, or a tab without one. */
+export const useRenaming = create<{ on: { path: string } | { tabId: string } | null }>(() => ({ on: null }))
+
 // ── A file's password
 
 export const usePasswordDialog = create<{ tabId: string | null }>(() => ({ tabId: null }))

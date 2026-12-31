@@ -146,6 +146,12 @@ export async function writeFile(
   }
 }
 
+/** Calls the file at `path` `name`, in the same folder. Its version history goes along. Fails when there's a file with that name. */
+export async function renameFile(path: string, name: string): Promise<void> {
+  const { invoke } = await core()
+  await invoke('rename_file', { path, name })
+}
+
 // ── Version history
 
 export interface FileVersion {

@@ -560,7 +560,13 @@ impl Outline {
             OnDisk::Holds(seq) | OnDisk::Unnoted(seq, _) => seq,
             OnDisk::Before | OnDisk::Changed => return false,
         };
-        self.cut == 0 && seq >= self.last_seq && self.turns().at().is_none()
+        self.cut == 0 && seq >= self.last_seq && !self.as_opened(now) && self.turns().at().is_none()
+    }
+
+    /// Whether a file whose SHA-256 is `now` still lacks what wasn't saved when sharing started. It
+    /// can have another name since, which is noted as a save of the same bytes.
+    pub fn as_opened(&self, now: Option<&str>) -> bool {
+        self.head.unsaved && now.is_some() && self.head.sha.as_deref() == now
     }
 
     /// Compares the file `is` recognizes the path of, whose SHA-256 is `now` (`None`: there's
@@ -579,7 +585,7 @@ impl Outline {
         }
         if there(&last) {
             // Nothing was saved since.
-            if self.head.unsaved && last.sha == self.head.sha {
+            if self.as_opened(Some(now)) {
                 return OnDisk::Before;
             }
             return OnDisk::Holds(last.seq);
@@ -2483,6 +2489,10 @@ pub(super) mod tests {
         assert_eq!(at(vec![begun.clone()], "s0"), (OnDisk::Before, false));
         let both = vec![begun, saved(0, "new")];
         assert_eq!(at(both, "new"), (OnDisk::Holds(0), true));
+        // Another name isn't a save, also when Writan stopped before it was noted.
+        let moved = vec![save(0, "s0", "s0")];
+        assert!(!at(moved, "s0").1);
+        assert!(!at(vec![save(0, "s0", "s0"), saved(0, "s0")], "s0").1);
     }
 
     /// Wherever Writan stopped during a save, over the same file or to another, what's on disk then

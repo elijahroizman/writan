@@ -58,6 +58,7 @@ const all = [
   ['tests/stress/ui/person-name.mjs', 6],
   ['tests/stress/ui/folder-sidebar.mjs', 5],
   ['tests/stress/ui/home-recent.mjs', 5],
+  ['tests/stress/ui/rename.mjs', 5],
   ['tests/stress/ui/pdf-duplicate-form.mjs', 5],
   ['tests/stress/ui/markdown-paste-picture.mjs', 5],
   ['tests/stress/ui/datasafety.mjs', 5],
@@ -197,7 +198,7 @@ const all = [
 const sharing = [
   ['tests/stress/ui/collab-stop.mjs', 41],
   ['tests/stress/ui/agents-together.mjs', 29],
-  ['tests/stress/ui/collab-resume-file.mjs', 25],
+  ['tests/stress/ui/collab-resume-file.mjs', 30],
   ['tests/stress/ui/collab-reconnect.mjs', 22],
   ['tests/stress/ui/collab-resume-guest.mjs', 20],
   ['tests/stress/ui/collab-resume-list.mjs', 20],
