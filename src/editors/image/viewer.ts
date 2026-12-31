@@ -1,6 +1,6 @@
 // A small viewer for pictures (PNG, JPEG, HEIC, WebP, AVIF, GIF, BMP, TIFF, icons, SVG and Windows
-// metafiles), with a few touch-ups: highlight, draw, lines and arrows, box, text, an eraser for
-// those, crop and rotate, and copy to the clipboard. ⌘F finds words in the picture: its text is read the first time Find
+// metafiles), with a few touch-ups: highlight, draw, lines and arrows, box, text, blur and black
+// out, an eraser for those, crop and rotate, and copy to the clipboard. ⌘F finds words in the picture: its text is read the first time Find
 // opens, and the matches are drawn over it. Edits are a list replayed over the decoded picture, so
 // undo is exact and saving re-encodes once from the original pixels. An unedited file is saved
 // back byte for byte. Only PNG and JPEG can be written, so an edited picture of another kind is
@@ -17,7 +17,7 @@ import { showFloatingMenu } from '../../lib/floatingMenu'
 import { schedulePrintCleanup } from '../../lib/print'
 import type { IconName } from './icons'
 import { icon } from './icons'
-import { marksAt, type Edit, type Mark, type Point, type Rect } from './marks'
+import { boundsOf, gripsOf, inside, mapRect, marksAt, moved, normalize, placed, resized, type Edit, type Mark, type Point, type Rect, type Shown } from './marks'
 
 export interface ImageSearchResult {
   count: number
@@ -62,9 +62,10 @@ export interface ImageViewer {
   destroy(): void
 }
 
-type Tool = 'pan' | 'highlight' | 'pen' | 'line' | 'arrow' | 'box' | 'text' | 'erase' | 'crop'
+type Tool = 'pan' | 'highlight' | 'pen' | 'line' | 'arrow' | 'box' | 'text' | 'hide' | 'erase' | 'crop'
 /** The tools that draw in a colour. */
-type Marker = Exclude<Tool, 'pan' | 'erase' | 'crop'>
+type TextMark = Extract<Mark, { type: 'text' }>
+type Marker = Exclude<Tool, 'pan' | 'hide' | 'erase' | 'crop'>
 
 interface RecognizedText {
   text: string
@@ -91,6 +92,8 @@ const TEXT_FONT = 'Helvetica, Arial, sans-serif'
 const TEXT_LINE = 1.25
 /** The eraser takes marks this many screen pixels away. */
 const ERASER_REACH = 6
+/** A mark is picked, or taken by a grip, this many screen pixels away. */
+const GRIP_REACH = 8
 const HIGHLIGHT_ALPHA = 0.38
 const MIN_ZOOM = 0.02
 const MAX_ZOOM = 16
@@ -212,7 +215,45 @@ function readLines(box: HTMLElement): string[] {
   return lines
 }
 
-function drawEdit(ctx: CanvasRenderingContext2D, edit: Mark) {
+/** Covers `rect` so that what's under it, in `from`, can't be read. */
+function hide(ctx: CanvasRenderingContext2D, from: HTMLCanvasElement, how: 'blur' | 'black', rect: Rect) {
+  const x = Math.max(0, Math.floor(rect.x))
+  const y = Math.max(0, Math.floor(rect.y))
+  const w = Math.min(from.width, Math.ceil(rect.x + rect.w)) - x
+  const h = Math.min(from.height, Math.ceil(rect.y + rect.h)) - y
+  if (w < 1 || h < 1) return
+  if (how === 'black') {
+    ctx.fillStyle = '#000000'
+    ctx.fillRect(x, y, w, h)
+    return
+  }
+  // Only a few colors are kept, too far apart to make out letters, and spread smoothly.
+  const cell = Math.max(16, Math.min(w, h) / 3)
+  // Halved over and over, which mixes every pixel in. Done at once, some web views skip most of them and keep bits of letters.
+  const [across, down] = [Math.ceil(w / cell), Math.ceil(h / cell)]
+  let halvings = Math.floor(Math.log2(cell))
+  let few = canvas(across << halvings, down << halvings)
+  context2d(few).drawImage(from, x, y, w, h, 0, 0, few.width, few.height)
+  while (halvings--) {
+    const half = canvas(across << halvings, down << halvings)
+    context2d(half).drawImage(few, 0, 0, half.width, half.height)
+    few.width = few.height = 0
+    few = half
+  }
+  ctx.save()
+  // Smoothing fades the edges out in some web views, so there's nothing left to show through.
+  ctx.clearRect(x, y, w, h)
+  ctx.imageSmoothingEnabled = false
+  ctx.drawImage(few, x, y, w, h)
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(few, x, y, w, h)
+  ctx.restore()
+}
+
+/** Draws a mark. One that hides hides what's in `from`. */
+function drawEdit(ctx: CanvasRenderingContext2D, edit: Mark, from = ctx.canvas) {
+  if (edit.type === 'hide') return hide(ctx, from, edit.how, edit.rect)
   ctx.save()
   ctx.strokeStyle = edit.color
   ctx.fillStyle = edit.color
@@ -267,7 +308,7 @@ function drawEdit(ctx: CanvasRenderingContext2D, edit: Mark) {
 }
 
 /** `c` with one edit made: marks draw onto it, crops and turns make a new canvas. */
-function apply(c: HTMLCanvasElement, edit: Exclude<Edit, { type: 'erase' }>): HTMLCanvasElement {
+function apply(c: HTMLCanvasElement, edit: Shown): HTMLCanvasElement {
   if (edit.type === 'crop') {
     const out = canvas(edit.rect.w, edit.rect.h)
     context2d(out).drawImage(c, -edit.rect.x, -edit.rect.y)
@@ -295,11 +336,7 @@ function snap(from: Point, to: Point): Point {
   return { x: from.x + Math.cos(angle) * length, y: from.y + Math.sin(angle) * length }
 }
 
-const isMarker = (t: Tool): t is Marker => t !== 'pan' && t !== 'erase' && t !== 'crop'
-
-function normalize(a: Point, b: Point): Rect {
-  return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) }
-}
+const isMarker = (t: Tool): t is Marker => t !== 'pan' && t !== 'hide' && t !== 'erase' && t !== 'crop'
 
 function clampRect(r: Rect, width: number, height: number): Rect {
   const x = Math.max(0, Math.min(width, Math.round(r.x)))
@@ -339,8 +376,14 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
   let zoom: number | null = null
   let scale = 1
   let selection: Rect | null = null
-  /** The text box being typed in, kept as the mark it becomes. `top` is where it was put: it moves up when it grows past the bottom. */
-  let draft: { box: HTMLDivElement; edit: Extract<Edit, { type: 'text' }>; top: number } | null = null
+  /**
+   * The text box being typed in, kept as the mark it becomes. `top` is where it was put: it moves up
+   * when it grows past the bottom. `was` is the mark it changes, and `to` takes that one's places to the picture's.
+   */
+  let draft: { box: HTMLDivElement; edit: TextMark; top: number; was: TextMark | null; to: DOMMatrix } | null = null
+  /** The mark with grips on it. It may be gone since: ask `held`. */
+  let picked: Mark | null = null
+  let hideHow: 'blur' | 'black' = 'blur'
   let active = options.active
   let destroyed = false
   let note: { text: string; timer: number } | null = null
@@ -372,7 +415,7 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     // Pixels stay sharp when zoomed in past 100%.
     work.style.imageRendering = scale > 2 ? 'pixelated' : ''
     // Resizing clears the overlay. Leave its pixels unallocated while just browsing pictures.
-    if (matches.length || selection || drag) drawOverlay()
+    if (matches.length || selection || drag || picked) drawOverlay()
     layoutText()
     updateStatus()
   }
@@ -405,6 +448,9 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
   )
   stage.addEventListener('dblclick', (e) => {
     if (tool !== 'pan') return
+    const mark = topMark(toImage(e))
+    if (mark?.type === 'text') editText(mark)
+    if (mark) return
     setZoom(zoom === null && scale < 1 ? 1 : null, e)
   })
   const resize = new ResizeObserver(() => zoom === null && stage.clientWidth > 0 && stage.clientHeight > 0 && layout())
@@ -442,16 +488,38 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
 
   /** Shows the edit just added to the list. */
   function showEdit(edit: Edit) {
-    if (edit.type === 'erase') rebuild()
+    if (edit.type === 'change') rebuild()
     else showWork(apply(drawable(work!), edit))
     changed()
   }
 
-  /** The edits that still show: not the marks erased since. */
-  function live() {
-    const gone = new Set<Edit>(drag?.kind === 'erase' ? drag.marks : [])
-    for (const e of edits) if (e.type === 'erase') for (const mark of e.marks) gone.add(mark)
-    return edits.filter((e): e is Exclude<Edit, { type: 'erase' }> => e.type !== 'erase' && !gone.has(e))
+  /**
+   * The edits that show, with the marks as they are now. One being moved or typed in is drawn over
+   * the picture instead, unless this is for `saving` it.
+   */
+  function live(saving = false): Shown[] {
+    const now = new Map<Shown, Mark | null>()
+    for (const e of edits) if (e.type === 'change') for (const [was, is] of e.marks) now.set(was, is)
+    if (drag?.kind === 'erase') for (const mark of drag.marks) now.set(mark, null)
+    if (drag?.kind === 'move' && drag.now) now.set(drag.mark, saving ? drag.now : null)
+    if (draft?.was) now.set(draft.was, saving && hasText() ? draft.edit : null)
+    const shown = edits.flatMap((e) => {
+      let is = e.type === 'change' ? null : e
+      while (is && now.has(is)) is = now.get(is)!
+      return is ?? []
+    })
+    if (saving && draft && !draft.was && hasText()) shown.push(draft.edit)
+    return shown
+  }
+
+  /** The mark with grips on it, if it's still there. */
+  const held = () => (picked && source ? placed(live(), source.width, source.height).find(({ mark }) => mark === picked) : undefined)
+  const topMark = (at: Point): Mark | undefined => source ? marksAt(live(), source.width, source.height, at, GRIP_REACH / scale)[0] : undefined
+
+  /** Puts `now` in a mark's place, or takes it out. */
+  function change(was: Mark, now: Mark | null) {
+    picked = tool === 'pan' ? now : null
+    commit({ type: 'change', marks: [[was, now]] })
   }
 
   /** `c`, or a copy when it's the picture as decoded, which is shown until the first edit and mustn't be drawn on. */
@@ -467,11 +535,13 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
 
   /** Everything again from the decoded picture (after undo, or as marks are erased). */
   function rebuild() {
-    if (!source) return
-    const shown = live()
-    let c = shown.length ? copyOf(source) : source
+    if (source) showWork(replay(source, live()))
+  }
+
+  function replay(from: HTMLCanvasElement, shown: Shown[]) {
+    let c = shown.length ? copyOf(from) : from
     for (const edit of shown) c = apply(c, edit)
-    showWork(c)
+    return c
   }
 
   function undo() {
@@ -528,11 +598,22 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
   const hasText = () => !!draft?.edit.lines.some((line) => line.trim())
 
   /** Opens a text box with the middle of its first line at `at`. */
-  function openText(at: Point) {
+  function addText(at: Point) {
     if (!work) return
     const size = TEXT_SIZE / scale
     // Room for a few words, near the right edge too.
     const x = Math.max(0, Math.min(at.x, work.width - size * 6))
+    const y = Math.max(0, at.y - (size * TEXT_LINE) / 2)
+    openText({ type: 'text', color: colors.text, size, text: '', lines: [''], rect: { x, y, w: 0, h: 0 } }, null, new DOMMatrix())
+  }
+
+  /** Opens a text mark again, where it is. */
+  function editText(mark: TextMark) {
+    const at = placed(live(), source!.width, source!.height).find((p) => p.mark === mark)
+    if (at) openText({ ...mark, rect: { ...mark.rect } }, mark, at.to)
+  }
+
+  function openText(edit: TextMark, was: TextMark | null, to: DOMMatrix) {
     const box = el('div', 'img-text')
     box.contentEditable = 'plaintext-only'
     box.setAttribute('role', 'textbox')
@@ -540,7 +621,10 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     box.setAttribute('aria-label', 'Text')
     box.style.fontFamily = TEXT_FONT
     box.style.lineHeight = String(TEXT_LINE)
-    draft = { box, top: Math.max(0, at.y - (size * TEXT_LINE) / 2), edit: { type: 'text', color: colors.text, size, lines: [''], rect: { x, y: 0, w: 0, h: 0 } } }
+    box.textContent = edit.text
+    picked = null
+    draft = { box, edit, top: edit.rect.y, was, to }
+    if (was) rebuild()
     box.addEventListener('input', () => {
       const had = hasText()
       layoutText()
@@ -558,36 +642,52 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     page.appendChild(box)
     layoutText()
     box.focus({ preventScroll: true })
+    const caret = window.getSelection()
+    caret?.selectAllChildren(box)
+    caret?.collapseToEnd()
+    drawOverlay()
+    refreshToolbar()
   }
 
   /** Puts the text box where it goes at this zoom, and keeps the mark as it shows. */
   function layoutText() {
-    if (!draft || !work) return
-    const { box, edit, top } = draft
+    if (!draft || !work || !draft.box.isConnected) return
+    const { box, edit, top, was, to } = draft
     const { rect } = edit
+    // The picture, as the text has it: the text may have been turned with it.
+    const room = mapRect(to.inverse(), { x: 0, y: 0, w: work.width, h: work.height })
     box.style.color = edit.color
-    box.style.left = `${rect.x * scale}px`
     box.style.fontSize = `${edit.size * scale}px`
-    box.style.maxWidth = `${(work.width - rect.x) * scale}px`
+    // One opened again is as wide as it was, wherever it's been moved.
+    box.style.maxWidth = `${Math.max(room.x + room.w - rect.x, was?.rect.w ?? 0) * scale}px`
+    // Measured level.
+    box.style.transform = ''
     const size = box.getBoundingClientRect()
     rect.w = size.width / scale
     rect.h = size.height / scale
-    rect.y = Math.max(0, Math.min(top, work.height - rect.h))
-    box.style.top = `${rect.y * scale}px`
+    rect.y = Math.max(room.y, Math.min(top, room.y + room.h - rect.h))
     edit.lines = readLines(box)
+    edit.text = box.innerText.replace(/\n+$/, '')
+    const at = to.transformPoint({ x: rect.x, y: rect.y })
+    box.style.left = `${at.x * scale}px`
+    box.style.top = `${at.y * scale}px`
+    if (to.a !== 1) box.style.transform = `matrix(${to.a}, ${to.b}, ${to.c}, ${to.d}, 0, 0)`
   }
 
   /** Closes the text box and puts its text on the picture. Returns whether it had any. */
   function finishText(): boolean {
     if (!draft) return false
-    const { box, edit } = draft
+    const { box, edit, was } = draft
     const typed = hasText()
     const focused = document.activeElement === box
     draft = null
     box.remove()
     if (focused) root.focus({ preventScroll: true })
-    if (typed) commit(edit)
-    return typed
+    if (was && was.text === edit.text && was.color === edit.color) rebuild()
+    else if (was) change(was, typed ? edit : null)
+    else if (typed) commit(edit)
+    refreshToolbar()
+    return typed || !!was
   }
 
   // ── Pointer: pan, draw, select
@@ -606,6 +706,8 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     | { kind: 'stroke'; edit: Extract<Edit, { type: 'stroke' }> }
     | { kind: 'rect'; from: Point; to: Point }
     | { kind: 'erase'; at: Point; marks: Mark[] }
+    /** By a grip, or -1 to move it. `from` is where it was taken, in the mark's own places. */
+    | { kind: 'move'; mark: Mark; to: DOMMatrix; grip: number; from: Point; now: Mark | null }
     | null = null
 
   /** Takes out the marks between where the eraser was and `to`. */
@@ -624,6 +726,22 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     if (hit) rebuild()
   }
 
+  /** The mark a press at `at` takes hold of. */
+  function grab(at: Point): Extract<typeof drag, { kind: 'move' }> | null {
+    if (!source) return null
+    const reach = GRIP_REACH / scale
+    const one = held()
+    const top = topMark(at)
+    if (one) {
+      const from = one.to.inverse().transformPoint(at)
+      const grip = gripsOf(one.mark).findIndex((g) => Math.hypot(g.x - from.x, g.y - from.y) <= reach)
+      // Anywhere in the picked one, unless another is right there.
+      if (grip >= 0 || top === one.mark || (!top && one.mark.type !== 'line' && inside(boundsOf(one.mark), from, 0))) return { kind: 'move', ...one, grip, from, now: null }
+    }
+    const next = top && placed(live(), source.width, source.height).find(({ mark }) => mark === top)
+    return next ? { kind: 'move', ...next, grip: -1, from: next.to.inverse().transformPoint(at), now: null } : null
+  }
+
   // The click that opens a text box doesn't take the focus from it.
   stage.addEventListener('mousedown', (e) => tool === 'text' && !draft?.box.contains(e.target as Node) && e.preventDefault())
 
@@ -632,16 +750,26 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     // A click beside the text being typed only finishes it.
     const finished = finishText()
     root.focus({ preventScroll: true })
-    if (tool === 'text') return finished ? undefined : openText(toImage(e))
+    if (tool === 'text') {
+      if (finished) return
+      const mark = topMark(toImage(e))
+      return mark?.type === 'text' ? editText(mark) : addText(toImage(e))
+    }
     stage.setPointerCapture(e.pointerId)
+    const mark = tool === 'pan' ? grab(toImage(e)) : null
     if (tool === 'pan') {
+      picked = mark?.mark ?? null
+      refreshToolbar()
+    }
+    if (mark) drag = mark
+    else if (tool === 'pan') {
       drag = { kind: 'pan', x: e.clientX, y: e.clientY, left: stage.scrollLeft, top: stage.scrollTop }
       stage.classList.add('panning')
     } else if (tool === 'highlight' || tool === 'pen') {
       drag = { kind: 'stroke', edit: { type: 'stroke', tool, color: colors[tool], width: WIDTHS[tool] / scale, points: [toImage(e)] } }
     } else if (tool === 'erase') {
       const at = toImage(e)
-      if (!live().some((edit) => edit.type !== 'crop' && edit.type !== 'rotate')) flash('Only marks made since you opened the picture can be erased.')
+      if (!placed(live(), 0, 0).length) flash('Only marks made since you opened the picture can be erased.')
       drag = { kind: 'erase', at, marks: [] }
       erase(at, at)
     } else {
@@ -653,7 +781,10 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
   })
 
   stage.addEventListener('pointermove', (e) => {
-    if (!drag) return
+    if (!drag) {
+      if (tool === 'pan') stage.classList.toggle('on-mark', !draft && !!grab(toImage(e)))
+      return
+    }
     if (drag.kind === 'pan') {
       stage.scrollLeft = drag.left - (e.clientX - drag.x)
       stage.scrollTop = drag.top - (e.clientY - drag.y)
@@ -667,6 +798,15 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
       else pts.push(at)
     } else if (drag.kind === 'erase') {
       erase(drag.at, at)
+    } else if (drag.kind === 'move') {
+      const { mark, grip, from } = drag
+      const to = drag.to.inverse().transformPoint(at)
+      // A click that slips a little moves nothing.
+      const first = !drag.now
+      if (first && Math.hypot(to.x - from.x, to.y - from.y) * scale <= 3) return
+      if (grip < 0) drag.now = moved(mark, to.x - from.x, to.y - from.y)
+      else drag.now = resized(mark, grip, e.shiftKey && mark.type === 'line' ? snap(grip ? mark.from : mark.to, to) : to, GRIP_REACH / scale)
+      if (first) rebuild()
     } else {
       // Shift keeps a line or arrow level, upright or at 45°.
       drag.to = e.shiftKey && (tool === 'line' || tool === 'arrow') ? snap(drag.from, at) : at
@@ -681,15 +821,19 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     stage.classList.remove('panning')
     if (!done || done.kind === 'pan') return
     if (done.kind === 'stroke') commit(done.edit)
-    else if (done.kind === 'erase') {
-      if (done.marks.length) commit({ type: 'erase', marks: done.marks })
-    }
-    else if (tool === 'line' || tool === 'arrow') {
+    else if (done.kind === 'move') {
+      if (done.now) change(done.mark, done.now)
+    } else if (done.kind === 'erase') {
+      if (done.marks.length) commit({ type: 'change', marks: done.marks.map((mark) => [mark, null]) })
+    } else if (tool === 'line' || tool === 'arrow') {
       const line = lineEdit(tool, done.from, done.to)
       if (Math.hypot(line.to.x - line.from.x, line.to.y - line.from.y) * scale > 3) commit(line)
     } else if (tool === 'box') {
       const rect = normalize(done.from, done.to)
       if (rect.w * scale > 3 && rect.h * scale > 3) commit({ type: 'box', color: colors.box, width: WIDTHS.box / scale, rect })
+    } else if (tool === 'hide') {
+      const rect = normalize(done.from, done.to)
+      if (rect.w * scale > 3 && rect.h * scale > 3) commit({ type: 'hide', how: hideHow, rect })
     } else if (tool === 'crop' && selection && work) {
       selection = clampRect(selection, work.width, work.height)
       if (selection.w < 2 || selection.h < 2) selection = null
@@ -723,6 +867,35 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     if (drag?.kind === 'stroke') drawEdit(ctx, drag.edit)
     if (drag?.kind === 'rect' && (tool === 'line' || tool === 'arrow')) drawEdit(ctx, lineEdit(tool, drag.from, drag.to))
     if (drag?.kind === 'rect' && tool === 'box') drawEdit(ctx, { type: 'box', color: colors.box, width: WIDTHS.box / scale, rect: normalize(drag.from, drag.to) })
+    if (drag?.kind === 'rect' && tool === 'hide') drawEdit(ctx, { type: 'hide', how: hideHow, rect: normalize(drag.from, drag.to) }, work)
+    const taken = drag?.kind === 'move' && drag.now ? { mark: drag.now, to: drag.to } : null
+    if (taken?.mark.type === 'hide') drawEdit(ctx, { ...taken.mark, rect: mapRect(taken.to, taken.mark.rect) }, work)
+    else if (taken) {
+      ctx.save()
+      ctx.transform(taken.to.a, taken.to.b, taken.to.c, taken.to.d, taken.to.e, taken.to.f)
+      drawEdit(ctx, taken.mark)
+      ctx.restore()
+    }
+    const one = taken ?? held()
+    if (one) {
+      ctx.save()
+      ctx.strokeStyle = getComputedStyle(root).getPropertyValue('--accent')
+      ctx.fillStyle = '#ffffff'
+      ctx.lineWidth = 1.5 / scale
+      // A box is its own frame.
+      if (one.mark.type !== 'line' && one.mark.type !== 'box') {
+        const { x, y, w, h } = mapRect(one.to, boundsOf(one.mark))
+        ctx.strokeRect(x, y, w, h)
+      }
+      for (const grip of gripsOf(one.mark)) {
+        const { x, y } = one.to.transformPoint(grip)
+        ctx.beginPath()
+        ctx.arc(x, y, 4.5 / scale, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.stroke()
+      }
+      ctx.restore()
+    }
     if (selection) {
       const { x, y, w, h } = selection
       ctx.fillStyle = 'rgba(0, 0, 0, 0.45)'
@@ -1030,13 +1203,14 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
   const divider = () => el('span', 'img-divider')
 
   const tools: { id: Tool; icon: IconName; label: string }[] = [
-    { id: 'pan', icon: 'hand', label: 'Move around (drag), double-click to zoom' },
+    { id: 'pan', icon: 'hand', label: 'Move marks or the picture, double-click to zoom' },
     { id: 'highlight', icon: 'highlighter', label: 'Highlight (hold Shift for a straight line)' },
     { id: 'pen', icon: 'pen', label: 'Draw (hold Shift for a straight line)' },
     { id: 'line', icon: 'line', label: 'Line (hold Shift to keep it level or at 45°)' },
     { id: 'arrow', icon: 'arrow', label: 'Arrow (hold Shift to keep it level or at 45°)' },
     { id: 'box', icon: 'box', label: 'Box' },
     { id: 'text', icon: 'text', label: 'Text' },
+    { id: 'hide', icon: 'hide', label: 'Blur or black out' },
     { id: 'erase', icon: 'eraser', label: 'Eraser' },
     { id: 'crop', icon: 'crop', label: 'Select, to crop or copy part of the picture' },
   ]
@@ -1048,6 +1222,21 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
   cropApply.addEventListener('click', applyCrop)
   cropCancel.addEventListener('click', cancelSelection)
   cropBar.append(cropApply, cropCancel)
+
+  const hideBar = el('div', 'segmented')
+  hideBar.setAttribute('role', 'group')
+  for (const [how, label] of [['blur', 'Blur'], ['black', 'Black out']] as const) {
+    const b = el('button', undefined, label)
+    b.type = 'button'
+    b.dataset.how = how
+    b.addEventListener('click', () => {
+      hideHow = how
+      const one = held()?.mark
+      if (one?.type === 'hide' && one.how !== how) change(one, { ...one, how })
+      refreshToolbar()
+    })
+    hideBar.appendChild(b)
+  }
 
   const menu = el('div', 'img-menu')
   menu.hidden = true
@@ -1074,7 +1263,7 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     button('undo', 'undo', `Undo (${keyLabel('Mod+Z')})`, undo),
     button('redo', 'redo', `Redo (${keyLabel(isMac ? 'Mod+Shift+Z' : 'Mod+Y')})`, redo),
   )
-  toolbar.append(swatches, cropBar, divider())
+  toolbar.append(swatches, hideBar, cropBar, divider())
   // Not every web view moves the focus to a clicked button. A color is for the text being typed.
   toolbar.addEventListener('pointerdown', (e) => void (swatches.contains(e.target as Node) || finishText()))
   swatches.addEventListener('mousedown', (e) => e.preventDefault())
@@ -1106,10 +1295,11 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     swatch.dataset.color = c.value
     swatch.addEventListener('click', () => {
       if (isMarker(tool)) colors[tool] = c.value
+      const one = held()?.mark
       if (draft) {
         draft.edit.color = c.value
         layoutText()
-      }
+      } else if (one && 'color' in one && one.color !== c.value) change(one, { ...one, color: c.value })
       refreshToolbar()
     })
     swatches.appendChild(swatch)
@@ -1118,6 +1308,7 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
   function setTool(next: Tool) {
     tool = next
     if (next !== 'crop') selection = null
+    if (next !== 'pan') picked = null
     stage.className = `img-stage tool-${next}`
     drawOverlay()
     refreshToolbar()
@@ -1129,9 +1320,16 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     const redoButton = buttons.get('redo')
     if (undoButton) undoButton.disabled = !edits.length
     if (redoButton) redoButton.disabled = !undone.length
-    const marking = isMarker(tool)
-    swatches.hidden = !marking
-    for (const s of swatches.children as HTMLCollectionOf<HTMLElement>) s.classList.toggle('on', marking && colors[tool as Marker] === s.dataset.color)
+    const one = draft?.edit ?? held()?.mark
+    const color = one ? 'color' in one && one.color : isMarker(tool) && colors[tool]
+    swatches.hidden = !color
+    for (const s of swatches.children as HTMLCollectionOf<HTMLElement>) s.classList.toggle('on', color === s.dataset.color)
+    const how = one?.type === 'hide' ? one.how : hideHow
+    hideBar.hidden = one?.type !== 'hide' && tool !== 'hide'
+    for (const b of hideBar.children as HTMLCollectionOf<HTMLElement>) {
+      b.classList.toggle('on', b.dataset.how === how)
+      b.setAttribute('aria-pressed', String(b.dataset.how === how))
+    }
     cropBar.hidden = !(tool === 'crop' && selection)
   }
 
@@ -1155,7 +1353,14 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     } else if (e.key === 'Escape') {
       if (!menu.hidden) menu.hidden = true
       else if (selection) cancelSelection()
-      else if (tool !== 'pan') setTool('pan')
+      else if (picked) {
+        picked = null
+        drawOverlay()
+        refreshToolbar()
+      } else if (tool !== 'pan') setTool('pan')
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && held()) {
+      e.preventDefault()
+      change(picked!, null)
     } else if (e.key === 'Enter' && selection && !(e.target instanceof HTMLButtonElement)) {
       e.preventDefault()
       applyCrop()
@@ -1211,16 +1416,15 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     async getBytes(to) {
       const named = to ? formatFromHint(to) : null
       const wanted = named === 'png' || named === 'jpeg' ? named : writtenAs(format)
-            // Unchanged (or every change undone): the file as it was, not re-encoded.
-      if (!live().length && !hasText() && (!to || named === sniffed || named !== wanted)) return original
+      // Unchanged (or every change undone): the file as it was, not re-encoded.
+      if (!live(true).length && (!to || named === sniffed || named !== wanted)) return original
       await ready
-      if (!work) return original
-      if (!hasText()) return encode(work, wanted)
-      // The text box stays open: crash recovery takes these bytes while it's typed in.
-      const c = copyOf(work)
-      drawEdit(context2d(c), draft!.edit)
+      if (!work || !source) return original
+      if (!draft && drag?.kind !== 'move') return encode(work, wanted)
+      // With the text being typed, whose box stays open: crash recovery takes these bytes meanwhile.
+      const c = replay(source, live(true))
       const bytes = await encode(c, wanted)
-      c.width = c.height = 0
+      if (c !== source) c.width = c.height = 0
       return bytes
     },
     typing: () => !!draft,

@@ -8,7 +8,7 @@ Writan opens PNG, JPEG, HEIC, WebP, AVIF, GIF, BMP, TIFF, icons, SVG, and Window
 
 - Pinch, or hold ⌘ and scroll, to zoom.
 - Double-click to switch between fitting the window and full size.
-- Drag to move around.
+- Drag to move around. A drag that starts on a mark you've made moves the mark.
 
 **Find** (⌘F) finds words in the picture. To copy its text, see [Scans and text recognition](text-recognition.md#get-the-text-out-of-a-picture).
 
@@ -18,11 +18,22 @@ The toolbar has tools to highlight, draw, and add lines, arrows, boxes and text,
 
 To add text, pick **Text**, click where it goes and type. Click elsewhere or press Esc when you're done. The color buttons change it while you type. Zoom in for smaller text, or out for bigger.
 
-**Eraser** takes out whole marks: click one, or drag across several.
+To change a mark, pick the hand and click it:
+
+- Drag it to move it, or drag a corner, or the end of a line, to resize it.
+- Click a color to change its color.
+- Double-click text to type in it again.
+- Press Delete to remove it. **Eraser** removes marks too: click one, or drag across several.
 
 To crop, pick the select tool, drag over the part to keep and click **Crop**. To copy only that part, press ⌘C instead. To copy the whole picture, right-click it and pick **Copy**.
 
-Saving writes your changes into the same file. Marks become part of the picture: once you close it, you can't undo or erase them.
+Saving writes your changes into the same file. Marks become part of the picture: once you close it, you can't undo, change or erase them.
+
+## Hide private details
+
+Pick **Blur or black out**, choose which, and drag over what to hide. In the saved picture it's gone, not just covered. **Black out** is the safer one for passwords and numbers, since some blurred text can be guessed from its shape.
+
+The file from before is still in [version history](saving.md#go-back-to-an-earlier-version), which stays on the computer the file is on.
 
 ## Edit other kinds of picture
 
