@@ -42,6 +42,7 @@ import { slidesPdfSnapshot } from '../../engine/slides/pdf'
 import { SlideCanvas, SLIDES_CLIPBOARD, toggleText } from '../../engine/slides/SlideCanvas'
 import { copySlidesFromMenu, keepCut, keptSlides, slidesIn } from '../../engine/slides/slideClipboard'
 import { editPicture } from '../../lib/editPicture'
+import { pictureItems } from '../../lib/pictureMenu'
 import { usePinchZoom } from '../../lib/pinch'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
 import { usePictureDrops } from '../../lib/pictureDrops'
@@ -725,14 +726,13 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const editImage = (id: string) => {
     const el = engine.elements.find((x) => x.id === id)
     const bytes = el?.type === 'image' && el.media && !el.linkTag && !el.mathTag ? engine.doc.media(el.media) : undefined
-    if (!el?.media || !bytes) return false
+    if (!el?.media || !bytes) return
     void editPicture(tab.id, { key: el.media, bytes, name: el.media }, (key, edited, type, reshape) => engine.replaceMedia(key, edited, type, reshape))
-    return true
   }
 
   const openFrame = (id: string) => {
     if (openMathModal(Number(id))) return true
-    return playVideo(id) || editImage(id)
+    return playVideo(id)
   }
 
   // ── Comments. They're written and shown in the inspector.
@@ -859,6 +859,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       items.push({ label: 'Edit equation', icon: <Sigma size={14} />, onSelect: () => openMathModal() })
     }
     items.push({ label: 'Duplicate', icon: <Copy size={14} />, shortcut: keysFor('pptx.duplicate'), onSelect: () => engine.run({ cmd: 'duplicate' }) })
+    const media = el?.type === 'image' && el.media && !el.mathTag && !el.clip ? engine.doc.media(el.media) : undefined
+    if (el?.media && media) items.push(...pictureItems({ bytes: () => media, name: el.media, crop: el.crop }, el.linkTag ? null : () => void editImage(el.id)))
     if (croppable(el, ids.length)) items.push({ label: 'Crop', icon: <Crop size={14} />, onSelect: startCrop })
     if (ids.length > 1) items.push({ label: 'Group', disabled: !canGroup(engine), icon: <Group size={14} />, shortcut: keysFor('pptx.group'), separatorBefore: true, onSelect: () => engine.run({ cmd: 'group' }) })
     else if (el?.type === 'group') items.push({ label: 'Ungroup', icon: <Ungroup size={14} />, shortcut: keysFor('pptx.ungroup'), separatorBefore: true, onSelect: () => engine.run({ cmd: 'ungroup' }) })
@@ -1090,7 +1092,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     onDeleteSlides: deleteSlides,
     onArrange: arrange,
     onCrop: startCrop,
-    onEditImage: (id: string) => void editImage(id),
+    onEditImage: (id: string) => editImage(id),
     onPlayVideo: (id: string) => void playVideo(id),
     onOpenExcelModal: () => setExcelModalOpen(true),
     onOpenExcelSource: openExcelSource,

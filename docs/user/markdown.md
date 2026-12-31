@@ -39,7 +39,7 @@ The file goes in the first of these places that exists:
 
 If you copied text along with the picture, as from Word or a web page, only the text is pasted.
 
-To edit a picture, double-click it in the preview. It opens in the [Images editor](images.md), and saving changes the picture's file. A picture written into the note itself, as a long `data:` address, opens only from **Edit with preview**. Saving puts it back in the note.
+To edit a picture, right-click it in the preview and pick **Edit image**. It opens in the [Images editor](images.md), and saving changes the picture's file. A picture written into the note itself, as a long `data:` address, opens only from **Edit with preview**. Saving puts it back in the note.
 
 ## Share a note as PDF or Word
 

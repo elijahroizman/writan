@@ -8,7 +8,7 @@ A new picture sits in the line of text like a letter. Click it, then:
 
 - Drag a corner to resize it, or type a size under **Image**. **Original size** undoes that.
 - **Crop** cuts it on the page.
-- **Edit**, or a double-click, opens it in the [Images editor](images.md) to draw on it or turn it. Save there and the document gets the new version.
+- **Edit**, or a right-click and **Edit image**, opens it in the [Images editor](images.md) to draw on it or turn it. Save there and the document gets the new version.
 
 ## Let text go around it
 
