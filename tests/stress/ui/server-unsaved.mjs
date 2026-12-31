@@ -1159,9 +1159,13 @@ try {
     await crash(LOCKED)
     await unlock()
     check('it comes back once the password is typed', (await settled(() => content(LOCKED), (c) => c.includes('FIRSTEDIT'))).includes('FIRSTEDIT'))
-    // A picture of the whole document instead of its log.
-    await page.evaluate(() => { const { useWorkspace, getEditor } = window.__workspace; getEditor(useWorkspace.getState().activeId).takeRecoveryDelta = () => null })
-    await typeDocx('SECONDEDIT ')
+    // A picture of the whole document instead of its log. Both at once: the server coming online stores
+    // the edits there are, and a picture made in between wouldn't have this one, which can't be told from here.
+    await page.evaluate(() => {
+      const { useWorkspace, getEditor } = window.__workspace
+      getEditor(useWorkspace.getState().activeId).takeRecoveryDelta = () => null
+      window.__docxEditor.run({ cmd: 'insertText', text: 'SECONDEDIT ' })
+    })
     s = await storedUntil((s) => s.docs[0]?.delta > 10_000, 'the whole document is stored')
     check('nor can the document', !s.edits.includes('SECONDEDIT') && !s.edits.includes('word/document.xml'))
     await crash(LOCKED)
