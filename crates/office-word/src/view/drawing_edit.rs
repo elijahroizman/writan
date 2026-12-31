@@ -604,20 +604,25 @@ impl WordView {
     /// Whether a click at a point selects a picture. Asking changes nothing, where the click would leave a
     /// text box or move the caret when there's none.
     pub fn over_picture(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> bool {
-        let story = match self.under(host, page, x, y) {
-            Under::Text(_) => return false,
-            Under::Drawing(id) => return self.picture_of(self.host_story(), &id).is_some(),
-            Under::OpenText => self.story,
-            Under::Nothing => self.host_story(),
+        let was = (self.story, self.story_page);
+        self.story_page = self.story_page_at(page);
+        let picture = match self.under(host, page, x, y) {
+            Under::Text(_) => false,
+            Under::Drawing(id) => self.picture_of(self.host_story(), &id).is_some(),
+            Under::OpenText => self.image_in_text(host, page, x, y),
+            Under::Nothing => {
+                self.story = self.host_story();
+                self.image_in_text(host, page, x, y)
+            }
         };
-        let was = std::mem::replace(&mut self.story, story);
-        let at = self.image_at(host, page, x, y).map(|s| s.anchor);
-        let picture = at.is_some_and(|at| {
-            let p = pos::para(self.blocks(story), &at.path);
-            p.and_then(|p| Some(matches!(p.content[text::inline_at(p, at.offset)?.0], Inline::Image(_)))).unwrap_or(false)
-        });
-        self.story = was;
+        (self.story, self.story_page) = was;
         picture
+    }
+
+    fn image_in_text(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> bool {
+        let Some(at) = self.image_at(host, page, x, y).map(|s| s.anchor) else { return false };
+        let Some(p) = pos::para(self.blocks(self.story), &at.path) else { return false };
+        text::inline_at(p, at.offset).is_some_and(|(i, _)| matches!(p.content[i], Inline::Image(_)))
     }
 
     /// Whether there's a line with text on it at a point, however far along it.

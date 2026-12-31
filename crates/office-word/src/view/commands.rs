@@ -191,11 +191,7 @@ impl WordView {
     /// A click on a page: places the caret (or extends the selection with shift), selects a word
     /// on a double click and a paragraph on a triple click. A click on a picture selects it.
     pub fn click(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64, extend: bool, count: u32) -> bool {
-        // The same header or footer on another page is edited there from now on.
-        let shows = |p: &super::Page| [p.header, p.footer].into_iter().flatten().any(|i| self.story == StoryId::Story(i));
-        if self.pages.get(page).is_some_and(shows) {
-            self.story_page = page;
-        }
+        self.story_page = self.story_page_at(page);
         if !extend && self.click_drawing(host, page, x, y) {
             return true;
         }
@@ -241,6 +237,16 @@ impl WordView {
         }
         self.pressed = Some(Press::new(self.sel.clone(), count));
         true
+    }
+
+    /// The page a header or footer is edited on after a click on `page`: that one, if it's there too.
+    pub(super) fn story_page_at(&self, page: usize) -> usize {
+        let shows = |p: &super::Page| [p.header, p.footer].into_iter().flatten().any(|i| self.story == StoryId::Story(i));
+        if self.pages.get(page).is_some_and(shows) {
+            page
+        } else {
+            self.story_page
+        }
     }
 
     /// The selection for a picture under a point, if there is one.
