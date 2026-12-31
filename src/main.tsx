@@ -10,6 +10,8 @@ import { startAppearance } from './state/appearance'
 import { collabHooks, getEditor, useWorkspace } from './state/workspace'
 import { tabEngines, useArrivals, useCollab } from './collab/state'
 import { useAi } from './state/ai'
+import { setChoice } from './state/model'
+import { useSettings } from './state/settings'
 import { useAgentsStatus } from './collab/agents/status'
 import { defaultAnalyticsOn, flushAnalytics, setAnalytics, track, useAnalytics } from './state/analytics'
 import { useUpdate } from './state/update'
@@ -53,6 +55,7 @@ if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
     __workspace: { useWorkspace, getEditor, collabHooks },
     __collab: { useCollab, useArrivals, tabEngines },
     __ai: { useAi, useAgentsStatus },
+    __ask: { settings: (open: boolean) => useSettings.getState().setOpen(open, 'ai'), choose: setChoice },
     __analytics: { useAnalytics, setAnalytics, flushAnalytics, track, defaultAnalyticsOn },
     __updates: { useUpdate, setUpdateChannel },
     __writeRecovery: async () => (await import('./lib/recovery')).flushRecovery(),

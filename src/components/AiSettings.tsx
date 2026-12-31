@@ -7,6 +7,7 @@ import { AGENT_IDS, AGENTS, type AgentId } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
 import { type CliStatus, cliStatus, COMMAND, confirmDialog, isTauri, setCliInstalled, showError } from '../lib/platform'
 import { useAi } from '../state/ai'
+import { ModelSettings } from './ModelSettings'
 import { Button, CopyButton, SettingsSection, Spinner, Switch } from './ui'
 
 /** The browser's standalone relay has a secret in its address (`/mcp/<token>`): most of it is
@@ -31,6 +32,7 @@ export function AiPage() {
   const changed = () => setChanges((n) => n + 1)
   return (
     <>
+      <ModelSettings />
       {on && status.local && (
         <SettingsSection title="Agents" hint="Connect adds Writan’s MCP server. Start a new session in the agent afterwards.">
           {AGENT_IDS.map((id) => (

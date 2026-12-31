@@ -39,13 +39,29 @@ What you and others did stays. If someone has since changed the same part, that 
 
 Do this before you close the document or the agent joins it again. After that, use [version history](saving.md).
 
+## Choose a model for Writan
+
+Writan can do two things with AI by itself: [what you ask at the caret](#ask-at-the-caret), and [naming new documents](#names-for-new-documents). Both use one model, which you choose under **Model** in **Settings › AI agents**. Until you do, Writan uses none.
+
+- **Provider** lists Claude Code, Codex, Antigravity and Grok Build, if they're installed on this computer. Choosing Antigravity or Grok Build also connects it.
+- **Model** lists the current models your plan with that provider has. When a new version of yours comes out, Writan moves on to it.
+- **Thinking** sets how long it may think. More is slower and uses more of your plan.
+
+Writan runs the provider's own command, signed in as you, so what it does counts toward your plan there.
+
+## Names for new documents
+
+Once you've chosen a model, a new document gets a name after its text: at about 60 words, and a better one at about 250. Presentations and workbooks need fewer. The name shows in the tab, and **Save** suggests it.
+
+It stops once you save the document or [rename it](tabs-and-windows.md#rename-a-document). The model gets the first two pages of text and nothing else. To turn this off, set **Provider** to **None**.
+
 ## Ask at the caret
 
 1. Select something in a Word document, presentation or workbook, or put the caret there.
 2. Press ⌘J, or choose **Ask an agent at the selection…** in the command palette (⌘K).
-3. Pick a connected agent, type what you want, and press Enter.
+3. Type what you want, and press Enter.
 
-Writan starts the agent in the background, in the document's folder. It gets your request, the document's name and what you selected. A note shows that it's working, with a button to stop it, and later its reply. If it fails, **Try again** brings back what you typed.
+Writan starts [the model you chose](#choose-a-model-for-writan) in the background, in the document's folder. It gets your request, the document's name and what you selected. A note shows that it's working, with a button to stop it, and later its reply. If it fails, **Try again** brings back what you typed.
 
 It runs as you, with your own agent settings, and may use Writan's tools without asking. It can't ask you anything, so it can't do a step that needs your approval, such as running a command your settings don't allow.
 
@@ -83,5 +99,4 @@ Web pages and the public internet can't reach the address. What an agent sends t
 - Agents can't edit PDFs, CSV, Markdown, text files or pictures, and can't join documents with a password.
 - An agent in a container can't connect through a name such as `host.docker.internal`. It has to use `127.0.0.1`, `localhost` or the Tailscale address.
 - Ask at the caret isn't in the browser version. At most 8 of these agents run at once, and quitting Writan stops them.
-- With Antigravity, Grok Build, Hermes Agent and Pi, wait until one has joined a document before you ask the same agent there again. If you also use that agent there yourself, Writan can mix the two up, and the end of one takes the other out of the document.
-- If Hermes Agent has Writan's server set to `trust: untrusted`, Ask at the caret can't edit.
+- With Antigravity and Grok Build, wait until it has joined a document before you ask there again. If you also use that agent there yourself, Writan can mix the two up, and the end of one takes the other out of the document.
