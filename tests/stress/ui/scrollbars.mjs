@@ -32,7 +32,11 @@ try {
   check('the web view’s scrollbars take no room', room.length === 0, room.join(' '))
 
   await page.mouse.move(...middle)
-  await page.mouse.wheel(0, 60)
+  // A wheel turned before the pages are up scrolls nothing.
+  for (let i = 0; i < 40 && !(await box.evaluate((el) => el.scrollTop)); i++) {
+    await page.mouse.wheel(0, 60)
+    await page.waitForTimeout(100)
+  }
   await page.waitForSelector(SHOWN)
   check('a bar shows on a scroll', true)
   const color = await page.locator(`${SHOWN} > *`).first().evaluate((el) => {
@@ -77,10 +81,29 @@ try {
   await page.waitForTimeout(200)
   const cut = await page.evaluate(() => [...document.querySelectorAll('.overlay-scrollbar-y[data-shown]')].map((el) => el.style.clipPath).filter(Boolean))
   check('an inner box’s bar stops at the outer box', cut.length === 1 && cut[0] === 'inset(46px 0px)', cut.join(' '))
+  // Two lines high, with a corner to resize it by: there's still room to drag.
+  await page.evaluate(() => {
+    const area = document.createElement('textarea')
+    area.id = 'short'
+    area.style.cssText = 'position: fixed; left: 700px; top: 200px; width: 200px; height: 52px; border: 1px solid; resize: vertical; z-index: 99'
+    area.value = 'line\n'.repeat(12)
+    document.body.append(area)
+    area.scrollTop = 1
+  })
+  const short = page.locator('#short')
+  const shortBar = page.locator(`${SHOWN} > *`).last()
+  await page.waitForTimeout(200)
+  const small = await shortBar.boundingBox()
+  await page.mouse.move(small.x + small.width / 2, small.y + 4)
+  await page.mouse.down()
+  await page.mouse.move(small.x + small.width / 2, small.y + 24, { steps: 4 })
+  await page.mouse.up()
+  const dragged = await short.evaluate((el) => el.scrollTop)
+  check('a short text box’s bar drags', dragged > 40, String(dragged))
   await page.emulateMedia({ media: 'print' })
   check('no bar prints', !(await page.locator(SHOWN).first().isVisible()))
   await page.emulateMedia({ media: 'screen' })
-  await page.evaluate(() => document.querySelector('#outer').remove())
+  await page.evaluate(() => document.querySelectorAll('#outer, #short').forEach((el) => el.remove()))
   await page.waitForFunction((n) => document.querySelectorAll('.overlay-scrollbar-y').length <= n, 1)
   await page.mouse.move(area.x + area.width - 6, area.y + 60)
   await page.waitForSelector(SHOWN)

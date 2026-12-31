@@ -62,7 +62,9 @@ class Bar {
     if (full - view < 1 || view < MIN_THUMB) return false
     // Leaves the corner to the other bar when both show.
     const trackLength = view - INSET * 2 - Math.max(other ? HIT - INSET : 0, this.corner)
-    this.length = Math.max(MIN_THUMB, Math.round((trackLength * view) / full))
+    if (trackLength < MIN_THUMB / 2) return false
+    // In a box a few lines high, the shortest thumb still leaves room to drag it.
+    this.length = Math.round(Math.max(Math.min(MIN_THUMB, trackLength * 0.6), (trackLength * view) / full))
     this.room = trackLength - this.length
     this.range = full - view
     const pos = y ? box.scrollTop : Math.abs(box.scrollLeft)
@@ -163,8 +165,6 @@ class Overlay {
     document.body.append(this.layer)
     document.addEventListener('scroll', this.onScroll, { capture: true, passive: true })
     document.addEventListener('pointermove', this.onPointerMove, { capture: true, passive: true })
-    // On the window and first, since a panel closes on a press outside it, and its bar is outside.
-    for (const type of ['pointerdown', 'mousedown', 'click']) window.addEventListener(type, this.onPress, true)
     this.layer.addEventListener('wheel', this.onWheel, { passive: false })
     this.layer.addEventListener('pointerover', this.onBarEnter)
     this.layer.addEventListener('pointerout', this.onBarLeave)
@@ -264,7 +264,7 @@ class Overlay {
     }
   }
 
-  private onPress = (e: Event) => {
+  press(e: Event) {
     const entry = this.entryFor(e.target)
     if (!entry) return
     e.preventDefault()
@@ -355,3 +355,6 @@ export function startOverlayScrollbars(first: Event) {
   overlay ??= new Overlay()
   if (first.type === 'scroll' && first.target instanceof Element) overlay.show(first.target)
 }
+
+/** A press anywhere: one on a bar goes to the bar and nowhere else. */
+export const pressScrollbar = (e: Event) => overlay?.press(e)

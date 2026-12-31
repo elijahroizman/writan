@@ -26,17 +26,28 @@ startFrontendReload()
 // A browser's menu is the browser's, and development needs Inspect.
 if (isTauri && !import.meta.env.DEV) stopWebMenu()
 // Writan's own scrollbars (src/lib/scrollbars.ts) load on the first scroll or pointer movement.
+let scrollbars: typeof import('./lib/scrollbars') | undefined
+let scrollbarsFor: Event | undefined
 const startScrollbars = (e: Event) => {
-  document.removeEventListener('scroll', startScrollbars, true)
-  document.removeEventListener('pointermove', startScrollbars, true)
-  // Without them nothing else shows where a box scrolls, so a failed download is tried again.
-  void import('./lib/scrollbars').then((m) => m.startOverlayScrollbars(e), () => setTimeout(awaitScrollbars, 5000))
+  const loading = scrollbarsFor !== undefined
+  // A scroll while they load gets its bar too.
+  if (!loading || e.type === 'scroll') scrollbarsFor = e
+  if (loading) return
+  void import('./lib/scrollbars').then(
+    (m) => {
+      document.removeEventListener('scroll', startScrollbars, true)
+      document.removeEventListener('pointermove', startScrollbars, true)
+      scrollbars = m
+      m.startOverlayScrollbars(scrollbarsFor ?? e)
+    },
+    // Nothing else shows where a box scrolls, so a failed download is tried again.
+    () => setTimeout(() => (scrollbarsFor = undefined), 5000),
+  )
 }
-const awaitScrollbars = () => {
-  document.addEventListener('scroll', startScrollbars, { capture: true, passive: true })
-  document.addEventListener('pointermove', startScrollbars, { capture: true, passive: true })
-}
-awaitScrollbars()
+document.addEventListener('scroll', startScrollbars, { capture: true, passive: true })
+document.addEventListener('pointermove', startScrollbars, { capture: true, passive: true })
+// Before anything else listens: a panel closes on a press outside it, and its bar is outside it.
+for (const type of ['pointerdown', 'mousedown', 'click']) window.addEventListener(type, (e) => scrollbars?.pressScrollbar(e), true)
 if (isTauri && isWindows) {
   // WebView2's pinch zoom is on so a touchpad pinch reaches the page (`configure_webview2` in
   // src-tauri/src/lib.rs); documents take theirs in usePinchZoom, and this stops the rest.
