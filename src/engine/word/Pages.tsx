@@ -356,8 +356,10 @@ export function Pages({ engine, zoom, scroller, pictureItems }: Props) {
   const drag = useRef<{ page: number } | null>(null)
   const resize = useRef<{ corner: string; startX: number; startY: number; w: number; h: number; ratio: number } | null>(null)
   const onMouseDown = (e: React.MouseEvent) => {
-    // A click in the right-click menu gets here too, through React, and isn't one on the page under it.
-    if (e.button !== 0 || !e.currentTarget.contains(e.target as Node)) return
+    if (e.button !== 0) return
+    // One in the right-click menu, or beside it to close it, gets here too, through React. It isn't
+    // on the page under it, and mustn't take the focus the menu gives back.
+    if (!e.currentTarget.contains(e.target as Node)) return e.preventDefault()
     const target = e.target as HTMLElement
     // ⌘-click (Ctrl-click on Windows) on a link opens it.
     const link = target.closest<HTMLElement>('.ln[data-link]')
@@ -583,8 +585,12 @@ export function Pages({ engine, zoom, scroller, pictureItems }: Props) {
   const pictureAt = (x: number, y: number): MenuEntry[] => {
     if (!pictureItems || !document.elementsFromPoint(x, y).some((el) => el.closest('.im'))) return []
     const at = pagePoint(x, y)
+    const text = !engine.state.image && !engine.state.drawing && JSON.parse(engine.doc.selection())
     run({ cmd: 'click', page: at.page, x: at.x, y: at.y, extend: false, count: 1 }, false)
-    return engine.state.image ? pictureItems() : []
+    if (engine.state.image) return pictureItems()
+    // One behind the text, or in a header while the body is edited, isn't what was clicked.
+    if (text) run({ cmd: 'select', anchor: text.anchor, focus: text.focus }, false)
+    return []
   }
 
   // Right-click: what a picture offers, corrections for a misspelled word, and the history of the paragraph.

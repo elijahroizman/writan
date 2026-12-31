@@ -50,5 +50,5 @@ If the same picture is used in several places in the document, it changes in all
 
 - A GIF shows only its first frame, and a TIFF only its first page.
 - AVIF needs a recent system, such as macOS 13 or later.
-- Pictures in Excel workbooks and PDFs can't be opened for editing.
+- Pictures in Excel workbooks and PDFs can't be opened for editing. Neither can pictures inside a group in Word.
 - In Windows drawings (EMF), text turned on its side, such as a chart's axis title, is squashed together.

@@ -129,6 +129,27 @@ try {
   assert.ok(Math.abs(again.heightEmu - before.heightEmu) < 2, `turned twice, the picture is wide again: ${JSON.stringify(again)}`)
   await closePicture(wordPicture)
 
+  // Closing the menu with a click beside it gives the keyboard back to the document.
+  await img.click({ button: 'right' })
+  await page.locator('.menu-backdrop').click({ position: { x: 120, y: 500 }, timeout: 3000 })
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Document', 'the document has the focus after the menu closes')
+  // Text over a picture that's behind it stays selected.
+  await page.evaluate(async () => {
+    const e = window.__docxEditor
+    e.run({ cmd: 'undo' })
+    await e.loadCommands()
+    e.run({ cmd: 'shape', draft: { do: 'wrap', to: 'behind' } })
+    e.focus()
+  })
+  await page.keyboard.press('Escape')
+  await page.keyboard.type('Over the picture')
+  await page.keyboard.press(`${mod}+a`)
+  const over = await page.locator(`${view} .docx-page`).getByText('Over the picture').first().boundingBox()
+  await page.mouse.click(over.x + 20, over.y + over.height / 2, { button: 'right' })
+  assert.ok(await page.evaluate(([x, y]) => document.elementsFromPoint(x, y).some((el) => el.closest('.im')), [over.x + 20, over.y + over.height / 2]), 'the picture is behind the text')
+  assert.ok(await page.evaluate(() => window.__docxEditor.state.hasSelection && !window.__docxEditor.state.image), 'a right-click on text over a picture leaves it selected')
+  await page.keyboard.press('Escape')
+
   // ── PowerPoint
   await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('pptx'))
   await page.waitForFunction(() => window.__slides?.slides?.length > 0, null, { timeout: 30000 })
