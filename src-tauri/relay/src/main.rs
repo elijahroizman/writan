@@ -32,17 +32,19 @@
 
 use std::collections::HashSet;
 use std::io::{BufRead, Write};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use collab::directory;
 use collab::guests::{Guests, Heard, Who};
+use collab::lost::{Guest, Lost};
 use collab::p2p::{self, Build, HostEvents, P2pHost};
 use collab::paused::{Found, Paused};
-use collab::relay::Policy;
+use collab::relay::{Next, Policy, Ways};
 use collab::server::Server;
+use collab::turns::Place;
 use serde_json::{json, Value};
 
 /// The app's own files (src-tauri/src/collab). The relay uses only some of what they have.
@@ -55,6 +57,7 @@ mod collab {
     pub mod errands;
     pub mod guests;
     mod keep;
+    pub mod lost;
     pub mod mcp;
     mod names;
     pub mod p2p;
@@ -109,10 +112,15 @@ fn main() {
     if let Some(paused) = &paused {
         server.keep_files(paused.clone());
     }
-    if let Some(keys) = me {
+    let lost = me.as_ref().map(|keys| {
+        let lost = Lost::new(p2p::signs_with(keys.clone()), p2p::id_of);
+        Arc::new(Mutex::new(lost))
+    });
+    if let Some((keys, lost)) = me.zip(lost.clone()) {
         // Nothing is shared over the internet here, so that's the key it signs with (`p2p::address`).
         println!("id {}", keys.1.public());
         server.sign_with(p2p::signs_with(keys));
+        server.watches(lost);
     }
     println!(
         "Relay listening on ws://0.0.0.0:{}/v1/<session>",
@@ -125,13 +133,16 @@ fn main() {
             server.port()
         );
     }
-    if let (true, Some(paused), Some(guests)) = (commands, paused, guests) {
+    if let (true, Some(paused), Some(guests), Some(lost)) = (commands, paused, guests, lost) {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
             let command: Value = serde_json::from_str(&line).unwrap_or_default();
             let answered = match command["cmd"].as_str() {
                 Some(cmd) if cmd.starts_with("kept_") => answer_guest(&guests, cmd, &command),
                 Some(cmd) if cmd.starts_with("turn_") => {
-                    answer_turns(&server, &paused, &guests, cmd, &command)
+                    answer_turns(&server, &paused, &guests, &lost, cmd, &command)
+                }
+                Some(cmd) if cmd.starts_with("lost_") => {
+                    answer_lost(&server, &paused, &guests, &lost, cmd, &command)
                 }
                 _ => answer(&server, &paused, &command),
             };
@@ -173,6 +184,7 @@ fn answer(server: &Server, paused: &Arc<Paused>, command: &Value) -> Result<Valu
             let random = collab::random_text;
             let (session, token, key) = (random(12)?, random(24)?, random(24)?);
             server.register(&session, &token, &key);
+            is_here(server, paused, &session)?;
             Ok(json!({ "session": session, "token": token, "hostKey": key }))
         }
         "paused" => Ok(paused.has(text("path")).into()),
@@ -197,10 +209,11 @@ fn answer(server: &Server, paused: &Arc<Paused>, command: &Value) -> Result<Valu
                 false => false,
             };
             if command["canHost"] == true {
-                bridge.wake(session, &seat);
+                bridge.wake(session, &seat, here(paused, session).ok());
             }
             let mut said = match (bridge.moved_to(session, &seat), server.local(session)) {
                 (Some(at), _) => json!({ "at": at }),
+                (_, None) if bridge.refuses(session, &seat) => json!({ "code": "no-seat" }),
                 (_, Some((token, _))) => json!({ "token": token }),
                 _ => json!({ "code": bridge.why_not(session) }),
             };
@@ -221,18 +234,32 @@ fn answer(server: &Server, paused: &Arc<Paused>, command: &Value) -> Result<Valu
     }
 }
 
+/// Where others reach this relay's computer for a session.
+fn here(paused: &Paused, session: &str) -> Result<String, String> {
+    let me = p2p::identity(paused.root()).map_err(|e| e.to_string())?;
+    Ok(p2p::address(&me, Ways::default(), session))
+}
+
+fn is_here(server: &Server, paused: &Paused, session: &str) -> Result<(), String> {
+    server.bridge().is_at(session, here(paused, session)?);
+    Ok(())
+}
+
 /// The same for a session that goes from one computer to another (`turns.rs`). The tests carry what the
 /// errands say from one relay to another themselves.
 fn answer_turns(
     server: &Server,
     paused: &Arc<Paused>,
     guests: &Guests,
+    lost: &Mutex<Lost>,
     cmd: &str,
     command: &Value,
 ) -> Result<Value, String> {
     let text = |name: &str| command[name].as_str().unwrap_or_default();
     let hold = |session: &str, file: Option<(&str, &str)>| {
         let on = server.hold(session, file).map_err(|e| format!("{e:?}"))?;
+        is_here(server, paused, session)?;
+        lost.lock().unwrap().forget(session);
         Ok::<_, String>(json!({
             "session": session, "token": on.token, "hostKey": on.host_key, "saved": on.saved,
             "localUrl": format!("ws://127.0.0.1:{}/v1/{session}", server.port()),
@@ -258,20 +285,37 @@ fn answer_turns(
             let (session, file) = (text("session"), &command["file"]);
             let own = command["own"] == true;
             if command["at"].is_object() {
-                bridge.hear(session, &from_value(&command["at"])?, false);
+                let at: Place = from_value(&command["at"])?;
+                lost.lock().unwrap().is_moved(session, &at);
+                bridge.hear(session, &at, false);
             }
             let is_open = server.has_session(session) && server.is_own(session) == own;
             if paused.holds(session, own) || is_open {
                 let here = hold(session, file[0].as_str().zip(file[1].as_str()))?;
                 return Ok(json!({ "here": here }));
             }
-            let there = paused.at(session);
+            let there = lost.lock().unwrap().at(session).cloned();
+            let there = there
+                .into_iter()
+                .chain(paused.at(session))
+                .max_by_key(|at| (at.turn, !at.seat.is_empty()));
             return Ok(there.map_or(Value::Null, |at| json!({ "there": at })));
         }
         "turn_held" => {
             if let Some(session) = paused.standing_in(text("doc")) {
                 return hold(&session, None);
             }
+        }
+        "turn_reached" => {
+            let me = p2p::identity(paused.root()).map_err(|e| e.to_string())?;
+            let (session, to) = (text("session"), text("to"));
+            let by = p2p::signs_with(me).is_at(session, text("client"), to);
+            return Ok(json!({ "to": to, "by": by }));
+        }
+        "turn_left" => {
+            let new = guests.bring_left(paused);
+            let closed = command["closed"] == true;
+            return Ok(if closed { new } else { guests.left() }.into());
         }
         "turn_follow" => {
             let session = paused.read(text("session"));
@@ -280,18 +324,118 @@ fn answer_turns(
         }
         "turn_errands" => return serde_json::to_value(bridge.errands()).map_err(|e| e.to_string()),
         "turn_tell" => {
-            let by_holder = command["what"] == "has";
-            let (known, news) =
-                bridge.hear(text("session"), &from_value(&command["place"])?, by_holder);
-            return Ok(json!({ "known": known, "news": news }));
+            let by_holder = command["what"] != "passed";
+            let place: Place = from_value(&command["place"])?;
+            let (known, news) = bridge.hear(text("session"), &place, by_holder);
+            let from = text("from").parse().map_err(|_| "not an address")?;
+            let seat = collab::relay::hashed(text("seat"));
+            let later = bridge.later(text("session"), &place, from, &seat);
+            return Ok(json!({ "known": known, "news": news, "later": later }));
         }
         "turn_told" => bridge.told(
             &from_value(&command["errand"])?,
             &from_value(&command["known"])?,
+            from_value::<Option<Place>>(&command["later"])?.as_ref(),
         ),
         other => return Err(format!("unknown command {other}")),
     }
     Ok(Value::Null)
+}
+
+/// The same for one whose holder is lost (`going_on.rs`), where `now` is the time. The tests carry the questions and
+/// answers too.
+fn answer_lost(
+    server: &Server,
+    paused: &Arc<Paused>,
+    guests: &Guests,
+    all: &Mutex<Lost>,
+    cmd: &str,
+    command: &Value,
+) -> Result<Value, String> {
+    let text = |name: &str| command[name].as_str().unwrap_or_default();
+    let (session, now) = (text("session"), command["now"].as_u64().unwrap_or(0));
+    let said = |value: Value| Ok::<_, String>(value);
+    match cmd {
+        "lost_watch" => {
+            let (owner, session) = text("doc").split_once('/').ok_or("not a document")?;
+            let own = (owner == "own").then(|| here(paused, session));
+            let own = own.transpose()?;
+            let at = paused.where_now(session);
+            let guest = Guest {
+                copy: text("doc").into(),
+                owner: own
+                    .as_deref()
+                    .map_or_else(|| owner.parse().ok(), p2p::id_of),
+                own,
+                ways: Ways::default(),
+                from: at,
+            };
+            let next = guests.next(text("doc"));
+            let mut all = all.lock().unwrap();
+            all.watch(session, guest, next, now);
+            said(json!(all.latest(session)))
+        }
+        "lost_forget" => {
+            let session = text("doc").split_once('/').map(|(_, session)| session);
+            all.lock().unwrap().forget(session.unwrap_or_default());
+            said(Value::Null)
+        }
+        "lost_connected" => {
+            let there = command["there"] == true;
+            all.lock().unwrap().is_connected(session, there, now);
+            said(Value::Null)
+        }
+
+        "lost_hears" => {
+            if let Some(next) = Next::read(text("text")) {
+                all.lock().unwrap().hears(session, next);
+            }
+            said(Value::Null)
+        }
+        "lost_asks" => {
+            // Each computer has its own number, as each session has its own time.
+            let random = command["random"].as_u64().unwrap_or(0) as u32;
+            said(json!(all.lock().unwrap().asks(|| random, now)))
+        }
+        "lost_asked" => {
+            let from = text("from").parse().map_err(|_| "not an address")?;
+            let answer = server
+                .bridge()
+                .is_asked(&from_value(&command["ask"])?, from, now);
+            said(json!(answer))
+        }
+        "lost_answered" => {
+            let who = text("who").parse().map_err(|_| "not an address")?;
+            let (ask, answer) = (
+                from_value(&command["ask"])?,
+                from_value(&command["answer"])?,
+            );
+            said(
+                all.lock()
+                    .unwrap()
+                    .is_answered(&ask, who, answer, now)
+                    .into(),
+            )
+        }
+        "lost_goes" => {
+            let goes = all.lock().unwrap().goes(now);
+            let goes = goes
+                .iter()
+                .map(|g| json!({ "session": g.session, "copy": g.copy, "own": g.offer.is_none() }));
+            said(goes.collect())
+        }
+        "lost_go" => {
+            let goes = all.lock().unwrap().goes(now);
+            let goes = goes.into_iter().find(|g| g.session == session);
+            let goes = goes.ok_or("not any more")?;
+            let home = from_value(&command["home"])?;
+            let copy = guests.contents(&goes.copy)?;
+            let gone_on = server.bridge().go_on_without(&goes, copy, home);
+            gone_on.map_err(|e| format!("{e:?}"))?;
+            said(Value::Null)
+        }
+        other => Err(format!("unknown command {other}")),
+    }
 }
 
 fn from_value<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, String> {

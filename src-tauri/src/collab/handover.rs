@@ -14,14 +14,15 @@
 //! the hashes. The owner knows everyone by the seat they gave out, always: it's what people have in their list, and
 //! someone can be away while the session goes to others and back.
 
-use std::sync::Arc;
-
 use serde::{Deserialize, Serialize};
 
 use super::*;
+use crate::collab::errands::{went, Errand};
 use crate::collab::random_text;
 use crate::collab::store::{ways, Way};
-use crate::collab::turns::{leads, Id, Place, Signed, Step};
+use iroh::EndpointId;
+
+use crate::collab::turns::{handed, Id, Keys, Known, Place, Signed, Step};
 
 /// What someone needs of a session, besides their own copy of it, to have its next turn.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -83,7 +84,14 @@ impl Offer {
     /// Where the session is once a pass came with `signed`, or `None` when it isn't here with those. The lock is
     /// checked elsewhere ([`crate::collab::turns::Turns::opens`]). Anyone can bring it, so nothing else they say counts: with a
     /// wrong address or without the proof, the owner could never get it back.
-    pub fn held(&self, pass: &str, signed: &[Signed], id: Id) -> Option<Place> {
+    /// `owners` are the addresses of the document's owner.
+    pub fn held(
+        &self,
+        pass: &str,
+        signed: &[Signed],
+        owners: Vec<EndpointId>,
+        id: Id,
+    ) -> Option<Place> {
         let place = Place {
             turn: self.turn,
             to: self.me.clone(),
@@ -95,13 +103,18 @@ impl Offer {
                 .as_ref()
                 .map_or_else(Vec::new, |_| signed.to_vec()),
         };
-        let proven = self.from.as_ref().is_none_or(|from| {
-            let before = signed.split_last().map(|(_, before)| before);
-            let last = self.turn.checked_sub(1).zip(id(from));
-            before == Some(&self.signed)
-                && last.is_some_and(|l| leads(&self.session, l, &place, id))
-        });
-        proven.then_some(place)
+        let Some(from) = &self.from else {
+            return Some(place);
+        };
+        // Whoever offered it said who had it before.
+        let before = signed.split_last().map(|(_, before)| before);
+        let known = Known {
+            owners,
+            at: vec![(self.turn.checked_sub(1)?, id(from)?)],
+            chain: Vec::new(),
+        };
+        let place = known.check(&self.session, &place, id)?;
+        (before == Some(&self.signed)).then_some(place)
     }
 
     /// How people elsewhere have a way in.
@@ -132,22 +145,27 @@ pub struct Passed {
     /// first.
     #[serde(default)]
     pub seats: Vec<(String, String)>,
+    /// Where those are for, when that's another place: whoever went on without this computer (`Place::hop`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hop: Option<Place>,
 }
 
 impl Passed {
+    /// Whether this computer knows the seats of those who come here for it.
+    pub fn knows_seats(&self) -> bool {
+        self.seats.iter().any(|(_, theirs)| !theirs.is_empty())
+    }
+
     /// The place, for whoever has the seat here that this is the hash of.
-    fn for_seat(&self, seat: &str) -> Option<Place> {
+    pub fn for_seat(&self, seat: &str) -> Option<Place> {
         let (_, theirs) = self.seats.iter().find(|(s, _)| s == seat)?;
         // With the proof, as they may be the first to bring the pass there.
         Some(Place {
             seat: theirs.clone(),
-            ..self.place.clone()
+            ..self.hop.as_ref().unwrap_or(&self.place).clone()
         })
     }
 }
-
-/// Signs that a turn of a session is at another address (`to`), with the key of this computer's (`at`). Both are invites.
-pub type Signs = Arc<dyn Fn(&str, &str, u64, &str) -> Option<Signed> + Send + Sync>;
 
 /// An offer that isn't answered yet.
 pub(super) struct Handing {
@@ -159,6 +177,7 @@ pub(super) struct Handing {
     lock: String,
     /// Where it goes, but for the address.
     place: Place,
+
     seats: Vec<(String, String)>,
     /// Its time has begun to run ([`Relay::asks_since`]).
     timed: bool,
@@ -207,12 +226,12 @@ fn void(conn: ConnId, lock: &str) -> Outgoing {
 
 impl Session {
     /// The hash of the seat someone got from the document's owner, by that of one they have here.
-    fn first_of<'a>(&'a self, seat: &'a str) -> &'a str {
+    pub(super) fn first_of<'a>(&'a self, seat: &'a str) -> &'a str {
         let first = self.seats.get(seat).and_then(|s| s.first.as_deref());
         first.unwrap_or(seat)
     }
 
-    fn is_owners(&self, seat: &str) -> bool {
+    pub(super) fn is_owners(&self, seat: &str) -> bool {
         let owner = self.owner.as_deref();
         owner.is_some_and(|owner| self.first_of(owner) == self.first_of(seat))
     }
@@ -387,7 +406,7 @@ impl Session {
             h: self.history.name(self.seq).expect("the last change's"),
             token: String::new(),
             host_key: String::new(),
-            from: self.owner.is_some().then(|| self.at.to.clone()),
+            from: self.here().map(str::to_owned),
             signed: signed.clone(),
             name: next.name.clone(),
             me: String::new(),
@@ -407,13 +426,14 @@ impl Session {
                 seat: own,
                 signed,
             },
+
             seats,
             timed: false,
         };
         (offer, handing)
     }
 
-    fn name_of(&self, client: &str) -> Option<&str> {
+    pub(super) fn name_of(&self, client: &str) -> Option<&str> {
         let here = self
             .members
             .iter()
@@ -427,7 +447,7 @@ impl Session {
         })
     }
 
-    fn agent_of(&self, client: &str) -> Option<&str> {
+    pub(super) fn agent_of(&self, client: &str) -> Option<&str> {
         let here = self
             .members
             .iter()
@@ -445,8 +465,8 @@ impl Session {
 
 impl Relay {
     /// What signs where a session goes from here.
-    pub fn sign_with(&mut self, signs: Signs) {
-        self.signs = Some(signs);
+    pub fn sign_with(&mut self, keys: Keys) {
+        self.keys = Some(keys);
     }
 
     /// Asks whoever is next to have a session, or pauses it when nobody can. `conn` has to be the host's, or
@@ -476,6 +496,7 @@ impl Relay {
         // The owner can always have it. For anyone else there has to be a file here that says who does.
         let next = session.next(&asked);
         let next = next.filter(|m| session.is_owner(m) || leaves && session.kept);
+        let next = next.filter(|_| handed(session.at.turn).is_some());
         let Some(next) = next else {
             return if leaves {
                 self.pause(id)
@@ -524,7 +545,7 @@ impl Relay {
         let Ok(ready) = serde_json::from_str::<Ready>(text) else {
             return vec![error(conn, "bad-message", "Bad answer to an offer.")];
         };
-        let (session, signs) = (self.sessions.get_mut(&id), self.signs.clone());
+        let (session, keys) = (self.sessions.get_mut(&id), self.keys.clone());
         let Some(session) = session else {
             return Vec::new();
         };
@@ -538,38 +559,52 @@ impl Relay {
         }
         let mut handing = session.handing.take().expect("checked above");
         handing.place.to = ready.to;
-        // The owner knows where they passed it to themselves. Everyone after them has to say so for the owner to believe it.
-        if session.owner.is_some() {
-            let (at, to) = (&session.at.to, &handing.place.to);
-            let Some(signed) = signs.and_then(|s| s(at, &id, handing.place.turn, to)) else {
+        // Whoever passes it on says so, for the owner to believe it. And the owner does for everyone else, but they may not
+        // know their own address yet.
+        let (at, is_owner) = (session.here().unwrap_or_default(), session.owner.is_none());
+        match keys.and_then(|k| k.passes(at, &id, handing.place.turn, &handing.place.to, is_owner))
+        {
+            Some(signed) => handing.place.signed.push(signed),
+            None if session.owner.is_none() => {}
+            None => {
                 session.handing = Some(handing);
                 return self.over(&id, true, false);
-            };
-            handing.place.signed.push(signed);
+            }
         }
         let passed = Passed {
             place: handing.place,
             seats: handing.seats,
+            hop: None,
+        };
+        self.leave_for(&id, passed)
+    }
+
+    /// Everyone hears where the session is now, once the file here says so too.
+    pub(super) fn leave_for(&mut self, id: &str, passed: Passed) -> Vec<Outgoing> {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return Vec::new();
         };
         let said = |place: &Place| {
             let mut text = serde_json::to_value(place).expect("relay messages always serialize");
             text["t"] = "moved".into();
             json(&text)
         };
-        let mut out = vec![Outgoing::Note(Note::Passed(passed.clone()))];
+        let mut out = vec![Outgoing::Note(Note::Passed(Box::new(passed.clone())))];
         for m in &session.members {
             // An agent leaves with the copy it joined through, and comes with it. Whoever is next has to have the proof.
             let claim = session.claimed_clients.get(&m.client);
             let seat = claim.and_then(|c| c.seat.as_deref()).unwrap_or_default();
             let theirs = match () {
-                () if m.conn == conn || m.host => Some(passed.place.clone()),
+                () if m.host || m.at.as_ref().is_some_and(|v| v.to == passed.place.to) => {
+                    Some(passed.place.clone())
+                }
                 () => passed.for_seat(seat),
             };
             out.extend(theirs.map(|place| Outgoing::Send(m.conn, said(&place))));
         }
         let conns = self.conns.iter().filter(|(_, c)| c.session == id);
         out.extend(conns.map(|(c, _)| Outgoing::Close(*c)));
-        let session = self.sessions.get_mut(&id).expect("found above");
+        let session = self.sessions.get_mut(id).expect("found above");
         session.leaving = Some(passed);
         out
     }
@@ -623,11 +658,18 @@ impl Relay {
         self.end_session(id)
     }
 
-    /// Nobody here opened a session that went on for whoever came to it (`RelayBridge::wake`): it's handed on,
-    /// as when its tab closes.
+    /// A session goes on for whoever came to it (`RelayBridge::wake`), or someone here asked for it after all.
+    pub fn is_alone(&mut self, id: &str, alone: bool) {
+        if let Some(session) = self.sessions.get_mut(id) {
+            session.alone = alone;
+        }
+    }
+
+    /// Nobody here opened one that went on like that: it's handed on, as when its tab closes. Someone who did may not be in
+    /// it yet.
     pub fn nobody_opened(&mut self, id: &str) -> Vec<Outgoing> {
         let session = self.sessions.get_mut(id);
-        let Some(session) = session.filter(|s| !s.members.iter().any(|m| m.host)) else {
+        let Some(session) = session.filter(|s| s.alone) else {
             return Vec::new();
         };
         if let Some(handing) = &mut session.handing {
@@ -663,6 +705,23 @@ impl Relay {
         others.collect()
     }
 
+    /// What others have to hear of the sessions that are here (`errands::went`).
+    pub fn went(&self) -> Vec<Errand> {
+        let here = self.sessions.iter().filter(|(_, s)| s.leaving.is_none());
+        let id = |invite: &str| self.keys.as_ref()?.id(invite);
+        let mut all = Vec::new();
+        for (session, s) in here {
+            let home = s.guest.as_ref().and_then(|g| g.home.as_ref());
+            let owner = home.and_then(|home| id(&home.invite));
+            all.extend(
+                went(session, &s.at.signed, &s.at)
+                    .into_iter()
+                    .filter(|e| owner.is_none() || id(&e.to) != owner),
+            );
+        }
+        all
+    }
+
     /// Whether a session is over to someone else, and only waits for its file to say so.
     pub fn is_leaving(&self, session: &str) -> bool {
         self.sessions
@@ -671,13 +730,16 @@ impl Relay {
     }
 
     /// It does, and everyone has been told.
-    pub fn has_left(&mut self, session: &str) {
+    ///
+    /// Whoever connected meanwhile is closed, and hears it when they come again.
+    pub fn has_left(&mut self, session: &str) -> Vec<Outgoing> {
         let leaving = self.sessions.get_mut(session).map(|s| s.leaving.take());
-        if let Some(passed) = leaving.flatten() {
-            self.paused.insert(session.to_owned());
-            self.passed.insert(session.to_owned(), passed);
-            self.close_quietly(session);
-        }
+        let Some(passed) = leaving.flatten() else {
+            return Vec::new();
+        };
+        self.paused.insert(session.to_owned());
+        self.passed.insert(session.to_owned(), passed);
+        self.close_quietly(session)
     }
 
     /// Where a session went from here, for someone who comes with the seat this is the hash of.
@@ -725,10 +787,10 @@ mod tests {
 
     fn relay() -> Relay {
         let mut r = Relay::new(Policy::Registered);
-        // Who signs what is tried in `turns.rs`.
-        r.sign_with(Arc::new(|_, session, turn, _| {
-            let key = iroh::SecretKey::from_bytes(&[7; 32]);
-            Some(Signed::new(&key, session, turn, key.public()))
+        // Who signs what is tried in `turns.rs`: here everyone has one address.
+        let key = iroh::SecretKey::from_bytes(&[7; 32]);
+        r.sign_with(Keys::new([key], |_| {
+            Some(iroh::SecretKey::from_bytes(&[7; 32]).public())
         }));
         r
     }
@@ -847,7 +909,9 @@ mod tests {
         assert!(matches!(&out[0], Outgoing::Note(Note::Passed(p)) if p.place.pass == tom.pass));
         // Until it's on disk nothing else happens there.
         assert!(a.is_leaving(S) && op(&mut a, 3, "tom:9").is_empty());
-        a.has_left(S);
+        // Someone who comes just then doesn't wait for ever.
+        a.connect_guest(9, S, Some(hashed("tom")));
+        assert!(a.has_left(S).contains(&Outgoing::Close(9)));
         assert!(!a.has_session(S) && a.is_paused(S));
         assert_eq!(a.moved_to(S, &hashed("tom")), Some(tom.clone()));
         assert_eq!(a.moved_to(S, &hashed("someone")), None);
@@ -881,8 +945,8 @@ mod tests {
         let out = ready(&mut b, 4, &offer, "home");
         let (home, back) = (place(&out, 4), place(&out, 3));
         assert_eq!((back.turn, &*back.to), (2, "home"));
-        // The proof of where it was is for the owner, who may only hear of it later.
-        assert_eq!(home.signed.len(), 1);
+        // The proof of where it was is for the owner, who may only hear of it later. Everyone else believes theirs.
+        assert_eq!(home.signed.len(), 2);
         let token = offer.token.clone();
         let mut c = held(offer, &home, kept, "owner2");
         assert_eq!(c.changes(S, 0).count(), 3);
@@ -934,7 +998,7 @@ mod tests {
         let mut kept = copy(&c);
         let mut offer = asked(&c.handle(5, r#"{"t":"hand-over"}"#), 5).at_home("me".into());
         let home = place(&ready(&mut c, 5, &offer, "home"), 5);
-        assert_eq!((home.turn, home.signed.len()), (3, 2));
+        assert_eq!((home.turn, home.signed.len()), (3, 3));
         c.has_left(S);
         let tom = c.moved_to(S, &hashed(&tom.seat)).unwrap();
         assert_eq!((&*tom.to, &*tom.seat), ("home", ""));
@@ -958,8 +1022,8 @@ mod tests {
         let (_, e) = goes_on(&mut d, 1, 2, "mia");
         let tom = d.moved_to(S, &hashed("tom")).unwrap();
         assert!(tom.to == "mia" && e.seat(S, &hashed(&tom.seat)).is_some());
-        // The proof starts from the owner's each time.
-        assert_eq!((tom.turn, tom.signed.len()), (4, 0));
+        // The proof starts from the owner each time.
+        assert_eq!((tom.turn, tom.signed.len()), (4, 1));
     }
 
     /// The owner is back at Mia's, connected as 4, with Tom there too as 3.

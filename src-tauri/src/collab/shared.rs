@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::background::data_dir;
 use super::p2p::{encode_invite, parse_invite};
-use super::store::{create_private, create_root, publish};
+use super::store::{create_private, create_root, publish, Way};
 use super::turns::Place;
 
 const NAME: &str = "shared-with-me.json";
@@ -290,6 +290,12 @@ pub async fn shared_with_me_moved(id: String, at: Option<Place>) -> Result<(), S
 #[tauri::command]
 pub async fn shared_with_me_open(id: String) -> Result<WayBack, String> {
     on_disk(move |s| s.way_back(&id)).await
+}
+
+/// The way to the owner of a document in the list, for this computer to have it for them.
+pub async fn way_to_owner(id: String) -> Result<Way, String> {
+    let WayBack { invite, seat, .. } = on_disk(move |s| s.way_back(&id)).await?;
+    Ok(Way { invite, seat })
 }
 
 #[cfg(test)]

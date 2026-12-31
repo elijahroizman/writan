@@ -147,6 +147,10 @@ png = "0.18"
 # with thin LTO (measured on Linux, and the Mac release compiles it once per architecture), for a
 # binary 1.7% bigger (18.8 MB instead of 18.5). Thin or full LTO with codegen-units = 1 is
 # smaller, if size ever matters more than build time.
+# The tests of sharing check many signatures, and take six times as long without this.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
 [profile.release]
 lto = false
 opt-level = "s"

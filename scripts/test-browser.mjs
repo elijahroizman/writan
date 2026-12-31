@@ -221,6 +221,7 @@ const sharing = [
   ['tests/stress/ui/collab-handover.mjs', 9],
   ['tests/stress/ui/collab-handover-back.mjs', 9],
   ['tests/stress/ui/collab-handover-unsaved.mjs', 6],
+  ['tests/stress/ui/collab-going-on.mjs', 15],
   ['tests/stress/ui/collab-caret.mjs', 6],
   ['tests/stress/ui/collab-file.mjs', 4],
   ['tests/stress/ui/agents-batch.mjs', 3],

@@ -23,8 +23,10 @@ pub mod client;
 pub mod codes;
 pub mod directory;
 pub mod errands;
+mod going_on;
 pub mod guests;
 pub(crate) mod keep;
+pub mod lost;
 pub mod mcp;
 mod names;
 pub mod p2p;
@@ -82,8 +84,8 @@ static LAN_HOST: LazyLock<tokio::sync::Mutex<Option<Arc<P2pHost>>>> =
 
 enum Conn {
     Ws(client::Client),
-    /// With how others would reach this computer, if it could have the document next (`handover.rs`).
-    P2p(P2pClient, relay::Ways),
+    /// With the session it's into, if this computer could have that next (`handover.rs`).
+    P2p(P2pClient, Option<String>),
 }
 
 impl Conn {
@@ -499,34 +501,57 @@ pub async fn collab_ready<R: Runtime>(
 ) -> Result<String, String> {
     let offer: relay::Offer = serde_json::from_str(&offer).map_err(|e| e.to_string())?;
     let (session, lock) = (offer.session.clone(), offer.lock.clone());
+    let ways = offer.ways();
     let guests = guests(&app).ok_or("Couldn't find Writan's data folder.")?;
     let paused = paused(&app).ok_or("Couldn't find Writan's data folder.")?;
-    let me = p2p::address(&identity(&app).await, offer.ways(), &session);
-    let (theirs, address) = (paused.clone(), me.clone());
+    let me = p2p::address(&identity(&app).await, ways, &session);
+    let theirs = paused.clone();
     blocking(move || {
         let copy = guests.contents(&id)?;
-        let ready = theirs.ready(offer, copy, address, home);
+        let ready = theirs.ready(offer, copy, me, home);
         ready.map_err(|e| format!("{e:?}"))
     })
     .await??;
     let _ = BUILD.set(build);
-    // The pass only counts with a signature that names this computer, so it has to be the one that's reached.
-    let id = |invite: &str| Some(p2p::parse_invite(invite).ok()?.addr.id);
-    let to = match reached(&app, &session).await {
-        Ok(to) if id(&to) != id(&me) => Err("Writan's own key can't be read.".to_owned()),
-        to => to,
-    };
+    let to = reached(&app, &session, ways).await;
     if to.is_err() {
         let _ = blocking(move || paused.forget(&session, &lock)).await;
     }
     to
 }
 
+/// Where others reach a copy's computer, and its signature for that (`turns::is_at`).
+#[derive(Serialize)]
+pub struct Reached {
+    to: String,
+    by: iroh::Signature,
+}
+
+/// Where others reach this computer for a session it's in with a kept copy (`id` in Shared with me, as `client`), as it could
+/// have that next. The others hear it from whoever has the session.
+#[tauri::command]
+pub async fn collab_reached<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    client: String,
+) -> Result<Reached, String> {
+    let (_, session) = going_on::session_in(&id).ok_or("That isn't a shared document.")?;
+    let ways = going_on::ways_of(session).ok_or("It isn't open.")?;
+    let to = reached(&app, session, ways).await?;
+    let keys = p2p::signs_with(identity(&app).await);
+    let by = keys.is_at(session, &client, &to);
+    Ok(Reached {
+        by: by.ok_or("Writan's own key can't be read.")?,
+        to,
+    })
+}
+
 /// Has this computer reachable for a session that isn't open here, and says where.
-async fn reached<R: Runtime>(app: &AppHandle<R>, session: &str) -> Result<String, String> {
-    let paused = paused(app).ok_or("Couldn't find Writan's data folder.")?;
-    let id = session.to_owned();
-    let ways = blocking(move || paused.ways(&id)).await?;
+async fn reached<R: Runtime>(
+    app: &AppHandle<R>,
+    session: &str,
+    ways: relay::Ways,
+) -> Result<String, String> {
     listen(app).await?;
     let host = if ways.internet {
         &*P2P_HOST
@@ -538,7 +563,13 @@ async fn reached<R: Runtime>(app: &AppHandle<R>, session: &str) -> Result<String
     if ways.internet && !host.is_online().await {
         return Err(p2p::OFFLINE.to_owned());
     }
-    host.invite(session)
+    let to = host.invite(session)?;
+    // What it signs has to be by the address others know, and what it's asked is by its own key.
+    let me = p2p::address(&identity(app).await, ways, session);
+    if p2p::id_of(&to) != p2p::id_of(&me) {
+        return Err("Writan's own key can't be read.".into());
+    }
+    Ok(to)
 }
 
 /// The offer with that lock never counted (`Paused::forget`).
@@ -563,12 +594,22 @@ pub async fn collab_known<R: Runtime>(
         return Ok(None);
     };
     if let Some(at) = at {
+        going_on::is_moved(&session, &at);
         let bridge = bridge(&app).await?;
         let id = session.clone();
         blocking(move || bridge.hear(&id, &at, false)).await?;
     }
     let id = session.clone();
-    let (holds, at) = blocking(move || (paused.holds(&id, own), paused.at(&id))).await?;
+    let known = blocking(move || (paused.holds(&id, own), paused.at(&id), paused.ways(&id)));
+    let (holds, at, ways) = known.await?;
+    // The seat in its own file is the one it was told.
+    let at = going_on::at(&session).into_iter().chain(at);
+    let at = at.max_by_key(|at| (at.turn, !at.seat.is_empty()));
+    if own && !holds && at.is_some() {
+        // The owner doesn't wait for ever, also when nobody tells them of a seat where it is.
+        let copy = format!("own/{session}");
+        going_on::Watched::new(&app, &copy, ways).await;
+    }
     // (Someone can be in their own session as a guest too.)
     let is_open = with_session(&session, |server| server.is_own(&session) == own);
     if holds || is_open == Ok(true) {
@@ -639,10 +680,15 @@ async fn hold<R: Runtime>(
     } else {
         nearby(app, build).await
     };
-    match host.and_then(|host| host.let_back(session, &resumed.token)) {
-        Ok(()) => {}
-        Err(e) => eprintln!("writan: {e}"),
+    let reached = host.and_then(|host| {
+        host.let_back(session, &resumed.token)?;
+        let to = host.invite(session)?;
+        with_session(session, |server| server.bridge().is_at(session, to))
+    });
+    if let Err(e) = reached {
+        eprintln!("writan: {e}");
     }
+    going_on::forget(session);
     Ok(Held {
         local_url: format!("ws://127.0.0.1:{port}/v1/{session}"),
         session: session.to_owned(),
@@ -668,19 +714,16 @@ async fn bridge<R: Runtime>(app: &AppHandle<R>) -> Result<server::RelayBridge, S
 }
 
 /// How others have to be able to reach this computer though it shares nothing: for sessions that went from one computer
-/// to another (`Paused::listens`), and for one it's in that could be its own next. Getting online takes seconds, and
+/// to another (`Paused::listens`), and for one it's in that could be its own next, also while it isn't connected. Getting online takes seconds, and
 /// whoever leaves waits for it.
 async fn listens() -> relay::Ways {
     let mut all = match PAUSED.get().cloned() {
         Some(paused) => blocking(move || paused.listens()).await.unwrap_or_default(),
         None => relay::Ways::default(),
     };
-    for conn in CLIENTS.lock().unwrap().values() {
-        if let Conn::P2p(_, ways) = conn {
-            all.internet |= ways.internet;
-            all.nearby |= ways.nearby;
-        }
-    }
+    let could = going_on::ways();
+    all.internet |= could.internet;
+    all.nearby |= could.nearby;
     all
 }
 
@@ -762,39 +805,39 @@ async fn run_errands<R: Runtime>(app: AppHandle<R>) {
         tokio::select! {
             () = NEWS.notified() => {}
             () = tokio::time::sleep(next) => {}
-            Some(Ok((errand, heard))) = running.join_next() => {
+                        Some(Ok((errand, heard, news))) = running.join_next() => {
                 schedule.ran(&errand, heard, Instant::now());
+                if news {
+                    let _ = app.emit("collab-heard", &errand.session);
+                }
             }
         }
     }
 }
 
-/// Whether whoever an errand is to heard it.
-async fn run_errand(bridge: server::RelayBridge, errand: Errand) -> (Errand, bool) {
+/// Whether whoever an errand is to heard it, and whether they had news in return.
+async fn run_errand(bridge: server::RelayBridge, errand: Errand) -> (Errand, bool, bool) {
     let hosts = [P2P_HOST.lock().await.clone(), LAN_HOST.lock().await.clone()];
-    let mut hosts = hosts.into_iter().flatten();
+    let hosts: Vec<_> = hosts.into_iter().flatten().collect();
     let to = |invite: &str| p2p::parse_invite(invite).ok();
-    let host = match errand.what {
-        // Only the address that the proof names counts as whoever has it, however its owner is reached.
-        What::Has => {
-            let here = to(&errand.place.to).map(|here| here.addr.id);
-            hosts.find(|h| Some(h.id()) == here)
-        }
-        What::Passed => {
-            let nearby = to(&errand.to).is_some_and(|to| to.is_nearby());
-            hosts.find(|h| h.is_nearby() == nearby)
-        }
-    };
+    // Only the address that the proof names counts as whoever has it, however the other is reached.
+    let here = to(&errand.place.to).map(|here| here.addr.id);
+    let nearby = to(&errand.to).is_some_and(|to| to.is_nearby());
+    let host = hosts.iter().find(|h| Some(h.id()) == here);
+    let host = host.or_else(|| hosts.iter().find(|h| h.is_nearby() == nearby));
     let known = match host {
         Some(host) => host.tell(errand.clone()).await,
         None => Err("Nobody can be reached.".into()),
     };
-    let Ok(known) = known else {
-        return (errand, false);
+    let Ok((known, later)) = known else {
+        return (errand, false, false);
     };
+    let news = later.is_some();
     let (told, theirs) = (errand.clone(), known.clone());
-    let _ = blocking(move || bridge.told(&told, &theirs)).await;
-    (errand, known != Whereabouts::Unclear)
+    let _ = blocking(move || bridge.told(&told, &theirs, later.as_ref())).await;
+    // Whoever has it in an earlier turn still has to do something about it.
+    let is_behind = matches!(known, Whereabouts::Here(turn) if turn < errand.place.turn);
+    (errand, known != Whereabouts::Unclear && !is_behind, news)
 }
 
 /// At launch: deletes paused sessions whose time is up, and says what's to be said of the others
@@ -810,7 +853,10 @@ pub async fn collab_check_paused<R: Runtime>(
         return Ok(Vec::new());
     };
     let troubles = blocking(move || paused.check(SystemTime::now())).await;
-    ONCE.call_once(|| drop(tauri::async_runtime::spawn(run_errands(app))));
+    ONCE.call_once(|| {
+        tauri::async_runtime::spawn(going_on::run(app.clone()));
+        tauri::async_runtime::spawn(run_errands(app));
+    });
     troubles
 }
 
@@ -907,6 +953,16 @@ async fn publish<R: Runtime>(
         ),
     };
     with_session(session, |server| server.has_way(session, internet))?;
+    // The others have it from there, for when this computer is gone.
+    let host = if internet { &*P2P_HOST } else { &*LAN_HOST };
+    if let Some(to) = host
+        .lock()
+        .await
+        .as_ref()
+        .and_then(|h| h.invite(session).ok())
+    {
+        with_session(session, |server| server.bridge().is_at(session, to))?;
+    }
     let addresses: Vec<String> = lan_addresses().iter().map(Ipv4Addr::to_string).collect();
     let first = addresses.first().map_or("127.0.0.1", String::as_str);
     Ok(Published {
@@ -1249,6 +1305,7 @@ fn running(slot: &mut Option<Server>, own: Own, shares: bool) -> std::io::Result
         if let Some(paused) = own.paused {
             server.keep_files(paused);
         }
+        server.watches(going_on::all(&own.keys));
         server.sign_with(p2p::signs_with(own.keys));
         *slot = Some(server);
     }
@@ -1378,6 +1435,7 @@ pub async fn collab_reset() {
             host.shutdown();
         }
     }
+    going_on::clear();
     // The page opens the copies it wants again.
     if let Some(guests) = GUESTS.get().cloned() {
         let _ = blocking(move || guests.settle()).await;
@@ -1509,6 +1567,15 @@ pub async fn collab_connect_p2p<R: Runtime>(
         internet: can_host && !invite.is_nearby(),
         nearby: can_host && invite.is_nearby(),
     };
+    let watched = match keep.as_ref().filter(|_| can_host) {
+        Some(who) => going_on::Watched::new(&app, &who.id, ways).await,
+        None => None,
+    };
+    let at = match &watched {
+        Some(watched) => watched.latest(at),
+        None => at,
+    };
+    let (theirs, gone) = (watched.clone(), watched.clone());
     let guest = p2p::Guest {
         name,
         seat: seat.unwrap_or_default(),
@@ -1525,9 +1592,12 @@ pub async fn collab_connect_p2p<R: Runtime>(
         move |frame| {
             let keep = keep.as_ref().zip(guests.as_ref());
             match frame {
-                p2p::Frame::Text(data) => {
+                                p2p::Frame::Text(data) => {
                     if let Some((who, guests)) = keep {
                         guests.hear(who, Heard::Text(data.to_owned()));
+                    }
+                    if let Some(watched) = &theirs {
+                        watched.hears(data);
                     }
                     on_message.message(data);
                 }
@@ -1542,8 +1612,17 @@ pub async fn collab_connect_p2p<R: Runtime>(
         move |reason| {
             {
                 let mut clients = CLIENTS.lock().unwrap();
-                closed_cb.store(true, Ordering::Release);
+                                closed_cb.store(true, Ordering::Release);
                 clients.remove(&conn);
+                // Another one into it can have begun already.
+                let is_into = |c: &Conn, w: &going_on::Watched| {
+                    matches!(c, Conn::P2p(_, Some(s)) if *s == w.session)
+                };
+                if let Some(gone) = &gone {
+                    if !clients.values().any(|c| is_into(c, gone)) {
+                        gone.is_connected(false);
+                    }
+                }
             }
             on_closed.closed(reason);
         },
@@ -1556,11 +1635,19 @@ pub async fn collab_connect_p2p<R: Runtime>(
     )
     .await;
     JOINING.lock().unwrap().waiting.remove(&conn);
+    if let (Err(_), Some(_), Some(watched)) = (&joined, attempt, &watched) {
+        // Nobody opened it.
+        going_on::forget(&watched.session);
+    }
     let (client, token, seat) = joined?;
     {
         let mut clients = CLIENTS.lock().unwrap();
         if !closed.load(Ordering::Acquire) {
-            clients.insert(conn, Conn::P2p(client, ways));
+            if let Some(watched) = &watched {
+                watched.is_connected(true);
+            }
+            let session = watched.map(|w| w.session);
+            clients.insert(conn, Conn::P2p(client, session));
         }
     }
     if can_host {
@@ -1632,9 +1719,33 @@ pub async fn shared_kept_has_unsent<R: Runtime>(app: AppHandle<R>, id: String) -
     }
 }
 
+/// The copies that have something to bring to where their session is now, though nobody has them open (`Guests::leave`), by
+/// their ids in Shared with me. `closed`: someone just closed one, so only those that were in its way are there to open.
+#[tauri::command]
+pub async fn shared_kept_left<R: Runtime>(
+    app: AppHandle<R>,
+    closed: bool,
+) -> Result<Vec<String>, String> {
+    let (Some(guests), Some(paused)) = (guests(&app), paused(&app)) else {
+        return Ok(Vec::new());
+    };
+    blocking(move || {
+        let new = guests.bring_left(&paused);
+        if closed {
+            new
+        } else {
+            guests.left()
+        }
+    })
+    .await
+}
+
 /// A guest's tab closed, or with `forget` its sharing is over, and nothing of it stays.
 #[tauri::command]
 pub fn shared_kept_close<R: Runtime>(app: AppHandle<R>, id: String, forget: bool) {
+    if let Some((_, session)) = going_on::session_in(&id) {
+        going_on::forget(session);
+    }
     if let Some(guests) = guests(&app) {
         if forget {
             guests.forget(&id);
@@ -1711,6 +1822,7 @@ pub fn collab_send(request: Request<'_>) -> Result<(), String> {
     }
     let data = String::from_utf8(bytes.clone()).map_err(|_| "The message isn't UTF-8.")?;
     let clients = CLIENTS.lock().unwrap();
+
     match clients.get(&conn) {
         Some(c) if c.send(data) => Ok(()),
         _ => Err("Not connected.".into()),

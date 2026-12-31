@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use tokio::sync::Notify;
 
-use super::turns::Place;
+use super::turns::{Place, Signed};
 
 /// There may be something new to tell someone.
 pub static NEWS: Notify = Notify::const_new();
@@ -25,6 +25,29 @@ pub enum What {
     Passed,
     /// It has their session.
     Has,
+    /// It's in another turn than they may know of ([`went`]).
+    Went,
+}
+
+/// What others have to hear of a session that's in another turn now, and is at `now`: those who counted when it was lost, or
+/// whom its owner took it from, as `signed` says. (Its owner hears [`What::Has`].)
+pub fn went(session: &str, signed: &[Signed], now: &Place) -> Vec<Errand> {
+    let mut all: Vec<&str> = signed.iter().flat_map(Signed::others).collect();
+    all.sort_unstable();
+    all.dedup();
+    let errand = |to: &str| Errand {
+        session: session.to_owned(),
+        to: to.to_owned(),
+        what: What::Went,
+        place: Place {
+            pass: String::new(),
+            seat: String::new(),
+            ..now.clone()
+        },
+        seat: String::new(),
+    };
+    let others = all.into_iter().filter(|to| *to != now.to);
+    others.map(errand).collect()
 }
 
 /// Something to tell someone.
@@ -36,6 +59,9 @@ pub struct Errand {
     pub what: What,
     /// Where the session is. When it's here, `to` in it may have been another address of this computer's.
     pub place: Place,
+    /// For the document's owner: the seat they gave this person, so that they know who it is.
+    #[serde(default)]
+    pub seat: String,
 }
 
 /// What a computer knows of a session, for someone who told it something.
@@ -65,7 +91,7 @@ fn wait(tries: u32) -> Duration {
 /// How long until someone hears again what they know.
 const KNOWN: Duration = Duration::from_secs(15 * 60);
 
-type Key = (String, What, u64);
+type Key = (String, What, String, u64);
 
 /// When each errand is due.
 #[derive(Default)]
@@ -76,7 +102,8 @@ pub struct Schedule {
 
 impl Schedule {
     fn key(errand: &Errand) -> Key {
-        (errand.session.clone(), errand.what, errand.place.turn)
+        let to = errand.to.clone();
+        (errand.session.clone(), errand.what, to, errand.place.turn)
     }
 
     /// Those of `all` that are due now. The others that there ever were are forgotten.
@@ -119,6 +146,7 @@ mod tests {
                 turn,
                 ..Place::default()
             },
+            seat: String::new(),
         };
         let start = Instant::now();
         let mut now = start;

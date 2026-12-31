@@ -78,7 +78,7 @@ try {
   await lee.type('Lee has it.')
   await open(mia.page, plan)
   await mia.ready()
-  check('and Mia gets it from Lee, though it was Tom’s when she left', (await mia.live()) && (await mia.has('Tom has it.')) && (await mia.has('Lee has it.')))
+  check('and Mia gets it from Lee, though it was Tom’s when she left', (await mia.live()) && (await mia.has('Tom has it.')) && (await mia.has('Lee has it.')), JSON.stringify([await mia.share(), await lee.share()]).slice(0, 900))
 
   // ── The same while Tom's Writan is off, who was the only one she knew had it
   await tom.page.getByText('Plan', { exact: true }).first().click()

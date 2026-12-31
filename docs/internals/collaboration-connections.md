@@ -62,7 +62,7 @@ iroh asks the other side for a sign of life every 5 seconds, and both give up af
 
 ## Pausing and going on
 
-When the host closes the tab or quits, [someone else has the session](handing-over.md) until they're back. When nobody can, and after a crash, it's paused. Only **Stop sharing** ends it. The Share panel says so, since closing the tab used to end it.
+When the host closes the tab or quits, [someone else has the session](handing-over.md) until they're back. When nobody can, it's paused. After a crash it is too, until [the others go on without them](going-on.md). Only **Stop sharing** ends it. The Share panel says so, since closing the tab used to end it.
 
 **Pausing** has the same first steps as [stopping](#when-sharing-stops). Then `paused` goes out instead of `end`, and the session's file stays. The relay pauses as well when the host's page is gone without a word. Two kinds of session end instead: one only this computer's agents were in, and one [without a file](#the-session-on-disk), which couldn't go on.
 
@@ -192,5 +192,5 @@ A browser joins with the code like anyone else, through the guest's half of `p2p
 - `cargo test --lib -- collab` in `src-tauri` covers the relay, joining, the lookups and the session's file on slow, full and failing disks.
 - `src-tauri/relay` is the standalone relay, built from the app's own files without Tauri. With `--p2p` it shares over the internet and lets everyone in.
 - `tests/stress/ui/collab-resume.mjs`, `collab-resume-file.mjs` and `collab-resume-copies.mjs` kill the host and start it again. `collab-resume-guest.mjs` and `collab-resume-list.mjs` do that to a guest. The pages in them do what the app's do, with a real relay and real files (`shareAsApp` and `joinAsApp` in `harness.mjs`).
-- `tests/stress/ui/collab-handover.mjs`, `collab-handover-back.mjs` and `collab-handover-unsaved.mjs` have three people with a relay and files each (`appsTogether`), who close, quit and stop dead.
+- `tests/stress/ui/collab-handover.mjs`, `collab-handover-back.mjs` and `collab-handover-unsaved.mjs` have three people with a relay and files each (`appsTogether`), who close, quit and stop dead. In `collab-going-on.mjs` four of them lose each other.
 - `tests/stress/ui/collab-reconnect.mjs`, `collab-stop.mjs`, `collab-remove.mjs`, `collab-guest-quit.mjs` and `shared-with-me.mjs` cover the page.

@@ -5,7 +5,8 @@ When the person sharing closes their document, someone else in it has the sessio
 - **Closing always hands over,** without a question or a setting. It goes to whoever joined first and has the app. Browsers and agents never have it, since only the app keeps a copy.
 - **The owner gets it back by themselves** when they open the document.
 - **A stand-in can't let anyone in, remove anyone or end it.**
-- After a crash or a lost connection it's [paused](collaboration-connections.md#pausing-and-going-on), as when nobody else can have it.
+- When nobody else can have it, it's [paused](collaboration-connections.md#pausing-and-going-on).
+- After a crash or a lost connection nobody hands anything over, and the others may [go on without them](going-on.md).
 
 ## Turns
 
@@ -35,7 +36,7 @@ Computers stop at bad moments, and people are away when it moves. Two errands ru
 
 Someone who missed `moved` asks where it was last and at the owner's in turn, and hears `moved` from whoever passed it on. They bring the pass along. A page asks its own Writan first, which may know more.
 
-**The owner believes a holder only with proof.** Anyone who was let in could claim the session. So each computer that passes it on signs where to with the key of its own address, and the owner follows these from the address in its own file (`leads` in `turns.rs`).
+**The owner believes a holder only with proof.** Anyone who was let in could claim the session. So each computer that passes it on signs where to with the key of its own address, and the owner follows these from the address in its own file ([who believes what](going-on.md#who-believes-what)).
 
 **Whoever brings a pass can't say anything else with it.** Every guest hears it, and one could name another address or leave out the proof. The new holder could then never convince the owner. So it takes its address from its own file, and a pass without the right signatures opens nothing (`Offer::held`).
 
@@ -49,22 +50,25 @@ A stand-in's Writan can hold a session with no page in it: the tab closed just b
 
 - **The owner's seats never change.** They're what people have in their list, and someone can be away while the session goes to others and back. The owner keeps to its own list, whatever a stand-in says: nobody was let in or removed meanwhile.
 - **A stand-in never learns them,** or it could come to the owner as anyone. Everyone gets another seat that's only good there, and the stand-in has the hashes. A computer that gets the session a second time still knows the ones from the first, as someone may have been away since.
+- **A place without a seat is no help,** and a page doesn't go there, unless it already has one for whoever would [go on](going-on.md#what-everyone-has-beforehand) from that turn. Only the owner's own computer ever gets to see the seat they gave out.
+- **A computer that knows a seat won't do says so** (`no-seat`), also with the document closed. Whoever comes with one from an earlier turn then takes the right one from someone else.
 - **The owner's page is the host only once it's connected.** A save of its file just before couldn't be noted in the session, and would look like someone else's change the next time it's opened.
 - **Whoever gets a session makes up its keys.** With the host key it would stay the last one's. Whoever comes in with a seat is a guest, whatever they say.
 - **Guests don't believe `end`, `removed` or `no-session` from a stand-in.** They ask the owner. A holder that hears from the owner's Writan that there's no such session ends it, and everyone keeps their copy.
 
 ## What must always hold
 
-1. One computer at most serves a turn, and never an earlier one after a later.
-2. A change that someone heard was taken is in every later turn.
-3. Nothing stays held once nobody is asked and the holder isn't closing.
-4. When every Writan runs and they reach each other, everyone who has it open ends up in one session: the owner's if they have it open, or else the holder's.
+1. One computer at most serves a turn. One that hears of a later turn, with the proof, never serves an earlier one again.
+2. A change that someone heard was taken is in the latest turn exactly once, when whoever has it ran and reached the others, or somebody was told that it couldn't be merged.
+3. Nobody lets go of a change before it's in the latest turn.
+4. Nothing stays held once nobody is asked and the holder isn't closing.
+5. When every Writan runs and they reach each other, everyone who has it open ends up in one session: the owner's if they have it open, or else the holder's.
 
-`src-tauri/src/collab/simulation.rs` checks these. It has four computers with the app's own relays, files and errands, and stops, disconnects and restarts them in random orders. Run more of them with `PROPTEST_CASES=5000`. Orders that chance seldom finds have a test of their own. Its pages are made up, so a change to what `session.ts` does when the session moves belongs there too.
+`src-tauri/src/collab/simulation.rs` checks these. It has five computers with the app's own relays, files and errands, one of them a browser, and stops, disconnects and restarts them in random orders. Run more of them with `PROPTEST_CASES=5000`. Orders that chance seldom finds have a test of their own. Its pages are made up, so a change to what `session.ts` does when the session moves belongs there too.
 
 ## Limits
 
-- **Nobody goes on without the holder.** If it never comes back, the owner has their last version, and can save that as a copy. Starting again from an older file would be the only way to two histories.
+
 - Someone who missed `moved` waits while neither the owner's Writan nor the one that passed it on can be reached.
 - On a network without internet, a computer with a new address isn't found.
 - A computer whose `endpoint.key` can't be read is never given a session, since nobody would find it after a restart. Its owner then goes on as a guest in their own document.

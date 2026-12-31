@@ -48,12 +48,13 @@ use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 
 use super::client::MAX_INCOMING;
 use super::directory;
-use super::errands::{Errand, What, Whereabouts};
-use super::relay::{hashed, Bytes, Seat, Signs, Ways, BINARY_MAGIC, MAX_FRAME};
+use super::errands::{Errand, Whereabouts};
+use super::lost;
+use super::relay::{hashed, Bytes, Seat, Ways, BINARY_MAGIC, MAX_FRAME};
 use super::server::RelayBridge;
 use super::socket::{Cmd, WRITE_TIMEOUT};
 use super::store::{create_private, create_root, open_private, publish};
-use super::turns::{Place, Signed};
+use super::turns::{Keys, Place};
 use refusals::{dial_error, refusal, HUNG_UP, UNEXPECTED};
 
 /// The browser's guest compiles this file too, and formats it.
@@ -79,7 +80,7 @@ pub const SCHEME: &str = "writan-p2p://";
 
 /// A guest's first frame, before they're let in, is at most this long. Most of it can be who passed a session on
 /// to where (`Place::signed`): that's room for some 200 of them, since its owner last had it.
-const MAX_JOIN_FRAME: usize = 64 << 10;
+const MAX_JOIN_FRAME: usize = 256 << 10;
 /// Dialing, opening the stream and sending the code take at most this long.
 const HANDSHAKE: Duration = Duration::from_secs(15);
 /// How long a guest waits for the host to let them in.
@@ -95,6 +96,8 @@ pub const OFFLINE: &str = "Couldn't reach the internet relays.";
 /// It's also QUIC's own limit, of which the shorter of the two sides' counts, so the host's holds
 /// for guests in a browser too. iroh's is 30.
 const SILENCE: Duration = Duration::from_secs(12);
+/// The longest anyone waits for someone who may not be there either ([`P2pHost::ask`]).
+const ASKS: Duration = Duration::from_secs(5);
 /// What's still being sent when a stream ends gets this long to arrive.
 const DRAIN: Duration = Duration::from_secs(2);
 /// Guests that haven't said hello to the relay yet, at once, across sessions.
@@ -264,16 +267,14 @@ pub fn address((internet, nearby): &(SecretKey, SecretKey), ways: Ways, session:
     encode_invite(&entry).unwrap_or_default()
 }
 
-/// Signs where a session goes from here with the key of the address it's at, one of [`identity`]'s.
-pub fn signs_with((internet, nearby): (SecretKey, SecretKey)) -> Signs {
-    Arc::new(move |at, session, turn, to| {
-        let id = |invite: &str| Some(parse_invite(invite).ok()?.addr.id);
-        let (at, to) = (id(at)?, id(to)?);
-        let key = [&internet, &nearby]
-            .into_iter()
-            .find(|k| k.public() == at)?;
-        Some(Signed::new(key, session, turn, to))
-    })
+/// The address an invite is to.
+pub fn id_of(invite: &str) -> Option<EndpointId> {
+    Some(parse_invite(invite).ok()?.addr.id)
+}
+
+/// What signs for the addresses that [`identity`] gives.
+pub fn signs_with((internet, nearby): (SecretKey, SecretKey)) -> Keys {
+    Keys::new([internet, nearby], id_of)
 }
 
 fn read_secret(path: &Path) -> io::Result<[u8; 32]> {
@@ -347,6 +348,9 @@ struct Join {
     /// It's only an errand (`errands.rs`): nobody wants to come in.
     #[serde(default, skip_serializing_if = "is_false")]
     tells: bool,
+    /// They lost whoever has the session, and ask whether they can go on (`lost.rs`). Nothing else then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lost: Option<lost::Ask>,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -377,6 +381,9 @@ struct Answer {
     /// What this computer knows of it, for an errand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     knows: Option<Whereabouts>,
+    /// The same for someone who lost whoever had it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lost: Option<lost::Answer>,
 }
 
 async fn answer(send: &mut SendStream, a: &Answer) -> Result<(), String> {
@@ -568,27 +575,43 @@ impl P2pHost {
 
     /// An invite to `session` for someone who has a seat there: its key lets nobody in.
     pub fn invite(&self, session: &str) -> Result<String, String> {
-        encode_invite(&DirectoryEntry {
-            addr: self.endpoint.addr(),
-            session: session.to_owned(),
-            key: String::new(),
-            build: self.build(),
-        })
+        invite(&self.endpoint, self.build(), session)
     }
 
-    /// Tells someone something about a session (`errands.rs`), and gives what they know of it.
-    pub async fn tell(&self, errand: Errand) -> Result<Whereabouts, String> {
-        let to = parse_invite(&errand.to)?;
+    /// Tells someone something about a session (`errands.rs`), and gives what they know of it, and where it is if that's a
+    /// later turn.
+    pub async fn tell(&self, errand: Errand) -> Result<(Whereabouts, Option<Place>), String> {
         let mut place = errand.place;
-        if errand.what == What::Has {
+        if id_of(&place.to) == Some(self.id()) {
+            // As it's reached now.
             place.to = self.invite(&errand.session)?;
         }
         let join = Join {
             session: errand.session,
             at: Some(place),
             tells: true,
+            seat: errand.seat,
             ..Join::default()
         };
+        let answer = self.say(&errand.to, &join, HANDSHAKE).await?;
+        let later = answer.at;
+        answer.knows.map(|knows| (knows, later)).ok_or(answer.error)
+    }
+
+    /// Asks someone in a session, as they lost whoever has it too, or as they're the one who had it.
+    pub async fn ask(&self, to: &str, ask: lost::Ask) -> Result<lost::Answer, String> {
+        let join = Join {
+            session: ask.session.clone(),
+            lost: Some(ask),
+            ..Join::default()
+        };
+        let answer = self.say(to, &join, ASKS).await?;
+        answer.lost.ok_or(answer.error)
+    }
+
+    /// Dials an invite to say one thing and hear one.
+    async fn say(&self, to: &str, join: &Join, wait: Duration) -> Result<Answer, String> {
+        let to = parse_invite(to)?;
         let asked = async {
             let conn = self.endpoint.connect(to.addr, ALPN).await;
             let conn = conn.map_err(|e| e.to_string())?;
@@ -597,11 +620,9 @@ impl P2pHost {
             write_frame(&mut send, join.as_bytes()).await?;
             let text = read_frame(&mut recv, MAX_JOIN_FRAME).await?;
             conn.close(0u32.into(), b"");
-            let answer: Answer =
-                serde_json::from_str(&text.ok_or(HUNG_UP)?).map_err(|e| e.to_string())?;
-            answer.knows.ok_or(answer.error)
+            serde_json::from_str(&text.ok_or(HUNG_UP)?).map_err(|e| e.to_string())
         };
-        let asked = tokio::time::timeout(HANDSHAKE, asked).await;
+        let asked = tokio::time::timeout(wait, asked).await;
         asked.unwrap_or_else(|_| Err("They didn't answer.".into()))
     }
 
@@ -660,7 +681,7 @@ impl P2pHost {
                 };
                 let (inner, bridge, events) = (shared.clone(), theirs.clone(), events.clone());
                 inner.lock().unwrap().came = true;
-                tokio::spawn(peer(incoming, permit, inner, bridge, events));
+                tokio::spawn(peer(ep.clone(), incoming, permit, inner, bridge, events));
             }
         });
         let renew = tokio::spawn(renew_codes(inner.clone(), every));
@@ -987,8 +1008,19 @@ fn clean_name(name: &str) -> String {
     }
 }
 
+/// [`P2pHost::invite`].
+fn invite(endpoint: &Endpoint, build: Build, session: &str) -> Result<String, String> {
+    encode_invite(&DirectoryEntry {
+        addr: endpoint.addr(),
+        session: session.to_owned(),
+        key: String::new(),
+        build,
+    })
+}
+
 /// One guest: the code, the host's approval, then the relay.
 async fn peer(
+    endpoint: Endpoint,
     incoming: Incoming,
     permit: OwnedSemaphorePermit,
     inner: Shared,
@@ -1005,7 +1037,10 @@ async fn peer(
     let Ok(Some((conn, mut send, recv, text))) = opened else {
         return;
     };
-    let admitted = admit(&conn, &mut send, &text, &inner, &bridge, &*events).await;
+    let admitted = admit(
+        &endpoint, &conn, &mut send, &text, &inner, &bridge, &*events,
+    )
+    .await;
     match admitted {
         Some((session, seat)) => relay(&conn, send, recv, &session, seat, &bridge, permit).await,
         None => finish(&mut send).await,
@@ -1015,6 +1050,7 @@ async fn peer(
 
 /// Answers a guest's `Join`. The session they're let into and the hash of their seat, if they are.
 async fn admit(
+    endpoint: &Endpoint,
     conn: &Connection,
     send: &mut SendStream,
     text: &str,
@@ -1026,26 +1062,44 @@ async fn admit(
         let _ = answer(send, &refuse("bad-message")).await;
         return None;
     };
+    if let Some(ask) = join.lost {
+        let (theirs, from) = (bridge.clone(), conn.remote_id());
+        let answered =
+            tokio::task::spawn_blocking(move || theirs.is_asked(&ask, from, lost::now()));
+        let told = Answer {
+            lost: Some(answered.await.unwrap_or(lost::Answer::No)),
+            ..Answer::default()
+        };
+        let _ = answer(send, &told).await;
+        return None;
+    }
     if join.at.is_some() || join.can_host {
         let (theirs, session, at) = (bridge.clone(), join.session.clone(), join.at.clone());
         let seat = hashed(&join.seat);
         let from = conn.remote_id();
         let (wakes, tells) = (join.can_host && !join.tells, join.tells);
+        let build = inner.lock().unwrap().build.clone();
+        let me = invite(endpoint, build, &session).ok();
         // These read and write files.
         let done = tokio::task::spawn_blocking(move || {
-            let known = at.map(|at| {
+            let known = at.as_ref().map(|at| {
                 let by_holder = parse_invite(&at.to).is_ok_and(|to| to.addr.id == from);
-                theirs.hear(&session, &at, tells && by_holder)
+                theirs.hear(&session, at, tells && by_holder)
             });
-            (known, wakes.then(|| theirs.wake(&session, &seat)).flatten())
+            let later = at
+                .filter(|_| tells)
+                .and_then(|at| theirs.later(&session, &at, from, &seat));
+            let token = wakes.then(|| theirs.wake(&session, &seat, me)).flatten();
+            (known, token, later)
         });
-        let (known, token) = done.await.unwrap_or_default();
+        let (known, token, later) = done.await.unwrap_or_default();
         if known.as_ref().is_some_and(|(_, news)| *news) {
             events.heard(&join.session);
         }
         if join.tells {
             let told = Answer {
                 knows: Some(known.map_or(Whereabouts::Unclear, |(known, _)| known)),
+                at: later,
                 ..Answer::default()
             };
             let _ = answer(send, &told).await;
@@ -1063,6 +1117,10 @@ async fn admit(
             ..refuse("moved")
         };
         let _ = answer(send, &moved).await;
+        return None;
+    }
+    if !join.seat.is_empty() && bridge.refuses(&join.session, &hashed(&join.seat)) {
+        let _ = answer(send, &refuse("no-seat")).await;
         return None;
     }
     // Its host closed it a moment ago, so nobody's seat is known, though it still is.
@@ -1478,6 +1536,7 @@ async fn join(
             at: guest.at,
             can_host: guest.can_host,
             tells: false,
+            lost: None,
         };
         write_frame(
             &mut send,
@@ -2525,19 +2584,19 @@ mod tests {
             let errands = lees.server.bridge().errands();
             assert_eq!(errands.len(), 1);
             let known = lees.host.tell(errands[0].clone()).await;
-            assert_eq!(known, Ok(Whereabouts::There(1)));
+            assert_eq!(known, Ok((Whereabouts::There(1), None)));
             let [bring] = &bridge.errands()[..] else {
                 panic!("the owner's has nothing to tell");
             };
-            let known = owners_host.tell(bring.clone()).await.unwrap();
+            let (known, _) = owners_host.tell(bring.clone()).await.unwrap();
             assert_eq!(known, Whereabouts::Here(1));
-            bridge.told(bring, &known);
+            bridge.told(bring, &known, None);
             assert!(bridge.errands().is_empty());
             // The owner ended it.
             owners.paused.answer("doc", true).unwrap();
-            let known = lees.host.tell(errands[0].clone()).await.unwrap();
+            let (known, _) = lees.host.tell(errands[0].clone()).await.unwrap();
             assert_eq!(known, Whereabouts::Unknown);
-            lees.server.bridge().told(&errands[0], &known);
+            lees.server.bridge().told(&errands[0], &known, None);
             assert!(!lees.server.has_session("doc"));
             drop(kim);
         });

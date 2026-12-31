@@ -195,6 +195,14 @@ export async function startRelay(args = [], { port: wanted = 0 } = {}) {
   const url = `ws://127.0.0.1:${port}`
   const waiting = new Map()
   let commands = 0
+  // The test doesn't wait for an answer from one that's gone. Its page does (`fromPage`), as its Writan stopped with it.
+  let gone = false
+  child.once('exit', () => {
+    gone = true
+    for (const answer of waiting.values()) answer({ error: 'The relay stopped.', gone: true })
+    waiting.clear()
+  })
+  child.stdin?.on('error', () => {})
   let rest = ''
   child.stdout.on('data', (chunk) => {
     const lines = (rest + chunk).split('\n')
@@ -208,10 +216,15 @@ export async function startRelay(args = [], { port: wanted = 0 } = {}) {
   /** With `--commands`: does what the app's page asks of Rust, and gives `{ ok }` or `{ error }`. */
   const command = (cmd, args = {}) =>
     new Promise((resolve) => {
+      if (gone) return resolve({ error: 'The relay stopped.', gone: true })
       const id = ++commands
       waiting.set(id, resolve)
       child.stdin.write(`${JSON.stringify({ ...args, id, cmd })}\n`)
     })
+  const fromPage = async (cmd, args) => {
+    const said = await command(cmd, args)
+    return said.gone ? new Promise(() => {}) : said
+  }
   /** Stops it dead, as when the computer it's on loses power. */
   const kill = () =>
     new Promise((resolve) => {
@@ -221,7 +234,7 @@ export async function startRelay(args = [], { port: wanted = 0 } = {}) {
   /** Stops it from hearing or saying anything until it thaws. Not on Windows. */
   const freeze = () => child.kill('SIGSTOP')
   const thaw = () => child.kill('SIGCONT')
-  return { url, port, id, command, kill, freeze, thaw, mcp: `http://127.0.0.1:${port}/mcp/agents-test-token`, share: (page) => page.addInitScript((relay) => localStorage.setItem('workspace.collabRelay', relay), url) }
+  return { url, port, id, command, fromPage, kill, freeze, thaw, mcp: `http://127.0.0.1:${port}/mcp/agents-test-token`, share: (page) => page.addInitScript((relay) => localStorage.setItem('workspace.collabRelay', relay), url) }
 }
 
 /**
@@ -231,7 +244,7 @@ export async function startRelay(args = [], { port: wanted = 0 } = {}) {
  * with the link. The page's `__native.publish` can be set to an error for codes to fail with.
  */
 export async function shareAsApp(context, page, relay) {
-  await context.exposeBinding('__relay', (_, cmd, args) => relay().command(cmd, args))
+  await context.exposeBinding('__relay', (_, cmd, args) => relay().fromPage(cmd, args))
   await context.exposeBinding('__write', (_, path, data) => writeFileSync(path, Buffer.from(data, 'base64')))
   await context.exposeBinding('__rename', (_, path, name) => renameSync(path, join(dirname(path), name)))
   await page.addInitScript(() => {
@@ -331,7 +344,7 @@ export async function joinAsApp(context, page, { invite, keep, refusal }) {
   const tokens = new Map()
   const session = (url) => JSON.parse(Buffer.from(url.replace('writan-p2p://', ''), 'base64url')).session
   await context.exposeBinding('__guest', async (_, cmd, args) => {
-    if (cmd.startsWith('kept_')) return keep().command(cmd, args)
+    if (cmd.startsWith('kept_')) return keep().fromPage(cmd, args)
     if (cmd === 'find') {
       const [, id, token] = /\/v1\/([^?]+)\?token=(.*)/.exec(await invite())
       tokens.set(id, token)
@@ -810,8 +823,13 @@ export async function appsTogether(name, count) {
   const inviteTo = (i, session) => `writan-p2p://${Buffer.from(JSON.stringify({ addr: { id: relays[i].id, addrs: [] }, session, key: '', engine, version: '1.0.0' })).toString('base64url')}`
   const entryOf = (url) => JSON.parse(Buffer.from(url.replace('writan-p2p://', ''), 'base64url'))
   const appAt = (url) => relays.findIndex((relay) => relay.id === entryOf(url).addr.id)
-  /** Whose computer nobody can reach now. */
+  /** Whose computer nobody can reach now, and which network each is on: only those on the same one reach each other. */
   const away = new Set()
+  const nets = relays.map(() => 0)
+  const reaches = (from, to) => to >= 0 && !away.has(from) && !away.has(to) && nets[from] === nets[to]
+  /** How far the clock of `lost.rs` is ahead, so that a test needn't wait for a minute. */
+  let ahead = 0
+  const now = () => Date.now() + ahead
   /** Someone's Writan heard where a session is. */
   const heard = (i, session) => pages[i].page.evaluate((s) => window.__news?.(s), session).catch(() => {})
   /** What the app does in the background (`run_errands` in mod.rs), more often. */
@@ -821,38 +839,82 @@ export async function appsTogether(name, count) {
       const { ok: all = [] } = await relay.command('turn_errands')
       for (const errand of all) {
         const to = appAt(errand.to)
-        if (away.has(to) || away.has(i)) continue
-        const place = errand.what === 'has' ? { ...errand.place, to: inviteTo(i, errand.session) } : errand.place
-        const { ok } = await relays[to].command('turn_tell', { ...errand, place })
+        if (!reaches(i, to)) continue
+        const place = appAt(errand.place.to) === i ? { ...errand.place, to: inviteTo(i, errand.session) } : errand.place
+        const { ok } = await relays[to].command('turn_tell', { ...errand, place, from: relay.id })
         if (ok?.news) await heard(to, errand.session)
-        await relay.command('turn_told', { errand, known: ok.known })
+        await relay.command('turn_told', { errand, known: ok.known, later: ok.later })
+        if (ok.later) await heard(i, errand.session)
       }
     }
   }
-  const tells = setInterval(() => void errands().catch(() => {}), 500)
-  tells.unref()
+  /** What it does about a session whose holder is lost (`run` in going_on.rs). */
+  let rounds = 0
+  const going = async () => {
+    rounds++
+    for (const [i, relay] of relays.entries()) {
+      if (away.has(i)) continue
+      const { ok: asks = [] } = await relay.command('lost_asks', { now: now(), random: Math.floor(Math.random() * 2 ** 32) })
+      for (const { ask, me, others } of asks) {
+        for (const [who, invite] of others) {
+          const to = appAt(invite)
+          if (!reaches(i, to)) continue
+          const { ok: answer } = await relays[to].command('lost_asked', { ask, from: me, now: now() })
+          const { ok: news } = await relay.command('lost_answered', { ask, who, answer, now: now() })
+          if (news) await heard(i, ask.session)
+        }
+      }
+      const { ok: goes = [] } = await relay.command('lost_goes', { now: now() })
+      for (const { session, copy, own } of goes) {
+        const at = lists[i].find((d) => d.id === copy)
+        const { error } = await relay.command('lost_go', { session, now: now(), home: own ? null : { invite: at.invite, seat: at.seat } })
+        if (error) console.log(`app ${i} couldn’t go on: ${error}`)
+        else await heard(i, session)
+      }
+    }
+  }
+  /** One after another, as each waits for the one before. */
+  const often = (job) => {
+    const run = () => void job().catch(() => {}).then(() => setTimeout(run, 500).unref())
+    run()
+  }
+  const lists = relays.map(() => [])
+  /** Who can't have a session that's offered to them, as when they aren't online. */
+  const cannot = new Set()
+  /** How many count, as each heard it since they connected last. */
+  const counts = relays.map(() => 0)
+  often(errands)
+  often(going)
   let shared = null
   let seats = 0
   await Promise.all(
     pages.map(async ({ context, page }, i) => {
-      const list = []
+      const list = lists[i]
       await shareAsApp(context, page, () => relays[i])
       await context.exposeBinding('__person', async (_, cmd, a) => {
-        const own = (command, rest) => relays[i].command(command, rest)
+        const own = (command, rest) => relays[i].fromPage(command, rest)
         if (cmd === 'find') return { ok: inviteTo(shared.by, shared.session) }
         if (cmd === 'way') {
           const { session } = entryOf(a.url)
           const at = appAt(a.url)
-          if (away.has(at) || away.has(i)) return { error: { code: null, message: 'Couldn’t reach the person sharing.' } }
+          if (!reaches(i, at)) return { error: { code: null, message: 'Couldn’t reach the person sharing.' } }
           const { ok } = await relays[at].command('way', { session, seat: a.seat ?? '', at: a.at, canHost: a.canHost })
           if (ok.news) await heard(at, session)
           if (ok.token) return { ok: { url: `ws://127.0.0.1:${relays[at].port}/v1/${session}`, token: ok.token, seat: a.seat || `seat-${++seats}` } }
           return { error: ok.at ? { code: 'moved', message: 'moved', at: ok.at } : { code: ok.code, message: ok.code } }
         }
+        if (cmd === 'turn_ready' && cannot.has(i)) return { error: 'Couldn’t reach the internet relays.' }
         if (cmd === 'turn_ready') {
           const { error } = await own(cmd, a)
           return error ? { error } : { ok: inviteTo(i, JSON.parse(a.offer).session) }
         }
+        if (cmd === 'reached') {
+          const session = a.id.split('/')[1]
+          return own('turn_reached', { session, client: a.client, to: inviteTo(i, session) })
+        }
+        if (cmd === 'lost_connected') counts[i] = 0
+        if (cmd === 'lost_hears') counts[i] = JSON.parse(a.text).roster?.who.length ?? 0
+        if (cmd.startsWith('lost_')) return own(cmd, { ...a, now: now() })
         if (cmd.startsWith('turn_') || cmd.startsWith('kept_')) return own(cmd, a)
         const at = list.findIndex((d) => d.id === a?.id)
         if (cmd === 'keep') {
@@ -880,7 +942,10 @@ export async function appsTogether(name, count) {
           for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768))
           return btoa(text)
         }
-        const open = async (url, seat, { keep, events }) => {
+        // Those that can't be reached any more, by their port.
+        window.__cut = (ports) => conns.forEach(({ ws }) => ports.includes(Number(new URL(ws.url).port)) && ws.close())
+        window.__cuts = () => [...conns.values()].some(({ ws }) => ws.readyState === WebSocket.CLOSING)
+        const open = async (url, seat, { keep, events }, session) => {
           const ws = new WebSocket(url)
           ws.binaryType = 'arraybuffer'
           await new Promise((resolve, reject) => {
@@ -892,10 +957,23 @@ export async function appsTogether(name, count) {
           ws.onmessage = ({ data }) => {
             const text = typeof data === 'string'
             if (keep) void window.__person('kept_hear', { who: keep, ...(text ? { text: data } : { binary: base64(new Uint8Array(data)) }) })
+            if (session && text && data.startsWith('{"t":"next",')) void window.__person('lost_hears', { session, text: data })
             events.onmessage(text ? new TextEncoder().encode(data).buffer : data)
           }
-          ws.onclose = () => events.onmessage({ closed: 'closed' })
+          ws.onclose = () => {
+            conns.delete(conn)
+            const another = [...conns.values()].some((c) => c.session === session)
+            if (session && !another) window.__said = window.__person('lost_connected', { session, there: false })
+            events.onmessage({ closed: 'closed' })
+          }
+          conns.get(conn).session = session
+          if (session) await window.__person('lost_connected', { session, there: true })
           return conn
+        }
+        // It can get a code there again.
+        const here = (held) => {
+          if (held) window.__native.sessions.set(held.session, { url: held.localUrl, token: held.token })
+          return held
         }
         const listeners = []
         window.__news = (session) => listeners.forEach((f) => f({ event: 'collab-heard', id: 0, payload: session }))
@@ -905,9 +983,14 @@ export async function appsTogether(name, count) {
             case 'collab_find':
               return ask('find')
             case 'collab_connect_p2p': {
-              const { url, token, seat } = await ask('way', { url: args.url, seat: args.seat, at: args.at, canHost: !!args.keep && !args.agent })
-              return { conn: await open(url, seat, args), token, seat }
+              const doc = args.agent ? undefined : args.keep?.id
+              const latest = doc && (await ask('lost_watch', { doc }))
+              const at = latest && latest.turn > (args.at?.turn ?? 0) ? latest : args.at
+              const { url, token, seat } = await ask('way', { url: args.url, seat: args.seat, at, canHost: !!doc })
+              return { conn: await open(url, seat, args, doc?.split('/')[1]), token, seat }
             }
+            case 'collab_reached':
+              return ask('reached', args)
             case 'collab_connect':
               if (args.keep) return open(args.url, null, args)
               break
@@ -929,12 +1012,17 @@ export async function appsTogether(name, count) {
               break
             case 'collab_ready':
               return ask('turn_ready', { ...args, doc: args.id })
+            case 'collab_known': {
+              const now = await ask('turn_known', args)
+              if (now?.here) here(now.here)
+              if (args.own && now?.there) await ask('lost_watch', { doc: `own/${args.session}` })
+              return now
+            }
             case 'collab_forget':
-            case 'collab_known':
             case 'collab_follow':
               return ask(cmd.replace('collab_', 'turn_'), args)
             case 'collab_held':
-              return ask('turn_held', { doc: args.id })
+              return here(await ask('turn_held', { doc: args.id }))
             case 'shared_with_me':
               return ask('list')
             case 'shared_with_me_open':
@@ -949,9 +1037,13 @@ export async function appsTogether(name, count) {
             }
             case 'shared_kept_check':
               return ask('kept_check', { days: 0 })
+            case 'shared_kept_left':
+              return ask('turn_left', args)
+            case 'shared_kept_close':
+              await ask('lost_forget', { doc: args.id })
+              return ask('kept_close', { ...args, doc: args.id })
             case 'shared_kept_unsent':
             case 'shared_kept_has_unsent':
-            case 'shared_kept_close':
             case 'shared_kept_longer':
               return ask(cmd.replace('shared_', ''), { ...args, doc: args.id })
           }
@@ -985,6 +1077,18 @@ export async function appsTogether(name, count) {
         await people[i].start()
       },
       stop: async () => {
+        // With what was open, for crash recovery, and once its files have everything.
+        const isKept = () => page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.every((t) => window.__workspace.collabHooks.session(t.id)?.all !== false))
+        await settled(isKept, Boolean)
+        await page.evaluate(() => window.__writeRecovery())
+        const isForgotten = () =>
+          page.evaluate(async () => {
+            const db = await new Promise((ok) => (indexedDB.open('writan-recovery').onsuccess = (e) => ok(e.target.result)))
+            const ids = db.objectStoreNames.contains('docs') ? await new Promise((ok) => (db.transaction('docs').objectStore('docs').getAllKeys().onsuccess = (e) => ok(e.target.result))) : []
+            db.close()
+            return ids.every((id) => window.__workspace.useWorkspace.getState().tabs.some((t) => t.id === id))
+          })
+        await settled(isForgotten, Boolean)
         away.add(i)
         await relays[i].kill()
         // Something of the same origin that isn't Writan.
@@ -1017,6 +1121,19 @@ export async function appsTogether(name, count) {
       },
     }
   })
-  return { dir, people, away, session: () => shared.session }
+  /** Puts them on networks that don't reach each other, such as `[[0], [1, 2]]`, or all on one with nothing. */
+  const split = async (groups = [relays.map((_, i) => i)]) => {
+    groups.forEach((group, net) => group.forEach((i) => (nets[i] = net)))
+    await Promise.all(pages.map(({ page }, i) => page.evaluate((ports) => window.__cut?.(ports), relays.filter((_, to) => to !== i && !reaches(i, to)).map((r) => r.port))))
+    // Each of them has to know it before time passes.
+    await Promise.all(pages.map(({ page }) => page.waitForFunction(() => !window.__cuts?.()).then(() => page.evaluate(() => window.__said))))
+  }
+  /** Time passes for whoever lost the holder of a session, once each of them has seen that. */
+  const later = async (seconds) => {
+    const now = rounds
+    await settled(() => rounds, (n) => n > now + 1, 20_000)
+    ahead += seconds * 1000
+  }
+  return { dir, people, away, cannot, counts, split, later, session: () => shared.session }
 }
 
