@@ -1,0 +1,54 @@
+/* The smart sidebar fits: what has no room is under More. */
+.sidebar-scroll:has(.smart-blocks) {
+  overflow: hidden;
+}
+
+.sheet-blocks:has(.smart-blocks) {
+  flex: 1;
+  min-height: 0;
+}
+
+.sidebar-scroll > .sheet-blocks:has(.smart-blocks) {
+  flex-shrink: 1;
+}
+
+.smart-blocks {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sidebar-scroll > .smart-blocks {
+  flex-shrink: 1;
+}
+
+.smart-room {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.smart-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Some blocks are two sections. */
+.smart-list > div {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.smart-list > div:empty {
+  display: none;
+}
+
+.smart-more {
+  flex: none;
+  justify-content: space-between;
+  background: var(--block);
+}

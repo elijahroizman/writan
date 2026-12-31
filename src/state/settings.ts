@@ -39,6 +39,8 @@ export interface LabsSettings {
   pdfTables: boolean
   /** The Office inspectors have an Edit and a Document tab, and other blocks. */
   tabbedSidebars: boolean
+  /** The Office inspectors show the blocks a small model picks, on one page that doesn't scroll. */
+  smartSidebar: boolean
 }
 
 export type SidebarsSettings = Record<SidebarKind, SidebarConfig>
@@ -356,7 +358,7 @@ export const DEFAULT_SETTINGS: Settings = {
   recentDays: 30,
   sidebars: validateSidebars(INSPECTOR_BLOCKS),
   tabbedSidebars: null,
-  labs: { pdfTables: false, tabbedSidebars: false },
+  labs: { pdfTables: false, tabbedSidebars: false, smartSidebar: false },
 }
 
 const KEY = 'workspace.settings'
@@ -390,7 +392,7 @@ function load(): Settings {
     const stored = validateSidebars(INSPECTOR_BLOCKS, parsed.sidebars)
     const sidebars = version < VERSION ? upgradeSidebars(stored, parsed.sidebars, version) : stored
     const on = (lab: keyof LabsSettings) => isRecord(parsed.labs) && parsed.labs[lab] === true
-    const labs = { pdfTables: on('pdfTables'), tabbedSidebars: on('tabbedSidebars') }
+    const labs = { pdfTables: on('pdfTables'), tabbedSidebars: on('tabbedSidebars'), smartSidebar: on('smartSidebar') }
     const tabbed = version === 5 ? parsed.sidebars : parsed.tabbedSidebars
     const tabbedSidebars = isRecord(tabbed) ? validateSidebars(TABBED_BLOCKS, tabbed) : labs.tabbedSidebars ? addTabs(sidebars) : null
     if (!isRecord(parsed.autosave)) return { ...DEFAULT_SETTINGS, appIcon, previewDelay, history, recentDays, sidebars, tabbedSidebars, labs }
@@ -489,4 +491,5 @@ export const useSettings = create<SettingsState>((set, get) => ({
   },
 }))
 
-export const useTabbedSidebars = () => useSettings((s) => s.labs.tabbedSidebars)
+/** Whether the Office inspectors have the smaller blocks, which both Labs' sidebars are made of. */
+export const useTabbedSidebars = () => useSettings((s) => s.labs.tabbedSidebars || s.labs.smartSidebar)

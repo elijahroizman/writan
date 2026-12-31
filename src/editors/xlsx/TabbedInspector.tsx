@@ -14,6 +14,8 @@ import { keyLabel } from '../../lib/keys'
 import { preloadable } from '../../lib/preloadable'
 import type { ThemeColors } from '../../lib/themeColors'
 import { withKeys } from '../../state/shortcuts'
+import type { Moment } from '../smart/choose'
+import { useSettings } from '../../state/settings'
 import { Act, ActGrid, ColorDots, FormatPainter, InsertBlock, TabbedBlocks, TEXT_COLORS, Tools } from '../blocks'
 import type { CommentActions, DraftComment } from './CommentsPanel'
 import { LinkSection } from './LinkPanel'
@@ -29,6 +31,22 @@ const LazyTableStyle = preloadable(() => import('./TabbedTables').then((m) => ({
 const LazyTableOptions = preloadable(() => import('./TabbedTables').then((m) => ({ default: m.TableOptions })))
 const LazyTableAltText = preloadable(() => import('./TabbedTables').then((m) => ({ default: m.TableAltText })))
 const LazyFillFields = preloadable(() => import('../shapes/LookFields').then((m) => ({ default: m.FillFields })))
+
+const AT_START: Moment = { sel: 'cell', in: 'none', para: 'empty' }
+/** What's selected and where, for the smart sidebar. */
+function momentOf(e: SheetsEngine): Moment {
+  const { r0, c0, r1, c1 } = e.range
+  const { rows, cols, filters } = e.geometryOf(e.state.sheet).info
+  const cell = e.cell
+  const [row, col] = e.state.focus
+  const text = cell?.input ?? ''
+  const all = [r1 - r0 >= rows - 1, c1 - c0 >= cols - 1]
+  return {
+    sel: all[0] && all[1] ? 'all' : all[0] ? 'column' : all[1] ? 'row' : r0 !== r1 || c0 !== c1 ? 'range' : 'cell',
+    in: e.pivotAt() ? 'pivot' : cell?.spark ? 'sparkline' : cell?.table ? 'table' : filters?.some((f) => row >= f.row && row <= f.r1 && col >= f.c0 && col <= f.c1) ? 'filtered' : 'none',
+    para: cell?.link ? 'link' : !text ? 'empty' : text.startsWith('=') ? 'formula' : /[ymdh]/i.test((cell?.numberFormat ?? '').replace(/"[^"]*"|\[[^\]]*\]|General/gi, '')) ? 'date' : text !== '' && !Number.isNaN(Number(text.replace(/[,%$€£]/g, ''))) ? 'number' : row === 0 || row === filters?.find((f) => col >= f.c0 && col <= f.c1)?.row ? 'header' : 'text',
+  }
+}
 
 export const SheetInspector = memo(function SheetInspector({
   engine,
@@ -132,6 +150,8 @@ export const SheetInspector = memo(function SheetInspector({
       {chartNote && <p className="ed-empty">{chartNote}</p>}
     </InsertBlock>
   )
+  const moment = useEngineSelector(engine, momentOf, AT_START)
+  const smart = useSettings((s) => s.labs.smartSidebar)
   // Their blocks need the room.
   const compact = inPivot || sparked || tabled || linking
   return (
@@ -139,6 +159,8 @@ export const SheetInspector = memo(function SheetInspector({
       kind="xlsx"
       names={tabled ? { 'sort-filter': 'Table' } : undefined}
       asked={[draftComment, noteAsked, linkAsked]}
+      moment={moment}
+      wanted={[...(draftComment || noteAsked ? ['comments'] : []), ...(asking ? ['link'] : [])]}
       edit={
         object && (
           <>
@@ -166,7 +188,8 @@ export const SheetInspector = memo(function SheetInspector({
         conditional: !csv && <ConditionalSectionShell engine={engine} onRun={onRun} />,
         validation: !csv && <ValidationSectionShell engine={engine} onRun={onRun} />,
         'rows-columns': <RowsColumnsSection engine={engine} onRun={onRun} onOpenFreezeMenu={onOpenFreezeMenu} onGroupMenu={onGroupMenu} />,
-        'page-setup': !csv && <PageSetupSectionShell engine={engine} setPage={setPage} onBreaksMenu={onBreaksMenu} onHeaders={onHeaders} />,
+        'page-setup': !csv && <PageSetupSectionShell engine={engine} setPage={setPage} onBreaksMenu={onBreaksMenu} onHeaders={onHeaders} part={smart ? 'page' : undefined} />,
+        'print-more': !csv && smart && <PageSetupSectionShell engine={engine} setPage={setPage} onBreaksMenu={onBreaksMenu} onHeaders={onHeaders} part="more" />,
         sheet: !csv && (
           <SheetMetaSection engine={engine} onRun={onRun}>
             <SheetSizeFields engine={engine} onRun={onRun} />

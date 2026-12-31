@@ -8,6 +8,7 @@ import { startFrontendReload } from './lib/frontend'
 import { stopWebMenu } from './lib/webMenu'
 import { startAppearance } from './state/appearance'
 import { collabHooks, getEditor, useWorkspace } from './state/workspace'
+import { useSettings } from './state/settings'
 import { tabEngines, useArrivals, useCollab } from './collab/state'
 import { useAi } from './state/ai'
 import { useAgentsStatus } from './collab/agents/status'
@@ -50,7 +51,7 @@ if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
   const paths = new URLSearchParams(location.search).getAll('open')
   if (paths.length) setTimeout(() => void useWorkspace.getState().openPaths(paths), 300)
   Object.assign(window, {
-    __workspace: { useWorkspace, getEditor, collabHooks },
+    __workspace: { useWorkspace, useSettings, getEditor, collabHooks },
     __collab: { useCollab, useArrivals, tabEngines },
     __ai: { useAi, useAgentsStatus },
     __analytics: { useAnalytics, setAnalytics, flushAnalytics, track, defaultAnalyticsOn },

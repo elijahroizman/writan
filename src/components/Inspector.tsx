@@ -1,7 +1,7 @@
 import type { MouseEvent, ReactNode } from 'react'
 import { createContext, useEffect, useMemo, useRef, useState } from 'react'
 import { menuTaken } from '../lib/webMenu'
-import { inspectorBlocks, isDefaultSidebar, sidebarKind, sidebarOf, useSettings, useTabbedSidebars, type InspectorTabId, type SidebarKind } from '../state/settings'
+import { inspectorBlocks, isDefaultSidebar, sidebarKind, sidebarOf, TABBED_BLOCKS, useSettings, type InspectorTabId, type SidebarKind } from '../state/settings'
 import { useWorkspace } from '../state/workspace'
 import { PopoverMenu } from './ui'
 
@@ -24,6 +24,8 @@ export const InspectorTabs = createContext<{
 /** The inspector's column. Right-clicking it, even with every block hidden, picks which blocks it shows. */
 export function Inspector({ docKind, children }: { docKind: string; children: ReactNode }) {
   const kind = sidebarKind(docKind)
+  // It picks its own blocks, so there are none to turn on or off.
+  const smart = useSettings((s) => s.labs.smartSidebar) && !!kind && kind in TABBED_BLOCKS
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   const [tab, setTab] = useState<InspectorTabId>('edit')
   const [slot, setSlot] = useState<HTMLElement | null>(null)
@@ -35,7 +37,7 @@ export function Inspector({ docKind, children }: { docKind: string; children: Re
   const tabs = useMemo(() => ({ tab, setTab, slot, offered, openMenu: setMenu }), [tab, slot])
   const openMenu = (e: MouseEvent) => {
     // React also passes on clicks in dialogs and menus that a block opened.
-    if (!kind || !(e.currentTarget.contains(e.target as Node) || slot?.contains(e.target as Node)) || menuTaken(e.nativeEvent)) return
+    if (!kind || smart || !(e.currentTarget.contains(e.target as Node) || slot?.contains(e.target as Node)) || menuTaken(e.nativeEvent)) return
     e.preventDefault()
     setMenu({ x: e.clientX, y: e.clientY })
   }
@@ -58,7 +60,7 @@ export function Inspector({ docKind, children }: { docKind: string; children: Re
 /** The inspector's blocks: those that are always there, then those that depend on what's selected. With tabs, only those there are now: the ones that show, then the ones that are hidden. */
 function BlocksMenu({ kind, offered, anchor, onClose }: { kind: SidebarKind; offered: readonly Offered[]; anchor: { x: number; y: number }; onClose: () => void }) {
   const config = useSettings((s) => sidebarOf(s, kind))
-  const defs = inspectorBlocks(kind, useTabbedSidebars())
+  const defs = inspectorBlocks(kind, useSettings((s) => s.labs.tabbedSidebars))
   const tabbed = defs.some((b) => b.tab)
   // A shortcut can go to another tab while it's open.
   useEffect(() => useWorkspace.subscribe((now, before) => now.activeId !== before.activeId && onClose()), [onClose])
