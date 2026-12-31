@@ -282,6 +282,8 @@ function apply(c: HTMLCanvasElement, edit: Exclude<Edit, { type: 'erase' }>): HT
   ctx.translate(out.width / 2, out.height / 2)
   ctx.rotate((edit.turns * Math.PI) / 2)
   ctx.drawImage(c, -c.width / 2, -c.height / 2)
+  // Marks made after it are drawn on this canvas too.
+  ctx.resetTransform()
   return out
 }
 

@@ -129,6 +129,18 @@ try {
   await page.locator(`${view} button[title="Turn left"]`).click()
   await page.locator(`${view} button[title="Turn left"]`).click()
 
+  // The picture is on its side now: what's drawn after a turn goes where it's drawn.
+  const side = await picture.boundingBox()
+  await tool('Line')
+  await page.mouse.move(side.x + 50, side.y + 100)
+  await page.mouse.down()
+  await page.mouse.move(side.x + 150, side.y + 100, { steps: 3 })
+  await page.mouse.up()
+  const after = await look()
+  const k = side.width / after.width
+  check('a mark made after a turn is where it was drawn', Math.abs(after.left * k - 50) < 4 && Math.abs(after.right * k - 150) < 4 && Math.abs(after.top * k - 100) < 4, JSON.stringify(after))
+  await page.keyboard.press(`${mod}+z`)
+
   // ── Right-click
   await picture.click({ button: 'right', position: { x: 100, y: 100 } })
   const items = await page.locator('.menu .menu-item').allInnerTexts()
