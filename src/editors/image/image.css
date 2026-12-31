@@ -84,11 +84,16 @@
   cursor: grabbing;
 }
 
+.img-stage.tool-pan.on-mark {
+  cursor: move;
+}
+
 .img-stage.tool-highlight,
 .img-stage.tool-pen,
 .img-stage.tool-line,
 .img-stage.tool-arrow,
 .img-stage.tool-box,
+.img-stage.tool-hide,
 .img-stage.tool-erase,
 .img-stage.tool-crop {
   cursor: crosshair;
@@ -129,6 +134,8 @@
   font-weight: 600;
   letter-spacing: normal;
   white-space: pre-wrap;
+  /* Turned about where its first line starts. */
+  transform-origin: 0 0;
   overflow-wrap: anywhere;
   tab-size: 1;
   outline: 1px dashed var(--accent);
@@ -156,6 +163,7 @@
 
 .img-toolbar[hidden],
 .img-swatches[hidden],
+.img-toolbar .segmented[hidden],
 .img-crop-bar[hidden] {
   display: none;
 }
@@ -166,6 +174,11 @@
   height: 18px;
   margin: 0 4px;
   background: var(--line);
+}
+
+/* As high as the toolbar's own buttons. */
+.img-toolbar .segmented button {
+  height: 24px;
 }
 
 .img-swatches,

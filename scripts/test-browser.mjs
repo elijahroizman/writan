@@ -121,6 +121,7 @@ const all = [
   ['tests/stress/ui/sheets-group.mjs', 2],
   ['tests/stress/ui/image-formats.mjs', 3],
   ['tests/stress/ui/image-marks.mjs', 3],
+  ['tests/stress/ui/image-move-marks.mjs', 3],
   ['tests/stress/ui/css-fonts.mjs', 3],
   ['tests/stress/ui/slides-theme-content.mjs', 3],
   ['tests/stress/ui/sheets-rtl.mjs', 3],

@@ -45,8 +45,8 @@ export default function ImageEditor({ tab, active }: EditorProps) {
     }
     const unregister = registerEditor(tab.id, {
       getBytes: (to) => viewer.getBytes(to ?? moved()),
-      prepareSave: () => viewer.finishText(),
-      commitPending: async () => viewer.finishText(),
+      prepareSave: () => viewer.finish(),
+      commitPending: async () => viewer.finish(),
       busy: () => viewer.typing(),
       committedBytes: () => viewer.getBytes(moved()),
       preview: viewer.preview,
