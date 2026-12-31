@@ -573,6 +573,11 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   // Of one whose log couldn't all be put back, that log is what stays.
   if (!tab?.dirty || tab.recovered === 'part' || onlyStored(tab)) return
+  // An older copy is stored for it too. Only a whole one takes its place, even if there's nothing new to store.
+  if (unadoptedOldIds.has(tabId)) {
+    forceFullSnapshot.add(tabId)
+    revisions.delete(tabId)
+  }
   // Only bypass the editor when raw recovered bytes are still intact (not released and no WAL ops on top of them).
   const useRawRecovered = asRecovered && tab.recovered && tab.bytes !== null && !(walState.get(tabId)?.count)
   const editor = useRawRecovered ? undefined : getEditor(tabId)
@@ -888,7 +893,6 @@ function drop(id: string, tabId?: string) {
   loaded.delete(id)
   if (tabId) {
     unadoptedOldIds.set(tabId, id)
-    forceFullSnapshot.add(tabId)
     return schedule(tabId)
   }
   void enqueue(async () => {
@@ -901,8 +905,9 @@ function drop(id: string, tabId?: string) {
 export function keep(tabId: string) {
   cancel(tabId)
   cancelCompact(tabId)
-  for (const map of [walState, storedMeta, revisions, onServer, opLogStart, editedIn]) map.delete(tabId)
-  stored.delete(tabId)
+  // With them the id they're still under, if they couldn't be moved to this tab's: `forget` would delete those.
+  for (const map of [walState, storedMeta, revisions, onServer, opLogStart, editedIn, unadoptedOldIds]) map.delete(tabId)
+  for (const set of [stored, forceFullSnapshot]) set.delete(tabId)
 }
 
 /** Wire crash recovery into the workspace. Returns a function that stops it. */

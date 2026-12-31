@@ -195,7 +195,9 @@ const { browser, context, page, logs } = await launch({
     // Every write, as it's made: a row that's encrypted a moment later would be too late.
     const find = new RegExp(clear)
     const put = IDBObjectStore.prototype.put
+    const full = sessionStorage.getItem('full')
     IDBObjectStore.prototype.put = function (row, ...rest) {
+      if (full && this.name === 'docs') throw new DOMException('Data cannot be cloned, out of memory.', 'DataCloneError')
       for (const [k, v] of Object.entries(row)) {
         const text = v instanceof Uint8Array ? new TextDecoder('latin1').decode(v) : typeof v === 'string' ? v : ''
         // A file from here is stored as it is, for as long as it is one from here.
@@ -1033,6 +1035,14 @@ try {
     await crash(MD)
     await view.getByRole('button', { name: 'Discard edits' }).waitFor()
     check('and offered again the next time', true)
+    // A launch that can't store them for its own tab keeps them where they were.
+    await page.evaluate(() => sessionStorage.setItem('full', '1'))
+    await crash(MD)
+    await view.getByRole('button', { name: 'Keep edits' }).click()
+    await ready(MD)
+    await page.evaluate(() => sessionStorage.removeItem('full'))
+    await crash(MD)
+    check('also when that launch ran out of memory', await view.getByRole('button', { name: 'Discard edits' }).waitFor({ timeout: 5000 }).then(() => true, () => false))
 
     await page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab())
     await dialog().waitFor()
