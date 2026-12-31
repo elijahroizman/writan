@@ -540,9 +540,10 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     box.style.lineHeight = String(TEXT_LINE)
     draft = { box, top: Math.max(0, at.y - (size * TEXT_LINE) / 2), edit: { type: 'text', color: colors.text, size, lines: [''], rect: { x, y: 0, w: 0, h: 0 } } }
     box.addEventListener('input', () => {
+      const had = hasText()
       layoutText()
-      // Unsaved from the first letter, so closing asks about it and crash recovery has it.
-      if (hasText()) options.onChange()
+      // Unsaved from the first letter, so closing asks about it and crash recovery has it, or that it was deleted.
+      if (had || hasText()) options.onChange()
     })
     box.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' && !(e.key === 'Enter' && (e.metaKey || e.ctrlKey))) return

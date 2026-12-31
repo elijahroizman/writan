@@ -144,7 +144,11 @@ try {
   check('the tools are there at once, and a note says where edits go', (await page.locator(`${view} .converted-note`).innerText()).endsWith('Edits save to a new moving.png'))
   saved = await save()
   check('its edits go to a PNG beside it', saved.path === join(dir, 'moving.png') && (await look(saved.path)).png, JSON.stringify(saved))
-  check('and it stays as it was', readFileSync(gif).equals(GIF) && !(await page.evaluate((p) => window.__fake.writes.slice(1).some((w) => w.path === p && w.size !== 35), gif)))
+  await page.keyboard.press(`${mod}+z`)
+  await settled(tab, (t) => t.dirty)
+  await save()
+  check('with every edit undone, that file is still a PNG', (await look(saved.path)).png)
+  check('and the GIF stays as it was', readFileSync(gif).equals(GIF) && !(await page.evaluate((p) => window.__fake.writes.slice(1).some((w) => w.path === p && w.size !== 35), gif)))
 
   // ── A crash while typing
   await open(page, screenshot)

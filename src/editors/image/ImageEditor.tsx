@@ -38,12 +38,17 @@ export default function ImageEditor({ tab, active }: EditorProps) {
       onShown: () => previewHooks.redraw(tab.id),
     })
     instance.current = viewer
+    // Saved as a file of another type since it opened: it goes on being written as that one.
+    const moved = () => {
+      const now = useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.path
+      return now && now !== tab.path ? now : undefined
+    }
     const unregister = registerEditor(tab.id, {
-      getBytes: (to) => viewer.getBytes(to),
+      getBytes: (to) => viewer.getBytes(to ?? moved()),
       prepareSave: () => viewer.finishText(),
       commitPending: async () => viewer.finishText(),
       busy: () => viewer.typing(),
-      committedBytes: () => viewer.getBytes(),
+      committedBytes: () => viewer.getBytes(moved()),
       preview: viewer.preview,
       // How it's drawn: the previews up to 1.2.0, on white paper, are drawn again.
       previewKey: () => '2',
