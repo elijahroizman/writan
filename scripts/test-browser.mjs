@@ -21,14 +21,14 @@ const jobs = Math.max(1, Number(process.env.BROWSER_TEST_JOBS) || Math.min(6, Ma
 // over jobs. The seconds only have to be roughly right.
 const all = [
   ['tests/stress/ui/server-unsaved-races.mjs', 64],
+  ['tests/stress/ui/server-unsaved-kinds.mjs', 52],
   ['tests/stress/ui/server-unsaved.mjs', 46],
-  ['tests/stress/ui/server-unsaved-kinds.mjs', 43],
-  ['tests/stress/ui/pdf-recovery-wal.mjs', 32],
+  ['tests/stress/ui/pdf-recovery-wal.mjs', 38],
+  ['tests/stress/ui/recovery-open-cell.mjs', 35],
   ['tests/stress/ui/pdf-turned-notes.mjs', 32],
   ['tests/stress/ui/save-conflicts.mjs', 29],
   ['tests/stress/ui/security.mjs', 29],
   ['tests/stress/ui/recovery-oplog.mjs', 27],
-  ['tests/stress/ui/recovery-open-cell.mjs', 26],
   ['tests/stress/ui/pdf-other-letters.mjs', 24],
   ['tests/stress/ui/quit-failed.mjs', 23],
   ['tests/stress/ui/offline-ocr.mjs', 22],

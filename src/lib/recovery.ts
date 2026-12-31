@@ -25,6 +25,10 @@
 // A row that's still on the old version after a crash opens as edits on that one, and saving it
 // asks what to do about the newer version, as for any file that changed.
 //
+// What a crash left stays stored until its editor has it back, which can take until its password is typed.
+// Till then neither the tab's bytes nor its editor has all of it, so no copy is made of them
+// (`onlyStored`), and it can't be saved either (`notBack` in state/workspace.ts).
+//
 // Of a file with a password, everything stored is protected with it too (lib/protection.ts): the
 // snapshot is a protected file, and each op is encrypted on its own. The password itself is never
 // stored, so the tab asks for it before the edits are put back.
@@ -35,7 +39,7 @@ import { isProtected } from './officeTypes'
 import * as platform from './platform'
 import { convertedFrom } from './oldFormats'
 import type { DocTab, RecoveredDoc } from '../state/workspace'
-import { autosaveHooks, collabHooks, diskDigest, getEditor, recoveryHooks, saveNear, useWorkspace } from '../state/workspace'
+import { autosaveHooks, collabHooks, diskDigest, getEditor, notBack, recoveryHooks, saveNear, useWorkspace } from '../state/workspace'
 import { useServersOn } from '../state/servers'
 import { isServerPath } from './remote'
 import { keepKeys } from './unsaved'
@@ -148,20 +152,24 @@ function walDb(): Promise<IDBDatabase> {
 }
 
 export async function withStore<T>(mode: IDBTransactionMode, use: (store: IDBObjectStore) => IDBRequest<T> | void, durability: IDBTransactionDurability = 'relaxed'): Promise<T | undefined> {
-  const tx = (await db()).transaction(STORE, mode, mode === 'readwrite' ? { durability } : undefined)
-  const req = use(tx.objectStore(STORE))
-  return new Promise((resolve, reject) => {
-    tx.oncomplete = () => resolve(req ? req.result : undefined)
-    tx.onerror = tx.onabort = () => reject(tx.error)
-  })
+  return within((await db()).transaction(STORE, mode, mode === 'readwrite' ? { durability } : undefined), STORE, use)
 }
 
 export async function withWal<T>(mode: IDBTransactionMode, use: (store: IDBObjectStore) => IDBRequest<T> | void, durability: IDBTransactionDurability = 'relaxed'): Promise<T | undefined> {
-  const tx = (await walDb()).transaction(WAL_STORE, mode, mode === 'readwrite' ? { durability } : undefined)
-  const req = use(tx.objectStore(WAL_STORE))
+  return within((await walDb()).transaction(WAL_STORE, mode, mode === 'readwrite' ? { durability } : undefined), WAL_STORE, use)
+}
+
+function within<T>(tx: IDBTransaction, name: string, use: (store: IDBObjectStore) => IDBRequest<T> | void): Promise<T | undefined> {
   return new Promise((resolve, reject) => {
-    tx.oncomplete = () => resolve(req ? req.result : undefined)
     tx.onerror = tx.onabort = () => reject(tx.error)
+    try {
+      const req = use(tx.objectStore(name))
+      tx.oncomplete = () => resolve(req ? req.result : undefined)
+    } catch (err) {
+      reject(err)
+      // All or nothing: a row it had deleted would be gone without the one that takes its place.
+      tx.abort()
+    }
   })
 }
 
@@ -212,6 +220,8 @@ export const onServer = new Map<string, { path: string; base: string; key: strin
  * saved, which is where its op-log starts.
  */
 export const opLogStart = new Map<string, Promise<string | null>>()
+/** The load (`loadId`) each tab was last edited in: that load's bytes are from before the edits. */
+const editedIn = new Map<string, number>()
 let started = false
 /** `paused` while quitting: the user already chose what happens to every unsaved tab (lib/recoveryQuit.ts). */
 export const quitting = { paused: false }
@@ -264,6 +274,8 @@ export function cancel(tabId: string) {
 
 /** The document changed. */
 function edited(tabId: string) {
+  const loadId = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.loadId
+  if (loadId !== undefined) editedIn.set(tabId, loadId)
   if (!opLogStart.has(tabId)) {
     const version = diskDigest(tabId)
     opLogStart.set(tabId, version)
@@ -286,6 +298,7 @@ export function forget(tabId: string) {
   const row = onServer.get(tabId)
   onServer.delete(tabId)
   opLogStart.delete(tabId)
+  editedIn.delete(tabId)
   entries.delete(tabId)
   // If the tab became clean (saved or undone back to disk), reset its journal to match disk.
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
@@ -460,6 +473,17 @@ async function writeFullSnapshot(
   }
 }
 
+/**
+ * Whether what's stored of a tab is all there is of some of it, which a new copy would then delete: what a
+ * crash left that isn't back yet, or the edits of an editor that broke.
+ */
+function onlyStored(tab: DocTab): boolean {
+  // Without these, its bytes would open as if they were all of it.
+  if (tab.recoveryOps?.length) return true
+  if (!stored.has(tab.id) && !unadoptedOldIds.has(tab.id)) return false
+  return notBack(tab) || (!getEditor(tab.id) && editedIn.get(tab.id) === tab.loadId)
+}
+
 async function compact(tabId: string) {
   if (stopped()) return
   if (inFlightTabs.has(tabId)) {
@@ -470,7 +494,7 @@ async function compact(tabId: string) {
   if (!st || st.count === 0) return
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   const editor = getEditor(tabId)
-  if (!tab?.dirty || !editor || holdsUp(editor)) return
+  if (!tab?.dirty || !editor || onlyStored(tab) || holdsUp(editor)) return
   inFlightTabs.add(tabId)
   try {
     const row = onServer.get(tabId)
@@ -548,12 +572,15 @@ async function storeEntry(tabId: string) {
 async function storeLocked(tabId: string, asRecovered: boolean) {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   // Of one whose log couldn't all be put back, that log is what stays.
-  if (!tab?.dirty || tab.recovered === 'part') return
+  if (!tab?.dirty || tab.recovered === 'part' || onlyStored(tab)) return
+  // An older copy is stored for it too. Only a whole one takes its place, even if there's nothing new to store.
+  if (unadoptedOldIds.has(tabId)) {
+    forceFullSnapshot.add(tabId)
+    revisions.delete(tabId)
+  }
   // Only bypass the editor when raw recovered bytes are still intact (not released and no WAL ops on top of them).
-  const useRawRecovered = asRecovered && tab.recovered && tab.bytes !== null && !tab.recoveryOps?.length && !(walState.get(tabId)?.count)
+  const useRawRecovered = asRecovered && tab.recovered && tab.bytes !== null && !(walState.get(tabId)?.count)
   const editor = useRawRecovered ? undefined : getEditor(tabId)
-  // Recovered changes not yet replayed into an editor: the tab's bytes alone would drop them.
-  if (!editor && tab.recoveryOps?.length) return
   if (editor && holdsUp(editor)) return schedule(tabId)
   const onAServer: boolean = isServerPath(tab.path)
   if (onAServer) return (await forServers()).storeServerEdits(tab as DocTab & { path: string }, editor)
@@ -858,9 +885,16 @@ function adopt(pairs: [string, string][]) {
   })()
 }
 
-/** A document `load` gave, whose edits are in its session's file too: its stored copy goes. */
-function drop(id: string) {
+/**
+ * A document `load` gave, whose edits are in its session's file too: its stored copy goes. With `tabId`, what
+ * was being typed is only in there, so it goes once that tab has a copy of its own.
+ */
+function drop(id: string, tabId?: string) {
   loaded.delete(id)
+  if (tabId) {
+    unadoptedOldIds.set(tabId, id)
+    return schedule(tabId)
+  }
   void enqueue(async () => {
     await withStore('readwrite', (s) => s.delete(id))
     await withWal('readwrite', (s) => s.delete(walRangeFor(id)))
@@ -871,8 +905,9 @@ function drop(id: string) {
 export function keep(tabId: string) {
   cancel(tabId)
   cancelCompact(tabId)
-  for (const map of [walState, storedMeta, revisions, onServer, opLogStart]) map.delete(tabId)
-  stored.delete(tabId)
+  // With them the id they're still under, if they couldn't be moved to this tab's: `forget` would delete those.
+  for (const map of [walState, storedMeta, revisions, onServer, opLogStart, editedIn, unadoptedOldIds]) map.delete(tabId)
+  for (const set of [stored, forceFullSnapshot]) set.delete(tabId)
 }
 
 /** Wire crash recovery into the workspace. Returns a function that stops it. */

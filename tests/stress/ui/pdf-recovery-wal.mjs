@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { launch, start, open, done, TMP } from './harness.mjs'
+import { launch, start, open, done, settled, TMP } from './harness.mjs'
 import { classic } from '../../repo/pdf-build.mjs'
 
 /** Build a valid 3-page PDF with selectable text on page 1 and AcroForm text + checkbox fields on page 1. */
@@ -73,7 +73,7 @@ writeFileSync(EXTRA_PDF, buildOnePagePdf('Inserted external page'))
 
 const { browser, page, logs } = await launch({
   init: () => {
-    localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false, delay: 60, kinds: {} } }))
+    localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: sessionStorage.getItem('autosave') === '1', delay: 60, kinds: {} } }))
     const origInvoke = window.__TAURI_INTERNALS__?.invoke
     if (origInvoke) {
       window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
@@ -367,6 +367,58 @@ try {
     await waitForIdb((s) => !s.docs.length && !s.ops.length, 'saved square cleanup')
     await page.evaluate(() => window.__workspace.useWorkspace.getState().closeTab())
   }
+
+  // While a PDF asks for its password after a crash, its edits are only in what's stored. Saving it would write
+  // the file without them and delete them, and so would closing it, which saves by itself with autosave on.
+  const LOCKED = resolve(import.meta.dirname, '../samples/S2-password.pdf')
+  const password = page.locator('.view[data-active="true"]').getByLabel('Password', { exact: true })
+  const unlock = async () => {
+    await password.fill('user')
+    await page.locator('.view[data-active="true"]').getByRole('button', { name: 'Unlock' }).click()
+    await waitPdfReady()
+  }
+  const turned = async () => (await inspectActivePdf()).rotations[0]
+  const written = () => page.evaluate(() => window.__fake.writes.length)
+  await open(page, LOCKED)
+  await unlock()
+  const before = await turned()
+  await page.getByRole('button', { name: 'Rotate right', exact: true }).click()
+  await waitForIdb((s) => s.ops.length === 1, 'the turned page is stored')
+  await page.reload()
+  await password.waitFor()
+  assert.equal(await page.evaluate(() => window.__workspace.useWorkspace.getState().save()), false, 'it can’t be saved before its edits are back')
+  assert.equal(await written(), 0)
+  await page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab())
+  await page.locator('.dialog').getByRole('button', { name: 'Save', exact: true }).click()
+  await page.waitForTimeout(500)
+  assert.equal(await written(), 0, 'Save in the question at closing doesn’t either')
+  await page.evaluate(() => sessionStorage.setItem('autosave', '1'))
+  await page.reload()
+  await password.waitFor()
+  await page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab())
+  await page.locator('.dialog').getByRole('button', { name: 'Cancel', exact: true }).click()
+  assert.equal(await written(), 0, 'nor does autosave as it closes')
+  await page.evaluate(() => sessionStorage.removeItem('autosave'))
+  await unlock()
+  assert.equal(await settled(turned, (r) => r === (before + 1) % 4), (before + 1) % 4, 'the edits are back once the password is typed')
+
+  // An editor that breaks takes what it had with it. What's stored stays as it was, though the last edit was still to be added.
+  await page.getByRole('button', { name: 'Rotate right', exact: true }).click()
+  await waitForIdb((s) => s.ops.length === 2, 'the page turned again is stored')
+  await page.getByRole('button', { name: 'Rotate right', exact: true }).click()
+  await page.evaluate(() => {
+    const view = document.querySelector('.view[data-active="true"]')
+    let fiber = view[Object.keys(view).find((k) => k.startsWith('__reactFiber'))].child
+    while (!(fiber.stateNode?.state && 'error' in fiber.stateNode.state)) fiber = fiber.child
+    fiber.stateNode.setState({ error: new Error('It broke, for the test') })
+  })
+  await page.getByText('It broke, for the test').waitFor()
+  await page.waitForTimeout(2000)
+  await page.reload()
+  await password.waitFor()
+  await unlock()
+  const still = await settled(turned, (r) => r !== before)
+  assert.ok([(before + 2) % 4, (before + 3) % 4].includes(still), `edits outlive an editor that broke: ${before} ${still}`)
 
   console.log('PASS: pdf-recovery-wal')
 } finally {

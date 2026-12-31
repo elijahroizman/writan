@@ -8,7 +8,7 @@ import { isOffline, isServerPath, machineName, onMachine, parseRemotePath } from
 import { useServers } from '../lib/servers'
 import { decrypt } from '../lib/serverKeys'
 import { isGone, unsavedApply, unsavedBase } from '../lib/unsaved'
-import { autosaveHooks, ensureTabLoaded, forgetDisk, getEditor, keptEdits, newId, onEdited, recoveryHooks, saveError, serverHooks, setWaiting, useWorkspace, wakeTab } from './workspace'
+import { autosaveHooks, ensureTabLoaded, forgetDisk, getEditor, keptEdits, newId, notBack, onEdited, recoveryHooks, saveError, serverHooks, setWaiting, useWorkspace, wakeTab } from './workspace'
 
 const tabOf = (id: string) => useWorkspace.getState().tabs.find((t) => t.id === id)
 
@@ -223,7 +223,7 @@ export async function closeWithoutServer(tabId: string): Promise<boolean> {
     if (choice === 'keep') recoveryHooks.keep(tabId)
     return choice !== 'cancel'
   }
-  const editor = getEditor(tabId)
+  const editor = notBack(tab) ? undefined : getEditor(tabId)
   // The server may come back meanwhile, and what the person discards mustn't be saved then.
   const resume = autosaveHooks.hold(tabId)
   let close = false

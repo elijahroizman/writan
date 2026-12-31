@@ -195,7 +195,9 @@ const { browser, context, page, logs } = await launch({
     // Every write, as it's made: a row that's encrypted a moment later would be too late.
     const find = new RegExp(clear)
     const put = IDBObjectStore.prototype.put
+    const full = sessionStorage.getItem('full')
     IDBObjectStore.prototype.put = function (row, ...rest) {
+      if (full && this.name === 'docs') throw new DOMException('Data cannot be cloned, out of memory.', 'DataCloneError')
       for (const [k, v] of Object.entries(row)) {
         const text = v instanceof Uint8Array ? new TextDecoder('latin1').decode(v) : typeof v === 'string' ? v : ''
         // A file from here is stored as it is, for as long as it is one from here.
@@ -483,7 +485,7 @@ const kinds = [
 /** About keys, and edits that are saved, moved or discarded while they're being stored. server-unsaved-races.mjs runs these, since all together would take longer than a browser test may in CI. */
 const RACES = ['keys', 'stale', 'moved', 'unread', 'rounds', 'discard', 'stuck', 'elsewhere']
 /** About what only some kinds of document have. server-unsaved-kinds.mjs runs these, for the same reason. */
-const KINDS = ['pdf', 'pdf-comments', 'part', 'reload', 'cell', 'field', 'password']
+const KINDS = ['pdf', 'pdf-comments', 'part', 'reload', 'cell', 'field', 'password', 'asking']
 /** Runs the parts named on the command line, or all but those. */
 const wanted = process.argv.includes('--races') ? RACES : process.argv.includes('--kinds') ? KINDS : process.argv.slice(2)
 async function part(name, run) {
@@ -1033,6 +1035,14 @@ try {
     await crash(MD)
     await view.getByRole('button', { name: 'Discard edits' }).waitFor()
     check('and offered again the next time', true)
+    // A launch that can't store them for its own tab keeps them where they were.
+    await page.evaluate(() => sessionStorage.setItem('full', '1'))
+    await crash(MD)
+    await view.getByRole('button', { name: 'Keep edits' }).click()
+    await ready(MD)
+    await page.evaluate(() => sessionStorage.removeItem('full'))
+    await crash(MD)
+    check('also when that launch ran out of memory', await view.getByRole('button', { name: 'Discard edits' }).waitFor({ timeout: 5000 }).then(() => true, () => false))
 
     await page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab())
     await dialog().waitFor()
@@ -1173,6 +1183,81 @@ try {
     check('which comes back too', (await settled(() => content(LOCKED), (c) => c.includes('SECONDEDIT'))).includes('SECONDEDIT'))
     await page.evaluate(() => window.__workspace.useWorkspace.getState().save())
     check('and its server gets it protected', server.files.get(LOCKED).subarray(0, 4).toString('hex') === 'd0cf11e0' && !(await tab(LOCKED)).dirty)
+  })
+
+  await part('asking', async () => {
+    // Until its password is typed, a file's edits are only in what's stored. The server coming back then stores the tabs that aren't yet.
+    const field = page.locator('.view[data-active="true"]').getByLabel('Password', { exact: true })
+    const unlock = async (path) => {
+      await field.fill('user')
+      await page.locator('.view[data-active="true"]').getByRole('button', { name: 'Unlock' }).click()
+      await ready(path)
+    }
+    const openLocked = async (path, sample) => {
+      put(path, readFileSync(new URL(`../samples/${sample}`, import.meta.url)))
+      await page.evaluate((p) => window.__workspace.useWorkspace.getState().openPaths([p]), at(path))
+      await field.waitFor()
+      await unlock(path)
+    }
+    /** What's stored a while after the server came back, or once some of `had` is gone. */
+    const back = async (path, had) => {
+      await crash(path)
+      await field.waitFor()
+      await reachable(false)
+      await reachable(true)
+      return settled(stored, (s) => s.ops.length < had, 2500)
+    }
+
+    const XLSX = '/home/eli/locked.xlsx'
+    await openLocked(XLSX, 'S2-password.xlsx')
+    await page.waitForFunction(() => window.__sheets)
+    await page.evaluate(() => window.__sheets.run({ cmd: 'select', sheet: 0, anchor: [20, 2], focus: [20, 2] }))
+    await page.locator('.view[data-active="true"] .sg-input').focus()
+    await page.keyboard.type('KEYEDIT')
+    await storedUntil((s) => s.docs.length === 1 && s.ops.length === 1, 'what’s typed in a cell is stored')
+    let s = await back(XLSX, 1)
+    check('what was being typed in a cell stays stored while the password is asked for', s.ops.length === 1, JSON.stringify([s.docs, s.ops]))
+    await crash(XLSX)
+    await field.waitFor()
+    await unlock(XLSX)
+    const cell = () => page.locator('.sg-editor').inputValue({ timeout: 1000 }).catch(() => null)
+    check('and is back in it after a second crash', (await settled(cell, (t) => t === 'KEYEDIT')) === 'KEYEDIT', String(await cell()))
+    // Closing would put it in the cell, and ask.
+    await page.locator('.sg-editor').press('Escape')
+    await clean()
+
+    // A log so long that it's due to be merged into a copy of the document.
+    const LOCKED = '/home/eli/locked.pdf'
+    await openLocked(LOCKED, 'S2-password.pdf')
+    const turn = page.locator('.view[data-active="true"]').getByRole('button', { name: 'Rotate right', exact: true })
+    await page.locator('.view[data-active="true"] .page canvas').first().waitFor()
+    if (!(await turn.count())) await page.evaluate(() => window.__workspace.useWorkspace.getState().toggleRight('pdf'))
+    await turn.click()
+    s = await storedUntil((s) => s.docs.length === 1 && s.ops.length === 1, 'the turned page is stored')
+    const key = laptop.keys.get(s.docs[0].key)
+    const more = Array.from({ length: 1024 }, () => {
+      const iv = randomBytes(12)
+      const seal = createCipheriv('aes-256-gcm', key, iv)
+      return Buffer.concat([iv, seal.update('{"v":1,"ops":[{"t":"rotate","pages":[0],"turns":1}]}'), seal.final(), seal.getAuthTag()]).toString('base64')
+    })
+    await page.evaluate(async (more) => {
+      const db = await new Promise((ok) => (indexedDB.open('writan-recovery-wal').onsuccess = (e) => ok(e.target.result)))
+      const tx = db.transaction('ops', 'readwrite')
+      const [first] = await new Promise((ok) => (tx.objectStore('ops').getAll().onsuccess = (e) => ok(e.target.result)))
+      more.forEach((op, i) => tx.objectStore('ops').put({ ...first, seq: first.seq + 1 + i, op: Uint8Array.from(atob(op), (c) => c.charCodeAt(0)) }))
+      await new Promise((ok) => (tx.oncomplete = ok))
+      db.close()
+    }, more)
+    s = await back(LOCKED, 1025)
+    check('nor is a long log merged without its edits', s.ops.length === 1025, JSON.stringify([s.docs, s.ops.length]))
+    // Closed with the server away, it can't be saved as a copy either: that wouldn't have them.
+    await reachable(false)
+    await page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab())
+    const question = page.getByRole('alertdialog')
+    await question.waitFor()
+    check('and closing it offers no copy without them', !(await question.textContent()).includes('Save a copy'), await question.textContent())
+    await question.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await reachable(true)
   })
 
   await part('quit', async () => {

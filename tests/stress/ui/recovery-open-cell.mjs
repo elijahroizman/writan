@@ -8,7 +8,15 @@ import { launch, start, open, check, done, settled, TMP } from './harness.mjs'
 const file = join(TMP, 'open-cell.xlsx')
 copyFileSync(resolve(import.meta.dirname, '../samples/S2-xlsx-css-font-names.xlsx'), file)
 const { browser, page, logs } = await launch({
-  init: () => localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false, delay: 60, kinds: {} } })),
+  init: () => {
+    localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false, delay: 60, kinds: {} } }))
+    if (!sessionStorage.getItem('full')) return
+    const put = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name === 'docs') throw new DOMException('Data cannot be cloned, out of memory.', 'DataCloneError')
+      return put.apply(this, args)
+    }
+  },
 })
 const crash = async () => {
   await page.reload()
@@ -74,6 +82,34 @@ try {
     await page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab(window.__workspace.useWorkspace.getState().tabs[0].id))
     await page.getByRole('button', { name: 'Don’t Save' }).click({ timeout: 5000 })
     await page.waitForFunction(() => !window.__workspace.useWorkspace.getState().tabs.length)
+  }
+
+  // In a workbook with a password, with nothing else unsaved. Writan crashes again while the password is asked for, at a
+  // launch that keeps what's stored under the tab's new name, and at one that can't.
+  const locked = join(TMP, 'open-cell-password.xlsx')
+  copyFileSync(resolve(import.meta.dirname, '../samples/S2-password.xlsx'), locked)
+  const password = page.locator('.view[data-active="true"]').getByLabel('Password', { exact: true })
+  const unlock = async () => {
+    await password.fill('user')
+    await page.getByRole('button', { name: 'Unlock' }).click()
+    await page.waitForFunction(() => window.__sheets)
+  }
+  await open(page, [locked])
+  await unlock()
+  await page.evaluate(() => window.__sheets.run({ cmd: 'select', sheet: 0, anchor: [20, 2], focus: [20, 2] }))
+  await page.locator('.view[data-active="true"] .sg-input').focus()
+  await page.keyboard.type('half typed')
+  await page.waitForTimeout(2000)
+  for (const [launch, full] of [['a launch', ''], ['one that runs out of memory', '1']]) {
+    await page.evaluate((full) => sessionStorage.setItem('full', full), full)
+    await crash()
+    await password.waitFor()
+    await page.waitForTimeout(1500)
+    await page.evaluate(() => sessionStorage.removeItem('full'))
+    await crash()
+    const asked = await password.waitFor({ timeout: 5000 }).then(() => true, () => false)
+    if (asked) await unlock()
+    check(`with a password: a crash while ${launch} asks for it leaves the cell as it was`, (await settled(typed, (t) => t === 'half typed')) === 'half typed', String(await typed()))
   }
 
 } catch (err) {

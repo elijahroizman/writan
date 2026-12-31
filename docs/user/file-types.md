@@ -59,7 +59,7 @@ To protect a Word, PowerPoint or Excel file, open the command palette (⌘K) and
 If you forget the password, nobody can open the file.
 
 - **Earlier versions**: when a file gets its first password, Writan offers to delete the versions it kept from before, because those have none. Versions kept after that are protected too.
-- **After a crash**: type the password, and your unsaved edits come back.
+- **After a crash**: type the password, and your unsaved edits come back. Until then, the file can't be saved.
 - **Sharing and AI agents**: neither works with a protected file. Remove the password first.
 
 A PDF with a password asks for it when you open it.
