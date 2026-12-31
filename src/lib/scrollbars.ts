@@ -13,14 +13,23 @@ import '../styles/scrollbars.css'
 
 const HIT = 12 // px of edge that reveals the bar and takes clicks
 const INSET = 4 // px between the bar's ends and the box's corners
+const EDGE = 3 // px between the thumb and the box's edge, left to a resize handle that overlaps it
+const CORNER = 16 // px at the end of a box that people can resize by its corner
 const MIN_THUMB = 32
 const LINGER = 1000 // ms the bar stays after the last scroll
 const FADE = 300 // ms, as in scrollbars.css
 const CHECK = 100 // ms between looks at the boxes whose bars show
 /** Rows of buttons that scroll sideways when they don't fit. A bar would cover them. */
-const WITHOUT_BARS = '.tabs-scroll, .img-toolbar'
+const WITHOUT_BARS = '.tabs-scroll, .img-toolbar, .vp-tabs'
 
 type Axis = 'y' | 'x'
+
+interface Edges {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
 
 class Bar {
   readonly track = document.createElement('div')
@@ -35,13 +44,13 @@ class Bar {
   constructor(
     readonly box: Element,
     readonly axis: Axis,
+    private readonly corner: number,
     layer: HTMLElement,
   ) {
     this.track.className = `overlay-scrollbar overlay-scrollbar-${axis}`
     this.thumb.className = 'overlay-scrollbar-thumb'
     this.track.append(this.thumb)
     layer.append(this.track)
-    this.track.addEventListener('pointerdown', this.onPointerDown)
   }
 
   /** Measures the box. Returns false when there is nothing to scroll on this axis. */
@@ -52,7 +61,7 @@ class Bar {
     const full = y ? box.scrollHeight : box.scrollWidth
     if (full - view < 1 || view < MIN_THUMB) return false
     // Leaves the corner to the other bar when both show.
-    const trackLength = view - INSET * 2 - (other ? HIT - INSET : 0)
+    const trackLength = view - INSET * 2 - Math.max(other ? HIT - INSET : 0, this.corner)
     this.length = Math.max(MIN_THUMB, Math.round((trackLength * view) / full))
     this.room = trackLength - this.length
     this.range = full - view
@@ -63,14 +72,17 @@ class Bar {
     const left = rect.left + box.clientLeft
     const top = rect.top + box.clientTop
     this.place = y
-      ? { x: left + box.clientWidth - HIT, y: top + INSET, w: HIT, h: trackLength }
-      : { x: left + INSET, y: top + box.clientHeight - HIT, w: trackLength, h: HIT }
+      ? { x: left + box.clientWidth - HIT, y: top + INSET, w: HIT - EDGE, h: trackLength }
+      : { x: left + INSET, y: top + box.clientHeight - HIT, w: trackLength, h: HIT - EDGE }
     return true
   }
 
-  draw() {
+  /** `within` is what the boxes around this one leave in view. */
+  draw(within: Edges) {
     const { x, y, w, h } = this.place
     const t = this.track.style
+    const cut = [within.top - y, x + w - within.right, y + h - within.bottom, within.left - x]
+    t.clipPath = cut.some((px) => px > 0) ? `inset(${cut.map((px) => `${Math.max(px, 0)}px`).join(' ')})` : ''
     t.transform = `translate(${x}px, ${y}px)`
     t.width = `${w}px`
     t.height = `${h}px`
@@ -90,10 +102,7 @@ class Bar {
     else this.box.scrollLeft = this.box.scrollLeft < 0 ? -value : value
   }
 
-  private onPointerDown = (e: PointerEvent) => {
-    if (e.button !== 0) return
-    e.preventDefault()
-    e.stopPropagation()
+  press(e: PointerEvent) {
     const y = this.axis === 'y'
     const at = y ? e.clientY : e.clientX
     const trackStart = y ? this.place.y : this.place.x
@@ -129,6 +138,10 @@ class Bar {
 interface Shown {
   y: Bar
   x: Bar
+  /** Which ways the box scrolls by design. */
+  axes: { y: boolean; x: boolean }
+  /** The boxes around it that cut off what's outside them. */
+  around: Element[]
   /** When the bars start to fade, unless the pointer holds them. */
   until: number
   /** The pointer is over a bar: it stays. */
@@ -150,6 +163,8 @@ class Overlay {
     document.body.append(this.layer)
     document.addEventListener('scroll', this.onScroll, { capture: true, passive: true })
     document.addEventListener('pointermove', this.onPointerMove, { capture: true, passive: true })
+    // On the window and first, since a panel closes on a press outside it, and its bar is outside.
+    for (const type of ['pointerdown', 'mousedown', 'click']) window.addEventListener(type, this.onPress, true)
     this.layer.addEventListener('wheel', this.onWheel, { passive: false })
     this.layer.addEventListener('pointerover', this.onBarEnter)
     this.layer.addEventListener('pointerout', this.onBarLeave)
@@ -165,8 +180,10 @@ class Overlay {
   show(box: Element) {
     let entry = this.shown.get(box)
     if (!entry) {
-      if (!scrolls(box) || !onScreen(box)) return
-      entry = { y: new Bar(box, 'y', this.layer), x: new Bar(box, 'x', this.layer), until: 0, held: false }
+      const axes = scrolls(box)
+      if ((!axes.y && !axes.x) || !onScreen(box)) return
+      const corner = box instanceof HTMLTextAreaElement && getComputedStyle(box).resize !== 'none' ? CORNER : 0
+      entry = { y: new Bar(box, 'y', corner, this.layer), x: new Bar(box, 'x', corner, this.layer), axes, around: around(box), until: 0, held: false }
       this.shown.set(box, entry)
     }
     entry.until = performance.now() + LINGER
@@ -184,7 +201,7 @@ class Overlay {
     this.frame = 0
     const now = performance.now()
     // Reads every box first, then writes, so the layout is worked out once.
-    const plans: [Shown, boolean, boolean][] = []
+    const plans: [Shown, boolean, boolean, Edges][] = []
     for (const [box, entry] of this.shown) {
       const late = entry.held || dragging(entry) ? 0 : now - entry.until
       if (late > FADE || !onScreen(box)) {
@@ -194,20 +211,20 @@ class Overlay {
         continue
       }
       if (late > 0) {
-        plans.push([entry, false, false])
+        plans.push([entry, false, false, EVERYWHERE])
         continue
       }
       const rect = box.getBoundingClientRect()
-      const scrollsY = box.scrollHeight - box.clientHeight >= 1
-      const scrollsX = box.scrollWidth - box.clientWidth >= 1
+      const scrollsY = entry.axes.y && box.scrollHeight - box.clientHeight >= 1
+      const scrollsX = entry.axes.x && box.scrollWidth - box.clientWidth >= 1
       const y = scrollsY && entry.y.measure(rect, scrollsX)
       const x = scrollsX && entry.x.measure(rect, scrollsY)
-      plans.push([entry, y, x])
+      plans.push([entry, y, x, inView(entry.around)])
     }
-    for (const [entry, y, x] of plans) {
+    for (const [entry, y, x, within] of plans) {
       for (const [bar, on] of [[entry.y, y], [entry.x, x]] as const) {
         if (on) {
-          bar.draw()
+          bar.draw(within)
           bar.track.dataset.shown = ''
         } else delete bar.track.dataset.shown
       }
@@ -238,11 +255,22 @@ class Overlay {
       const bottom = rect.top + el.clientTop + el.clientHeight
       const atY = scrollsY && e.clientX >= right - HIT && e.clientX <= right
       const atX = scrollsX && e.clientY >= bottom - HIT && e.clientY <= bottom
-      if ((atY || atX) && scrolls(el)) {
+      if (!atY && !atX) continue
+      const axes = scrolls(el)
+      if ((atY && axes.y) || (atX && axes.x)) {
         this.show(el)
         return
       }
     }
+  }
+
+  private onPress = (e: Event) => {
+    const entry = this.entryFor(e.target)
+    if (!entry) return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    if (!(e instanceof PointerEvent) || e.type !== 'pointerdown' || e.button !== 0) return
+    ;(entry.y.track.contains(e.target as Node) ? entry.y : entry.x).press(e)
   }
 
   // A wheel over a bar scrolls its box, as it would without the bar on top.
@@ -277,16 +305,47 @@ class Overlay {
   }
 }
 
-/** Whether a box scrolls by design, and shows it. */
-function scrolls(box: Element): boolean {
-  if (box.matches(WITHOUT_BARS)) return false
+/** Which ways a box scrolls by design, and shows it. */
+function scrolls(box: Element) {
+  if (box.matches(WITHOUT_BARS)) return { y: false, x: false }
   const style = getComputedStyle(box)
-  return /auto|scroll/.test(style.overflowY) || /auto|scroll/.test(style.overflowX)
+  return { y: /auto|scroll/.test(style.overflowY), x: /auto|scroll/.test(style.overflowX) }
+}
+
+/** The boxes that cut `box` off where it reaches past them: a code block in a page that scrolls, say. */
+function around(box: Element): Element[] {
+  const found: Element[] = []
+  let position = getComputedStyle(box).position
+  for (let el = box.parentElement; el && el !== document.body && position !== 'fixed'; el = el.parentElement) {
+    const style = getComputedStyle(el)
+    // An absolute box is placed by, and cut off by, the nearest positioned one.
+    if (position === 'absolute' && style.position === 'static') continue
+    if (style.overflow !== 'visible') found.push(el)
+    position = style.position
+  }
+  return found
+}
+
+const EVERYWHERE: Edges = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity }
+
+function inView(boxes: Element[]): Edges {
+  const all = { ...EVERYWHERE }
+  for (const box of boxes) {
+    const r = box.getBoundingClientRect()
+    all.left = Math.max(all.left, r.left)
+    all.top = Math.max(all.top, r.top)
+    all.right = Math.min(all.right, r.right)
+    all.bottom = Math.min(all.bottom, r.bottom)
+  }
+  return all
 }
 
 /** A background tab is laid out but hidden (app.css), and may still scroll. */
 function onScreen(box: Element): boolean {
-  return box.isConnected && (box.checkVisibility?.({ visibilityProperty: true, contentVisibilityAuto: true }) ?? true)
+  if (!box.isConnected) return false
+  if (box.checkVisibility) return box.checkVisibility({ visibilityProperty: true, contentVisibilityAuto: true })
+  // Safari before 17.4.
+  return getComputedStyle(box).visibility !== 'hidden' && box.getClientRects().length > 0
 }
 
 let overlay: Overlay | null = null

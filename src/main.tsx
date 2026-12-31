@@ -29,10 +29,14 @@ if (isTauri && !import.meta.env.DEV) stopWebMenu()
 const startScrollbars = (e: Event) => {
   document.removeEventListener('scroll', startScrollbars, true)
   document.removeEventListener('pointermove', startScrollbars, true)
-  void import('./lib/scrollbars').then((m) => m.startOverlayScrollbars(e))
+  // Without them nothing else shows where a box scrolls, so a failed download is tried again.
+  void import('./lib/scrollbars').then((m) => m.startOverlayScrollbars(e), () => setTimeout(awaitScrollbars, 5000))
 }
-document.addEventListener('scroll', startScrollbars, { capture: true, passive: true })
-document.addEventListener('pointermove', startScrollbars, { capture: true, passive: true })
+const awaitScrollbars = () => {
+  document.addEventListener('scroll', startScrollbars, { capture: true, passive: true })
+  document.addEventListener('pointermove', startScrollbars, { capture: true, passive: true })
+}
+awaitScrollbars()
 if (isTauri && isWindows) {
   // WebView2's pinch zoom is on so a touchpad pinch reaches the page (`configure_webview2` in
   // src-tauri/src/lib.rs); documents take theirs in usePinchZoom, and this stops the rest.

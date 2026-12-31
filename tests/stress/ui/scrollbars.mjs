@@ -3,13 +3,11 @@
 import { fileURLToPath } from 'node:url'
 import { launch, start, check, done } from './harness.mjs'
 
-const LONG = Array.from({ length: 80 }, (_, i) => `## Section ${i}\n\nA paragraph that takes up some room.\n`).join('\n')
-const init = (text) => {
+const init = () => {
   if (/Linux/.test(navigator.platform)) Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' })
-  window.__longText = text
 }
 // `scrollbars` turns on the browser's classic ones, which take room, as on a Mac with a mouse.
-const { browser, page, logs } = await launch({ init, initArg: LONG, scrollbars: true })
+const { browser, page, logs } = await launch({ init, scrollbars: true })
 const SHOWN = '.overlay-scrollbar-y[data-shown]'
 const word = fileURLToPath(new URL('../samples/L1-layout-check.docx', import.meta.url))
 const sheet = fileURLToPath(new URL('../samples/L1-layout-check.xlsx', import.meta.url))
@@ -52,12 +50,40 @@ try {
   await page.waitForSelector(SHOWN)
   const thumb = await page.locator(`${SHOWN} > *`).first().boundingBox()
   const before = await box.evaluate((el) => el.scrollTop)
+  // What panels listen with to close on a press outside them.
+  await page.evaluate(() => {
+    window.__pressed = []
+    for (const type of ['pointerdown', 'mousedown', 'click']) window.addEventListener(type, () => window.__pressed.push(type), true)
+  })
   await page.mouse.move(thumb.x + thumb.width / 2, thumb.y + 20)
   await page.mouse.down()
   await page.mouse.move(thumb.x - 200, thumb.y + 60, { steps: 4 })
   const after = await box.evaluate((el) => el.scrollTop)
   check('it shows at the edge, and dragging it scrolls', after > before + 40, `${before} to ${after}`)
   await page.mouse.up()
+  const pressed = await page.evaluate(() => window.__pressed)
+  check('a press on it isn’t a press outside a panel', pressed.length === 0, pressed.join(' '))
+
+  // A box that reaches past the one around it: its bar stops where it's cut off.
+  await page.evaluate(() => {
+    const outer = document.createElement('div')
+    outer.id = 'outer'
+    outer.style.cssText = 'position: fixed; left: 300px; top: 200px; width: 300px; height: 200px; overflow: auto; z-index: 99'
+    outer.innerHTML = '<div style="height: 300px; overflow: auto"><div style="height: 900px"></div></div><div style="height: 300px"></div>'
+    document.body.append(outer)
+    outer.scrollTop = 50
+    outer.firstElementChild.scrollTop = 50
+  })
+  await page.waitForTimeout(200)
+  const cut = await page.evaluate(() => [...document.querySelectorAll('.overlay-scrollbar-y[data-shown]')].map((el) => el.style.clipPath).filter(Boolean))
+  check('an inner box’s bar stops at the outer box', cut.length === 1 && cut[0] === 'inset(46px 0px)', cut.join(' '))
+  await page.emulateMedia({ media: 'print' })
+  check('no bar prints', !(await page.locator(SHOWN).first().isVisible()))
+  await page.emulateMedia({ media: 'screen' })
+  await page.evaluate(() => document.querySelector('#outer').remove())
+  await page.waitForFunction((n) => document.querySelectorAll('.overlay-scrollbar-y').length <= n, 1)
+  await page.mouse.move(area.x + area.width - 6, area.y + 60)
+  await page.waitForSelector(SHOWN)
 
   // The pointer rests on the bar while the tab changes without it, as ⌃⇥ does.
   const again = await page.locator(`${SHOWN} > *`).first().boundingBox()
