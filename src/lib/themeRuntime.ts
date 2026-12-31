@@ -240,7 +240,7 @@ const step = (base: Rgb, ratio: number, up: boolean, floor = 0) => shift(base, (
 const minContrast = (c: Rgb, surfaces: Rgb[]) => Math.min(...surfaces.map((s) => contrast(c, s)))
 
 /** What text needs on each surface: 7:1 for body text where documents and sidebars are, 4.5:1 elsewhere. */
-export const CONTRAST = { fg: 7, fgOnControls: 4.5, fgMuted: 4.5, fgFaint: 3, accent: 3, onAccent: 4.5 } as const
+export const CONTRAST = { fg: 7, fgOnControls: 4.5, fgMuted: 4.5, fgFaint: 3, accent: 3, onAccent: 4.5, scrollbar: 3 } as const
 
 /** Aimed for over the rules, so see-through fills mixed by the browser can't round under them. */
 const MARGIN = 0.04
@@ -347,8 +347,6 @@ function settle(theme: ThemeDef, mode: Appearance, own: RoleColors, accentColor:
   out['--hover'] = set('hover') ?? `rgba(${veil}, ${dark ? 0.05 : 0.04})`
   out['--press'] = set('press') ?? `rgba(${veil}, ${dark ? 0.08 : 0.065})`
   out['--selected'] = `rgba(${veil}, ${dark ? 0.08 : 0.065})`
-  const scrollbar = set('scrollbar')
-  if (scrollbar) out['--scrollbar'] = scrollbar
   const selected = over(out['--selected'], block)
 
   // Text goes away from the panel: lighter on a dark one.
@@ -388,6 +386,16 @@ function settle(theme: ThemeDef, mode: Appearance, own: RoleColors, accentColor:
   put('--fg-muted', muted, set('fgMuted'))
   const faint = shift(set('fgFaint') ? over(set('fgFaint') as string, panel) : at(up ? 0.53 : 0.55, 0.3), (c) => minContrast(c, [panel, block, canvas, field, raised]) >= MARGIN + CONTRAST.fgFaint, up)
   put('--fg-faint', faint, set('fgFaint'))
+  // See-through, as the lines are, so it suits any surface. VS Code's themes set one too faint to
+  // find without the gutter VS Code draws, so it gets more solid until it shows.
+  const barGiven = set('scrollbar')
+  const [r, g, b, a] = (barGiven && parseColor(barGiven)) || [...fg, 0.3]
+  const barShows = (c: string) => [panel, block, canvas, raised].every((s) => contrast(over(c, s), s) >= MARGIN + CONTRAST.scrollbar)
+  const bar = (alpha: number) => `rgba(${[r, g, b].map(Math.round).join(', ')}, ${alpha.toFixed(2)})`
+  let solid = a
+  while (solid < 1 && !barShows(bar(solid))) solid = Math.min(1, solid + 0.02)
+  if (barGiven && barShows(barGiven)) out['--scrollbar'] = barGiven
+  else out['--scrollbar'] = barShows(bar(solid)) ? bar(solid) : hexOf(shift([r, g, b], (c) => barShows(hexOf(c)), up))
   // The accent as text or an icon on its own soft fill, and on the panel.
   put('--accent-ink', shift(accent, (c) => minContrast(c, [...softs, panel, block]) >= MARGIN + CONTRAST.fgOnControls, up))
 

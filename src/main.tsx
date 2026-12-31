@@ -14,7 +14,7 @@ import { useAgentsStatus } from './collab/agents/status'
 import { defaultAnalyticsOn, flushAnalytics, setAnalytics, track, useAnalytics } from './state/analytics'
 import { useUpdate } from './state/update'
 import { setUpdateChannel } from './state/updateChannel'
-import { isMac, isTauri, isWindows } from './lib/platform'
+import { isTauri, isWindows } from './lib/platform'
 // Inter, the UI font where the system has no San Francisco (Windows, Linux). Only declares the
 // faces; the files load only where the font stack reaches Inter, so never on a Mac.
 import '@fontsource-variable/inter/opsz.css'
@@ -25,18 +25,29 @@ startAppIcon()
 startFrontendReload()
 // A browser's menu is the browser's, and development needs Inspect.
 if (isTauri && !import.meta.env.DEV) stopWebMenu()
-// Windows and Linux hide the webview's scrollbars and draw ones like a Mac's (src/lib/scrollbars.ts),
-// loaded on the first scroll or pointer movement. Firefox can't hide them per box, so keeps its own.
-if (!isMac && CSS.supports('selector(::-webkit-scrollbar)')) {
-  document.documentElement.classList.add('overlay-scrollbars')
-  const start = (e: Event) => {
-    document.removeEventListener('scroll', start, true)
-    document.removeEventListener('pointermove', start, true)
-    void import('./lib/scrollbars').then((m) => m.startOverlayScrollbars(e))
-  }
-  document.addEventListener('scroll', start, { capture: true, passive: true })
-  document.addEventListener('pointermove', start, { capture: true, passive: true })
+// Writan's own scrollbars (src/lib/scrollbars.ts) load on the first scroll or pointer movement.
+let scrollbars: typeof import('./lib/scrollbars') | undefined
+let scrollbarsFor: Event | undefined
+const startScrollbars = (e: Event) => {
+  const loading = scrollbarsFor !== undefined
+  // A scroll while they load gets its bar too.
+  if (!loading || e.type === 'scroll') scrollbarsFor = e
+  if (loading) return
+  void import('./lib/scrollbars').then(
+    (m) => {
+      document.removeEventListener('scroll', startScrollbars, true)
+      document.removeEventListener('pointermove', startScrollbars, true)
+      scrollbars = m
+      m.startOverlayScrollbars(scrollbarsFor ?? e)
+    },
+    // Nothing else shows where a box scrolls, so a failed download is tried again.
+    () => setTimeout(() => (scrollbarsFor = undefined), 5000),
+  )
 }
+document.addEventListener('scroll', startScrollbars, { capture: true, passive: true })
+document.addEventListener('pointermove', startScrollbars, { capture: true, passive: true })
+// Before anything else listens: a panel closes on a press outside it, and its bar is outside it.
+for (const type of ['pointerdown', 'mousedown', 'click']) window.addEventListener(type, (e) => scrollbars?.pressScrollbar(e), true)
 if (isTauri && isWindows) {
   // WebView2's pinch zoom is on so a touchpad pinch reaches the page (`configure_webview2` in
   // src-tauri/src/lib.rs); documents take theirs in usePinchZoom, and this stops the rest.
