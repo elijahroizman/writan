@@ -888,9 +888,34 @@ pub async fn rename(id: String, path: String, name: String) -> Result<(), String
     if proto_of(&id).await? < 5 {
         return Err("Update Writan on that computer to rename its files from here.".into());
     }
-    request(&id, &Request::Rename { path, name })
-        .await
-        .map(|_| ())
+    let to = writan_server::files::renamed(&path, &name);
+    let req = &Request::Rename {
+        path: path.clone(),
+        name,
+    };
+    let tries = std::sync::atomic::AtomicU32::new(0);
+    let id = id.as_str();
+    let done = twice(id, || async {
+        tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (mut send, mut recv) = stream(id).await?;
+        send_request(&mut send, req).await?;
+        finish(&mut send).await?;
+        receive(&mut recv, ANSWER).await
+    })
+    .await;
+    let Err(e) = done else { return Ok(()) };
+    // The first try can have done it, with only its answer lost.
+    if tries.into_inner() > 1 {
+        // Not `info`, where a paired computer that can't be reached has no files.
+        let there = |path: String| async {
+            let asked = request(id, &Request::Info { path }).await;
+            asked.and_then(parse::<PathInfo>).map(|i| i.exists)
+        };
+        if there(to).await == Ok(true) && there(path).await == Ok(false) {
+            return Ok(());
+        }
+    }
+    Err(words(e))
 }
 
 /// A folder's entries, with paths this app opens.

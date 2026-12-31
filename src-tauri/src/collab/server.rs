@@ -689,6 +689,8 @@ impl RelayBridge {
             let is = |p: &str| super::paused::same_file(p.as_ref(), path.as_ref());
             outline.on_disk(is, Some(sha))
         });
+        // Known by its bytes, but without what wasn't saved when sharing started.
+        let lacks = file.is_some_and(|(_, sha)| outline.as_opened(Some(sha)));
         let mut resumed = Resumed {
             token: contents.head.token.clone(),
             host_key: contents.head.host_key.clone(),
@@ -710,7 +712,7 @@ impl RelayBridge {
             OnDisk::Unnoted(seq, note) => {
                 let done = Keep::done(&keep.state, session);
                 noted = keeper.add(Record::Note(note), done);
-                Some(seq)
+                (!lacks).then_some(seq)
             }
             OnDisk::Before | OnDisk::Changed => None,
         };

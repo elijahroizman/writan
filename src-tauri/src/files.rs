@@ -31,7 +31,7 @@ pub fn read_file(path: String, hold: Option<bool>) -> Result<Response, String> {
 }
 
 enum HistoryJob {
-    Save(SavedVersion),
+    Save(Box<SavedVersion>),
     /// Says when every save before it is in version history.
     Reached(std::sync::mpsc::Sender<()>),
 }
@@ -147,7 +147,7 @@ pub fn write_file<R: tauri::Runtime>(
         let pin = crate::history::try_pin_existing_object(&root, &digest);
         let payload = pin.is_none().then(|| bytes.clone());
         // Bounded FIFO worker keeps saves responsive while capping queued buffers.
-        let _ = history_worker().send(HistoryJob::Save(SavedVersion {
+        let _ = history_worker().send(HistoryJob::Save(Box::new(SavedVersion {
             root,
             path,
             bytes: payload,
@@ -156,7 +156,7 @@ pub fn write_file<R: tauri::Runtime>(
             hash: digest.clone(),
             label,
             disk,
-        }));
+        })));
     }
     Ok(digest)
 }
@@ -180,11 +180,10 @@ pub fn rename_file<R: tauri::Runtime>(
     if history_worker().send(HistoryJob::Reached(done)).is_ok() {
         let _ = reached.recv();
     }
-    let to = renamed(&path, &name);
-    rename(path.as_ref(), to.as_ref())?;
+    rename(path.as_ref(), &name)?;
     // The file has its new name either way.
     if let Some(root) = crate::history::history_root(&app) {
-        if let Err(e) = crate::history::moved(&root, &path, &to) {
+        if let Err(e) = crate::history::moved(&root, &path, &renamed(&path, &name)) {
             eprintln!("version history: {e}");
         }
     }

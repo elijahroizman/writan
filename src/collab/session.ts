@@ -2412,16 +2412,18 @@ async function noteSave(link: Link, path: string, has: { seq: number; sha: strin
  * session's file finds it under either name, wherever a crash comes. */
 collabHooks.moving = (tabId) => {
   const link = links.get(tabId)
-  if (link?.role !== 'host' || link.closed) return null
+  if (link?.role !== 'host' || link.closed) {
+    // Something else changed the file of a paused one, so that goes on apart from it, if at all.
+    return usePausedOffers.getState()[tabId] ? async () => async () => {} : null
+  }
   const { path: from, onDisk } = link
   if (!link.live || !from || !onDisk) return 'not yet'
   return async (path) => {
     const there = await noteSave(link, path, onDisk, onDisk.sha)
-    return (moved) => {
+    return async (moved) => {
       if (moved) return there()
       // It stays where it was, and the name it nearly got may be another document's.
-      there()
-      void noteSave(link, from, onDisk, onDisk.sha).then((back) => back())
+      ;(await noteSave(link, from, onDisk, onDisk.sha))()
     }
   }
 }

@@ -658,7 +658,7 @@ export const collabHooks = {
   /** A tab's file is about to get another name. For one that shares its document: how to note where
    * it goes, right before it does, which gives what to call after, with whether it did. `not yet` when
    * that can't be noted now, and null when there's nothing to note. */
-  moving: (_tabId: string): ((path: string) => Promise<(moved: boolean) => void>) | 'not yet' | null => null,
+  moving: (_tabId: string): ((path: string) => Promise<(moved: boolean) => Promise<void>>) | 'not yet' | null => null,
   /** Whether this tab shares its document with others, who'd lose it if the tab loaded other bytes. */
   hosting: (_tabId: string): boolean => false,
   /** Whether that only pauses when the tab closes, with everyone's changes kept on this computer. */
@@ -1579,10 +1579,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         try {
           await platform.renameFile(path, `${stem}${ext}`)
         } catch (err) {
-          noted?.(false)
+          await noted?.(false)
           throw err
         }
-        noted?.(true)
+        await noted?.(true)
         // Another tab of the same file is called “Report (2)”.
         const title = (was: string) => (was.startsWith(old) && /^( \(\d+\))?$/.test(was.slice(old.length)) ? stem + was.slice(old.length) : stem)
         const recents = get().recents.map((r) => (r.path === path ? { ...r, path: to } : r))
@@ -1604,7 +1604,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       }
       // Shown for the first time while its file moved, so there was nothing to read.
       const { activeId, split } = get()
-      for (const t of get().tabs) if (t.path === to && t.deferred && (t.id === activeId || split?.includes(t.id))) void ensureTabLoaded(t.id)
+      for (const t of get().tabs) {
+        if (t.path !== to || !t.deferred || !(t.id === activeId || split?.includes(t.id) || t.id in useWoken.getState())) continue
+        await pendingDeferredLoads.get(t.id)
+        void ensureTabLoaded(t.id)
+      }
     },
 
     restoreVersion: async (id, bytes, label) => {
