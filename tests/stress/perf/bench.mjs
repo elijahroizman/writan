@@ -4111,9 +4111,17 @@ try {
       const scrollPhase = await probe.measure(async () => {
         const box = document.querySelector('.view[data-active="true"] .sg-scroller')
         if (!box) return null
+        // Two frames can pass before the cells scrolled to are drawn, so wait for those too.
+        let stop
+        const drawn = new Promise((resolve, reject) => {
+          const observer = new MutationObserver(() => resolve())
+          const timeout = setTimeout(() => reject(Error('Grid did not draw the cells scrolled to')), 5000)
+          stop = () => (observer.disconnect(), clearTimeout(timeout))
+          observer.observe(cells, { childList: true, subtree: true })
+        })
         const t = performance.now()
         box.scrollTop = box.scrollHeight * 0.5
-        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+        await Promise.all([drawn, new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))]).finally(stop)
         return box.scrollTop > 0 ? performance.now() - t : null
       })
       const savePhase = await probe.measure(() => e.save())
