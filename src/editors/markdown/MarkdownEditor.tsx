@@ -17,6 +17,8 @@ import { nextView, useView, ViewSwitch } from '../../components/ViewSwitch'
 import { baseCodeMirrorExtensions, focusReplace, markdownProse } from '../../lib/codemirror'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { editPicture } from '../../lib/editPicture'
+import { showFloatingMenu } from '../../lib/floatingMenu'
+import { pictureItems } from '../../lib/pictureMenu'
 import { kindFromPath } from '../../lib/kinds'
 import { TextFile } from '../../lib/textcodec'
 import { type PastedPicture, pastedPictures, savePastedPicture } from '../../lib/pastePicture'
@@ -877,60 +879,68 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     }
   }
 
-  // Double-click a picture to edit it. One written into the text (a data: URI) opens in the Images
-  // editor, and saving there rewrites it in place as one change; a picture file opens as itself.
-  const onPreviewDoubleClick = (e: React.MouseEvent) => {
-    const img = (e.target as HTMLElement).closest('img')
-    const raw = img?.dataset.writanSrc ?? img?.getAttribute('src') ?? ''
+  // How a picture in the preview is edited, or null when it can't be. One written into the text (a
+  // data: URI) opens in the Images editor, and saving there rewrites it in place as one change; a
+  // picture file opens as itself.
+  const imageEdit = (img: HTMLImageElement): (() => void) | null => {
+    const raw = img.dataset.writanSrc ?? img.getAttribute('src') ?? ''
     const embedded = /^data:image\/[\w.+-]+;base64,/i.exec(raw)
     const view = viewRef.current
     // Editing a picture written into the text changes the note, which Read mode never does.
-    if (embedded && img && view && mode !== 'read') {
-      e.preventDefault()
-      let bytes: Uint8Array
-      try {
-        bytes = Uint8Array.from(atob(raw.slice(embedded[0].length)), (c) => c.charCodeAt(0))
-      } catch {
-        return
-      }
-      // This picture's place in the source: the image syntax from its block's first line on, then
-      // the same picture before it in that block.
-      const { doc } = view.state
-      const block = img.closest<HTMLElement>('[data-line]')
-      const line = Number(block?.dataset.line)
-      const from = Number.isInteger(line) && line >= 0 && line < doc.lines ? doc.line(line + 1).from : 0
-      const same = block ? Array.from(block.querySelectorAll('img')).filter((i) => (i.dataset.writanSrc ?? i.getAttribute('src')) === raw) : [img]
-      const found: number[] = []
-      ensureSyntaxTree(view.state, doc.length, 1000)?.iterate({
-        from,
-        enter: (node) => {
-          if (node.name !== 'URL' || node.node.parent?.name !== 'Image') return
-          // `![…](<data:…>)` puts the address in angle brackets.
-          const url = doc.sliceString(node.from, node.to)
-          if (url === raw) found.push(node.from)
-          else if (url === `<${raw}>`) found.push(node.from + 1)
-        },
-      })
-      const at = found[Math.max(0, same.indexOf(img))]
-      if (at === undefined) return
-      const spot = { pos: at }
-      pictureSpots.current.add(spot)
-      void editPicture(tab.id, { key: raw, bytes, name: 'picture', at: spot }, (key, edited, type) => {
-        const now = viewRef.current
-        if (!now || now.state.doc.sliceString(spot.pos, spot.pos + key.length) !== key) return null
-        const next = `data:${type};base64,${toBase64(edited)}`
-        const from = spot.pos
-        // Its own undo step, never joined to typing just before it.
-        now.dispatch({ changes: { from, to: from + key.length, insert: next }, annotations: isolateHistory.of('full') })
-        spot.pos = from
-        return next
-      })
-    } else if (raw && tab.path && !tab.path.startsWith('browser:') && !/^(https?:|blob:)/i.test(raw)) {
-      const path = raw.startsWith('/') ? onSameMachine(tab.path, raw) : platform.joinPath(platform.dirname(tab.path), safeDecodeURI(raw))
-      if (!IMAGE_EXT.test(path)) return
-      e.preventDefault()
-      void useWorkspace.getState().openPaths([path])
+    if (embedded) return view && mode !== 'read' ? () => editEmbedded(img, raw, embedded[0].length, view) : null
+    if (!raw || !tab.path || tab.path.startsWith('browser:') || /^(https?:|blob:)/i.test(raw)) return null
+    const path = raw.startsWith('/') ? onSameMachine(tab.path, raw) : platform.joinPath(platform.dirname(tab.path), safeDecodeURI(raw))
+    return IMAGE_EXT.test(path) ? () => void useWorkspace.getState().openPaths([path]) : null
+  }
+
+  const onPreviewContextMenu = (e: React.MouseEvent) => {
+    const img = (e.target as HTMLElement).closest('img')
+    // One from the web isn't here to copy.
+    if (!img || !/^(data|blob):/i.test(img.src)) return
+    e.preventDefault()
+    const bytes = async () => new Uint8Array(await (await fetch(img.src)).arrayBuffer())
+    showFloatingMenu({ x: e.clientX, y: e.clientY, items: pictureItems({ bytes, name: '' }, imageEdit(img)) })
+  }
+
+  const editEmbedded = (img: HTMLImageElement, raw: string, start: number, view: EditorView) => {
+    let bytes: Uint8Array
+    try {
+      bytes = Uint8Array.from(atob(raw.slice(start)), (c) => c.charCodeAt(0))
+    } catch {
+      return
     }
+    // This picture's place in the source: the image syntax from its block's first line on, then
+    // the same picture before it in that block.
+    const { doc } = view.state
+    const block = img.closest<HTMLElement>('[data-line]')
+    const line = Number(block?.dataset.line)
+    const from = Number.isInteger(line) && line >= 0 && line < doc.lines ? doc.line(line + 1).from : 0
+    const same = block ? Array.from(block.querySelectorAll('img')).filter((i) => (i.dataset.writanSrc ?? i.getAttribute('src')) === raw) : [img]
+    const found: number[] = []
+    ensureSyntaxTree(view.state, doc.length, 1000)?.iterate({
+      from,
+      enter: (node) => {
+        if (node.name !== 'URL' || node.node.parent?.name !== 'Image') return
+        // `![…](<data:…>)` puts the address in angle brackets.
+        const url = doc.sliceString(node.from, node.to)
+        if (url === raw) found.push(node.from)
+        else if (url === `<${raw}>`) found.push(node.from + 1)
+      },
+    })
+    const at = found[Math.max(0, same.indexOf(img))]
+    if (at === undefined) return
+    const spot = { pos: at }
+    pictureSpots.current.add(spot)
+    void editPicture(tab.id, { key: raw, bytes, name: 'picture', at: spot }, (key, edited, type) => {
+      const now = viewRef.current
+      if (!now || now.state.doc.sliceString(spot.pos, spot.pos + key.length) !== key) return null
+      const next = `data:${type};base64,${toBase64(edited)}`
+      const from = spot.pos
+      // Its own undo step, never joined to typing just before it.
+      now.dispatch({ changes: { from, to: from + key.length, insert: next }, annotations: isolateHistory.of('full') })
+      spot.pos = from
+      return next
+    })
   }
 
   const goToHeading = (h: Heading) => {
@@ -1092,7 +1102,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
           ref={previewRef}
           tabIndex={-1}
           onClick={onPreviewClick}
-          onDoubleClick={onPreviewDoubleClick}
+          onContextMenu={onPreviewContextMenu}
           onWheel={stopPendingScroll}
           onPointerDown={stopPendingScroll}
           onKeyDown={(e) => {

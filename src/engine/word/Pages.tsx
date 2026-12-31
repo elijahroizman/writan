@@ -110,9 +110,11 @@ interface Props {
   zoom: number
   /** The scrolling element (the viewport). */
   scroller: () => HTMLElement | null
+  /** What a right-click on the selected picture offers. */
+  pictureItems?: () => MenuEntry[]
 }
 
-export function Pages({ engine, zoom, scroller }: Props) {
+export function Pages({ engine, zoom, scroller, pictureItems }: Props) {
   const mountRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const caretRef = useRef<HTMLDivElement>(null)
@@ -355,6 +357,9 @@ export function Pages({ engine, zoom, scroller }: Props) {
   const resize = useRef<{ corner: string; startX: number; startY: number; w: number; h: number; ratio: number } | null>(null)
   const onMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0) return
+    // One in the right-click menu, or beside it to close it, gets here too, through React. It isn't
+    // on the page under it, and mustn't take the focus the menu gives back.
+    if (!e.currentTarget.contains(e.target as Node)) return e.preventDefault()
     const target = e.target as HTMLElement
     // ⌘-click (Ctrl-click on Windows) on a link opens it.
     const link = target.closest<HTMLElement>('.ln[data-link]')
@@ -576,12 +581,21 @@ export function Pages({ engine, zoom, scroller }: Props) {
     }
   }, [])
 
-  // Right-click: corrections for a misspelled word, and the history of the paragraph.
+  /** Selects the picture at a point, and says what can be done with it. */
+  const pictureAt = (x: number, y: number): MenuEntry[] => {
+    const at = pagePoint(x, y)
+    if (!pictureItems || !engine.doc.overPicture(at.page, at.x, at.y)) return []
+    run({ cmd: 'click', page: at.page, x: at.x, y: at.y, extend: false, count: 1 }, false)
+    return pictureItems()
+  }
+
+  // Right-click: what a picture offers, corrections for a misspelled word, and the history of the paragraph.
   const onContextMenu = (e: React.MouseEvent) => {
     const { clientX: x, clientY: y } = e
-    const mark = spellingAt(engine, x, y)
+    const picture = pictureAt(x, y)
+    const mark = picture.length ? null : spellingAt(engine, x, y)
     const history = historyItem(engine, x, y)
-    const others = [...contentsItems(engine, pagePoint(x, y)), ...(history ? [history] : [])]
+    const others = [...picture, ...contentsItems(engine, pagePoint(x, y)), ...(history ? [{ ...history, separatorBefore: picture.length > 0 }] : [])]
     if (!mark && !others.length) return
     e.preventDefault()
     if (!mark) {

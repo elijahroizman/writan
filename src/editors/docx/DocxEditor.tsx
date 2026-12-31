@@ -107,6 +107,7 @@ import {
 } from '../../engine/word/react'
 import { usePinchZoom } from '../../lib/pinch'
 import { editPicture } from '../../lib/editPicture'
+import { pictureItems } from '../../lib/pictureMenu'
 import { isMac, openExternal, showMessage } from '../../lib/platform'
 import { keyLabel } from '../../lib/keys'
 import { withKeys } from '../../state/shortcuts'
@@ -534,6 +535,13 @@ function DocxWorkbench({
       void editPicture(tab.id, { key: media, bytes, name: media }, (key, edited, type, reshape) => editorRef.current?.replaceMedia(key, edited, type, reshape) ?? null)
     })
   }
+  const imageItems = () => {
+    const { image, mathTag, linkTag } = editorRef.current?.state ?? {}
+    const bytes = image && editorRef.current?.doc.media(image.media)
+    if (!bytes || mathTag) return []
+    const { left, top, right, bottom } = image.crop
+    return pictureItems({ bytes: () => bytes, name: image.media, crop: [left / 100, top / 100, right / 100, bottom / 100] }, linkTag ? null : editImage)
+  }
   const endCrop = (frame?: Rect, image?: Rect) => {
     const ed = editorRef.current
     setCrop(null)
@@ -613,9 +621,7 @@ function DocxWorkbench({
           setPeek(null)
         }}
         onDoubleClick={() => {
-          const state = editorRef.current?.state
-          if (state?.mathTag) openMathModal(true)
-          else if (state?.image && !state.linkTag) editImage()
+          if (editorRef.current?.state.mathTag) openMathModal(true)
         }}
         onClick={(e) => {
           // Clicking commented text shows its thread.
@@ -626,7 +632,7 @@ function DocxWorkbench({
         }}
       >
         <DocxEditor.Viewport className="docx-viewport">
-          <DocxEditor.Content />
+          <DocxEditor.Content pictureItems={imageItems} />
         </DocxEditor.Viewport>
       </div>
       {peek && <CommentPeek store={comments} id={peek.id} at={peek.at} />}

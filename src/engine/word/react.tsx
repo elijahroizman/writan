@@ -2,6 +2,7 @@
 // and hooks for the toolbar and inspector (formatting, styles, zoom, find, links, headers and
 // footers, page setup, the outline).
 
+import type { MenuEntry } from '../../components/ui'
 import { Pencil, Unlink } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -331,7 +332,7 @@ function Viewport({ className, children }: { className?: string; children: React
   )
 }
 
-function Content() {
+function Content({ pictureItems }: { pictureItems?: () => MenuEntry[] }) {
   const { engine, error, zoom, viewport, popups } = useCtx()
   const z = useSyncExternalStore(zoom.subscribe, zoom.get)
   if (error !== null) {
@@ -346,7 +347,7 @@ function Content() {
   if (!engine) return <CenterState spinner />
   return (
     <>
-      <Pages engine={engine} zoom={z} scroller={() => viewport.current} />
+      <Pages engine={engine} zoom={z} scroller={() => viewport.current} pictureItems={pictureItems} />
       {popups.hyperlink?.()}
     </>
   )

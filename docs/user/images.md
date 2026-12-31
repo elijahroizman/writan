@@ -53,9 +53,11 @@ Open several pictures together and they share one tab. You can select them in **
 
 ## Edit a picture inside a document
 
-1. In a Word document or on a slide, double-click the picture, or select it and click **Edit** in the inspector. It opens in a tab of its own.
+1. In a Word document or on a slide, right-click the picture and pick **Edit image**, or select it and click **Edit** in the inspector. It opens in a tab of its own.
 2. Make your changes.
 3. Press ⌘S. The edited picture goes back into the document as one change, which the document's undo takes back.
+
+To paste the picture into another app, right-click it and pick **Copy image**.
 
 **Save as…** in that tab saves a separate copy and leaves the document alone.
 
@@ -66,5 +68,5 @@ If the same picture is used in several places in the document, it changes in all
 - A GIF shows only its first frame, and a TIFF only its first page. An edited copy has only that one.
 - See-through parts of a HEIC picture turn white when you edit it.
 - AVIF needs a recent system, such as macOS 13 or later.
-- Pictures in Excel workbooks and PDFs can't be opened for editing. Neither can pictures that float over the text in Word.
+- Pictures in Excel workbooks and PDFs can't be opened for editing. Neither can pictures inside a group in Word.
 - In Windows drawings (EMF), text turned on its side, such as a chart's axis title, is squashed together.

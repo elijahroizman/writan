@@ -601,6 +601,30 @@ impl WordView {
         }
     }
 
+    /// Whether a click at a point selects a picture. Asking changes nothing, where the click would leave a
+    /// text box or move the caret when there's none.
+    pub fn over_picture(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> bool {
+        let was = (self.story, self.story_page);
+        self.story_page = self.story_page_at(page);
+        let picture = match self.under(host, page, x, y) {
+            Under::Text(_) => false,
+            Under::Drawing(id) => self.picture_of(self.host_story(), &id).is_some(),
+            Under::OpenText => self.image_in_text(host, page, x, y),
+            Under::Nothing => {
+                self.story = self.host_story();
+                self.image_in_text(host, page, x, y)
+            }
+        };
+        (self.story, self.story_page) = was;
+        picture
+    }
+
+    fn image_in_text(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> bool {
+        let Some(at) = self.image_at(host, page, x, y).map(|s| s.anchor) else { return false };
+        let Some(p) = pos::para(self.blocks(self.story), &at.path) else { return false };
+        text::inline_at(p, at.offset).is_some_and(|(i, _)| matches!(p.content[i], Inline::Image(_)))
+    }
+
     /// Whether there's a line with text on it at a point, however far along it.
     fn on_text(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> bool {
         let Some(at) = self.hit(host, page, x, y) else { return false };
@@ -708,15 +732,26 @@ impl WordView {
     }
 
     fn picked_element(&self) -> Option<&Element> {
-        let id = self.selected_drawing()?;
-        let Inline::Raw { xml } = &pos::para(self.blocks(self.story), &id.path)?.content[id.inline] else { return None };
+        self.element_of(self.story, &self.selected_drawing()?)
+    }
+
+    fn element_of(&self, story: StoryId, id: &DrawingId) -> Option<&Element> {
+        let Inline::Raw { xml } = &pos::para(self.blocks(story), &id.path)?.content[id.inline] else { return None };
         at(xml, &places_in(xml).into_iter().nth(id.nth)?.at)
     }
 
-    /// The selected drawing when it's a picture on its own, not one in a group: the drawing, and its `pic:pic`.
-    pub(super) fn selected_picture(&self) -> Option<(&Element, &Element)> {
-        let drawing = self.picked_element().filter(|el| el.in_ns(ns::WP) && self.picked_in.is_empty())?;
+    /// The drawing `id` when it's a picture on its own, not one in a group: the drawing, and its `pic:pic`.
+    fn picture_of(&self, story: StoryId, id: &DrawingId) -> Option<(&Element, &Element)> {
+        let drawing = self.element_of(story, id).filter(|el| el.in_ns(ns::WP))?;
         Some((drawing, drawings::content(drawing).filter(|c| c.is(ns::PIC, "pic"))?))
+    }
+
+    /// `picture_of` the selected drawing.
+    pub(super) fn selected_picture(&self) -> Option<(&Element, &Element)> {
+        if !self.picked_in.is_empty() {
+            return None;
+        }
+        self.picture_of(self.story, &self.selected_drawing()?)
     }
 
     /// The pictures beside the body's text that show the linked chart `tag`.
