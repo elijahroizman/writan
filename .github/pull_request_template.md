@@ -11,7 +11,7 @@ Write for a person skimming this in a minute. CONTRIBUTING.md explains each sect
 
 ## Screenshots
 
-<!-- Before and after for anything you can see. Cropped, at 2x. scripts/pr-screenshots.sh uploads them and prints the Markdown. Write "No visible change." if there's nothing to show. -->
+<!-- Before and after for anything you can see. Cropped, at normal size. scripts/pr-screenshots.sh uploads them and prints the Markdown. Write "No visible change." if there's nothing to show. -->
 
 ## Evidence
 
