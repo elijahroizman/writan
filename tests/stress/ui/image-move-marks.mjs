@@ -145,7 +145,33 @@ try {
   check('black out covers all of it', near(black.left, cover[0][0]) && near(black.bottom, cover[1][1]) && black.count > secret.count * 3, brief(black))
   await drag([secret.left + 20, secret.top + 5], [secret.left + 20, secret.top - 195])
   check('moved away, the picture under it is as it was', (await look('black')).bottom > secret.bottom - 3)
-  await page.keyboard.press('Delete')
+  await page.keyboard.press(`${mod}+z`)
+
+  // ── A drag that's cut short
+  const covered = (await look('black')).count
+  const grab = async () => {
+    await page.mouse.move(secret.left + 20, secret.top + 5)
+    await page.mouse.down()
+    await page.mouse.move(secret.left + 26, secret.top + 9)
+    await page.mouse.move(secret.left + 24, secret.top + 7)
+  }
+  await grab()
+  // A second finger, as to pinch.
+  await page.evaluate(() => {
+    const stage = document.querySelector('.view[data-active="true"] .img-stage')
+    stage.setPointerCapture = () => {}
+    const at = stage.getBoundingClientRect()
+    stage.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 99, button: 0, clientX: at.left + 5, clientY: at.bottom - 5 }))
+    delete stage.setPointerCapture
+  })
+  await page.mouse.up()
+  const after = await look('black')
+  check('a second finger during a drag leaves it hidden', near(after.count, covered, covered * 0.05), `${covered} → ${after.count}`)
+  await page.keyboard.press(`${mod}+z`)
+  await grab()
+  await page.keyboard.press(`${mod}+z`)
+  await page.mouse.up()
+  check('undo during a drag takes back only the drag', (await look('black')).count === covered, `${covered} → ${(await look('black')).count}`)
   await page.keyboard.press(`${mod}+s`)
   await settled(() => page.evaluate(() => window.__workspace.useWorkspace.getState().tabs[0].dirty), (d) => !d)
 } catch (err) {

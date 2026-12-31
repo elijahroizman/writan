@@ -44,10 +44,10 @@ export interface ImageViewerOptions {
 export interface ImageViewer {
   /** The picture as its file, or as the type `to`, the path it's saved to, names. With what's being typed. */
   getBytes(to?: string): Promise<Uint8Array>
-  /** Whether a text box is open. */
+  /** Whether a text box is open, or a mark is being dragged. */
   typing(): boolean
-  /** Puts the text being typed on the picture. */
-  finishText(): void
+  /** Puts the text being typed, or the mark being dragged, on the picture. */
+  finish(): void
   preview(): Promise<HTMLCanvasElement | null>
   /** What the picture converts to: JPG, or PNG when it has see-through parts. Null when it's that already, or not shown yet. */
   pictureTarget(): 'jpg' | 'png' | null
@@ -63,8 +63,8 @@ export interface ImageViewer {
 }
 
 type Tool = 'pan' | 'highlight' | 'pen' | 'line' | 'arrow' | 'box' | 'text' | 'hide' | 'erase' | 'crop'
-/** The tools that draw in a colour. */
 type TextMark = Extract<Mark, { type: 'text' }>
+/** The tools that draw in a colour. */
 type Marker = Exclude<Tool, 'pan' | 'hide' | 'erase' | 'crop'>
 
 interface RecognizedText {
@@ -458,10 +458,12 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
 
   function showWork(next: HTMLCanvasElement) {
     if (work !== next) {
-      work?.remove()
+      const old = work
       next.className = 'img-picture'
       page.replaceChildren(next, overlay)
       work = next
+      // Its pixels go now rather than whenever it's collected: every move of a mark makes a new one.
+      if (old && old !== source) old.width = old.height = 0
     }
     layout()
   }
@@ -540,11 +542,27 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
 
   function replay(from: HTMLCanvasElement, shown: Shown[]) {
     let c = shown.length ? copyOf(from) : from
-    for (const edit of shown) c = apply(c, edit)
+    for (const edit of shown) {
+      const next = apply(c, edit)
+      if (next !== c) c.width = c.height = 0
+      c = next
+    }
     return c
   }
 
+  /** Reads the picture as it would be saved: with the text being typed and the mark being dragged, which `work` doesn't have. */
+  async function asSaved<T>(read: (c: HTMLCanvasElement) => T | Promise<T>): Promise<T> {
+    if (!draft && drag?.kind !== 'move') return read(work!)
+    const c = replay(source!, live(true))
+    try {
+      return await read(c)
+    } finally {
+      if (c !== source) c.width = c.height = 0
+    }
+  }
+
   function undo() {
+    finish()
     const edit = edits.pop()
     if (!edit) return
     undone.push(edit)
@@ -553,6 +571,7 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
   }
 
   function redo() {
+    finish()
     const edit = undone.pop()
     if (!edit || !work) return
     edits.push(edit)
@@ -658,8 +677,8 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     const room = mapRect(to.inverse(), { x: 0, y: 0, w: work.width, h: work.height })
     box.style.color = edit.color
     box.style.fontSize = `${edit.size * scale}px`
-    // One opened again is as wide as it was, wherever it's been moved.
-    box.style.maxWidth = `${Math.max(room.x + room.w - rect.x, was?.rect.w ?? 0) * scale}px`
+    // One opened again is as wide as it was, wherever it's been moved. (A pixel more, for rounding.)
+    box.style.maxWidth = `${Math.max(room.x + room.w - rect.x, was?.rect.w ?? 0) * scale + 1}px`
     // Measured level.
     box.style.transform = ''
     const size = box.getBoundingClientRect()
@@ -672,6 +691,12 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     box.style.left = `${at.x * scale}px`
     box.style.top = `${at.y * scale}px`
     if (to.a !== 1) box.style.transform = `matrix(${to.a}, ${to.b}, ${to.c}, ${to.d}, 0, 0)`
+  }
+
+  /** Ends typing or dragging a mark, before something reads or changes the picture. Until then `work` is without it. */
+  function finish() {
+    if (drag?.kind === 'move') endDrag()
+    return finishText()
   }
 
   /** Closes the text box and puts its text on the picture. Returns whether it had any. */
@@ -748,7 +773,7 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
   stage.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !work || draft?.box.contains(e.target as Node)) return
     // A click beside the text being typed only finishes it.
-    const finished = finishText()
+    const finished = finish()
     root.focus({ preventScroll: true })
     if (tool === 'text') {
       if (finished) return
@@ -913,7 +938,7 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
   // ── Copy, export, HEIC copies
 
   async function copy() {
-    finishText()
+    finish()
     if (!work) return
     let c = work
     if (selection) {
@@ -1012,6 +1037,7 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
 
   async function runOcr(searchable = false, reuse = false) {
     if (ocrJob || destroyed) return
+    finish()
     const job = new AbortController()
     ocrJob = job
     ocrPanel.hidden = false
@@ -1265,7 +1291,7 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
   )
   toolbar.append(swatches, hideBar, cropBar, divider())
   // Not every web view moves the focus to a clicked button. A color is for the text being typed.
-  toolbar.addEventListener('pointerdown', (e) => void (swatches.contains(e.target as Node) || finishText()))
+  toolbar.addEventListener('pointerdown', (e) => void (swatches.contains(e.target as Node) || finish()))
   swatches.addEventListener('mousedown', (e) => e.preventDefault())
   toolbar.append(button('copy', 'copy', `Copy (${keyLabel('Mod+C')})`, () => void copy()), button('more', 'more', 'More', toggleMenu))
   root.appendChild(menu)
@@ -1369,7 +1395,7 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
   window.addEventListener('keydown', onKey)
 
   async function print() {
-    finishText()
+    finish()
     if (!work) return
     const img = el('img', 'img-print')
     img.src = work.toDataURL('image/png')
@@ -1405,10 +1431,10 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     async preview() {
       if (!work) return null
       const { imagePreview } = await import('../../lib/previews/draw')
-      return work && !destroyed ? imagePreview(work) : null
+      return work && !destroyed ? asSaved(imagePreview) : null
     },
     async encodePicture(to) {
-      finishText()
+      finish()
       await ready
       if (!work) throw new Error('This picture couldn’t be read.')
       return encode(work, to === 'jpg' ? 'jpeg' : 'png')
@@ -1420,15 +1446,11 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
       if (!live(true).length && (!to || named === sniffed || named !== wanted)) return original
       await ready
       if (!work || !source) return original
-      if (!draft && drag?.kind !== 'move') return encode(work, wanted)
-      // With the text being typed, whose box stays open: crash recovery takes these bytes meanwhile.
-      const c = replay(source, live(true))
-      const bytes = await encode(c, wanted)
-      if (c !== source) c.width = c.height = 0
-      return bytes
+      // The text box stays open: crash recovery takes these bytes while it's typed in.
+      return asSaved((c) => encode(c, wanted))
     },
-    typing: () => !!draft,
-    finishText: () => void finishText(),
+    typing: () => !!draft || drag?.kind === 'move',
+    finish: () => void finish(),
     zoom(direction) {
       if (direction === 'reset') setZoom(null)
       else step(direction === 'in' ? 1 : -1)
@@ -1437,7 +1459,7 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
       active = on
       if (on) return
       menu.hidden = true
-      finishText()
+      finish()
     },
     focus() {
       root.focus({ preventScroll: true })
