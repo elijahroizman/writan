@@ -29,7 +29,7 @@ use super::turns::{leads, Place, Step};
 
 /// How long to wait for a session that was just paused to be on disk. The slowest disk a session
 /// is kept on takes less (`keep::LIMIT`).
-const SETTLE: Duration = Duration::from_secs(5);
+const SETTLE: Duration = Duration::from_secs(keep::LIMIT.as_secs() + 3);
 
 /// How long one stays that was passed on, or offered to this computer and never its own. Someone may still come for it.
 const PASSED: Duration = Duration::from_secs(60 * 24 * 60 * 60);

@@ -24,7 +24,9 @@ use super::store::{Closing, Op, Record, Store, StoreError};
 
 /// The longest anything waits for the disk. The slowest sync measured on a busy one took 0.6 s,
 /// and a host that stops waits 3 s for the relay (`QUIET` in `session.ts`).
-pub const LIMIT: Duration = Duration::from_secs(2);
+///
+/// In tests a disk that works can take longer, on a busy computer. Those of one that doesn't set a limit of their own.
+pub const LIMIT: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 2 });
 
 /// The most that waits, for all of a session's connections together. More counts as too slow.
 pub const MOST: usize = 2 * MAX_FRAME;

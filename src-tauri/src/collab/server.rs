@@ -609,7 +609,8 @@ impl RelayBridge {
     #[cfg(test)]
     pub fn settle(&self) {
         let waits = |k: &Keeper| k.is_opening() || k.waited().is_some();
-        for _ in 0..100_000 {
+        let until = std::time::Instant::now() + keep::LIMIT;
+        while std::time::Instant::now() < until {
             let state = self.state.lock().unwrap();
             let keep = state.keep.as_ref();
             if !keep.is_some_and(|k| k.sessions.values().any(waits)) {
