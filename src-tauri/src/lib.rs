@@ -6,7 +6,7 @@ mod cli;
 mod clipboard;
 /// Public because the standalone relay (src-tauri/relay) uses parts of it the app doesn't.
 pub mod collab;
-/// The `writan` command's subcommands, which `main.rs` runs before the app.
+/// The `writan` command, which `main.rs` runs before the app.
 pub mod command;
 mod defaults;
 mod dev_copy;

@@ -68,10 +68,12 @@ pub fn cli_status<R: Runtime>(app: AppHandle<R>) -> CliStatus {
     let _ = &app;
     #[cfg(target_os = "macos")]
     {
-        let ours = std::fs::read_to_string(TARGET).is_ok_and(|s| s.contains(MARKER));
+        let existing = std::fs::read_to_string(TARGET).unwrap_or_default();
+        let ours = existing.contains(MARKER);
         CliStatus {
             supported: true,
-            installed: ours,
+            // 1.1's script refuses `--as` and `--default-frontend`, so it's offered again.
+            installed: ours && existing.contains(crate::command::CLI_ENV),
             taken: std::path::Path::new(TARGET).exists() && !ours,
             path: TARGET.into(),
         }
