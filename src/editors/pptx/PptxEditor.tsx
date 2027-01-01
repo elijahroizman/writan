@@ -59,7 +59,8 @@ import type { ExcelLink, LinkedDocumentTarget } from '../../links/excelLinks'
 import { findOpenWorkbook, useExcelLinks } from '../../links/excelLinks'
 const AnimationsOverlay = lazy(() => import('./animations/AnimationsOverlay').then((m) => ({ default: m.AnimationsOverlay })))
 const LatexMathModal = lazy(() => import('../../math/LatexMathModal').then((m) => ({ default: m.LatexMathModal })))
-const PresentMode = lazy(() => import('./PresentMode').then((m) => ({ default: m.PresentMode })))
+const loadPresentMode = () => import('./PresentMode').then((m) => ({ default: m.PresentMode }))
+const PresentMode = lazy(loadPresentMode)
 const DesignStrip = lazy(() => import('./DesignStrip').then((m) => ({ default: m.DesignStrip })))
 const VideoFrame = lazy(() => import('./VideoFrame').then((m) => ({ default: m.VideoFrame })))
 const ClipPlayer = lazy(() => import('./ClipPlayer').then((m) => ({ default: m.ClipPlayer })))
@@ -188,6 +189,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     })
   }, [engine, markDirty, tab.id])
 
+  const activeRef = useRef(active)
+  activeRef.current = active
   // Another tab in front ends the show: its keys are for that tab now.
   useEffect(() => {
     if (!active) setPresenting(null)
@@ -206,8 +209,22 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const go = (index: number) => engine.run({ cmd: 'setActive', index })
   const presentingRef = useRef(false)
   presentingRef.current = presenting !== null
+  // WebView2 drops what the page is loading from the app while it asks for a window, and the deck
+  // closed with an error. So on Windows the slideshow's code comes first: there, a window can still
+  // open a moment after the click.
+  const showLoaded = useRef(!(platform.isTauri && platform.isWindows))
   const present = (from: number, presenter = false) => {
     if (presentingRef.current) return
+    if (presenter && !showLoaded.current) {
+      const start = () => {
+        // A second press while it loaded.
+        if (showLoaded.current) return
+        showLoaded.current = true
+        if (!engine.disposed && activeRef.current) present(from, presenter)
+      }
+      void loadPresentMode().then(start, start)
+      return
+    }
     if (from >= DESIGNS) from = Math.min(lastSlide.current, engine.slides.length - 1)
     endTextEditing(engine)
     // Here, in the click or key press that asked: web views refuse a window opened later.
