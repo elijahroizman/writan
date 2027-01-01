@@ -57,7 +57,7 @@ Read the page for the area. They hold what the code can't show, and most were wr
 - Always end the description with who wrote it and who reviewed it, for example: `Written by Claude Opus 5.6 in Claude Code. Reviewed by GPT-6.2 Sol in Codex.` Leave out the second sentence only if no model reviewed it.
 - A review only counts if it comes from a separate thread or subagent that wrote none of the change. It can be the same model as yours, but reading over your own work isn't a review, so don't credit it as one.
 - Get big changes and features reviewed before merging, but not small fixes. When you've been told to merge, do it once `ci` is green, even if the branch is behind main. Rebase only for a conflict, or when main changed the same source code.
-- Judge each review finding yourself, and decline trivia with a reason. After three rounds, stop and say what's still open. If the reviewer you were told to use isn't available, say so once instead of waiting or swapping in another.
+- Judge each review finding yourself, and decline trivia with a reason. If the reviewer you were told to use isn't available, say so once instead of waiting or swapping in another.
 - Don't start a nightly unasked. When it's your job, follow [Cut a nightly](docs/internals/releasing.md#cut-a-nightly).
 - Never name a skill you used, whether in a pull request, a commit, an issue, a comment or the docs. Skills are part of one person's setup, and other people and agents may not have them. Say what you did instead.
 - Where these rules and a skill disagree, follow these rules.
