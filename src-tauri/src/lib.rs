@@ -35,6 +35,7 @@ mod region;
 pub mod remote;
 mod render_report;
 mod services;
+mod snap;
 mod snapshot;
 mod spelling;
 mod system_fonts;
@@ -432,6 +433,7 @@ pub fn run() {
             spelling::spell_suggest,
             spelling::spell_learn,
             set_window_theme,
+            snap::cover_maximize_button,
             icon::set_app_icon,
             ocr::ocr_list_packs,
             ocr::ocr_download_pack,

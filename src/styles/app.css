@@ -273,6 +273,16 @@ button {
   border-radius: var(--radius-sm);
 }
 
+/* The maximize button while Windows answers for it (src-tauri/src/snap.rs), which ends the page's own `:hover`. */
+.window-controls .window-control:is(.hover, .press) {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.window-controls .window-control.press {
+  background: var(--press);
+}
+
 /* Two windows, the one in front at the bottom left, as Windows draws Restore. */
 .restore-icon {
   transform: scaleX(-1);

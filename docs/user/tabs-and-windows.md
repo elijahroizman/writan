@@ -82,6 +82,8 @@ In Markdown and LaTeX, ⇧⌘\ shows the source beside its preview instead.
 
 When both sidebars don't fit, one hides so the document keeps its room. Its button at the top right brings it back, and the other one hides instead. Your choice returns when the window is wide enough.
 
+On Windows 11, rest the pointer on the maximize button to place the window beside others.
+
 On Windows and Linux, **File**, **View** and **Help** become one menu button in a narrow window. In a low window, a presentation's speaker notes hide until you show them.
 
 ## Set your name

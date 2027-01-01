@@ -2,7 +2,7 @@ import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, File
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { showDialog } from '../lib/dialogs'
 import { autosaveBlock, retryAutosave, useAutosaveStatus } from '../lib/autosave'
-import { isDevCopy, isLinux, isMac, isOmarchy, isTauri, isWindows, revealInFinder, revealLabel } from '../lib/platform'
+import { isDevCopy, isLinux, isMac, isOmarchy, isTauri, isWindows, listen, revealInFinder, revealLabel } from '../lib/platform'
 import { focusActiveEditorIfIdle, isShown } from '../lib/editorFocus'
 import { keyLabel } from '../lib/keys'
 import { NARROW_TITLEBAR, useTileFit } from '../state/tileFit'
@@ -220,12 +220,35 @@ function WindowControls() {
     return () => unlisten?.()
   }, [])
   const win = async () => (await import('@tauri-apps/api/window')).getCurrentWindow()
+  // For Snap Layouts, Windows answers for the maximize button while the pointer is on it
+  // (src-tauri/src/snap.rs), and says what the pointer does there.
+  const controls = useRef<HTMLDivElement>(null)
+  const [pointer, setPointer] = useState('leave')
+  useEffect(() => {
+    if (!isWindows) return
+    const unlisten = listen<string>('maximize-button', (does) => {
+      setPointer(does === 'click' ? 'hover' : does)
+      if (does !== 'click') return
+      // Not through a slideshow or a dialog that opened over it.
+      const button = controls.current?.querySelector('.window-control:nth-child(2)')
+      const r = button?.getBoundingClientRect()
+      if (r && button?.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))) void win().then((w) => w.toggleMaximize())
+    })
+    return () => void unlisten.then((stop) => stop())
+  }, [])
+  const cover = async (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!isWindows || e.pointerType !== 'mouse' || e.buttons) return
+    const r = e.currentTarget.getBoundingClientRect()
+    const [x, y, width, height] = [r.x, r.y, r.width, r.height].map((px) => Math.round(px * devicePixelRatio))
+    const { invoke } = await import('@tauri-apps/api/core')
+    await invoke('cover_maximize_button', { x, y, width, height }).catch((err) => console.warn('Snap Layouts', err))
+  }
   return (
-    <div className="window-controls">
+    <div className="window-controls" ref={controls}>
       <IconButton label="Minimize" className="window-control" onClick={() => void win().then((w) => w.minimize())}>
         <Minus size={15} />
       </IconButton>
-      <IconButton label={maximized ? 'Restore' : 'Maximize'} className="window-control" onClick={() => void win().then((w) => w.toggleMaximize())}>
+      <IconButton label={maximized ? 'Restore' : 'Maximize'} className={`window-control ${pointer}`} onPointerEnter={(e) => void cover(e)} onClick={() => void win().then((w) => w.toggleMaximize())}>
         {maximized ? <Copy size={12} className="restore-icon" /> : <Square size={12} />}
       </IconButton>
       <IconButton label="Close" className="window-control window-close" onClick={() => void win().then((w) => w.close())}>
