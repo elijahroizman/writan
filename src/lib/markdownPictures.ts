@@ -38,12 +38,26 @@ function decodeUri(s: string) {
   }
 }
 
+/** `C:/` or `C:\`, whose backslash the Markdown renderer encodes. It isn't an address's scheme. */
+export const DRIVE = /^[a-z]:([\\/]|%5c)/i
+
+/**
+ * The file a picture's address in a note names, from the note's folder, or null when it isn't one to
+ * read. One on another computer (`//server/share`) isn't: on Windows, only asking for it signs in there.
+ */
+export function picturePath(src: string, notePath: string): string | null {
+  const path = decodeUri(src)
+  // Windows also reaches servers through `\??\UNC\`, which `..` can leave at the start.
+  if (/^[\\/]{2}|(^|[\\/])\?\?([\\/]|$)/.test(path)) return null
+  return path.startsWith('/') || DRIVE.test(path) ? onSameMachine(notePath, path) : platform.joinPath(platform.dirname(notePath), path)
+}
+
 async function read(src: string, notePath: string | null): Promise<Uint8Array | null> {
   const data = /^data:image\/[\w.+-]+;base64,(.*)$/i.exec(src)
   if (data) return Uint8Array.from(atob(data[1]), (c) => c.charCodeAt(0))
-  if (/^[a-z][\w+.-]*:/i.test(src) || !notePath || notePath.startsWith('browser:')) return null
-  const path = src.startsWith('/') ? onSameMachine(notePath, src) : platform.joinPath(platform.dirname(notePath), decodeUri(src))
-  if (!IMAGE_EXT.test(path)) return null
+  if ((/^[a-z][\w+.-]*:/i.test(src) && !DRIVE.test(src)) || !notePath || notePath.startsWith('browser:')) return null
+  const path = picturePath(src, notePath)
+  if (!path || !IMAGE_EXT.test(path)) return null
   const stat = await platform.pathStat(path)
   if (stat && (!stat.exists || stat.size > MAX_BYTES)) return null
   const bytes = await platform.readFile(path)

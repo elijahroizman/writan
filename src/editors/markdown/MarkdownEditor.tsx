@@ -24,7 +24,7 @@ import { TextFile } from '../../lib/textcodec'
 import { type PastedPicture, pastedPictures, savePastedPicture } from '../../lib/pastePicture'
 import { usePictureDrops } from '../../lib/pictureDrops'
 import * as platform from '../../lib/platform'
-import { onSameMachine } from '../../lib/remote'
+import { picturePath } from '../../lib/markdownPictures'
 import { getEditor, registerEditor, useWorkspace } from '../../state/workspace'
 import { documentReady } from '../../lib/analytics/documents'
 import { schedulePrintCleanup } from '../../lib/print'
@@ -313,7 +313,6 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     const article = articleRef.current
     const tabPath = tabPathRef.current
     if (!article || !tabPath || tabPath.startsWith('browser:')) return
-    const dir = platform.dirname(tabPath)
     const cache = imageUrlsRef.current
     const failed = failedImagesRef.current
     if (revalidate) failed.clear()
@@ -324,9 +323,9 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       const raw = img.dataset.writanSrc ?? img.getAttribute('src') ?? ''
       if (!raw || /^(https?:|data:|blob:)/i.test(raw)) continue
       img.dataset.writanSrc = raw
-      const path = raw.startsWith('/') ? onSameMachine(tabPath, raw) : platform.joinPath(dir, safeDecodeURI(raw))
+      const path = picturePath(raw, tabPath)
       // Only pictures: a document mustn't make the app read /dev/zero or a huge file.
-      if (!IMAGE_EXT.test(path)) {
+      if (!path || !IMAGE_EXT.test(path)) {
         img.classList.add('missing')
         continue
       }
@@ -377,13 +376,11 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         const curArticle = articleRef.current
         const curPath = tabPathRef.current
         if (!curArticle || !curPath || curPath.startsWith('browser:')) return [] as HTMLImageElement[]
-        const curDir = platform.dirname(curPath)
         const out: HTMLImageElement[] = []
         for (const el of curArticle.querySelectorAll('img')) {
           const raw = el.dataset.writanSrc ?? el.getAttribute('src') ?? ''
           if (!raw || /^(https?:|data:|blob:)/i.test(raw)) continue
-          const resolved = raw.startsWith('/') ? onSameMachine(curPath, raw) : platform.joinPath(curDir, safeDecodeURI(raw))
-          if (resolved === path) out.push(el)
+          if (picturePath(raw, curPath) === path) out.push(el)
         }
         return out
       }
@@ -889,8 +886,8 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     // Editing a picture written into the text changes the note, which Read mode never does.
     if (embedded) return view && mode !== 'read' ? () => editEmbedded(img, raw, embedded[0].length, view) : null
     if (!raw || !tab.path || tab.path.startsWith('browser:') || /^(https?:|blob:)/i.test(raw)) return null
-    const path = raw.startsWith('/') ? onSameMachine(tab.path, raw) : platform.joinPath(platform.dirname(tab.path), safeDecodeURI(raw))
-    return IMAGE_EXT.test(path) ? () => void useWorkspace.getState().openPaths([path]) : null
+    const path = picturePath(raw, tab.path)
+    return path && IMAGE_EXT.test(path) ? () => void useWorkspace.getState().openPaths([path]) : null
   }
 
   const onPreviewContextMenu = (e: React.MouseEvent) => {
@@ -993,15 +990,14 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
           const tempUrls: string[] = []
           const tabPath = tabPathRef.current
           if (tabPath && !tabPath.startsWith('browser:')) {
-            const dir = platform.dirname(tabPath)
             const byPath = new Map<string, HTMLImageElement[]>()
             for (const img of article.querySelectorAll('img')) {
               img.loading = 'eager'
               const src = img.getAttribute('src') ?? ''
               if (!src || /^(https?:|data:|blob:)/i.test(src)) continue
               const raw = img.dataset.writanSrc ?? src
-              const path = raw.startsWith('/') ? onSameMachine(tabPath, raw) : platform.joinPath(dir, safeDecodeURI(raw))
-              if (!IMAGE_EXT.test(path)) {
+              const path = picturePath(raw, tabPath)
+              if (!path || !IMAGE_EXT.test(path)) {
                 img.classList.add('missing')
                 img.removeAttribute('src')
                 continue
