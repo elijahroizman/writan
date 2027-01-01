@@ -64,4 +64,4 @@ An agent [connected to Writan](ai-agents.md) on this computer can make a theme a
 
 ## Change the app icon
 
-**App icon** has **Dark**, **Accent** and **Light**. **Accent** takes the theme's accent color. On Windows, a pinned taskbar button can keep the old icon until you sign out and back in.
+**App icon** has **Dark**, **Accent** and **Light**. **Accent** takes the theme's accent color.

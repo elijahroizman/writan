@@ -11,7 +11,8 @@
 //! stays after Writan quits:
 //! - macOS sets (or clears) a custom icon on the `.app` bundle via `NSWorkspace`, without touching
 //!   the bundle's signed contents.
-//! - Linux writes user-level overrides into `$XDG_DATA_HOME/icons/hicolor` (`writan.png`).
+//! - Linux writes user-level overrides into `$XDG_DATA_HOME/icons/hicolor` (`writan.png`) and has
+//!   the desktop load them (`announce_linux_icon`).
 //! - Windows writes a content-hashed `.ico` into Writan's config folder and points existing Writan
 //!   shortcuts (Start Menu, Desktop, pinned taskbar) at it.
 //!
@@ -645,16 +646,48 @@ pub(crate) fn dev_copy_icons() -> Vec<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn xdg_hicolor_dir() -> Option<PathBuf> {
-    let data_home = std::env::var_os("XDG_DATA_HOME")
+fn xdg_data_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| {
             std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .map(|home| home.join(".local/share"))
-        })?;
-    Some(data_home.join("icons/hicolor"))
+        })
+}
+
+#[cfg(target_os = "linux")]
+fn xdg_hicolor_dir() -> Option<PathBuf> {
+    Some(xdg_data_home()?.join("icons/hicolor"))
+}
+
+/// Has the desktop's dock, taskbar and launcher load the icon again. They keep the one they have
+/// until something makes them look, and each listens for something else.
+#[cfg(target_os = "linux")]
+fn announce_linux_icon() {
+    use gtk::{gio, glib::prelude::ToVariant};
+
+    // KDE Plasma: what its own settings send after an icon change, with the group (0, the desktop).
+    if let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
+        let _ = bus.emit_signal(
+            None,
+            "/KIconLoader",
+            "org.kde.KIconLoader",
+            "iconChanged",
+            Some(&(0i32,).to_variant()),
+        );
+        let _ = bus.flush_sync(gio::Cancellable::NONE);
+    }
+    // GNOME looks at the icon folders again when it next needs an icon, which it does after any
+    // change in the folder of the user's apps.
+    if let Some(apps) = xdg_data_home().map(|data| data.join("applications")) {
+        let nudge = apps.join(format!(".{}-icon", crate::identity::COMMAND));
+        let _ = std::fs::create_dir_all(&apps);
+        let _ = std::fs::write(&nudge, "");
+        let _ = std::fs::remove_file(&nudge);
+    }
+    crate::omarchy_icons::reload();
 }
 
 #[cfg(target_os = "linux")]
@@ -683,7 +716,7 @@ fn persist_linux_icon(
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
-        crate::omarchy_icons::reload();
+        announce_linux_icon();
     }
 }
 
