@@ -9,6 +9,8 @@ import { test } from 'node:test'
 globalThis.window ??= globalThis
 globalThis.location ??= { search: '', origin: 'http://localhost' }
 const { filePath, linkAddress } = await import('../../src/lib/linkAddress.ts')
+const { joinPath } = await import('../../src/lib/platform.ts')
+const { picturePath } = await import('../../src/lib/markdownPictures.ts')
 
 test('what’s typed becomes the address someone means', () => {
   const place = (text) => text === 'Sheet2!A1'
@@ -46,4 +48,28 @@ test('nothing is asked for from another computer', () => {
     for (const book of ['C:\\Book.xlsx', '/home/Book.xlsx', null]) assert.equal(filePath(address, book), null, address)
   // A path of this computer's isn't one of the server's a workbook is on.
   assert.equal(filePath('/etc/a.txt', 'remote:box:/home/Book.xlsx'), null)
+})
+
+test('a path from a network folder stays on its server', () => {
+  for (const [dir, rel, path] of [
+    ['\\\\nas\\docs\\notes', 'pics/a.png', '\\\\nas\\docs\\notes\\pics\\a.png'],
+    ['\\\\nas\\docs', 'a.png', '\\\\nas\\docs\\a.png'],
+    ['\\\\nas\\docs\\notes', '../../../../evil/share/a.png', '\\\\nas\\docs\\evil\\share\\a.png'],
+    ['remote:box:\\\\nas\\docs', '..\\a.png', 'remote:box:\\\\nas\\docs\\a.png'],
+  ])
+    assert.equal(joinPath(dir, rel), path, rel)
+})
+
+test('a note’s picture is read from this computer, never from a server the note names', () => {
+  for (const [src, note, path] of [
+    ['pics/a%20b.png', '/home/ana/note.md', '/home/ana/pics/a b.png'],
+    ['/home/ana/a.png', '/home/bo/note.md', '/home/ana/a.png'],
+    ['C:/Users/Ana/a.png', 'D:\\note.md', 'C:/Users/Ana/a.png'],
+    ['C:%5CUsers%5CAna%5Ca.png', 'D:\\note.md', 'C:\\Users\\Ana\\a.png'],
+    ['//evil/share/a.png', 'D:\\note.md', null],
+    ['/%5Cevil/share/a.png', 'D:\\note.md', null],
+    ['%5C%5Cevil%5Cshare%5Ca.png', 'D:\\note.md', null],
+    ['\\??\\UNC\\evil\\share\\a.png', 'D:\\note.md', null],
+  ])
+    assert.equal(picturePath(src, note), path, src)
 })

@@ -61,6 +61,9 @@ export function dirname(path: string): string {
 
 export function joinPath(dir: string, rel: string): string {
   const sep = dir.includes('\\') && !dir.includes('/') ? '\\' : '/'
+  // A folder on a network, `\\server\share`: `..` never leaves it for another server.
+  const share = /^(?:remote:[^:]+:)?\\\\[^\\/]+[\\/][^\\/]+/.exec(dir)?.[0]
+  if (share) return share + joinPath(dir.slice(share.length) || sep, rel).replace(/^(?![\\/])/, sep)
   const parts = (dir + sep + rel).split(/[\\/]/)
   const out: string[] = []
   for (const part of parts) {

@@ -1,4 +1,5 @@
 import DOMPurify from 'dompurify'
+import { DRIVE } from '../../lib/markdownPictures'
 import type { Heading, MarkdownBlock } from './renderCore'
 import { clearHighlightCache, renderMarkdownCore, slugify, splitFrontmatter } from './renderCore'
 import type { WorkerRenderResponse } from './render.worker'
@@ -22,6 +23,11 @@ const PURIFY_CONFIG = {
   // Inline <script>/<style>/forms and image maps from untrusted files never run or bypass link handling.
   FORBID_TAGS: ['style', 'form', 'map', 'area'],
 }
+
+// A picture's full path on Windows starts like an address with the scheme `C:`, which DOMPurify drops.
+DOMPurify.addHook('uponSanitizeAttribute', (node, attribute) => {
+  if (attribute.attrName === 'src' && node.nodeName === 'IMG' && DRIVE.test(attribute.attrValue)) attribute.forceKeepAttr = true
+})
 
 const MAX_SANITIZE_ENTRIES = 2048
 const MAX_SANITIZE_CHARS = 8_000_000

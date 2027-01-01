@@ -37,6 +37,8 @@ The file goes in the first of these places that exists:
 2. a folder beside the note named `attachments`, `images`, `assets`, `media` or `img`
 3. the folder the note is in
 
+A link to a picture can also be its full path, such as `/Users/ana/plan.png` or `C:\Users\Ana\plan.png`. One on a network, such as `//server/share/plan.png`, isn't shown unless the note is there too and the link starts from the note's folder: opening someone's note mustn't contact a server they chose.
+
 If you copied text along with the picture, as from Word or a web page, only the text is pasted.
 
 To edit a picture, right-click it in the preview and pick **Edit image**. It opens in the [Images editor](images.md), and saving changes the picture's file. A picture written into the note itself, as a long `data:` address, opens only from **Edit with preview**. Saving puts it back in the note.
