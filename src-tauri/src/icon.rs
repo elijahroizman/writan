@@ -683,6 +683,7 @@ fn persist_linux_icon(
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+        crate::omarchy_icons::reload();
     }
 }
 
@@ -1023,8 +1024,8 @@ fn persist_windows_icon(
     };
     use windows::Win32::UI::Shell::{
         FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_RoamingAppData, IShellLinkW, SHChangeNotify,
-        SHGetKnownFolderPath, ShellLink, KNOWN_FOLDER_FLAG, SHCNE_UPDATEITEM, SHCNF_FLUSH,
-        SHCNF_PATHW,
+        SHGetKnownFolderPath, ShellLink, KNOWN_FOLDER_FLAG, SHCNE_RENAMEITEM, SHCNE_UPDATEITEM,
+        SHCNF_FLUSH, SHCNF_PATHW,
     };
     use windows_core::{Interface, PCWSTR};
 
@@ -1082,9 +1083,11 @@ fn persist_windows_icon(
     if let Some(desktop) = known_folder(&FOLDERID_Desktop) {
         shortcuts.push(desktop.join(&shortcut));
     }
-    if let Some(roaming) = known_folder(&FOLDERID_RoamingAppData) {
-        let taskbar = roaming.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
-        if let Ok(entries) = std::fs::read_dir(&taskbar) {
+    let pinned = known_folder(&FOLDERID_RoamingAppData).map(|roaming| {
+        roaming.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar")
+    });
+    if let Some(taskbar) = &pinned {
+        if let Ok(entries) = std::fs::read_dir(taskbar) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path
@@ -1158,6 +1161,20 @@ fn persist_windows_icon(
                     Some(lnk_wide.as_ptr() as *const core::ffi::c_void),
                     None,
                 );
+                // A pinned button ignores that until something else has made the taskbar read the
+                // pin again. Being told that the pin was renamed, here to its own name, does
+                // (Windows 11). Really renaming it makes Explorer add a second pin.
+                if pinned
+                    .as_deref()
+                    .is_some_and(|dir| lnk_path.starts_with(dir))
+                {
+                    SHChangeNotify(
+                        SHCNE_RENAMEITEM,
+                        SHCNF_PATHW | SHCNF_FLUSH,
+                        Some(lnk_wide.as_ptr() as *const core::ffi::c_void),
+                        Some(lnk_wide.as_ptr() as *const core::ffi::c_void),
+                    );
+                }
             }
         }
     }

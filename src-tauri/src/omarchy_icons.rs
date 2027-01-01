@@ -191,6 +191,25 @@ fn redraw(omarchy: &Path) {
         .status();
 }
 
+/// Has Omarchy's launcher and dock look for icon files again and load them again, after Writan
+/// changed its own (icon.rs). They keep showing the old one otherwise. They do it when
+/// `icons.revision` changes, which `omarchy-theme-set-icons` writes: when the icons were drawn and
+/// when a link to one last changed. Without the second they look for files too, and running that
+/// script instead wouldn't make them, so an icon's first file would go unseen. Omarchy 3 has no
+/// such file.
+#[cfg(target_os = "linux")]
+pub fn reload() {
+    let Some(file) = crate::omarchy::current_dir()
+        .map(|dir| dir.join("icons.revision"))
+        .filter(|file| file.is_file())
+    else {
+        return;
+    };
+    if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        let _ = std::fs::write(file, format!("{}\n", now.as_micros()));
+    }
+}
+
 /// One change at a time: a quick switch back and forth ends with the last one.
 #[cfg(target_os = "linux")]
 static SYNC: std::sync::Mutex<()> = std::sync::Mutex::new(());
