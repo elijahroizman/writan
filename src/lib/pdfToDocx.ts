@@ -39,6 +39,7 @@ interface PictureOut {
   contentType: string
   figure: boolean
   bare?: boolean
+  behind?: boolean
   mark?: LayoutPicture['mark']
 }
 
@@ -97,7 +98,7 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
       for (const picture of layout.pictures) {
         const encoded = await encodePicture(picture)
         if (!encoded) continue
-        pictures.push({ ...picture.box, offset, length: encoded.bytes.length, contentType: encoded.type, figure: picture.figure, bare: picture.bare, mark: picture.mark })
+        pictures.push({ ...picture.box, offset, length: encoded.bytes.length, contentType: encoded.type, figure: picture.figure, bare: picture.bare, behind: picture.behind, mark: picture.mark })
         media.push(encoded.bytes)
         offset += encoded.bytes.length
       }

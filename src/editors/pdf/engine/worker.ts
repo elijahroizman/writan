@@ -2738,6 +2738,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       let curved = false
       let slanted = false
       let parts = 0
+      let sides = 0
       let px: number | null = null
       let py = 0
       for (let i = 0; i < n && !(curved && slanted); i++) {
@@ -2745,6 +2746,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         const kind = mod.FPDFPathSegment_GetType(s)
         if (kind === 1) curved = true
         if (kind === 2) parts++
+        if (kind === 0) sides++
         if (!mod.FPDFPathSegment_GetPoint(s, rect, rect + 4)) continue
         const [x, y] = [getF(rect), getF(rect + 4)]
         if (kind === 0 && px !== null && Math.abs(x - px) > 0.5 && Math.abs(y - py) > 0.5) slanted = true
@@ -2765,7 +2767,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       if (curved || slanted) {
         shapes.push({ box, curved: true, parts: 1 })
         // A single rounded rectangle enclosing text may be a callout box rather than a diagram.
-        if (curved && !slanted && parts <= 1 && n <= 20 && box.w >= 40 && box.h >= 16 && box.w * box.h < pageArea * 0.75) {
+        if (curved && !slanted && parts <= 1 && sides >= 2 && n <= 20 && box.w >= 40 && box.h >= 16 && box.w * box.h < pageArea * 0.75) {
           const fill = filled && fillCol && !fillCol.white ? fillCol.hex : undefined
           const stroke = stroked && strokeCol && !strokeCol.white ? strokeCol.hex : undefined
           if (fill || stroke) roundedBoxes.push({ ...box, ...(fill ? { fill } : {}), ...(stroke ? { stroke, strokeWidth } : {}) })
@@ -3039,7 +3041,8 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     }
     /** The letters of a ligature that PDFium only knows the code of. */
     const ligatureAt = (i: number, code: number): string => {
-      if (cutLigatures.size && code > 0x60 && code < 0x7b && !mod.FPDFText_IsGenerated(tp, i)) return uncut(i, code)
+      const whole = cutLigatures.size && code > 0x60 && code < 0x7b && !mod.FPDFText_IsGenerated(tp, i) ? uncut(i, code) : ''
+      if (whole) return whole
       // (The network that reads formulas has tables of its own.)
       if (!glyphs && code >= 0xf8e6 && code <= 0xf8fe) return TALL_PARTS[code - 0xf8e6]
       // A code of 0 isn't said to be one.
@@ -3370,7 +3373,12 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     }
     /** Whether numbers at even steps from 0 run along a side of something. A table's years and totals don't start there. */
     const hasAxis = (box: Box) => {
-      const numbers = fragments.filter((t) => overlaps(box, t, Math.max(10, t.size * 2.5)) && !Number.isNaN(numberOf(t)))
+      const near = fragments.filter((t) => !t.angle && overlaps(box, t, Math.max(10, t.size * 2.5)))
+      const numbers = near.filter((t) => !Number.isNaN(numberOf(t)))
+      // (A table's numbers have words beside them, or are in shaded cells.)
+      const inCell = (t: LayoutFragment) =>
+        near.some((o) => Number.isNaN(numberOf(o)) && Math.abs(o.baseline - t.baseline) < t.size * 0.5) ||
+        rectShapes.some((s) => s.box.w * s.box.h < box.w * box.h * 0.6 && centerIn(s.box, t))
       return numbers.some((t) => {
         if (numberOf(t) !== 0) return false
         const scale = (line: [number, number][]) => {
@@ -3380,7 +3388,8 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         }
         const down = numbers.filter((o) => Math.abs(o.x + o.w - t.x - t.w) < 3)
         const across = numbers.filter((o) => Math.abs(o.baseline - t.baseline) < t.size * 0.5)
-        return scale(down.map((o) => [o.baseline, numberOf(o)])) || scale(across.map((o) => [o.x + o.w / 2, numberOf(o)]))
+        const isScale = (line: LayoutFragment[], at: (o: LayoutFragment) => number) => scale(line.map((o) => [at(o), numberOf(o)])) && !line.some(inCell)
+        return isScale(down, (o) => o.baseline) || isScale(across, (o) => o.x + o.w / 2)
       })
     }
     type Drawing = { box: Box; count: number; blocks: number }
@@ -3413,13 +3422,15 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     // Too big for a figure, or too full of words: a line along the page can be all that joins it to the rest. What's
     // drawn in no figure goes behind the page's words, or nothing would show it.
     const leftOver: Drawing[] = []
+    const isRounded = (box: Box) => roundedBoxes.some((b) => b.x === box.x && b.y === box.y && b.w === box.w)
+    const curved: Drawing[] = shapes.filter((s) => s.curved && !isRounded(s.box)).map(({ box }) => ({ box, count: 1, blocks: 0 }))
     for (const c of gathered([...drawnParts, ...lines], 8)) {
       if (isFigure(c)) {
         figures.push(c)
         continue
       }
       const inside = (d: Drawing) => centerIn(c.box, d.box)
-      const curves = shapes.filter((s) => s.curved && !roundedBoxes.some((b) => b.x === s.box.x && b.y === s.box.y && b.w === s.box.w)).map(({ box }) => ({ box, count: 1, blocks: 0 })).filter(inside)
+      const curves = curved.filter(inside)
       if (!curves.length) continue
       const short = lines.filter((l) => l.box.w < p.size.width * 0.6 && l.box.h < p.size.height * 0.6)
       const found = figuresIn([...drawnParts, ...short].filter(inside))
@@ -3446,7 +3457,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     figures = figures.filter((f) => !backdrops.includes(f))
     // Rounded callout boxes that were not taken as figures stay as editable shaded/bordered boxes.
     for (const rb of roundedBoxes) {
-      if ([...figures, ...backdrops].some((f) => overlaps(f.box, rb))) continue
+      if ([...figures, ...backdrops].some((f) => !leftOver.includes(f) && overlaps(f.box, rb))) continue
       const innerChars = fragments.filter((t) => centerIn(rb, t)).reduce((sum, t) => sum + fragTextLen(t), 0)
       if (innerChars >= 10) boxes.push(rb)
     }
@@ -3529,7 +3540,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
           for (const f of backdrops) {
             const box = clipToPage(f.box)
             if (box.w < 2 || box.h < 2) continue
-            out.push({ box, figure: false, ...renderRegion(pc.pagePtr, box, scaleFor(box, 2)) })
+            out.push({ box, figure: false, behind: true, ...renderRegion(pc.pagePtr, box, scaleFor(box, 2)) })
           }
         } finally {
           for (const obj of texts) mod.FPDFPageObj_SetIsActive(obj, true)

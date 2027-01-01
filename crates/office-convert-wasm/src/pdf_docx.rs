@@ -208,6 +208,9 @@ struct PictureIn {
     /// Drawn without its labels, which go over it as text.
     #[serde(default)]
     bare: bool,
+    /// Drawn behind the page's text, without any of it: no scan or background to do without.
+    #[serde(default)]
+    behind: bool,
     /// An annotation, drawn on its own: `over` the page, or `under` its text.
     #[serde(default)]
     mark: Option<String>,
@@ -629,6 +632,11 @@ fn write_document(
             if b.w < 2.0 || b.h < 2.0 || picture.offset.saturating_add(picture.length) > media_len || picture.length == 0 {
                 continue;
             }
+            if picture.behind {
+                pictures.push(pictures_in.len());
+                pictures_in.push(picture);
+                continue;
+            }
             let within = |p: &Piece| inside(b, p.b.x + p.b.w / 2.0, p.b.y + p.b.h / 2.0);
             // Recognized words over a picture: the picture is the scan they were read from when
             // they cover much of it, and a photo with some words in it otherwise.
@@ -753,7 +761,7 @@ fn write_document(
         }
         if exact {
             let rtl = page.is_rtl();
-            page_items = columns::arrange(page_items, &geometries[section], body_size * 0.9, rtl, &mut frames);
+            page_items = columns::arrange(page_items, &geometries[section], body_size, rtl, &mut frames);
         } else {
             fit_tables(&mut page_items, &geometries[section]);
             if !page_items.is_empty()
@@ -1890,15 +1898,25 @@ fn join_spread(line: Vec<Piece>) -> Vec<Piece> {
 
 /// Whether words are as far from one another. A table's cells hardly ever are, each a single word.
 fn is_spread(line: &[Piece]) -> bool {
-    if line.len() < 3 || line.iter().any(|p| p.angle != 0.0 || p.ocr || p.text().trim().contains(char::is_whitespace)) {
+    if line.len() < 3 {
         return false;
     }
     let size = line[0].size;
+    let first = line[1].b.x - line[0].b.right();
+    if line.windows(2).any(|w| (w[1].b.x - w[0].b.right() - first).abs() >= size * 0.1) {
+        return false;
+    }
     let range = |of: &mut dyn Iterator<Item = f64>| of.fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(v), h.max(v)));
     let (least, most) = range(&mut line.windows(2).map(|w| w[1].b.x - w[0].b.right()));
     let (short, long) = range(&mut line.iter().map(|p| p.b.w));
     let words = line.iter().filter(|p| p.text().chars().filter(|c| c.is_alphabetic()).count() >= 2).count();
-    least > 0.0 && most < size * 9.0 && most - least < size * 0.1 && long - short > size && words * 2 > line.len()
+    let single = |p: &Piece| p.angle == 0.0 && !p.ocr && !p.text().trim().contains(char::is_whitespace);
+    line.iter().all(single)
+        && least > 0.0
+        && most < size * 9.0
+        && most - least < size * 0.1
+        && long - short > size
+        && words * 2 > line.len()
 }
 
 fn join_line(mut line: Vec<Piece>) -> Vec<Piece> {
@@ -5255,6 +5273,8 @@ mod tests {
         input["fields"] = json!([
             { "kind": "text", "name": "name", "value": "Ada", "x": 110, "y": 88, "w": 200, "h": 16, "size": 11 },
             { "kind": "checkbox", "name": "ok", "checked": true, "x": 140, "y": 120, "w": 12, "h": 12, "size": 0 },
+            // (At the page's foot, where text is placed.)
+            { "kind": "text", "name": "date", "value": "1 May", "x": 72, "y": 744, "w": 200, "h": 16, "size": 11 },
         ]);
         let doc = convert(vec![input]);
         let raws: Vec<String> = office_word::paragraphs(&doc)
@@ -5263,7 +5283,7 @@ mod tests {
             .filter_map(|i| if let Inline::Raw { xml } = i { Some(xml.to_xml_string()) } else { None })
             .collect();
         let all = raws.join("");
-        assert_eq!(all.matches("<w:sdt>").count() + all.matches("<w:sdt ").count(), 2, "{all}");
+        assert_eq!(all.matches("<w:sdt>").count() + all.matches("<w:sdt ").count(), 3, "{all}");
         assert!(
             all.contains("<w:text/>") && all.contains("w14:checked w14:val=\"1\"") && texts(&doc).iter().any(|t| t.contains("Ada")),
             "{all}"

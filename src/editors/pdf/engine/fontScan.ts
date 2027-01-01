@@ -659,11 +659,10 @@ function unpredict(data: Uint8Array, width: number, pixel: number, png: boolean)
   return out
 }
 
-/** A ligature said to be its last letter: what it is, how wide it is and how wide that letter is, in the font's size. */
+/** A ligature said to be its last letter: what it is, and how wide it is in the font's size. */
 export interface CutLigature {
   text: string
   width: number
-  letter: number
 }
 
 export interface FontScan {
@@ -754,13 +753,13 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = '', 
       const w = widths[code - (first as number)]
       return typeof w === 'number' ? w / 1000 : 0
     }
-    const found = new Map<string, CutLigature[]>()
+    const found = cutLigatures.get(key) ?? new Map<string, CutLigature[]>()
     for (const [code, text] of named) {
       const last = letters.get(code)
       if (text.length < 2 || last !== text.slice(-1)) continue
       const usual = [...letters].find(([other, letter]) => letter === last && !named.get(other))
       const letter = usual ? width(usual[0]) : 0
-      if (width(code) > letter + 0.08) found.set(last, [...(found.get(last) ?? []), { text, width: width(code), letter }])
+      if (width(code) > letter + 0.08) found.set(last, [...(found.get(last) ?? []), { text, width: width(code) }])
     }
     if (found.size) cutLigatures.set(key, found)
   }

@@ -138,6 +138,19 @@ pub(super) fn take(items: &mut Vec<Item>, rules: &[Rule], boxes: &[PageBox], fig
     out
 }
 
+/// Whether an item is the same in a box of its own: text with no formula, field, link, line under it or drop cap.
+pub(super) fn can_place(item: &Item) -> bool {
+    let plain = |s: &Span| {
+        s.link.is_none() && !s.underline && !s.text.contains(|c| math::stands_for(c).is_some() || fields::stands_for(c).is_some())
+    };
+    match &item.kind {
+        ItemKind::Para(lines) => lines.iter().all(|l| l.cap.is_none() && l.tabs.is_empty() && l.spans.iter().all(plain)),
+        ItemKind::Callout(callout) => callout.items.iter().all(can_place),
+        ItemKind::Picture(_) => true,
+        ItemKind::Table(_) => false,
+    }
+}
+
 /// What an item is when it's placed on the page: its text in boxes, over what's behind it.
 pub(super) fn whole(item: Item, out: &mut Vec<Float>) {
     out.extend(item.floats);
