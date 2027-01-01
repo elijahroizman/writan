@@ -342,6 +342,8 @@ export async function pathStat(path: string): Promise<{ exists: boolean; size: n
 }
 
 const ALL_EXTENSIONS = Object.values(KINDS).flatMap((k) => k.extensions)
+/** What an open dialog looks for. Linux's tells capitals apart, and cameras name photos IMG_0001.JPG. */
+const anyCase = (extensions: string[]) => (isLinux ? extensions.flatMap((e) => [e, e.toUpperCase()]) : extensions)
 
 export async function pickFiles(): Promise<OpenedFile[]> {
   if (!isTauri) return pickFilesInBrowser()
@@ -350,8 +352,8 @@ export async function pickFiles(): Promise<OpenedFile[]> {
     multiple: true,
     directory: false,
     filters: [
-      { name: 'Documents', extensions: ALL_EXTENSIONS },
-      ...Object.values(KINDS).map((k) => ({ name: k.label, extensions: k.extensions })),
+      { name: 'Documents', extensions: anyCase(ALL_EXTENSIONS) },
+      ...Object.values(KINDS).map((k) => ({ name: k.label, extensions: anyCase(k.extensions) })),
     ],
   })
   if (!picked) return []
@@ -404,7 +406,7 @@ export async function pickImages({ multiple = false } = {}): Promise<File[]> {
     })
   }
   const { open } = await dialog()
-  const picked = await open({ multiple, directory: false, filters: [{ name: 'Images', extensions: Object.keys(IMAGE_TYPES) }] })
+  const picked = await open({ multiple, directory: false, filters: [{ name: 'Images', extensions: anyCase(Object.keys(IMAGE_TYPES)) }] })
   if (!picked) return []
   return readPictures(Array.isArray(picked) ? picked : [picked])
 }
@@ -433,7 +435,7 @@ export async function pickFile(what: string, extensions: string[], type: (name: 
     })
   }
   const { open } = await dialog()
-  const path = await open({ multiple: false, directory: false, filters: [{ name: what, extensions }] })
+  const path = await open({ multiple: false, directory: false, filters: [{ name: what, extensions: anyCase(extensions) }] })
   if (typeof path !== 'string') return null
   return new File([(await readFile(path)) as Uint8Array<ArrayBuffer>], basename(path), { type: type(path) })
 }
@@ -790,7 +792,9 @@ export async function saveBytesAs(name: string, bytes: Uint8Array, near?: string
   }
   const ext = name.includes('.') ? name.split('.').pop()! : ''
   const { save } = await dialog()
-  const path = await save({ defaultPath: suggestedPath(name, near), filters: ext ? [{ name: ext.toUpperCase(), extensions: [ext] }] : [] })
+  let path = await save({ defaultPath: suggestedPath(name, near), filters: ext ? [{ name: ext.toUpperCase(), extensions: [ext] }] : [] })
+  // Linux's dialog leaves the name as it was typed. See pickSavePath.
+  if (path && ext && !path.toLowerCase().endsWith(`.${ext.toLowerCase()}`) && !kindFromPath(path)) path = await confirmReplace(`${path}.${ext}`)
   if (!path) return false
   // An Office file's type goes with the name picked.
   await writeFile(path, await protect(await asFileType(bytes, path)))
