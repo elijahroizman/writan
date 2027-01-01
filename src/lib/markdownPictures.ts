@@ -47,7 +47,8 @@ export const DRIVE = /^[a-z]:([\\/]|%5c)/i
  */
 export function picturePath(src: string, notePath: string): string | null {
   const path = decodeUri(src)
-  if (/^[\\/]([\\/]|\?\?)/.test(path)) return null
+  // Windows also reaches servers through `\??\UNC\`, which `..` can leave at the start.
+  if (/^[\\/]{2}|(^|[\\/])\?\?([\\/]|$)/.test(path)) return null
   return path.startsWith('/') || DRIVE.test(path) ? onSameMachine(notePath, path) : platform.joinPath(platform.dirname(notePath), path)
 }
 

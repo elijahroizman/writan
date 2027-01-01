@@ -69,7 +69,7 @@ test('a note’s picture is read from this computer, never from a server the not
     ['//evil/share/a.png', 'D:\\note.md', null],
     ['/%5Cevil/share/a.png', 'D:\\note.md', null],
     ['%5C%5Cevil%5Cshare%5Ca.png', 'D:\\note.md', null],
-    ['\\??\\UNC\\evil\\share\\a.png', 'D:\\note.md', null],
+    ['../..//??/UNC/evil/share/a.png', 'D:\\note.md', null],
   ])
     assert.equal(picturePath(src, note), path, src)
 })
