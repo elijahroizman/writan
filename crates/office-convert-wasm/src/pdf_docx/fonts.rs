@@ -258,7 +258,7 @@ fn even(styles: &[Key], samples: &HashMap<Key, Vec<(String, f64)>>) -> bool {
 
 /// Gives every span a font a Word document can count on, and the letter spacing that keeps the
 /// PDF's widths.
-pub(super) fn settle(pages: &mut [PageIn]) {
+pub(super) fn settle(pages: &mut [PageIn], missing: &[String]) {
     for s in pages.iter_mut().flat_map(|p| &mut p.fragments).flat_map(|f| &mut f.spans) {
         let Some(name) = s.font.as_deref().filter(|f| f.starts_with("Adv")).map(|f| f.replace(' ', "")) else { continue };
         // The same font again, for the letters of another part of Unicode: `AdvOT07517017+20`.
@@ -307,6 +307,9 @@ pub(super) fn settle(pages: &mut [PageIn]) {
         let styles = [(false, false), (true, false), (false, true), (true, true)].map(|(b, i)| (font.clone(), b, i));
         let some = |k: &Key| samples.get(k).filter(|v| v.len() >= 2);
         let keep = COMMON.contains(&low.as_str()).then(|| name.clone().unwrap()).or_else(|| same_as(&low).map(str::to_string));
+        // One this computer doesn't have would be drawn in something else, as wide as that is. (Nothing stands in for signs.)
+        let signs = |name: &str| ["symbol", "webdings", "wingdings"].iter().any(|s| name.to_lowercase().contains(s));
+        let keep = keep.filter(|name| signs(name) || !missing.iter().any(|m| m.eq_ignore_ascii_case(name)));
         let pick = match keep {
             Some(name) => Some(name),
             // Letters these faces don't have: leave the font to the reader's computer.

@@ -39,6 +39,9 @@ use crate::ocr_docx::{
 struct Input {
     #[serde(default)]
     title: Option<String>,
+    /// Fonts of the PDF's that this computer doesn't have.
+    #[serde(default)]
+    missing_fonts: Vec<String>,
     pages: Vec<PageIn>,
 }
 
@@ -205,6 +208,9 @@ struct PictureIn {
     /// Drawn without its labels, which go over it as text.
     #[serde(default)]
     bare: bool,
+    /// Drawn behind the page's text, without any of it: no scan or background to do without.
+    #[serde(default)]
+    behind: bool,
     /// An annotation, drawn on its own: `over` the page, or `under` its text.
     #[serde(default)]
     mark: Option<String>,
@@ -501,7 +507,7 @@ fn write_document(
     }
     let mut fields = Vec::new();
     input.pages.iter_mut().for_each(|p| fields::find(p, &mut fields));
-    fonts::settle(&mut input.pages);
+    fonts::settle(&mut input.pages, &input.missing_fonts);
     let hidden = running_heads(&input.pages);
     let mut pictures_in = Vec::new();
     let mut pages = Vec::new();
@@ -624,6 +630,11 @@ fn write_document(
                 continue;
             }
             if b.w < 2.0 || b.h < 2.0 || picture.offset.saturating_add(picture.length) > media_len || picture.length == 0 {
+                continue;
+            }
+            if picture.behind {
+                marks.push(floats::Float { b, what: floats::What::Picture(pictures_in.len()) });
+                pictures_in.push(picture);
                 continue;
             }
             let within = |p: &Piece| inside(b, p.b.x + p.b.w / 2.0, p.b.y + p.b.h / 2.0);
@@ -750,7 +761,7 @@ fn write_document(
         }
         if exact {
             let rtl = page.is_rtl();
-            page_items = columns::arrange(page_items, &geometries[section], body_size * 0.9, rtl, &mut frames);
+            page_items = columns::arrange(page_items, &geometries[section], body_size, rtl, &mut frames);
         } else {
             fit_tables(&mut page_items, &geometries[section]);
             if !page_items.is_empty()
@@ -1421,10 +1432,17 @@ fn read_tables(page: &Page, mut pieces: Vec<Piece>, strokes: &[Rule], text_width
     ));
     let ruled = tables.len();
     let gutters = columns::gutters(&pieces);
-    let mut lines = lines(pieces, &gutters);
+    let prose = columns::of_prose(&gutters, &pieces, &page.rules, &page.boxes);
+    let all: Vec<columns::Gutter> = gutters.iter().chain(&prose).copied().collect();
+    let mut groups = columns::apart(lines(pieces, &all), &prose);
     let free_rules: Vec<Rule> = page.rules.iter().enumerate().filter(|(i, _)| !used_rules[*i]).map(|(_, r)| *r).collect();
-    let mut inferred = find_tables(&mut lines, &page.table_hints, &free_rules, &page.boxes, &mut used_boxes, text_width);
-    tables.append(&mut inferred);
+    // What's drawn in the next column isn't a table's in this one.
+    let mut reach = vec![(f64::MIN, f64::MAX); tables.len()];
+    for (n, lines) in groups.iter_mut().enumerate() {
+        tables.append(&mut find_tables(lines, &page.table_hints, &free_rules, &page.boxes, &mut used_boxes, text_width));
+        reach.resize(tables.len(), columns::reach(&prose, n));
+    }
+    let lines = columns::together(groups);
     for (i, table) in tables.iter_mut().enumerate() {
         let ys = (grids..ruled).contains(&i).then(|| {
             let mut y = table.bbox.y;
@@ -1435,7 +1453,9 @@ fn read_tables(page: &Page, mut pieces: Vec<Piece>, strokes: &[Rule], text_width
                 }))
                 .collect()
         });
-        look::dress(table, ys, strokes, page.painted());
+        let (from, to) = reach[i];
+        let near: Vec<Rule> = strokes.iter().filter(|r| r.b.right() > from && r.b.x < to).copied().collect();
+        look::dress(table, ys, &near, page.painted());
     }
     Read { tables, lines, rotated, used_rules, used_boxes }
 }
@@ -1629,7 +1649,9 @@ fn page_items(
     cells.for_each(columns::put_back);
     let picture_boxes: Vec<BBox> =
         page.pictures.iter().map(|&i| BBox { x: pictures[i].x, y: pictures[i].y, w: pictures[i].w, h: pictures[i].h }).collect();
-    rejoin_prose(&mut lines, &columns::gutters(&page.pieces));
+    let mut gutters = columns::gutters(&page.pieces);
+    gutters.extend(columns::of_prose(&gutters, &page.pieces, &page.rules, &page.boxes));
+    rejoin_prose(&mut lines, &gutters);
     if floating.is_some() {
         columns::contents(&mut lines);
     }
@@ -1850,6 +1872,53 @@ fn lines(mut pieces: Vec<Piece>, gutters: &[columns::Gutter]) -> Vec<Vec<Piece>>
     lines.into_iter().map(join).collect()
 }
 
+/// Joins words that are spread evenly to fill their column: justified text with few words in a line.
+fn join_spread(line: Vec<Piece>) -> Vec<Piece> {
+    let mut out: Vec<Piece> = Vec::new();
+    let mut at = 0;
+    while at < line.len() {
+        // (What's beside them can be another column's.)
+        let least = if line.len() == 3 { 3 } else { 4 };
+        let end = (at + least..=line.len()).rev().find(|&end| is_spread(&line[at..end]));
+        let Some(end) = end else {
+            out.push(line[at].clone());
+            at += 1;
+            continue;
+        };
+        let mut whole = line[at].clone();
+        for word in &line[at + 1..end] {
+            let gap = word.b.x - whole.b.right();
+            absorb(&mut whole, word.clone(), gap, false);
+        }
+        out.push(whole);
+        at = end;
+    }
+    out
+}
+
+/// Whether words are as far from one another. A table's cells hardly ever are, each a single word.
+fn is_spread(line: &[Piece]) -> bool {
+    if line.len() < 3 {
+        return false;
+    }
+    let size = line[0].size;
+    let first = line[1].b.x - line[0].b.right();
+    if line.windows(2).any(|w| (w[1].b.x - w[0].b.right() - first).abs() >= size * 0.1) {
+        return false;
+    }
+    let range = |of: &mut dyn Iterator<Item = f64>| of.fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(v), h.max(v)));
+    let (least, most) = range(&mut line.windows(2).map(|w| w[1].b.x - w[0].b.right()));
+    let (short, long) = range(&mut line.iter().map(|p| p.b.w));
+    let words = line.iter().filter(|p| p.text().chars().filter(|c| c.is_alphabetic()).count() >= 2).count();
+    let single = |p: &Piece| p.angle == 0.0 && !p.ocr && !p.text().trim().contains(char::is_whitespace);
+    line.iter().all(single)
+        && least > 0.0
+        && most < size * 9.0
+        && most - least < size * 0.1
+        && long - short > size
+        && words * 2 > line.len()
+}
+
 fn join_line(mut line: Vec<Piece>) -> Vec<Piece> {
     let rtl = {
         let rtl: usize = line.iter().filter(|p| p.rtl).map(Piece::chars).sum();
@@ -1860,6 +1929,9 @@ fn join_line(mut line: Vec<Piece>) -> Vec<Piece> {
         return join_pieces(line, true);
     }
     line.sort_by(|a, b| a.b.x.total_cmp(&b.b.x));
+    if line.len() >= 3 && line.len() < 60 {
+        line = join_spread(line);
+    }
     // A formula and its number, each where the page has it.
     let numbered = line.len() >= 2
         && is_equation_number(&line[line.len() - 1].text())
@@ -3548,6 +3620,10 @@ fn build_paragraph(
         }
     }
     let mut paragraph = Paragraph { content, ..Default::default() };
+    // Word draws a list's number as the paragraph's end is set, which would be as big as a new document's text.
+    if let Some(span) = first.spans.first().filter(|_| marker.is_some()) {
+        paragraph.mark = Some(Box::new(RunProps { spacing: None, underline: None, baseline: None, ..run_props(span, first, heading) }));
+    }
     let tabs: Vec<(f64, bool)> =
         lines.iter().flat_map(|l| &l.tabs).map(|&(at, right)| (at - item.column.0.max(geometry.left), right)).collect();
     if page_break || !tabs.is_empty() {
@@ -4755,6 +4831,80 @@ mod tests {
         assert_eq!(font("Word has"), "Georgia");
         // This font's `2` is a minus sign.
         assert!(runs.iter().any(|r| r.0.contains('−')));
+        // One that comes with Word isn't any better where it can't be drawn.
+        let mut lines: Vec<Value> = (0..4).map(|i| text(72.0, 100.0 + 14.0 * i as f64, 180.0, "A line in a font Word has")).collect();
+        lines.iter_mut().for_each(|f| f["spans"][0]["font"] = json!("Georgia"));
+        let doc = convert_with(json!({ "missingFonts": ["georgia"], "pages": [page(lines)] }), &[]);
+        assert_eq!(paragraphs(&doc)[0].runs().next().unwrap().props.font.as_deref(), Some("Times New Roman"));
+    }
+
+    fn paragraphs(doc: &Document) -> Vec<&Paragraph> {
+        let Body::Flow { blocks } = &doc.body else { panic!() };
+        blocks.iter().filter_map(|b| if let Block::Paragraph(p) = b { Some(p) } else { None }).collect()
+    }
+
+    const PROSE: &str = "Lines of running text that fill their column to its edge";
+
+    /// Two columns: running text, and a list of works with each number set apart from its entry.
+    #[test]
+    fn a_list_in_the_second_column_keeps_its_numbers_in_their_size() {
+        let mut fragments = Vec::new();
+        for i in 0..18 {
+            let y = 100.0 + 12.0 * i as f64;
+            fragments.push(text(72.0, y, 220.0, PROSE));
+            if i % 2 == 0 {
+                fragments.push(frag(320.0, y, 10.0, 7.0, vec![span(&format!("{}.", i / 2 + 1), 7.0)]));
+            }
+            let entry = if i % 2 == 0 { "Keller A (2011) The first line of an entry in a list" } else { "of works, and its second." };
+            fragments.push(frag(338.0, y, if i % 2 == 0 { 202.0 } else { 90.0 }, 7.0, vec![span(entry, 7.0)]));
+        }
+        let doc = convert(vec![page(fragments)]);
+        let entries: Vec<&Paragraph> = paragraphs(&doc).into_iter().filter(|p| p.plain_text().starts_with("Keller")).collect();
+        assert_eq!(entries.len(), 9, "{:?}", texts(&doc));
+        for entry in entries {
+            assert_eq!(entry.mark.as_ref().and_then(|m| m.size), Some(FontSize::from_points(7.0)));
+        }
+    }
+
+    /// Justified text with few words in a line has wide gaps, each as wide.
+    #[test]
+    fn a_line_stretched_to_fill_its_column_is_one_line() {
+        let mut fragments = vec![text(72.0, 100.0, 220.0, PROSE)];
+        let mut x = 72.0;
+        for (word, w) in [("In", 8.0), ("general,", 32.0), ("your", 20.0), ("filing", 24.0), ("status", 28.0), ("depends", 38.0)] {
+            fragments.push(text(x, 112.0, w, word));
+            x += w + 14.0;
+        }
+        fragments.push(text(72.0, 124.0, 220.0, "on whether you are married on the last day of the year."));
+        let doc = convert(vec![page(fragments)]);
+        assert!(texts(&doc).iter().any(|t| t.contains("In general, your filing status depends")), "{:?}", texts(&doc));
+    }
+
+    #[test]
+    fn a_table_in_one_column_has_no_cells_in_the_other() {
+        let mut fragments: Vec<Value> = (0..24).map(|i| text(72.0, 100.0 + 12.0 * i as f64, 220.0, PROSE)).collect();
+        fragments.extend((0..12).map(|i| text(320.0, 100.0 + 12.0 * i as f64, 220.0, PROSE)));
+        for (i, row) in
+            [["Region", "Sales", "Share"], ["North", "1200", "48%"], ["South", "85", "3%"], ["West", "430", "17%"]].iter().enumerate()
+        {
+            fragments.extend(row.iter().enumerate().map(|(j, t)| text(324.0 + 80.0 * j as f64, 256.0 + 12.0 * i as f64, 30.0, t)));
+        }
+        let doc = convert(vec![page(fragments)]);
+        let found = tables(&doc);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].rows[0].cells.iter().map(Cell::plain_text).collect::<Vec<_>>(), ["Region", "Sales", "Share"]);
+    }
+
+    /// Three columns, and a caption across the last two: the first goes on beside it.
+    #[test]
+    fn a_caption_across_some_columns_is_placed_beside_the_others() {
+        let column =
+            |x: f64, from: usize| (from..30).map(move |i| text(x, 100.0 + 12.0 * i as f64, 150.0, "Text that fills a narrow column"));
+        let mut fragments: Vec<Value> = column(60.0, 0).chain(column(230.0, 8)).chain(column(400.0, 8)).collect();
+        fragments.push(text(240.0, 170.0, 290.0, "A caption under a photo as wide as two of the columns"));
+        let doc = convert(vec![page(fragments)]);
+        assert!(boxed(&doc).iter().any(|t| t.contains("A caption under a photo")), "{:?}", boxed(&doc));
+        assert!(!texts(&doc).iter().any(|t| t.starts_with("A caption")));
     }
 
     /// Text only lined up, which the network reads and nothing else marks.
@@ -5123,6 +5273,8 @@ mod tests {
         input["fields"] = json!([
             { "kind": "text", "name": "name", "value": "Ada", "x": 110, "y": 88, "w": 200, "h": 16, "size": 11 },
             { "kind": "checkbox", "name": "ok", "checked": true, "x": 140, "y": 120, "w": 12, "h": 12, "size": 0 },
+            // (At the page's foot, where text is placed.)
+            { "kind": "text", "name": "date", "value": "1 May", "x": 72, "y": 744, "w": 200, "h": 16, "size": 11 },
         ]);
         let doc = convert(vec![input]);
         let raws: Vec<String> = office_word::paragraphs(&doc)
@@ -5131,7 +5283,7 @@ mod tests {
             .filter_map(|i| if let Inline::Raw { xml } = i { Some(xml.to_xml_string()) } else { None })
             .collect();
         let all = raws.join("");
-        assert_eq!(all.matches("<w:sdt>").count() + all.matches("<w:sdt ").count(), 2, "{all}");
+        assert_eq!(all.matches("<w:sdt>").count() + all.matches("<w:sdt ").count(), 3, "{all}");
         assert!(
             all.contains("<w:text/>") && all.contains("w14:checked w14:val=\"1\"") && texts(&doc).iter().any(|t| t.contains("Ada")),
             "{all}"

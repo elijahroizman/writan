@@ -156,6 +156,9 @@ try {
   assert.match(await convertPage(`${shapes}${words(396, 'Approved')}`), /Approved/)
   const squares = [40, 60, 80].map((x) => ` ${x} 40 8 8 re f ${x} 740 8 8 re f`).join('')
   assert.match(await convertPage(`${shapes}${squares}${words(396, 'Approved')}`), /Approved/, 'With more to the shapes, too')
+  const alone = media
+  assert.match(await convertPage(`${shapes}${squares} q 60 0 0 60 100 100 cm /Im Do Q${words(396, 'Approved')}`), /Approved/)
+  assert.equal(media, alone + 1, 'A photo on a drawing that goes behind the words is there, once')
   const borders = ' 0 G 1 w 20 420 572 340 re S 20 30 572 340 re S'
   assert.match(await convertPage(`${shapes}${squares}${borders}${words(396, 'Approved')}`), /Approved/, 'And with lines round them')
   const prices = [['Tea', 3], ['Coffee', 5], ['Cake', 4], ['Juice', 6]].map(([what, price], i) => `${words(300 - i * 30, what)} BT /F 12 Tf 500 ${300 - i * 30} Td (${price}.00) Tj ET`).join('')
@@ -213,6 +216,15 @@ try {
   assert.match(ligatures, /An official page/, 'A ligature is the letters in its name')
   assert.match(ligatures, /Our findings and/, 'A space on top of one is no gap')
   assert.match(ligatures, /Statistics of Education/, 'But one on top of a letter is')
+  // One whose ToUnicode has only its last letter, as Ghostscript writes them: its name and width tell.
+  const cmap = '1 begincodespacerange <00><ff> endcodespacerange 2 beginbfrange <01><01><0068> <20><7e><0020> endbfrange'
+  const shortened = [joined.replace('/f_f_i/fi', '/T_h').replace('[600', '[1100').replace('>>endobj', '/ToUnicode 8 0 R>>endobj'), `8 0 obj<</Length ${cmap.length}>>stream\n${cmap}\nendstream endobj`]
+  assert.match(await convertPage('BT /F 12 Tf 72 600 Td (\\001e path is the other) Tj ET', '', shortened), /The path is the other/)
+  // A drawing with too many words on it for a figure is drawn behind them.
+  const curves = [120, 300, 480, 660].map((y) => `0 0 1 RG 2 w 20 ${y} m 200 ${y + 200} 400 ${y - 200} 590 ${y} c S`).join(' ')
+  const prose = Array.from({ length: 24 }, (_, i) => words(520 - i * 15, 'A line of the text that goes on over all of the drawing that is behind it')).join('')
+  assert.match(await convertPage(curves + prose), /goes on over all/)
+  assert.equal(media, 1, 'The drawing is there')
   // TeX's font of large signs, which has a bracket at 0 and a sum where others have X.
   const signs = '5 0 obj<</Type/Font/Subtype/Type1/BaseFont/CMEX10/FirstChar 0/LastChar 88/Widths[' + '600 '.repeat(89) + ']/Encoding<</Type/Encoding/Differences[0/parenleftbig/parenrightbig 88/summationdisplay]>>>>endobj'
   assert.match((await convertPage('BT /F 12 Tf 72 600 Td (\\000X\\001) Tj ET', '', [signs])).replaceAll(' ', ''), /\(∑\)/, 'Large signs are themselves')

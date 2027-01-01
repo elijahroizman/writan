@@ -32,12 +32,13 @@ test('a font outside the file is wanted for Cyrillic, Greek and Czech letters, b
   }
 })
 
-test('a ligature is known by the letters in its name, unless the font says what its codes are', async () => {
+test('a ligature is known by the letters in its name', async () => {
   const font = (more = '') => `<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Gotham-Bold ${more} /Encoding << /Differences [2 /f_f_i /o 13 /f_f.alt /f_fi /one.tab /f_unknown] >> >>`
   const found = async (...fonts) => (await scanAll(classic([CATALOG, PAGES, page('/F 4 0 R /G 5 0 R'), ...fonts]))).ligatures
   assert.deepEqual(await found(font(), DESCRIPTOR), new Map([['Gotham-Bold', new Map([[2, 'ffi'], [13, 'ff'], [14, 'ffi'], [16, '']])]]))
   assert.equal((await found(font(), font().replace('f_f_i', '.notdef'))).get('Gotham-Bold').get(2), 'ffi')
-  assert.deepEqual(await found(font('/ToUnicode 6 0 R'), DESCRIPTOR), new Map())
+  // PDFium asks for them only where the ToUnicode doesn't say.
+  assert.deepEqual(await found(font('/ToUnicode 6 0 R'), DESCRIPTOR), new Map([['Gotham-Bold', new Map([[2, 'ffi'], [13, 'ff'], [14, 'ffi']])]]))
   // Another subset of the font, where those codes are something else.
   for (const name of ['f_j', 'odd']) {
     for (const fonts of [[font(), font().replace('f_f_i', name)], [font().replace('f_f_i', name), font()]]) {
@@ -45,6 +46,16 @@ test('a ligature is known by the letters in its name, unless the font says what 
     }
   }
   assert.deepEqual(await found(font().replace(/\[.*\]/, '[2 /odd]'), DESCRIPTOR), new Map())
+})
+
+test('a ligature its ToUnicode cuts to one letter is known by its name and width, in each subset', async () => {
+  const cmap = (codes) => `<< /Length ${codes.length + 32} >>\nstream\n1 beginbfchar ${codes} endbfchar  \nendstream`
+  const subset = (glyph, width, map) => `<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Foo /FirstChar 1 /LastChar 2 /Widths [${width} 500] /ToUnicode ${map} 0 R /Encoding << /Differences [1 ${glyph} /h] >> >>`
+  const found = async (...fonts) => (await scanAll(classic([CATALOG, PAGES, page('/F 4 0 R /G 5 0 R'), ...fonts, cmap('<01> <0068> <02> <0068>'), cmap('<01> <0069> <02> <0068>')]))).cutLigatures.get('Foo')
+  const th = { text: 'Th', width: 1.1 }
+  assert.deepEqual(await found(subset('/T_h', 1100, 6), subset('/f_f_i', 800, 7)), new Map([['h', [th]], ['i', [{ text: 'ffi', width: 0.8 }]]]))
+  // The same code is a plain letter in the other.
+  assert.deepEqual(await found(subset('/T_h', 1100, 6), subset('/h', 500, 6)), new Map([['h', [th]]]))
 })
 
 test('an identity-encoded font is known by its ToUnicode', async () => {

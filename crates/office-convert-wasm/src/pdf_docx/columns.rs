@@ -71,8 +71,16 @@ fn find(items: &[&Item], min_gap: f64, depth: usize) -> Vec<(f64, f64)> {
     for side in [left, right] {
         // Parts of a column are columns only with some text in each.
         let parts = if rows(&side) >= 12 { find(&side, min_gap, depth + 1) } else { Vec::new() };
-        let few =
-            |c: &(f64, f64)| rows(&side.iter().copied().filter(|i| i.b.x >= c.0 - 1.0 && i.b.right() <= c.1 + 1.0).collect::<Vec<_>>()) < 6;
+        // (By their middles: some lines go past where most of them end.)
+        let few = |c: &(f64, f64)| {
+            rows(
+                &side
+                    .iter()
+                    .copied()
+                    .filter(|i| (c.0..c.1).contains(&(i.b.x + i.b.w * 0.5)) && i.b.w < (c.1 - c.0) * 1.3)
+                    .collect::<Vec<_>>(),
+            ) < 6
+        };
         if parts.is_empty() || parts.iter().any(few) {
             out.push(extent(&side));
         } else {
@@ -98,8 +106,10 @@ fn extent(items: &[&Item]) -> (f64, f64) {
 
 /// Puts a page's items in the order their columns are read, and gives them the frames and columns
 /// they're in.
-pub(super) fn arrange(items: Vec<Item>, page: &Geometry, min_gap: f64, rtl: bool, frames: &mut Vec<Frame>) -> Vec<Item> {
-    let items = if rtl { items } else { level(items, page.width - page.right) };
+pub(super) fn arrange(items: Vec<Item>, page: &Geometry, body: f64, rtl: bool, frames: &mut Vec<Frame>) -> Vec<Item> {
+    let min_gap = body * 0.9;
+    let mut items = if rtl { items } else { level(items, page.width - page.right) };
+    place_foot(&mut items, page, body);
     let whole = vec![(page.left, page.width - page.right)];
     let mut columns = if rtl { Vec::new() } else { find(&items.iter().collect::<Vec<_>>(), min_gap, 0) };
     if columns.len() > 1 {
@@ -116,8 +126,21 @@ pub(super) fn arrange(items: Vec<Item>, page: &Geometry, min_gap: f64, rtl: bool
     if columns.len() < 2 || narrow {
         columns = Vec::new();
     }
-    // Between two columns, in the middle of their gap.
-    let cuts: Vec<f64> = columns.windows(2).map(|w| (w[0].1 + w[1].0) * 0.5).collect();
+    // Between two columns, in the middle of their gap: from the last that ends in the one to the first that
+    // starts in the other, such as an entry's number, left of where most lines do.
+    let cut = |w: &[(f64, f64)]| {
+        let middle = (w[0].1 + w[1].0) * 0.5;
+        let near = |i: &&Item| i.b.w < (w[0].1 - w[0].0).max(w[1].1 - w[1].0) * 1.3;
+        let ends = items.iter().filter(near).filter(|i| i.b.x + i.b.w * 0.5 < w[0].1).map(|i| i.b.right()).filter(|r| *r < w[1].0);
+        let starts = items.iter().filter(near).filter(|i| i.b.x + i.b.w * 0.5 > w[1].0).map(|i| i.b.x).filter(|x| *x > w[0].1);
+        let (end, start) = (ends.fold(w[0].1, f64::max), starts.fold(w[1].0, f64::min));
+        if start > end {
+            (start + end) * 0.5
+        } else {
+            middle
+        }
+    };
+    let cuts: Vec<f64> = columns.windows(2).map(cut).collect();
     let slot = |b: BBox| -> Option<usize> {
         let n = cuts.iter().filter(|c| b.x + b.w * 0.5 > **c).count();
         let (from, to) = (if n > 0 { cuts[n - 1] } else { f64::MIN }, cuts.get(n).copied().unwrap_or(f64::MAX));
@@ -130,6 +153,9 @@ pub(super) fn arrange(items: Vec<Item>, page: &Geometry, min_gap: f64, rtl: bool
     // The bands of the page, from the top: what goes across it, and what's in columns.
     let mut bands: Vec<(bool, Vec<(usize, Item)>)> = Vec::new();
     let mut down: Vec<(Option<usize>, Item)> = items.into_iter().map(|i| (slot(i.b), i)).collect();
+    if real {
+        place_across(&mut down);
+    }
     if !columns.is_empty() {
         down.sort_by(|a, b| a.1.b.y.total_cmp(&b.1.b.y));
     }
@@ -157,7 +183,10 @@ pub(super) fn arrange(items: Vec<Item>, page: &Geometry, min_gap: f64, rtl: bool
     for (n, (split, mut items)) in bands.into_iter().enumerate() {
         let wanted = if split { &columns } else { &whole };
         let same = frames.last().is_some_and(|f| f.like(wanted) && f.page.width == page.width && f.page.height == page.height);
-        if !same || (n > 0 && split) {
+        // (LibreOffice sets the pages after a stretch that starts partway down one between the margins that page
+        // began with. So the next page starts a section too.)
+        let partway = n == 0 && frames.last().is_some_and(|f| f.continuous);
+        if !same || partway || (n > 0 && split) {
             let (left, right) = (wanted[0].0.max(0.0), (page.width - wanted[wanted.len() - 1].1).max(0.0));
             frames.push(Frame { page: Geometry { left, right, ..page.clone() }, columns: wanted.clone(), continuous: n > 0, gap: 1.0 });
         }
@@ -178,6 +207,51 @@ pub(super) fn arrange(items: Vec<Item>, page: &Geometry, min_gap: f64, rtl: bool
         }
     }
     out
+}
+
+/// Places a page's foot where it is, so that a line more above it goes in the room between them and not
+/// on to another page.
+fn place_foot(items: &mut Vec<Item>, page: &Geometry, body: f64) {
+    let Some(last) = (0..items.len()).max_by(|a, b| items[*a].b.y.total_cmp(&items[*b].b.y)) else { return };
+    let ItemKind::Para(lines) = &items[last].kind else { return };
+    let (b, size) = (items[last].b, lines[0].size);
+    let above = items.iter().enumerate().filter(|(i, _)| *i != last).map(|(_, i)| i.b.bottom()).fold(0.0, f64::max);
+    // (Not the last lines of the page's own text, which can run on to the next.)
+    let apart = b.y - above > size * 2.5 || (size < body * 0.95 && b.y - above > size);
+    let plain = lines.len() <= 2 && lines.iter().all(|l| !l.rtl && !l.is_equation() && !l.is_high());
+    if !apart || !plain || b.y < page.height * 0.88 || !items[last].floats.is_empty() || !floats::can_place(&items[last]) {
+        return;
+    }
+    let Some(host) = (0..items.len()).find(|i| *i != last && matches!(items[*i].kind, ItemKind::Para(_))) else { return };
+    let mut placed = Vec::new();
+    let host = if last < host { host - 1 } else { host };
+    floats::whole(items.remove(last), &mut placed);
+    items[host].floats.extend(placed);
+}
+
+/// Places text across some of a page's columns, such as a photo's caption, where it is when another column goes
+/// on beside it: in between, it would stop that one too.
+fn place_across(items: &mut Vec<(Option<usize>, Item)>) {
+    let beside = |b: BBox| items.iter().any(|(slot, i)| slot.is_some() && overlap_y(b, i.b) > 3.0);
+    let across: Vec<bool> = items.iter().map(|(slot, i)| slot.is_none() && floats::can_place(i) && beside(i.b)).collect();
+    let text = |(slot, i): &(Option<usize>, Item)| slot.is_some() && matches!(i.kind, ItemKind::Para(_));
+    if !across.contains(&true) || !items.iter().any(text) {
+        return;
+    }
+    let mut placed = Vec::new();
+    let mut across = across.into_iter();
+    let mut kept = Vec::with_capacity(items.len());
+    for (slot, item) in items.drain(..) {
+        if across.next() == Some(true) {
+            floats::whole(item, &mut placed);
+        } else {
+            kept.push((slot, item));
+        }
+    }
+    *items = kept;
+    if let Some((_, host)) = items.iter_mut().find(|i| text(i)) {
+        host.floats.extend(placed);
+    }
 }
 
 /// Puts a line after another, with a tab to where it starts, or to where it ends.
@@ -357,15 +431,111 @@ pub(super) fn gutters(pieces: &[Piece]) -> Vec<Gutter> {
     starts.sort_by(|a, b| a.b.x.total_cmp(&b.b.x));
     let mut out = Vec::new();
     for group in starts.chunk_by(|a, b| b.b.x - a.b.x < 0.7).filter(|g| g.len() >= LEAST) {
-        let x = group[0].b.x;
+        let mut x = group[0].b.x;
         let (top, bottom) = group.iter().fold((f64::MAX, f64::MIN), |(t, b), p| (t.min(p.baseline - 1.0), b.max(p.baseline + 1.0)));
         let beside = || pieces.iter().filter(|p| (top..=bottom).contains(&p.baseline));
+        // In a list, the column starts at its numbers.
+        let marks = || beside().filter(|p| p.b.right() < x && x - p.b.right() < p.size * 3.0 && is_marker(&p.text()));
+        if marks().count() >= 3 {
+            x = marks().map(|p| p.b.x).fold(x, f64::min);
+        }
         let left = beside().filter(|p| p.b.right() < x && p.b.w > p.size * 6.0).count();
         let across = beside().filter(|p| p.b.x < x - 1.5 && p.b.right() > x + 1.5).count();
         if left >= LEAST && across * 5 <= group.len() {
             out.push(Gutter { x, top, bottom });
         }
     }
+    out
+}
+
+/// Those with running text on both sides, leftmost first. What's in one column is read apart from what's in
+/// the next: a table in one has no cells in the other. Lines drawn across are of a table as wide as the page.
+pub(super) fn of_prose(gutters: &[Gutter], pieces: &[Piece], rules: &[Rule], boxes: &[PageBox]) -> Vec<Gutter> {
+    const LEAST: usize = 8;
+    let long = |p: &&Piece| p.b.w > p.size * 12.0;
+    let mut out: Vec<Gutter> = Vec::new();
+    for g in gutters {
+        let beside = || pieces.iter().filter(|p| (g.top..=g.bottom).contains(&p.baseline)).filter(long);
+        let before = beside().filter(|p| p.b.right() < g.x && g.x - p.b.right() < p.size * 4.0).count();
+        let after = beside().filter(|p| p.b.x > g.x - 1.5 && p.b.x - g.x < p.size * 3.0).count();
+        if before < LEAST || after < LEAST || out.iter().any(|o| (o.x - g.x).abs() < 40.0 && o.top < g.bottom && g.top < o.bottom) {
+            continue;
+        }
+        // It goes on past the lines that start at it, such as to a table under them, until something lies across it.
+        let crosses = |b: &BBox| b.x < g.x - 1.5 && b.right() > g.x + 1.5;
+        let drawn = || rules.iter().map(|r| r.b).chain(boxes.iter().map(|b| b.b)).filter(crosses);
+        let crossing = || pieces.iter().filter(|p| crosses(&p.b)).map(|p| p.baseline).chain(drawn().flat_map(|b| [b.y, b.bottom()]));
+        let (above, below) =
+            (crossing().filter(|y| *y < g.top).fold(f64::MIN, f64::max), crossing().filter(|y| *y > g.bottom).fold(f64::MAX, f64::min));
+        let reach = || pieces.iter().map(|p| p.baseline).filter(|y| *y > above && *y < below);
+        let g = &Gutter { x: g.x, top: reach().fold(g.top, f64::min) - 1.0, bottom: reach().fold(g.bottom, f64::max) + 1.0 };
+        let across = rules.iter().filter(|r| r.b.w > r.b.h * 4.0 && r.b.x < g.x - 20.0 && r.b.right() > g.x + 20.0);
+        let ys = across.map(|r| r.b.y).filter(|y| (g.top..=g.bottom).contains(y));
+        let (from, to) = ys.fold((f64::MAX, f64::MIN), |(l, h), y| (l.min(y), h.max(y)));
+        if from > to {
+            out.push(*g);
+        } else {
+            out.extend([Gutter { bottom: from, ..*g }, Gutter { top: to, ..*g }].into_iter().filter(|g| g.top < g.bottom));
+        }
+    }
+    out.sort_by(|a, b| a.x.total_cmp(&b.x));
+    out
+}
+
+/// Splits lines into those of each column, and those of the whole page.
+pub(super) fn apart(lines: Vec<Vec<Piece>>, gutters: &[Gutter]) -> Vec<Vec<Vec<Piece>>> {
+    let mut out: Vec<Vec<Vec<Piece>>> = vec![Vec::new(); gutters.len() + 2];
+    for line in lines {
+        let here = |p: &Piece| gutters.iter().any(|g| (g.top..=g.bottom).contains(&p.baseline));
+        if !line.first().is_some_and(here) {
+            out[0].push(line);
+            continue;
+        }
+        let column = |p: &Piece| {
+            1 + gutters.iter().rposition(|g| (g.top..=g.bottom).contains(&p.baseline) && p.b.x > g.x - 1.5).map_or(0, |i| i + 1)
+        };
+        let mut parts: Vec<(usize, Vec<Piece>)> = Vec::new();
+        for piece in line {
+            let column = column(&piece);
+            match parts.iter_mut().find(|p| p.0 == column) {
+                Some(part) => part.1.push(piece),
+                None => parts.push((column, vec![piece])),
+            }
+        }
+        parts.into_iter().for_each(|(column, part)| out[column].push(part));
+    }
+    out
+}
+
+/// From where to where across the page a group of [`apart`]'s goes.
+pub(super) fn reach(gutters: &[Gutter], group: usize) -> (f64, f64) {
+    let from = group.checked_sub(2).and_then(|i| gutters.get(i)).map_or(f64::MIN, |g| g.x - 2.0);
+    // (One that stops for a table and goes on under it is there twice.)
+    let to = gutters.iter().map(|g| g.x - 2.0).find(|x| *x > from + 20.0).filter(|_| group > 0).unwrap_or(f64::MAX);
+    (from, to)
+}
+
+/// Puts the lines of columns beside one another again.
+pub(super) fn together(groups: Vec<Vec<Vec<Piece>>>) -> Vec<Vec<Piece>> {
+    let all = groups.into_iter().enumerate().flat_map(|(n, group)| group.into_iter().map(move |line| (n, line)));
+    let mut all: Vec<(usize, Vec<Piece>)> = all.filter(|(_, l)| !l.is_empty()).collect();
+    all.sort_by(|(_, a), (_, b)| a[0].baseline.total_cmp(&b[0].baseline).then(a[0].b.x.total_cmp(&b[0].b.x)));
+    let mut out: Vec<Vec<Piece>> = Vec::new();
+    // (Two lines of one column at the same height are apart for a reason.)
+    let mut from: Vec<usize> = Vec::new();
+    for (group, line) in all {
+        match out.last_mut() {
+            Some(last) if (last[0].baseline - line[0].baseline).abs() < 0.35 * last[0].size.min(line[0].size) && !from.contains(&group) => {
+                last.extend(line);
+                from.push(group);
+            }
+            _ => {
+                out.push(line);
+                from = vec![group];
+            }
+        }
+    }
+    out.iter_mut().for_each(|l| l.sort_by(|a, b| a.b.x.total_cmp(&b.b.x)));
     out
 }
 

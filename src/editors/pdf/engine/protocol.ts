@@ -328,6 +328,8 @@ export interface LayoutPicture {
   figure: boolean
   /** A drawing without its labels, which are text over it. */
   bare?: boolean
+  /** A drawing behind the page's text, without any of it. */
+  behind?: boolean
   /** An annotation, or a field Word has nothing for, drawn on its own: over the page, or a highlight under its text. */
   mark?: 'over' | 'under'
 }
