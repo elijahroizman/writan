@@ -826,7 +826,7 @@
   gap: 2px;
   max-width: 240px;
   padding: 6px 8px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--text, #1f1f1f);
   background: var(--panel, #fffde7);
   border: 1px solid var(--border, #c8c8c8);
@@ -841,7 +841,7 @@
 .sg-dropdown-button {
   width: 18px;
   padding: 0;
-  font-size: 11px;
+  font-size: var(--text-xs);
   line-height: 1;
   color: var(--text, #1f1f1f);
   background: var(--panel, #f3f3f3);
@@ -856,7 +856,7 @@
   padding: 2px 0;
   overflow-y: auto;
   list-style: none;
-  font-size: 12px;
+  font-size: var(--text-sm);
   background: var(--panel, #fff);
   border: 1px solid var(--border, #c8c8c8);
   border-radius: 4px;

@@ -28,7 +28,7 @@
   background: none;
   color: var(--fg-muted);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text);
   font-weight: 400;
   text-align: left;
 }
@@ -131,7 +131,7 @@
 
 .block-count {
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
@@ -145,7 +145,7 @@
   gap: 8px;
   padding: 0 8px;
   color: var(--fg-muted);
-  font-size: 13px;
+  font-size: var(--text);
 }
 
 /* Color dots */
@@ -220,7 +220,7 @@
   padding: 0 8px;
   border-radius: var(--radius-sm);
   color: var(--fg-muted);
-  font-size: 13px;
+  font-size: var(--text);
   font-weight: 400;
 }
 
@@ -242,7 +242,7 @@
   margin: 0;
   padding: 4px 8px 6px;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 16px;
 }
 

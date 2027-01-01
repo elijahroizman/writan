@@ -4,7 +4,7 @@
   flex-direction: column;
   width: min(620px, calc(100% - 32px));
   max-height: min(520px, 72vh);
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   background: var(--raised);
   box-shadow: var(--shadow-pop);
   overflow: hidden;
@@ -30,13 +30,13 @@
   background: transparent;
   color: var(--fg);
   font: inherit;
-  font-size: 14px;
+  font-size: var(--text-md);
   outline: none;
 }
 
 .palette-esc {
   color: var(--fg-faint);
-  font: 12px var(--font-ui);
+  font: var(--text-sm) var(--font-ui);
 }
 
 .palette-input::placeholder {
@@ -55,7 +55,7 @@
   display: flex;
   align-items: flex-end;
   padding: 0 10px 5px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--fg-faint);
 }
 
@@ -124,7 +124,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -136,7 +136,7 @@
 
 .palette-item .kbd {
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .palette-value + .kbd {
@@ -146,7 +146,7 @@
 .palette-value {
   margin-left: auto;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
   white-space: nowrap;
 }
 

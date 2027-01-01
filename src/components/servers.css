@@ -34,7 +34,7 @@
   gap: 6px;
   justify-items: start;
   padding: 6px 12px 10px 26px;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 .server-trouble p {
   margin: 0;
@@ -54,7 +54,7 @@
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--raised);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 .server-transfer span {
   overflow: hidden;
@@ -72,7 +72,7 @@
 }
 
 .waiting-detail {
-  font-size: 12px;
+  font-size: var(--text-sm);
   overflow-wrap: anywhere;
   user-select: text;
 }
@@ -111,7 +111,7 @@
   gap: 4px;
   min-width: 0;
   color: var(--fg-muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .open-from-path span,
@@ -133,7 +133,7 @@
   margin: 0;
   padding: 6px 8px 4px;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 400;
 }
 
@@ -153,7 +153,7 @@
 .open-from-detail {
   flex: 1 1 0;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .open-from-end {
@@ -161,7 +161,7 @@
   display: flex;
   margin-left: auto;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .open-from-more {
@@ -172,7 +172,7 @@
   background: none;
   color: var(--fg-muted);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
   text-align: left;
 }
 
@@ -186,5 +186,5 @@
   margin: 0;
   padding: 8px;
   color: var(--fg-muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }

@@ -32,7 +32,7 @@
   gap: 7px;
   padding-left: 6px;
   color: var(--fg-muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .explorer-head > svg {
@@ -150,7 +150,7 @@
   margin-left: auto;
   overflow: hidden;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
   text-overflow: ellipsis;
 }
 
@@ -158,5 +158,5 @@
   flex: none;
   margin: 0;
   padding: 6px 8px;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }

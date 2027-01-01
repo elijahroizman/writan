@@ -62,6 +62,8 @@ pub struct Themes {
     themes: Vec<ThemeEntry>,
     /// The palette of Omarchy's theme in use, on Omarchy only (omarchy.rs).
     omarchy: Option<crate::omarchy::OmarchyTheme>,
+    /// Windows' accent color, on Windows only (accent.rs).
+    accent: Option<crate::accent::Accent>,
 }
 
 /// A regular file's contents, if it is one (not a link, a pipe or a folder) and isn't too big.
@@ -141,6 +143,7 @@ pub async fn themes_read<R: Runtime>(app: AppHandle<R>) -> Result<Themes, String
             dir: String::new(),
             themes: Vec::new(),
             omarchy: None,
+            accent: None,
         });
     }
     let folder = dir(&app)?;
@@ -150,6 +153,7 @@ pub async fn themes_read<R: Runtime>(app: AppHandle<R>) -> Result<Themes, String
             dir: folder.to_string_lossy().into_owned(),
             themes: read_folder(&folder),
             omarchy: crate::omarchy::read(),
+            accent: crate::accent::read(),
         })
     })
     .await
@@ -396,11 +400,16 @@ fn spawn_watcher(
 /// Watches the themes folder with an OS-native filesystem watcher (0 idle wakeups/sec),
 /// registering off the UI thread and falling back to polling only if watcher creation fails.
 /// On Omarchy it also watches Omarchy's current-theme folder, so switching theme there retints
-/// Writan.
+/// Writan, and on Windows the accent color.
 pub fn watch<R: Runtime>(app: AppHandle<R>) {
     let Ok(folder) = dir(&app) else { return };
     let emit = Arc::new(move || {
         let _ = app.emit("themes-changed", ());
+    });
+    #[cfg(windows)]
+    crate::accent::watch({
+        let emit = emit.clone();
+        move || emit()
     });
     let look = folder.clone();
     let _ = spawn_watcher(

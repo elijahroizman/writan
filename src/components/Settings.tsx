@@ -14,7 +14,7 @@ import type { FrontendStatus } from '../lib/frontend'
 import { frontendStatus, loadFrontend, loadOwnFrontend, reloadWindow } from '../lib/frontend'
 import type { ThemeDef } from '../lib/themes'
 import { themeFile } from '../lib/themes'
-import { DEFAULT_THEME_ID } from '../lib/themeRuntime'
+import { DEFAULT_THEME_ID, withoutSystemColors } from '../lib/themeRuntime'
 import { allThemes, publishedThemePath, unpublishTheme, useAppearance } from '../state/appearance'
 import { turnOnLatex, useEnabledKinds, useLatex } from '../state/latex'
 import type { SettingsPage, SidebarKind } from '../state/settings'
@@ -1031,11 +1031,12 @@ function AppearancePage() {
   const { remove } = useAppearance.getState()
   const published = useAppearance((s) => s.published)
   const omarchy = useAppearance((s) => s.omarchy)
+  const accent = useAppearance((s) => s.accent)
   const themesDir = useAppearance((s) => s.themesDir)
   const realPages = useAppearance((s) => s.realPages)
   const pdfRealPages = useAppearance((s) => s.pdfRealPages)
   const [adding, setAdding] = useState(false)
-  const themes = allThemes(custom, published, omarchy)
+  const themes = allThemes(custom, published, omarchy, accent)
   const current = themes.find((t) => t.id === (appearance === 'dark' ? dark : light)) ?? themes[0]
 
   return (
@@ -1191,7 +1192,7 @@ function InterfaceSection() {
 }
 
 const newThemeId = () => `custom-${Math.random().toString(36).slice(2, 8)}`
-const copyOf = (theme: ThemeDef): ThemeDef => ({ ...structuredClone(theme), id: newThemeId(), name: `${theme.name} copy`.slice(0, 48), custom: true, published: undefined, omarchy: undefined, background: undefined })
+const copyOf = (theme: ThemeDef): ThemeDef => ({ ...structuredClone(withoutSystemColors(theme)), id: newThemeId(), name: `${theme.name} copy`.slice(0, 48), custom: true, published: undefined, omarchy: undefined, background: undefined })
 
 async function deleteTheme(theme: ThemeDef, remove: (id: string) => void) {
   const detail = theme.published

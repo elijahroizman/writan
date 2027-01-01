@@ -7,7 +7,7 @@
   flex-direction: column;
   width: min(312px, calc(100vw - 16px));
   padding: 6px;
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   background: var(--raised);
   box-shadow: var(--shadow-pop);
   overflow: hidden;
@@ -21,13 +21,13 @@
 .share-head h2 {
   margin: 0;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 400;
 }
 
 .share-join h2 {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--text);
   font-weight: 500;
 }
 
@@ -35,7 +35,7 @@
 .share-join .dialog-text p {
   margin: 4px 0 0;
   color: var(--fg-muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 16px;
 }
 
@@ -78,7 +78,7 @@
 .share-note {
   margin: 0;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 /* The host's six-digit join code (collab/codes.rs). */
@@ -116,7 +116,7 @@
 }
 
 .share-code-field input {
-  font-size: 14px;
+  font-size: var(--text-md);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.06em;
@@ -221,7 +221,7 @@
 .share-role {
   margin-left: auto;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 /* At the end, also without a role before it. */
@@ -257,7 +257,7 @@
   border: 0;
   background: transparent;
   color: var(--fg-muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
   white-space: nowrap;
 }
 
@@ -306,7 +306,7 @@
 
 .share-network p {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 1.45;
   color: var(--fg-muted, var(--fg));
 }
@@ -326,7 +326,7 @@ body:has(.share-panel) .join-request {
   margin: 0;
   padding: 2px 8px 6px;
   color: var(--fg-muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 16px;
 }
 

@@ -749,7 +749,7 @@ property('a control character anywhere refuses the link', tuple(elements(['https
 //
 // The fixtures in themes/ are real VS Code themes, trimmed to the colors Writan reads.
 
-const { themeVars, DEV_THEME, PRESET_THEMES: PRESETS, DEFAULT_THEME_ID: DEFAULT_THEME, ROLE_KEYS: ROLE_NAMES } = await load('lib/themeRuntime.ts')
+const { builtInThemes, themeVars, DEV_THEME, PRESET_THEMES: PRESETS, DEFAULT_THEME_ID: DEFAULT_THEME, ROLE_KEYS: ROLE_NAMES } = await load('lib/themeRuntime.ts')
 const { parseThemeFile } = await load('lib/themes.ts')
 const { readFileSync: readText, readdirSync: listDir } = await import('node:fs')
 
@@ -823,8 +823,18 @@ const anyColor = oneOf(hexColor, map(tuple(int(0, 255), int(0, 255), int(0, 255)
 test('Writan Dev’s theme changes only Writan’s accent, and stays readable', () => {
   for (const mode of ['dark', 'light']) {
     const vars = themeVars(DEV_THEME, mode)
+    const writan = themeVars(builtInThemes(null).find((t) => t.id === 'workspace'), mode)
     assertReadable({ ...APP_VARS[mode], ...vars }, `Writan Dev ${mode}`)
-    for (const surface of ['--chrome', '--panel', '--block', '--canvas', '--raised', '--field']) assert.ok(!(surface in vars), `${mode} sets ${surface}`)
+    for (const surface of ['--chrome', '--panel', '--block', '--canvas', '--raised', '--field']) assert.equal(vars[surface], writan[surface], `${mode} changes ${surface}`)
+  }
+})
+
+property('Writan’s own theme stays readable in any accent color Windows has, and keeps its blue logo', record({ light: hexColor, dark: hexColor }), (accent) => {
+  const theme = builtInThemes(accent).find((t) => t.id === 'workspace')
+  for (const mode of ['dark', 'light']) {
+    const vars = themeVars(theme, mode)
+    assertReadable({ ...APP_VARS[mode], ...vars }, `${JSON.stringify(accent)} ${mode}`)
+    assert.ok(!('--logo-front' in vars), `${mode} colors the logo`)
   }
 })
 

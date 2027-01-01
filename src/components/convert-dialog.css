@@ -20,7 +20,7 @@
 }
 
 .convert-dialog .new-file-text .muted {
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .convert-head {
@@ -51,7 +51,7 @@
   border-radius: 6px;
   background: none;
   color: var(--fg-muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
   cursor: pointer;
 }
 
@@ -71,7 +71,7 @@
   border-radius: 8px;
   background: var(--field);
   color: var(--fg);
-  font-size: 13px;
+  font-size: var(--text);
   font-weight: 500;
   cursor: pointer;
 }
@@ -109,7 +109,7 @@
   border-radius: 5px;
   background: none;
   color: var(--fg-muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
   cursor: pointer;
 }
 
@@ -122,12 +122,12 @@
 .convert-empty {
   padding: 12px 8px;
   margin: 0;
-  font-size: 13px;
+  font-size: var(--text);
 }
 
 .convert-status {
   margin: 6px 8px 0;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .convert-error {
@@ -136,7 +136,7 @@
   border-radius: 6px;
   background: rgba(220, 38, 38, 0.12);
   color: #ef4444;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .bundle-list {
@@ -174,14 +174,14 @@
 .bundle-title {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .bundle-kind {
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .bundle-order {
@@ -217,7 +217,7 @@
   gap: 4px;
   padding: 8px 8px 4px;
   border-top: 1px solid var(--line);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .bundle-name-field {
@@ -235,7 +235,7 @@
   border: 0;
   background: none;
   color: var(--fg);
-  font-size: 13px;
+  font-size: var(--text);
   outline: none;
 }
 
@@ -255,7 +255,7 @@
   border-radius: 8px;
   background: var(--field);
   color: var(--fg);
-  font-size: 13px;
+  font-size: var(--text);
   font-weight: 500;
   cursor: pointer;
 }

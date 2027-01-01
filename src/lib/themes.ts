@@ -8,7 +8,7 @@
 // the themes folder, where people and their agents publish them (state/appearance.ts).
 
 import type { Appearance, Role, RoleColors, ThemeDef } from './themeRuntime'
-import { DEFAULT_THEME_ID, isColor, otherTone, PRESET_THEMES, rgb, ROLE_KEYS, ROLES, THEME_CSS_MAX_LENGTH, toHex6, toHsl } from './themeRuntime'
+import { DEFAULT_THEME_ID, isColor, otherTone, PRESET_THEMES, rgb, ROLE_KEYS, ROLES, THEME_CSS_MAX_LENGTH, toHex6, toHsl, withoutSystemColors } from './themeRuntime'
 
 // What the app needs at startup lives in lib/themeRuntime.ts; it's re-exported for everything else.
 export type { Appearance, Role, RoleColors, RoleDef, ThemeDef } from './themeRuntime'
@@ -32,7 +32,7 @@ export interface ThemeFile {
 export function themeFile(theme: ThemeDef): ThemeFile {
   const variants: Partial<Record<Appearance, RoleColors>> = {}
   for (const mode of ['light', 'dark'] as const) {
-    const colors = theme.variants?.[mode]
+    const colors = withoutSystemColors(theme).variants?.[mode]
     if (colors && Object.keys(colors).length) variants[mode] = { ...colors }
   }
   return {

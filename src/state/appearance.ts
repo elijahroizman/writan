@@ -2,13 +2,15 @@
 // in the themes folder (src-tauri/src/themes.rs) by people and their agents. See lib/themes.ts.
 // The appearance itself (light, dark, or the system's) is `theme` in the workspace store.
 //
+// Under every theme is the system's look (styles/system.css), which nobody picks.
+//
 // Only lib/themeRuntime.ts loads at startup. The theme file reader (lib/themes.ts) loads when the
 // themes folder has a file in it, and the CSS checker (lib/themeCss.ts) when a theme has CSS.
 
 import { create } from 'zustand'
-import { isTauri, isWindows, joinPath, listen } from '../lib/platform'
-import type { Appearance, RoleColors, ThemeDef } from '../lib/themeRuntime'
-import { DEFAULT_THEME_ID, isColor, isHex, isThemeId, OMARCHY_THEME_ID, PRESET_THEMES, RETIRED_THEME_IDS, ROLE_KEYS, THEME_CSS_MAX_LENGTH, themeVars } from '../lib/themeRuntime'
+import { isTauri, isWindows, joinPath, listen, systemLook, systemScrollbars } from '../lib/platform'
+import type { Appearance, RoleColors, SystemAccent, ThemeDef } from '../lib/themeRuntime'
+import { builtInThemes, DEFAULT_THEME_ID, isColor, isHex, isThemeId, OMARCHY_THEME_ID, PRESET_THEMES, RETIRED_THEME_IDS, ROLE_KEYS, THEME_CSS_MAX_LENGTH, themeVars } from '../lib/themeRuntime'
 import type { OmarchyPalette } from '../lib/omarchy'
 import { setPageColors, setPdfRealPages } from '../engine/pageColors'
 import { useWorkspace } from './workspace'
@@ -18,6 +20,8 @@ const KEY = 'workspace.appearance'
 const REAL_PAGES_KEY = 'workspace.realPages'
 /** Whether PDFs show their real, white pages in dark mode while other documents turn dark. */
 const PDF_REAL_PAGES_KEY = 'workspace.pdfRealPages'
+/** Windows' accent color as last read, so the window opens in it. */
+const ACCENT_KEY = 'workspace.systemAccent'
 /** 2: the built-in themes became well-known ones (RETIRED_THEME_IDS went). */
 const VERSION = 2
 
@@ -32,6 +36,10 @@ interface AppearanceState {
   themesDir: string | null
   /** Omarchy's theme in use, on Omarchy only (lib/omarchy.ts). */
   omarchy: ThemeDef | null
+  /** Hyprland's corners, as CSS that goes under every theme's own. On Omarchy only. */
+  corners: string | null
+  /** Windows' accent color, which Writan's own theme takes. */
+  accent: SystemAccent | null
   /** The theme editor's draft, shown in place of the theme in use while it's open. */
   preview: { theme: ThemeDef; mode: Appearance } | null
   /** One appearance, or both when `mode` is omitted. */
@@ -108,6 +116,20 @@ function loadFlag(key: string) {
   }
 }
 
+function loadAccent(): SystemAccent | null {
+  if (!isTauri || !isWindows) return null
+  try {
+    return readAccent(JSON.parse(localStorage.getItem(ACCENT_KEY) || 'null'))
+  } catch {
+    return null
+  }
+}
+
+function readAccent(value: unknown): SystemAccent | null {
+  const { light, dark } = (value ?? {}) as Record<string, unknown>
+  return isHex(light) && isHex(dark) ? { light, dark } : null
+}
+
 function saveFlag(key: string, on: boolean) {
   try {
     localStorage.setItem(key, JSON.stringify(on))
@@ -130,6 +152,8 @@ export const useAppearance = create<AppearanceState>((set, get) => {
     published: [],
     themesDir: null,
     omarchy: null,
+    corners: null,
+    accent: loadAccent(),
     preview: null,
     realPages: loadFlag(REAL_PAGES_KEY),
     setRealPages: (realPages) => {
@@ -161,9 +185,9 @@ export const useAppearance = create<AppearanceState>((set, get) => {
 })
 
 /** Built-in, then Omarchy's on Omarchy, then published, then the user's own. A custom theme with a published one's id wins. */
-export function allThemes(custom = useAppearance.getState().custom, published = useAppearance.getState().published, omarchy = useAppearance.getState().omarchy): ThemeDef[] {
+export function allThemes(custom = useAppearance.getState().custom, published = useAppearance.getState().published, omarchy = useAppearance.getState().omarchy, accent = useAppearance.getState().accent): ThemeDef[] {
   const mine = new Set(custom.map((t) => t.id))
-  return [...PRESET_THEMES, ...(omarchy ? [omarchy] : []), ...published.filter((t) => !mine.has(t.id)), ...custom]
+  return [...builtInThemes(accent), ...(omarchy ? [omarchy] : []), ...published.filter((t) => !mine.has(t.id)), ...custom]
 }
 export const themeById = (id: string, custom = useAppearance.getState().custom, published = useAppearance.getState().published, omarchy = useAppearance.getState().omarchy) =>
   allThemes(custom, published, omarchy).find((t) => t.id === id) ?? PRESET_THEMES[0]
@@ -195,13 +219,25 @@ export function refreshPublished(): Promise<void> {
 async function readFolder() {
   try {
     const { invoke } = await import('@tauri-apps/api/core')
-    const read = await invoke<{ dir: string; themes: { id: string; text: string; background: ThemeDef['background'] | null }[]; omarchy?: OmarchyPalette | null } | null>('themes_read')
+    const read = await invoke<{ dir: string; themes: { id: string; text: string; background: ThemeDef['background'] | null }[]; omarchy?: OmarchyPalette | null; accent?: unknown } | null>('themes_read')
     // Nothing to read (a test build's stand-in for the app answers nothing).
     if (!read || !Array.isArray(read.themes)) return
     const { dir, themes } = read
     // Omarchy's reader loads only on Omarchy. Mid-switch its palette can be missing for a moment;
     // the last one stays until the new one is read.
-    const omarchy = read.omarchy ? (await import('../lib/omarchy')).omarchyTheme(read.omarchy) : null
+    const reader = read.omarchy ? await import('../lib/omarchy') : null
+    const omarchy = reader && read.omarchy ? reader.omarchyTheme(read.omarchy) : null
+    const corners = reader && read.omarchy ? reader.omarchyCorners(read.omarchy) : null
+    const accent = readAccent(read.accent)
+    const shown = useAppearance.getState().accent
+    if (accent && (accent.light !== shown?.light || accent.dark !== shown.dark)) {
+      useAppearance.setState({ accent })
+      try {
+        localStorage.setItem(ACCENT_KEY, JSON.stringify(accent))
+      } catch (err) {
+        console.warn('The accent color wasn’t saved', err)
+      }
+    }
     const published: ThemeDef[] = []
     // The reader for theme files loads only when there's a file to read.
     if (themes.length) {
@@ -215,7 +251,7 @@ async function readFolder() {
         }
       }
     }
-    useAppearance.setState(omarchy ? { themesDir: dir, published, omarchy } : { themesDir: dir, published })
+    useAppearance.setState(omarchy ? { themesDir: dir, published, omarchy, corners } : { themesDir: dir, published })
     if (omarchy && !picked()) useAppearance.getState().use(omarchy.id)
   } catch (err) {
     console.warn('Themes folder', err)
@@ -319,7 +355,8 @@ function apply() {
   const vars = themeVars(theme, mode)
   for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value)
   applied = Object.keys(vars)
-  applyCss(theme.css)
+  // The theme's own comes last, so it can still change the corners.
+  applyCss([useAppearance.getState().corners, theme.css].filter(Boolean).join('\n'))
   void applyBackground(theme)
   applyPageColors()
   if (isTauri && isWindows) void syncWindowTheme()
@@ -369,11 +406,13 @@ async function syncWindowTheme() {
 
 /** Applies now, and again whenever the appearance or the theme changes. */
 export function startAppearance() {
+  if (systemLook) document.documentElement.dataset.system = systemLook
+  if (systemScrollbars) document.documentElement.dataset.scrollbars = 'system'
   apply()
   useWorkspace.subscribe((s, prev) => (s.theme !== prev.theme || s.themeMode !== prev.themeMode) && apply())
   useAppearance.subscribe((s, prev) => {
     if (s.realPages !== prev.realPages || s.pdfRealPages !== prev.pdfRealPages) applyPageColors()
-    if (s.light === prev.light && s.dark === prev.dark && s.custom === prev.custom && s.preview === prev.preview && s.published === prev.published && s.omarchy === prev.omarchy) return
+    if (s.light === prev.light && s.dark === prev.dark && s.custom === prev.custom && s.preview === prev.preview && s.published === prev.published && s.omarchy === prev.omarchy && s.corners === prev.corners && s.accent === prev.accent) return
     apply()
   })
   void refreshPublished()

@@ -8,7 +8,7 @@ import { useAgentsStatus } from '../collab/agents/status'
 import { canSetDefaults, defaultStatus, makeDefault } from '../lib/defaults'
 import type { CliStatus } from '../lib/platform'
 import { cliStatus, COMMAND, isDevCopy, isLinux, isMac, isTauri, openExternal, setCliInstalled, showError } from '../lib/platform'
-import { PRESET_THEMES } from '../lib/themeRuntime'
+import { builtInThemes } from '../lib/themeRuntime'
 import { useAi } from '../state/ai'
 import { useAppearance } from '../state/appearance'
 import { analyticsShownOn, setAnalytics, track, useAnalytics } from '../state/analytics'
@@ -164,12 +164,13 @@ function WelcomeStep() {
 function LookStep() {
   // On Omarchy, its own theme comes first.
   const omarchy = useAppearance((s) => s.omarchy)
+  const themes = builtInThemes(useAppearance((s) => s.accent))
   return (
     <>
       <Head title="Pick a look" line="You can change it any time in Settings." />
       <div className="welcome-look">
         <ModePicker />
-        <ThemeGrid themes={omarchy ? [omarchy, ...PRESET_THEMES] : PRESET_THEMES} />
+        <ThemeGrid themes={omarchy ? [omarchy, ...themes] : themes} />
       </div>
     </>
   )

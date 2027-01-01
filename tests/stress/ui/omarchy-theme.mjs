@@ -15,6 +15,7 @@ const gruvbox = palette('gruvbox')
 
 /** Fakes themes_read: `window.__omarchy` is the palette, or null on another system. */
 const init = ({ colors, stored }) => {
+  if (colors) window.__writanOmarchy = true
   window.__omarchy = colors && { colors, light_mode_file: false, radius: 0 }
   window.__icon = []
   const real = window.__TAURI_INTERNALS__.invoke
@@ -81,6 +82,8 @@ await run({ colors: tokyo, stored: 'clay' }, async (page) => {
   await omarchyCard(page).waitFor({ timeout: 5000 }).catch(() => {})
   check('a picked theme stays picked', (await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.appearance')).dark)) === 'clay' && (await css(page, '--accent')) !== '#7aa2f7', await css(page, '--accent'))
   check('the Omarchy theme is still offered', (await omarchyCard(page).count()) === 1)
+  const look = await page.locator('.titlebar .app-menu-button').first().evaluate((el) => ({ font: getComputedStyle(el).fontFamily, corner: getComputedStyle(el).borderRadius }))
+  check('with another theme, Writan keeps Omarchy’s font and Hyprland’s corners', /^monospace/.test(look.font) && look.corner === '0px', JSON.stringify(look))
 })
 
 // Anywhere else: no Omarchy theme.
@@ -88,7 +91,7 @@ await run({ colors: null }, async (page) => {
   await openAppearance(page)
   await page.waitForTimeout(400)
   check('off Omarchy the theme isn’t listed', (await omarchyCard(page).count()) === 0)
-  check('and Writan keeps its own theme', (await page.evaluate(() => localStorage.getItem('workspace.appearance'))) === null && (await css(page, '--panel')) === '#111112', await css(page, '--panel'))
+  check('and Writan keeps its own theme', (await page.evaluate(() => localStorage.getItem('workspace.appearance'))) === null && (await css(page, '--panel')) === '#272727', await css(page, '--panel'))
 })
 
 await done(last.browser, last.logs)

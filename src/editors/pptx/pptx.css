@@ -29,7 +29,7 @@
   padding: 0 2px 0 0;
   border-radius: var(--radius-sm);
   color: var(--fg-muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 500;
 }
 
@@ -110,7 +110,7 @@
   width: 16px;
   flex: none;
   text-align: center;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--fg-faint);
   padding-top: 2px;
   font-variant-numeric: tabular-nums;
@@ -156,7 +156,7 @@
 .design-name {
   overflow: hidden;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
   text-align: center;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -261,7 +261,7 @@
   padding: 8px;
   background: #111;
   color: #fff;
-  font-size: 13px;
+  font-size: var(--text);
   text-align: center;
 }
 
@@ -287,7 +287,7 @@
   border-radius: 6px;
   background: rgba(0, 0, 0, 0.55);
   color: rgba(255, 255, 255, 0.9);
-  font-size: 13px;
+  font-size: var(--text);
   opacity: 0;
   transition: opacity 0.2s;
 }
@@ -392,7 +392,7 @@
 
 .presenter-side h2 {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 500;
   color: var(--fg-muted);
 }
@@ -531,7 +531,7 @@
   align-items: center;
   padding: 0 6px;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .notes-pane textarea {
@@ -545,7 +545,7 @@
   background: transparent;
   color: var(--fg);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text);
   line-height: 1.5;
 }
 
@@ -596,7 +596,7 @@
   gap: 4px;
   max-height: 240px;
   overflow: auto;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 .pptx-chart-data .row > :not(.color-dot, .pptx-point-color, .pptx-point-delete, .icon-btn) {
   flex: 1;

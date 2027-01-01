@@ -353,7 +353,7 @@ textarea.form-field {
 }
 
 .thumb-label {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--fg-faint);
   font-variant-numeric: tabular-nums;
 }
@@ -453,7 +453,7 @@ textarea.form-field {
   gap: 6px;
   border: 0;
   color: var(--fg-muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .sign-new svg {
@@ -521,7 +521,7 @@ textarea.form-field {
   right: 0;
   bottom: 12%;
   color: #a0a0a0;
-  font-size: 12px;
+  font-size: var(--text-sm);
   text-align: center;
   pointer-events: none;
 }
@@ -586,12 +586,12 @@ textarea.form-field {
   align-items: center;
   gap: 8px;
   color: var(--fg-muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .signature-note {
   margin: 10px 0 0;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .pdf-sync-point {
@@ -615,7 +615,7 @@ textarea.form-field {
   box-shadow: var(--shadow-pop);
   color: var(--fg);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text);
   line-height: 18px;
   user-select: text;
   cursor: auto;
@@ -638,7 +638,7 @@ textarea.form-field {
   align-items: center;
   min-height: 22px;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .annot-note-author {
@@ -674,7 +674,7 @@ textarea.form-field {
 
 .annot-note-closed {
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .annot-note-composer {
@@ -760,7 +760,7 @@ textarea.form-field {
   background: none;
   color: var(--fg-muted);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text);
   text-align: left;
 }
 
@@ -785,7 +785,7 @@ textarea.form-field {
   flex: none;
   margin-left: auto;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
 }
 

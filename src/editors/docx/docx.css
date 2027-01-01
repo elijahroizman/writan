@@ -46,7 +46,7 @@
   color: var(--fg);
   box-shadow: var(--shadow-pop);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text);
 }
 
 .docx-link-popover .docx-hyperlink-popup[data-mode='editing'] {
@@ -78,7 +78,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .revision-go {

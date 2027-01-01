@@ -1,3 +1,4 @@
+mod accent;
 mod agent_launch;
 mod agents;
 mod analytics;

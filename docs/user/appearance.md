@@ -2,6 +2,8 @@
 
 Choose light or dark, a color theme, and whether documents turn dark too. It's all in **Settings › Appearance**.
 
+Themes change colors. The font, text size, corners and controls always match your system: a Mac, Windows, Omarchy or another Linux desktop.
+
 ## Choose light or dark
 
 Pick **System**, **Light** or **Dark**. ⇧⌘L switches between light and dark from anywhere.
@@ -12,7 +14,9 @@ Click a theme's name to use it for light and dark. Click one of its two circles 
 
 To change theme without opening Settings, press ⌃⌘T on a Mac or Ctrl+Alt+A on Windows and Linux.
 
-If a theme's text or scrollbars would be hard to see, Writan uses the nearest shade that isn't.
+On Windows, the **Writan** theme uses your Windows accent color, and changes when you change it.
+
+If a theme's text would be hard to read, Writan uses the nearest shade that isn't. Scrollbars too, except on Windows, where they're Windows' own.
 
 ## Keep pages white in dark mode
 

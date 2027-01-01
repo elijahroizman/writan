@@ -26,6 +26,10 @@ export const isLinux = typeof navigator !== 'undefined' && /Linux/.test(navigato
  * any tile. The app says so before the page's scripts run (`tiling_plugin` in src-tauri/src/omarchy.rs).
  */
 export const isOmarchy = isTauri && isLinux && (window as { __writanOmarchy?: boolean }).__writanOmarchy === true
+/** Windows 11's own scrollbars, which the app's web view draws (src-tauri/src/window_state.rs). Elsewhere Writan draws its own (lib/scrollbars.ts). */
+export const systemScrollbars = isTauri && isWindows
+/** Whose look Writan wears under every theme (styles/system.css): its font, text sizes, corners and controls. None is a Mac's, which app.css has. */
+export const systemLook = isWindows ? 'windows' : isOmarchy ? 'omarchy' : isLinux ? 'linux' : null
 
 /** “Show in Finder” on a Mac, “Show in File Explorer” on Windows. */
 export const revealLabel = isMac ? 'Show in Finder' : isWindows ? 'Show in File Explorer' : 'Show in folder'

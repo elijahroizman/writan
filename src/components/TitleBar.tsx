@@ -1,5 +1,5 @@
 import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FileWarning, FolderOpen, History, Menu, Minus, PanelLeft, PanelRight, Pencil, Plus, Save, SaveOff, Square, Users, X } from 'lucide-react'
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { memo, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { showDialog } from '../lib/dialogs'
 import { autosaveBlock, retryAutosave, useAutosaveStatus } from '../lib/autosave'
 import { isDevCopy, isLinux, isMac, isOmarchy, isTauri, isWindows, revealInFinder, revealLabel } from '../lib/platform'
@@ -208,6 +208,10 @@ function AppMenuButton({ label, kind, open, setOpen }: { label: string; kind: Ap
   )
 }
 
+/** Windows draws its buttons from its icon font (styles/system.css): minimize, maximize, restore and close. */
+const CAPTION = { minimize: '\uE921', maximize: '\uE922', restore: '\uE923', close: '\uE8BB' }
+const caption = (glyph: keyof typeof CAPTION, icon: ReactNode) => (isWindows ? <span className="caption-glyph" aria-hidden>{CAPTION[glyph]}</span> : icon)
+
 function WindowControls() {
   const [maximized, setMaximized] = useState(false)
   useEffect(() => {
@@ -219,17 +223,28 @@ function WindowControls() {
     })
     return () => unlisten?.()
   }, [])
+  // Windows and Linux desktops dim a window's title bar when another one is in front.
+  useEffect(() => {
+    const sync = () => document.documentElement.toggleAttribute('data-behind', !document.hasFocus())
+    sync()
+    window.addEventListener('focus', sync)
+    window.addEventListener('blur', sync)
+    return () => {
+      window.removeEventListener('focus', sync)
+      window.removeEventListener('blur', sync)
+    }
+  }, [])
   const win = async () => (await import('@tauri-apps/api/window')).getCurrentWindow()
   return (
     <div className="window-controls">
       <IconButton label="Minimize" className="window-control" onClick={() => void win().then((w) => w.minimize())}>
-        <Minus size={15} />
+        {caption('minimize', <Minus size={15} />)}
       </IconButton>
       <IconButton label={maximized ? 'Restore' : 'Maximize'} className="window-control" onClick={() => void win().then((w) => w.toggleMaximize())}>
-        {maximized ? <Copy size={12} className="restore-icon" /> : <Square size={12} />}
+        {maximized ? caption('restore', <Copy size={12} className="restore-icon" />) : caption('maximize', <Square size={12} />)}
       </IconButton>
       <IconButton label="Close" className="window-control window-close" onClick={() => void win().then((w) => w.close())}>
-        <X size={15} />
+        {caption('close', <X size={15} />)}
       </IconButton>
     </div>
   )

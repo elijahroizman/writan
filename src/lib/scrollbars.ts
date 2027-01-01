@@ -1,4 +1,5 @@
-// Writan's scrollbars, the same on every system: a slim thumb over the edge of a box, after a Mac's.
+// Writan's scrollbars, everywhere but in the Windows app, which has Windows' own
+// (`systemScrollbars` in platform.ts): a slim thumb over the edge of a box, after a Mac's.
 //
 // app.css hides the web view's own, and this draws a thumb over the right or bottom edge of a box
 // while it scrolls, or while the pointer is at that edge. The thumb fades out a second later, widens

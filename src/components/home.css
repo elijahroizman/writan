@@ -51,11 +51,11 @@
   /* Room on the right for the two icon buttons over it. */
   padding: 0 84px 0 15px;
   border: 0;
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   background: var(--hover);
   box-shadow: inset 0 0 0 1px var(--line);
   color: var(--fg-faint);
-  font-size: 14px;
+  font-size: var(--text-md);
   text-align: left;
   cursor: text;
 }
@@ -85,7 +85,7 @@
 .home-search-field .kbd {
   position: static;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .home-search-end {
@@ -154,12 +154,12 @@
 .home-recents h2 {
   margin: 0;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 400;
 }
 
 .home-recents .pill-tabs button {
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 /* Recent as cards: a picture of the file's shape, then its icon, name and when. */
@@ -389,7 +389,7 @@
 
 .recent-time {
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }

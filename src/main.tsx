@@ -16,18 +16,20 @@ import { useAgentsStatus } from './collab/agents/status'
 import { defaultAnalyticsOn, flushAnalytics, setAnalytics, track, useAnalytics } from './state/analytics'
 import { useUpdate } from './state/update'
 import { setUpdateChannel } from './state/updateChannel'
-import { isTauri, isWindows } from './lib/platform'
-// Inter, the UI font where the system has no San Francisco (Windows, Linux). Only declares the
-// faces; the files load only where the font stack reaches Inter, so never on a Mac.
+import { isTauri, isWindows, systemScrollbars } from './lib/platform'
+// Inter, for a system with neither San Francisco nor a look of its own (styles/system.css), such as a
+// phone with the web version. Only declares the faces; the files load only where a font stack reaches it.
 import '@fontsource-variable/inter/opsz.css'
 import './styles/app.css'
+import './styles/system.css'
 
 startAppearance()
 startAppIcon()
 startFrontendReload()
 // A browser's menu is the browser's, and development needs Inspect.
 if (isTauri && !import.meta.env.DEV) stopWebMenu()
-// Writan's own scrollbars (src/lib/scrollbars.ts) load on the first scroll or pointer movement.
+// Writan's own scrollbars (src/lib/scrollbars.ts) load on the first scroll or pointer movement,
+// except in the Windows app, which has the system's.
 let scrollbars: typeof import('./lib/scrollbars') | undefined
 let scrollbarsFor: Event | undefined
 const startScrollbars = (e: Event) => {
@@ -46,8 +48,10 @@ const startScrollbars = (e: Event) => {
     () => setTimeout(() => (scrollbarsFor = undefined), 5000),
   )
 }
-document.addEventListener('scroll', startScrollbars, { capture: true, passive: true })
-document.addEventListener('pointermove', startScrollbars, { capture: true, passive: true })
+if (!systemScrollbars) {
+  document.addEventListener('scroll', startScrollbars, { capture: true, passive: true })
+  document.addEventListener('pointermove', startScrollbars, { capture: true, passive: true })
+}
 // Before anything else listens: a panel closes on a press outside it, and its bar is outside it.
 for (const type of ['pointerdown', 'mousedown', 'click']) window.addEventListener(type, (e) => scrollbars?.pressScrollbar(e), true)
 if (isTauri && isWindows) {

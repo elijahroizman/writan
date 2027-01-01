@@ -333,6 +333,16 @@ fn inner_size<R: Runtime>(window: &WebviewWindow<R>, frame: &Rect) -> tauri::Res
     })
 }
 
+/// Windows 11's own scrollbars, thin and over the edge of a box, in place of a browser's wide ones.
+/// Every window needs them: WebView2 refuses one whose settings differ from the others' on the same
+/// data folder.
+#[cfg(windows)]
+pub fn system_scrollbars<'a, R: Runtime, M: Manager<R>>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    builder.scroll_bar_style(tauri::webview::ScrollBarStyle::FluentOverlay)
+}
+
 /// Creates the main window, hidden. `show` gives it its place.
 pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
     let config = app
@@ -353,7 +363,7 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>>
     // would let the player.
     #[cfg(windows)]
     {
-        builder = builder.enable_clipboard_access();
+        builder = system_scrollbars(builder).enable_clipboard_access();
     }
     builder
         .visible(false)

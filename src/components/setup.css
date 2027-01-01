@@ -67,7 +67,7 @@
 .welcome-head p {
   margin: 6px 0 0;
   color: var(--fg-muted);
-  font-size: 13px;
+  font-size: var(--text);
   line-height: 18px;
 }
 
@@ -124,7 +124,7 @@
 
 .welcome-hint {
   color: var(--fg-muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 16px;
   overflow-wrap: anywhere;
 }
@@ -136,7 +136,7 @@
 
 .welcome-hint code {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--fg);
 }
 
@@ -150,7 +150,7 @@
   gap: 6px;
   padding: 0 4px;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
   white-space: nowrap;
 }
 

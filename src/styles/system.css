@@ -1,0 +1,166 @@
+/*
+ * The look of the system Writan runs on, off a Mac: its font, text sizes, corners and controls. It's
+ * under every theme and nobody picks it (`systemLook` in lib/platform.ts sets `data-system`). Themes
+ * set the colors. A Mac's look is app.css on its own.
+ */
+
+/* ───────────────────────── Windows 11 ───────────────────────── */
+
+:root[data-system='windows'] {
+  /* The variable one is Windows 11's, and the other Windows 10's. */
+  --font-ui: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'Cascadia Mono', Consolas, monospace;
+  /* Windows' body text is 14px and its smallest 12px. Segoe UI is also smaller than San Francisco at the same size. */
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text: 14px;
+  --text-md: 15px;
+  /* 4px on controls and 8px on what floats over the window. */
+  --radius: 8px;
+  --radius-sm: 4px;
+  --radius-lg: 8px;
+  --radius-panel: 8px;
+}
+
+/* ───────────────────────── Linux ───────────────────────── */
+
+:root[data-system='linux'] {
+  /* The desktop's own, such as Adwaita Sans, Ubuntu or Noto Sans. */
+  --font-ui: system-ui, sans-serif;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text: 14px;
+  --text-md: 15px;
+  --radius-sm: 6px;
+  /* The inspector's two columns of buttons fit wider letters than a Mac's (`DEFAULT_WIDTHS` in components/Workbench.tsx). */
+  --right-w: 280px;
+}
+
+/* Omarchy sets one monospace font for everything. Hyprland's corners come with its palette (lib/omarchy.ts). */
+:root[data-system='omarchy'] {
+  --font-ui: monospace, monospace;
+  /* Its letters are wide (`DEFAULT_WIDTHS` in components/Workbench.tsx). */
+  --right-w: 312px;
+}
+
+/* ───────────────────────── Windows and Linux ───────────────────────── */
+
+/* Menus are roomier. Other controls keep app.css's heights, so the inspector's blocks fit a new window
+   (tests/stress/ui/tabbed-sidebars.mjs). `:where`, so a menu that sets its own height keeps it. */
+:where(:root:is([data-system='windows'], [data-system='linux'])) .menu-item {
+  height: 32px;
+}
+
+/* Rows of buttons that scroll sideways. The system's scrollbar would cover them, as Writan's would (`WITHOUT_BARS` in lib/scrollbars.ts). */
+:root[data-scrollbars='system'] :is(.tabs-scroll, .img-toolbar, .vp-tabs) {
+  scrollbar-width: none;
+}
+
+/* ───────────────────────── Windows 11's controls ───────────────────────── */
+
+/* Minimize, maximize and close, from Windows' icon font: Windows 11's, then Windows 10's. */
+.caption-glyph {
+  font: 10px/1 'Segoe Fluent Icons', 'Segoe MDL2 Assets';
+}
+
+:root[data-system='windows'] .titlebar .window-control {
+  color: var(--fg);
+}
+
+/* Windows' own red, whatever the theme. */
+:root[data-system='windows'] .titlebar .window-close:hover {
+  background: #c42b1c;
+  color: #fff;
+}
+
+:root[data-system='windows'] .titlebar .window-close:active {
+  background: #b3271c;
+  color: rgb(255 255 255 / 0.7);
+}
+
+:root[data-system='windows'] .tab {
+  border-radius: 8px 8px 0 0;
+}
+
+:root[data-system='windows'] .tab-close {
+  border-radius: 4px;
+}
+
+/* A thin outline, and a text box underlined in the accent while it has the focus. */
+:where(:root[data-system='windows']) :is(.btn, .field, .text-area) {
+  border: 1px solid var(--line);
+}
+
+:where(:root[data-system='windows']) :is(.btn.quiet, .btn.primary) {
+  border-color: transparent;
+}
+
+:root[data-system='windows'] .field:focus-within,
+:root[data-system='windows'] .text-area:focus {
+  border-color: var(--line);
+  border-bottom-color: var(--accent);
+  box-shadow: inset 0 -1px 0 var(--accent);
+}
+
+:root[data-system='windows'] .segmented button {
+  border-radius: 3px;
+}
+
+/* Menus, dialogs and popovers have a hairline outline and a close, soft shadow. */
+:root[data-system='windows'][data-theme='dark'] {
+  --shadow-pop: 0 0 0 1px rgba(0, 0, 0, 0.3), inset 0 0 0 1px rgba(255, 255, 255, 0.06), 0 8px 16px rgba(0, 0, 0, 0.26);
+}
+
+:root[data-system='windows'][data-theme='light'] {
+  --shadow-pop: 0 0 0 1px rgba(0, 0, 0, 0.06), 0 8px 16px rgba(0, 0, 0, 0.14);
+}
+
+:root[data-system='windows'] .menu {
+  padding: 4px;
+}
+
+/* The switch: an outline and a small knob when off, filled when on. */
+:root[data-system='windows'] .switch {
+  width: 40px;
+  height: 20px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--fg-muted);
+}
+
+:root[data-system='windows'] .switch.on {
+  background: var(--accent);
+  box-shadow: none;
+}
+
+:root[data-system='windows'] .switch-knob {
+  top: 4px;
+  left: 4px;
+}
+
+:root[data-system='windows'] .switch:hover:not(:disabled) .switch-knob {
+  scale: 1.17;
+}
+
+:root[data-system='windows'] .switch.on .switch-knob {
+  transform: translateX(20px);
+  background: var(--accent-fg);
+}
+
+/* A check box as large as Windows'. */
+:root[data-system='windows'] .check input {
+  width: 18px;
+  height: 18px;
+}
+
+/* The keyboard's focus ring is the text's color, outside the control. */
+:root[data-system='windows'] :is(.btn, .icon-btn, .switch, .app-menu-button, .segmented button, .pill-tabs button):focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 1px;
+}
+
+/* ───────────────────────── A window behind another ───────────────────────── */
+
+/* Last, over Windows' own colors for the buttons. */
+:root[data-system][data-behind] .titlebar :is(.app-menu-button, .window-control:not(:hover), .tab) {
+  color: var(--fg-faint);
+}

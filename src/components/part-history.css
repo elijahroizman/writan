@@ -21,7 +21,7 @@
 .ph-text {
   margin: 0;
   color: var(--fg);
-  font-size: 13px;
+  font-size: var(--text);
   line-height: 1.55;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -63,7 +63,7 @@
 
 .ph-cells {
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
 }
 
@@ -88,7 +88,7 @@
 
 .ph-more {
   margin: 4px 0 0;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .ph-when {
@@ -97,7 +97,7 @@
   gap: 8px;
   margin: 0;
   padding: 0 4px;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .ph-when > span:last-child {
@@ -123,12 +123,12 @@
 }
 
 .ph-reading {
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .ph-message {
   margin: 0;
   padding: 0 4px;
   color: var(--danger);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }

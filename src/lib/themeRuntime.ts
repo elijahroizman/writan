@@ -3,7 +3,7 @@
 // and the guide for agents are in lib/themes.ts, which loads only when there's a file to read or
 // a theme to edit. See lib/themes.ts for what a theme is.
 
-import { isDevCopy } from './platform'
+import { isDevCopy, systemLook } from './platform'
 
 export interface ThemeDef {
   id: string
@@ -30,10 +30,36 @@ export interface ThemeDef {
 
 export type Appearance = 'light' | 'dark'
 
-/** Writan's own: app.css's colors. */
-const WRITAN: ThemeDef = { id: 'workspace', name: 'Writan', accent: '#4f8cff', light: '#e6e6e6', dark: '#1c1c1c' }
+/**
+ * Writan's own: app.css's colors. Off a Mac its dark ones are the softer grays of Windows 11's and
+ * GNOME's own apps, where a black frame looks out of place.
+ */
+const WRITAN: ThemeDef = {
+  id: 'workspace',
+  name: 'Writan',
+  accent: '#4f8cff',
+  light: '#e6e6e6',
+  dark: '#1c1c1c',
+  ...(systemLook ? { variants: { dark: { chrome: '#202020', panel: '#272727', raised: '#2f2f2f' } } } : {}),
+}
 /** Writan Dev's: Writan's own in burgundy, so the two are easy to tell apart. */
 export const DEV_THEME: ThemeDef = { ...WRITAN, id: 'writan-dev', name: 'Writan Dev', accent: '#9e2a4b' }
+
+/** A theme to copy or save. Writan's own leaves out the grays and the accent it takes from this computer's system. */
+export function withoutSystemColors(theme: ThemeDef): ThemeDef {
+  return theme.id === WRITAN.id || theme.id === DEV_THEME.id ? { ...theme, variants: undefined } : theme
+}
+
+/** The system's accent color, a shade for each appearance (src-tauri/src/accent.rs). Windows only. */
+export type SystemAccent = Record<Appearance, string>
+
+/** The built-in themes, with Writan's own in the system's accent color where it has one. */
+export function builtInThemes(accent: SystemAccent | null): ThemeDef[] {
+  if (!accent) return PRESET_THEMES
+  return PRESET_THEMES.map((t) =>
+    t.id === WRITAN.id ? { ...t, variants: { light: { ...t.variants?.light, accent: accent.light }, dark: { ...t.variants?.dark, accent: accent.dark } } } : t,
+  )
+}
 
 export const DEFAULT_THEME_ID = isDevCopy ? DEV_THEME.id : WRITAN.id
 /** The Omarchy theme's (lib/omarchy.ts). Not a published theme's id, so it can't clash with one. */
@@ -426,19 +452,21 @@ function settle(theme: ThemeDef, mode: Appearance, own: RoleColors, accentColor:
     put('--page-ink', shift(fg, (c) => contrast(c, page) >= MARGIN + CONTRAST.fg, true))
   }
 
+  // Writan's own keeps the brand's blue, whatever accent the system gives it.
   const logo = logoShades(hexOf(accent))
-  if (out['--accent'] !== WRITAN.accent) Object.assign(out, { '--logo-left': logo.left, '--logo-front': logo.front, '--logo-back': logo.back, '--logo-right': logo.right, '--logo-pale-right': logo.paleRight, '--logo-pale-front': logo.paleFront, '--logo-pale-back': logo.paleBack })
+  if (theme.id !== WRITAN.id && out['--accent'] !== WRITAN.accent) Object.assign(out, { '--logo-left': logo.left, '--logo-front': logo.front, '--logo-back': logo.back, '--logo-right': logo.right, '--logo-pale-right': logo.paleRight, '--logo-pale-front': logo.paleFront, '--logo-pale-back': logo.paleBack })
   return out
 }
 
 /** The custom properties a theme sets for one appearance, over app.css's defaults. */
 export function themeVars(theme: ThemeDef, mode: Appearance): Record<string, string> {
   const own = theme.variants?.[mode] ?? {}
+  const onlyAccent = Object.keys(own).every((role) => role === 'accent')
   // Writan's own keeps app.css's colors, which meet the same rules (tests/properties checks them).
-  if (theme.id === WRITAN.id && !Object.keys(own).length) return {}
+  if (theme.id === WRITAN.id && onlyAccent && !own.accent) return {}
   const vars = settle(theme, mode, own, theme.accent)
-  if (theme.id !== DEV_THEME.id) return vars
-  // Writan Dev's sets only what its accent changes, and shares the rest of app.css.
+  if (!onlyAccent || (theme.id !== DEV_THEME.id && theme.id !== WRITAN.id)) return vars
+  // With an accent of their own, Writan's and Writan Dev's set only what it changes, and share the rest of app.css.
   const writan = settle(WRITAN, mode, {}, WRITAN.accent)
   return Object.fromEntries(Object.entries(vars).filter(([name, value]) => writan[name] !== value))
 }

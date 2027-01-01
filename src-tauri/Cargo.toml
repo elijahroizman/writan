@@ -125,6 +125,9 @@ windows = { version = "0.62", features = [
     "Media_Ocr",
     "Security_Cryptography",
     "Storage_Streams",
+    # The accent color (accent.rs).
+    "Foundation",
+    "UI_ViewManagement",
 ] }
 
 # ⌘O's dialog, with an Open Folder button.

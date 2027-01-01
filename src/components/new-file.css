@@ -5,7 +5,7 @@
   flex-direction: column;
   gap: 6px;
   padding: 8px;
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   background: var(--raised);
   box-shadow: var(--shadow-pop);
 }
@@ -20,7 +20,7 @@
 .new-file-head h2 {
   flex: 1;
   margin: 0;
-  font-size: 13px;
+  font-size: var(--text);
   font-weight: 500;
 }
 
@@ -59,14 +59,14 @@
 
 .new-file-ext {
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 /* The number that picks it. */
 .new-file-item .kbd {
   margin-left: auto;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .new-file-field {

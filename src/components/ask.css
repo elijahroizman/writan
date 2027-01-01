@@ -6,7 +6,7 @@
   position: fixed;
   z-index: 60;
   box-sizing: border-box;
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   background: var(--raised);
   color: var(--fg);
   box-shadow: var(--shadow-pop);
@@ -93,7 +93,7 @@
 .ask-error {
   padding: 6px 6px 2px;
   color: var(--menu-danger);
-  font-size: 13px;
+  font-size: var(--text);
 }
 
 .ask-note {

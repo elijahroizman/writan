@@ -6,8 +6,8 @@ import { create } from 'zustand'
 
 /** The narrowest the document gets before a side panel gives way. */
 export const DOC_MIN = 560
-/** Below this the tab strip folds File, View and Help into one menu button. */
-export const NARROW_TITLEBAR = 600
+/** Below this the tab strip folds File, View and Help into one menu button, so a tab keeps room for its title. */
+export const NARROW_TITLEBAR = 720
 /** Below this height a presentation's speaker notes give way to the slide until they're asked for: a bigger slide matters more. */
 export const SHORT_WINDOW = 720
 

@@ -3,7 +3,7 @@
 .tex-install {
   width: min(440px, calc(100% - 32px));
   padding: 20px;
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   background: var(--raised);
   box-shadow: var(--shadow-pop);
   display: flex;
@@ -74,7 +74,7 @@
 
 .tex-error {
   color: var(--danger);
-  font-size: 12px;
+  font-size: var(--text-sm);
   user-select: text;
   -webkit-user-select: text;
 }

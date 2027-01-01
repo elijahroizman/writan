@@ -53,7 +53,7 @@
 
 .vh h2 {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--text);
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -166,7 +166,7 @@
   place-items: center;
   width: 48px;
   height: 48px;
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   background: var(--panel);
   border: 1px solid var(--line);
   color: var(--fg);
@@ -180,7 +180,7 @@
   background: var(--raised);
   border-radius: 4px;
   box-shadow: var(--page-shadow);
-  font-size: 14px;
+  font-size: var(--text-md);
   line-height: 1.6;
   user-select: text;
 }
@@ -237,7 +237,7 @@
   top: 2px;
   right: calc(100% + 10px);
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
 }
 
@@ -273,7 +273,7 @@
   background: none;
   color: var(--fg-muted);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
   cursor: pointer;
 }
 
@@ -407,7 +407,7 @@
 .vh-daylabel {
   overflow: hidden;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -449,7 +449,7 @@
 .vh-count {
   min-width: 56px;
   color: var(--fg-faint);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
   text-align: right;
   white-space: nowrap;

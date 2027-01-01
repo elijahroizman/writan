@@ -28,7 +28,7 @@
 .render-report-facts p,
 .render-report-sent p {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--text);
 }
 .render-report-preview {
   margin: 14px 0;
@@ -52,7 +52,7 @@
 .render-report-facts ul {
   margin: 6px 0 8px 18px;
   padding: 0;
-  font-size: 13px;
+  font-size: var(--text);
 }
 .render-report-facts li + li {
   margin-top: 3px;
@@ -60,7 +60,7 @@
 .render-report-note-label {
   display: block;
   margin-top: 10px;
-  font-size: 13px;
+  font-size: var(--text);
   font-weight: 500;
 }
 .render-report-note {
@@ -90,12 +90,12 @@
 }
 .render-report-error {
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--text);
   margin: 12px 0 0;
 }
 .render-report-status {
   margin: 12px 0 0;
-  font-size: 13px;
+  font-size: var(--text);
 }
 .render-report-sent {
   margin-top: 14px;
