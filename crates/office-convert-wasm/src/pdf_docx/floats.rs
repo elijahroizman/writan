@@ -138,6 +138,21 @@ pub(super) fn take(items: &mut Vec<Item>, rules: &[Rule], boxes: &[PageBox], fig
     out
 }
 
+/// What an item is when it's placed on the page: its text in boxes, over what's behind it.
+pub(super) fn whole(item: Item, out: &mut Vec<Float>) {
+    out.extend(item.floats);
+    match item.kind {
+        ItemKind::Para(lines) => out.push(Float { b: item.b, what: What::Turned(lines, 0.0) }),
+        ItemKind::Picture(i) => out.push(Float { b: item.b, what: What::Picture(i) }),
+        ItemKind::Callout(callout) => {
+            let line = callout.borders.iter().flatten().next().map(|b| (b.color.unwrap_or(Rgb::BLACK), b.width_pt));
+            out.push(Float { b: callout.b, what: What::Shape { line, fill: callout.fill } });
+            callout.items.into_iter().for_each(|i| whole(i, out));
+        }
+        ItemKind::Table(_) => {}
+    }
+}
+
 /// Makes a page's lines one drawing for each color and thickness when there are a lot of them.
 fn gather(floats: &mut Vec<Float>) {
     const MOST: usize = 40;
@@ -283,10 +298,11 @@ pub(super) fn shape(float: &Float, id: usize) -> Option<Element> {
             };
             let turn = if rot == 0.0 { String::new() } else { format!(r#" rot="{}""#, (rot * 60_000.0).round() as i64) };
             let mut text = String::new();
+            let align = if angle == 0.0 { "left" } else { "center" };
             for l in lines {
-                text.push_str(
-                    r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr>"#,
-                );
+                text.push_str(&format!(
+                    r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="{align}"/></w:pPr>"#,
+                ));
                 for s in &l.spans {
                     let escaped = s.text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
                     let color =

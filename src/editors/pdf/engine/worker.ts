@@ -27,7 +27,7 @@ import { searchFold } from './searchText'
 import { readPdfDate } from '../notes'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
 import liberationSansUrl from '../../../engine/fonts/pdf/LiberationSans-Regular.ttf?url'
-import { fontKey, isDict, scanFonts, unreadable, type FontScan } from './fontScan'
+import { fontKey, isDict, scanFonts, unreadable, type CutLigature, type FontScan } from './fontScan'
 import { byCode, glyphFonts, joinedSides, lastSection, otherFonts, withFonts, withoutFonts, type Placed, type Undo } from './otherScripts'
 import type { Annot, Api, AttachedFile, Band, Bitmap, Boot, Box, DocMeta, Field, FontAnswer, FontAsk, FontWant, FormFieldState, GrayBitmap, LayoutBox, LayoutField, LayoutNote, MathGlyphs, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Layer, Layers, MarkRef, Match, Method, NewReply, NoteText, OpenResult, OutlineItem, PageInfo, PageLayout, PageFont, PageTextStats, RemovedMarks, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
 
@@ -249,6 +249,8 @@ const blankChecked = new Set<number>()
 let unknownFonts = new Set<string>()
 /** The open file's ligatures that PDFium gives no letters for. */
 let ligatures: FontScan['ligatures'] = new Map()
+/** And those the file itself says are only their last letter. */
+let cutLigatures: FontScan['cutLigatures'] = new Map()
 const MAX_CHECKED = 4096
 /** Pages drawn since, which are looked at once nothing more urgent waits (lookForBlanks). */
 const blankTodo = new Set<number>()
@@ -282,6 +284,7 @@ async function getPageFonts(bytes: ArrayBuffer, password: string): Promise<Array
   watchBlanks = wants.length > 0 || scan.others || scan.unknown.size > 0
   unknownFonts = scan.unknown
   ligatures = scan.ligatures
+  cutLigatures = scan.cutLigatures
   blankChecked.clear()
   blankTodo.clear()
   if (!scan.others || !file) return bytes
@@ -2100,7 +2103,10 @@ function textStyle(obj: number): FontStyle {
   free(anglePtr)
   const tex = base.replace(/^[A-Z]{6}\+/, '').match(/^(cmr|cmbx|cmti|cmss|cmtt)\d+$/i)?.[1].toLowerCase()
   const known = (tex && KNOWN_FONTS[tex]) || cleanFontName(base)
-  let name = (known && Object.values(KNOWN_FONTS).includes(known) ? known : cleanFontName(family)) ?? known
+  // (Some programs write the tag of a font's subset into its family too: `Fcsnfp AdvTT86d47313`.)
+  const own = known && Object.values(KNOWN_FONTS).includes(known)
+  const inner = cleanFontName(family)
+  let name = own || (known && inner?.replace(/ /g, '').endsWith(known.replace(/ /g, ''))) ? known : (inner ?? known)
   // Narrow letters are a font of their own: with the family's others, neither would get the right stand-in.
   if (name && CONDENSED.test(base) && !CONDENSED.test(name)) name = name === 'Arial' ? 'Arial Narrow' : `${name} Condensed`
   return {
@@ -3015,8 +3021,25 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     // Every upright character, for reading the formulas among them (`pdf_docx/math.rs`).
     const glyphs: MathGlyphs | undefined = math ? { fonts: [], chars: [] } : undefined
     const joinedIn = new Map<number, Map<number, string> | undefined>()
+    const cutIn = new Map<number, Map<string, CutLigature[]> | undefined>()
+    const keyOf = (font: number) => fontKey(fontName((buf, len) => mod.FPDFFont_GetBaseFontName(font, buf, len)))
+    /** The ligature a letter really is, which its width tells. */
+    const uncut = (i: number, code: number): string => {
+      const font = mod.FPDFTextObj_GetFont(mod.FPDFText_GetTextObject(tp, i))
+      if (!cutIn.has(font)) cutIn.set(font, font ? cutLigatures.get(keyOf(font)) : undefined)
+      const may = cutIn.get(font)?.get(String.fromCharCode(code))
+      if (!may || !mod.FPDFText_GetMatrix(tp, i, matrix)) return ''
+      const em = mod.FPDFText_GetFontSize(tp, i) * Math.hypot(getF(matrix), getF(matrix + 4))
+      if (!(em > 0) || !mod.FPDFText_GetLooseCharBox(tp, i, rect)) return ''
+      const width = (getF(rect + 8) - getF(rect)) / em
+      const best = may.reduce((a, b) => (Math.abs(b.width - width) < Math.abs(a.width - width) ? b : a))
+      // (The box of an f has the end that hangs over what follows in it.)
+      const over = width - best.width
+      return over > -0.03 && over < (best.text.endsWith('f') ? 0.13 : 0.03) ? best.text : ''
+    }
     /** The letters of a ligature that PDFium only knows the code of. */
     const ligatureAt = (i: number, code: number): string => {
+      if (cutLigatures.size && code > 0x60 && code < 0x7b && !mod.FPDFText_IsGenerated(tp, i)) return uncut(i, code)
       // (The network that reads formulas has tables of its own.)
       if (!glyphs && code >= 0xf8e6 && code <= 0xf8fe) return TALL_PARTS[code - 0xf8e6]
       // A code of 0 isn't said to be one.
@@ -3024,7 +3047,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       if (!glyphs && code < LARGE_SIGNS.length && /^CMEX\d/.test(styleOf(mod.FPDFText_GetTextObject(tp, i)).name ?? '')) return LARGE_SIGNS[code]
       if (!ligatures.size) return ''
       const font = mod.FPDFTextObj_GetFont(mod.FPDFText_GetTextObject(tp, i))
-      if (!joinedIn.has(font)) joinedIn.set(font, font ? ligatures.get(fontKey(fontName((buf, len) => mod.FPDFFont_GetBaseFontName(font, buf, len)))) : undefined)
+      if (!joinedIn.has(font)) joinedIn.set(font, font ? ligatures.get(keyOf(font)) : undefined)
       return joinedIn.get(font)?.get(code) ?? ''
     }
     for (const read of textPages) {
@@ -3334,29 +3357,6 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       }
       return hasAlignedVarying((b) => b.y + b.h, (b) => b.h) || hasAlignedVarying((b) => b.x, (b) => b.w)
     }
-    let figures = mergeBoxes(
-      // Lines join a chart's bars to its axes; on their own they make no drawing.
-      [...shapes.map(({ box, curved, parts }) => ({ box, count: curved ? 1 : 0, blocks: curved ? 0 : parts })), ...rules.map((box) => ({ box, count: 0, blocks: 0 }))],
-      8,
-      (a, b) => ({ box: unionBox(a.box, b.box), count: a.count + b.count, blocks: a.blocks + b.blocks }),
-    ).filter((f) => {
-      const area = f.box.w * f.box.h
-      if (area > pageArea * 0.6 || textIn(f.box) >= area * 0.15) return false
-      const inner = fragments.filter((t) => centerIn(f.box, t))
-      const innerChars = inner.reduce((sum, t) => sum + fragTextLen(t), 0)
-      if (f.count >= 1) {
-        // A rounded callout box enclosing body prose stays editable text, not a picture.
-        if (f.count <= 2 && innerChars >= 25) return false
-        return area >= 400
-      }
-      if (f.blocks < 3 || area < 2500) return false
-      // A bar chart whose axis ticks or data labels line up like a table is still a chart when its
-      // bars are empty varying-length rectangles; a shaded table has its text inside its shaded cells.
-      if (looksLikeBarChart(f.box)) return true
-      const cells = rectShapes.filter((s) => centerIn(f.box, s.box))
-      if (cells.length && cells.filter((s) => fragments.some((t) => centerIn(s.box, t))).length * 2 > cells.length) return false
-      return !isGrid(inner.filter((t) => !t.angle))
-    })
     // A chart has an axis: numbers in line, with nothing written beside them, that go up evenly as they
     // go along, or bars. Its labels are part of it. (Prices, dates and numbered lines aren't that.)
     const numberOf = (t: LayoutFragment) => {
@@ -3368,8 +3368,67 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       const steps = points.slice(1).map(([at, v], i) => (v - points[i][1]) / Math.max(0.1, at - points[i][0]))
       return steps.some((step, i) => i > 0 && step !== 0 && Math.abs(steps[i - 1] / step - 1) < 0.1)
     }
+    /** Whether numbers at even steps from 0 run along a side of something. A table's years and totals don't start there. */
+    const hasAxis = (box: Box) => {
+      const numbers = fragments.filter((t) => overlaps(box, t, Math.max(10, t.size * 2.5)) && !Number.isNaN(numberOf(t)))
+      return numbers.some((t) => {
+        if (numberOf(t) !== 0) return false
+        const scale = (line: [number, number][]) => {
+          line.sort((a, b) => a[0] - b[0])
+          const steps = line.slice(1).map(([at, v], n) => [at - line[n][0], v - line[n][1]])
+          return steps.length >= 3 && steps[0][1] !== 0 && steps.every(([by, v]) => Math.abs(v / steps[0][1] - 1) < 0.01 && Math.abs(by / steps[0][0] - 1) < 0.15)
+        }
+        const down = numbers.filter((o) => Math.abs(o.x + o.w - t.x - t.w) < 3)
+        const across = numbers.filter((o) => Math.abs(o.baseline - t.baseline) < t.size * 0.5)
+        return scale(down.map((o) => [o.baseline, numberOf(o)])) || scale(across.map((o) => [o.x + o.w / 2, numberOf(o)]))
+      })
+    }
+    type Drawing = { box: Box; count: number; blocks: number }
+    const gathered = (parts: Drawing[], gap: number) =>
+      mergeBoxes(parts, gap, (a, b) => ({ box: unionBox(a.box, b.box), count: a.count + b.count, blocks: a.blocks + b.blocks }))
+    const drawnParts: Drawing[] = shapes.map(({ box, curved, parts }) => ({ box, count: curved ? 1 : 0, blocks: curved ? 0 : parts }))
+    const isFigure = (f: Drawing) => {
+      const area = f.box.w * f.box.h
+      if (area > pageArea * 0.6 || textIn(f.box) >= area * 0.15) return false
+      const inner = fragments.filter((t) => centerIn(f.box, t))
+      const innerChars = inner.reduce((sum, t) => sum + fragTextLen(t), 0)
+      if (f.count >= 1) {
+        // A rounded callout box enclosing body prose stays editable text, not a picture.
+        // (Two lines in a chart can be as few, but don't go round all of it.)
+        if (f.count <= 2 && innerChars >= 25 && roundedBoxes.some((b) => centerIn(f.box, b) && b.w * b.h > area * 0.7)) return false
+        return area >= 400
+      }
+      if (f.blocks < 3 || area < 2500) return false
+      // A bar chart whose axis ticks or data labels line up like a table is still a chart when its
+      // bars are empty varying-length rectangles; a shaded table has its text inside its shaded cells.
+      if (looksLikeBarChart(f.box) || hasAxis(f.box)) return true
+      const cells = rectShapes.filter((s) => centerIn(f.box, s.box))
+      if (cells.length && cells.filter((s) => fragments.some((t) => centerIn(s.box, t))).length * 2 > cells.length) return false
+      return !isGrid(inner.filter((t) => !t.angle))
+    }
+    // Lines join a chart's bars to its axes; on their own they make no drawing.
+    const lines: Drawing[] = rules.map((box) => ({ box, count: 0, blocks: 0 }))
+    const figuresIn = (parts: Drawing[]) => gathered(parts, 8).filter(isFigure)
+    let figures: Drawing[] = []
+    // Too big for a figure, or too full of words: a line along the page can be all that joins it to the rest. What's
+    // drawn in no figure goes behind the page's words, or nothing would show it.
+    const leftOver: Drawing[] = []
+    for (const c of gathered([...drawnParts, ...lines], 8)) {
+      if (isFigure(c)) {
+        figures.push(c)
+        continue
+      }
+      const inside = (d: Drawing) => centerIn(c.box, d.box)
+      const curves = shapes.filter((s) => s.curved && !roundedBoxes.some((b) => b.x === s.box.x && b.y === s.box.y && b.w === s.box.w)).map(({ box }) => ({ box, count: 1, blocks: 0 })).filter(inside)
+      if (!curves.length) continue
+      const short = lines.filter((l) => l.box.w < p.size.width * 0.6 && l.box.h < p.size.height * 0.6)
+      const found = figuresIn([...drawnParts, ...short].filter(inside))
+      figures.push(...found)
+      const rest = curves.filter((d) => !found.some((f) => centerIn(f.box, d.box)))
+      leftOver.push(...gathered(rest, 8).filter((d) => d.box.w * d.box.h >= 400))
+    }
     const isChart = (box: Box) => {
-      if (looksLikeBarChart(box)) return true
+      if (looksLikeBarChart(box) || hasAxis(box)) return true
       const near = fragments.filter((t) => !t.angle && overlaps(box, t, Math.max(10, t.size * 2.5)))
       const beside = (a: LayoutFragment, b: LayoutFragment) => Math.abs(a.baseline - b.baseline) < a.size * 0.5
       const words = near.filter((t) => Number.isNaN(numberOf(t)))
@@ -3383,7 +3442,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     // A shape or two behind some words is no drawing with labels: it's drawn without the words, which stay text.
     const isBackdrop = (f: (typeof figures)[number]) =>
       f.count + f.blocks <= 3 && f.box.w * f.box.h > pageArea * 0.1 && fragments.some((t) => overlaps(f.box, t, Math.max(10, t.size * 2.5))) && !isChart(f.box)
-    const backdrops = figures.filter(isBackdrop)
+    const backdrops = [...figures.filter(isBackdrop), ...leftOver]
     figures = figures.filter((f) => !backdrops.includes(f))
     // Rounded callout boxes that were not taken as figures stay as editable shaded/bordered boxes.
     for (const rb of roundedBoxes) {

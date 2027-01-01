@@ -53,7 +53,7 @@ function find(b: Uint8Array, needle: string, from = 0, to = b.length): number {
 
 /** The dictionary entries read: what leads from the pages to their fonts, and what says how a stream or the file is stored. */
 const KEEP = new Set(
-  'Type Subtype BaseFont Encoding BaseEncoding Differences DescendantFonts FontDescriptor FontFile FontFile2 FontFile3 CIDSystemInfo Ordering ToUnicode Resources Font XObject Kids Pages Root AcroForm DR Length Filter DecodeParms Predictor Columns Colors BitsPerComponent N First W Index Size Prev XRefStm Encrypt Annots AP Fields V'.split(' '),
+  'Widths FirstChar Type Subtype BaseFont Encoding BaseEncoding Differences DescendantFonts FontDescriptor FontFile FontFile2 FontFile3 CIDSystemInfo Ordering ToUnicode Resources Font XObject Kids Pages Root AcroForm DR Length Filter DecodeParms Predictor Columns Colors BitsPerComponent N First W Index Size Prev XRefStm Encrypt Annots AP Fields V'.split(' '),
 )
 /** Dictionaries whose every entry is read: their keys are the file's own names. */
 const ALL = new Set(['Font', 'XObject', 'N', 'Properties', 'Pattern', 'ExtGState'])
@@ -659,6 +659,13 @@ function unpredict(data: Uint8Array, width: number, pixel: number, png: boolean)
   return out
 }
 
+/** A ligature said to be its last letter: what it is, how wide it is and how wide that letter is, in the font's size. */
+export interface CutLigature {
+  text: string
+  width: number
+  letter: number
+}
+
 export interface FontScan {
   /** The fonts from outside the file that PDFium draws its text with, a glyph for each letter. */
   wants: FontWant[]
@@ -668,6 +675,8 @@ export interface FontScan {
   unknown: Set<string>
   /** The letters of ligatures PDFium can't name (`f_f_i`), by their code, for each font (`fontKey`) that has some. */
   ligatures: Map<string, Map<number, string>>
+  /** Ligatures whose ToUnicode says only their last letter, as Ghostscript writes some: by that letter, in each font (`fontKey`). */
+  cutLigatures: Map<string, Map<string, CutLigature[]>>
   /** Whether some of the file couldn't be read, so there may be more. */
   unread: boolean
   /** How to encrypt what's added to the file: undefined when it isn't encrypted, null when this doesn't know. */
@@ -675,7 +684,7 @@ export interface FontScan {
 }
 
 /** What a file is taken for when it can't be read at all. */
-export const unreadable = (b: Uint8Array): FontScan => ({ wants: [], others: false, unknown: new Set(), ligatures: new Map(), unread: true, security: async () => (find(b, '/Encrypt') >= 0 ? null : undefined) })
+export const unreadable = (b: Uint8Array): FontScan => ({ wants: [], others: false, unknown: new Set(), ligatures: new Map(), cutLigatures: new Map(), unread: true, security: async () => (find(b, '/Encrypt') >= 0 ? null : undefined) })
 
 /**
  * Reads the fonts a PDF's pages and form use, and returns what those that aren't in the file need, for
@@ -691,6 +700,7 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = '', 
   let others = false
   let unknown = new Set<string>()
   const ligatures: FontScan['ligatures'] = new Map()
+  const cutLigatures: FontScan['cutLigatures'] = new Map()
   const wants = new Map<string, FontWant>()
   let onPages = true
   const want = (charset: number, face?: string) => {
@@ -706,7 +716,7 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = '', 
   const first = (v: Value | undefined) => !isRef(v) || (!seen.has(v.r) && !!seen.add(v.r))
 
   /** Notes the ligatures in a font's /Differences, and the other names PDFium may not know. */
-  const joined = (key: string, differences: Value[]) => {
+  const joined = (key: string, differences: Value[], mapped: boolean) => {
     const letters = ligatures.get(key) ?? new Map<number, string>()
     let code = 0
     for (const v of differences) {
@@ -716,11 +726,43 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = '', 
         const known = parts.every(Boolean)
         const text = known ? parts.join('').normalize('NFKC') : ''
         // Subsets of one font share its name. Where they don't agree, nobody can tell which a letter is in.
-        if (v !== '/.notdef' && (parts.length > 1 || !known)) letters.set(code, (letters.get(code) ?? text) === text ? text : '')
+        // (One with a ToUnicode can still leave its ligatures out of it, but knows its other names.)
+        if (v !== '/.notdef' && (known ? parts.length > 1 : !mapped)) letters.set(code, (letters.get(code) ?? text) === text ? text : '')
         code++
       }
     }
     if (letters.size) ligatures.set(key, letters)
+  }
+
+  /** Notes those of a font's ligatures that its ToUnicode gives one letter. */
+  const cut = async (key: string, dict: Dict) => {
+    const named = ligatures.get(key)
+    const widths = named && (await pdf.get(dict.get('Widths')))
+    const first = await pdf.get(dict.get('FirstChar'))
+    const cmap = Array.isArray(widths) && typeof first === 'number' ? await pdf.stream(dict.get('ToUnicode')) : undefined
+    if (!named || !cmap || !Array.isArray(widths) || typeof first !== 'number') return
+    const letters = new Map<number, string>()
+    const text = latin1(cmap, 0, Math.min(cmap.length, 64 * 1024))
+    for (const block of text.matchAll(/beginbf(char|range)([^]*?)endbf\1/g)) {
+      const entry = block[1] === 'char' ? /<(\w+)>()\s*<(\w+)>/g : /<(\w+)>\s*<(\w+)>\s*<(\w+)>/g
+      for (const [, from, to, hex] of block[2].matchAll(entry)) {
+        const [a, b, letter] = [parseInt(from, 16), parseInt(to || from, 16), parseInt(hex, 16)]
+        if (hex.length === 4) for (let code = a; code <= b && code < 256; code++) letters.set(code, String.fromCharCode(letter + code - a))
+      }
+    }
+    const width = (code: number) => {
+      const w = widths[code - (first as number)]
+      return typeof w === 'number' ? w / 1000 : 0
+    }
+    const found = new Map<string, CutLigature[]>()
+    for (const [code, text] of named) {
+      const last = letters.get(code)
+      if (text.length < 2 || last !== text.slice(-1)) continue
+      const usual = [...letters].find(([other, letter]) => letter === last && !named.get(other))
+      const letter = usual ? width(usual[0]) : 0
+      if (width(code) > letter + 0.08) found.set(last, [...(found.get(last) ?? []), { text, width: width(code), letter }])
+    }
+    if (found.size) cutLigatures.set(key, found)
   }
 
   const font = async (dict: Dict, num: number) => {
@@ -754,11 +796,14 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = '', 
     }
     if (subtype !== '/Type1' && subtype !== '/TrueType' && subtype !== '/MMType1') return
     const inFile = await embedded(pdf, dict)
-    if (/^(Symbol|ZapfDingbats|Wingdings|Webdings)/i.test(name) || (inFile && dict.has('ToUnicode'))) return
+    if (/^(Symbol|ZapfDingbats|Wingdings|Webdings)/i.test(name)) return
     const encoding = await pdf.get(dict.get('Encoding'))
     const differences = isDict(encoding) ? await pdf.get(encoding.get('Differences')) : undefined
     if (!Array.isArray(differences)) return
-    if (typeof base === 'string' && !dict.has('ToUnicode')) joined(fontKey(base.slice(1)), differences)
+    if (typeof base === 'string') {
+      joined(fontKey(base.slice(1)), differences, dict.has('ToUnicode'))
+      if (dict.has('ToUnicode')) await cut(fontKey(base.slice(1)), dict)
+    }
     if (inFile) return
     // A font that isn't in the file draws what its encoding names, and PDFium's fonts have the Western European letters.
     const glyphs = differences.filter((n) => typeof n === 'string').map((n) => n.slice(1))
@@ -855,7 +900,7 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = '', 
   }
   for (const [key, letters] of ligatures) if (![...letters.values()].some(Boolean)) ligatures.delete(key)
   // Without a page, what PDFium makes of the file is something else.
-  return { wants: [...wants.values()], others, unknown, ligatures, unread: pdf.unread || !read, security: () => pdf.security() }
+  return { wants: [...wants.values()], others, unknown, ligatures, cutLigatures, unread: pdf.unread || !read, security: () => pdf.security() }
 }
 
 async function embedded(pdf: Pdf, font: Dict): Promise<boolean> {

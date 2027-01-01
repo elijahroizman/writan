@@ -213,6 +213,15 @@ try {
   assert.match(ligatures, /An official page/, 'A ligature is the letters in its name')
   assert.match(ligatures, /Our findings and/, 'A space on top of one is no gap')
   assert.match(ligatures, /Statistics of Education/, 'But one on top of a letter is')
+  // One whose ToUnicode has only its last letter, as Ghostscript writes them: its name and width tell.
+  const cmap = '1 begincodespacerange <00><ff> endcodespacerange 2 beginbfrange <01><01><0068> <20><7e><0020> endbfrange'
+  const cut = [joined.replace('/f_f_i/fi', '/T_h').replace('[800', '[1100').replace('>>endobj', '/ToUnicode 8 0 R>>endobj'), `8 0 obj<</Length ${cmap.length}>>stream\n${cmap}\nendstream endobj`]
+  assert.match(await convertPage('BT /F 12 Tf 72 600 Td (\\001e path is the other) Tj ET', '', cut), /The path is the other/)
+  // A drawing with too many words on it for a figure is drawn behind them.
+  const curves = [200, 300, 400].map((y) => `0 0 1 RG 2 w 60 ${y} m 200 ${y + 90} 400 ${y - 90} 550 ${y} c S`).join(' ')
+  const prose = Array.from({ length: 24 }, (_, i) => words(520 - i * 15, 'A line of the text that goes on over all of the drawing that is behind it')).join('')
+  assert.match(await convertPage(curves + prose), /goes on over all/)
+  assert.equal(media, 1, 'The drawing is there')
   // TeX's font of large signs, which has a bracket at 0 and a sum where others have X.
   const signs = '5 0 obj<</Type/Font/Subtype/Type1/BaseFont/CMEX10/FirstChar 0/LastChar 88/Widths[' + '600 '.repeat(89) + ']/Encoding<</Type/Encoding/Differences[0/parenleftbig/parenrightbig 88/summationdisplay]>>>>endobj'
   assert.match((await convertPage('BT /F 12 Tf 72 600 Td (\\000X\\001) Tj ET', '', [signs])).replaceAll(' ', ''), /\(∑\)/, 'Large signs are themselves')

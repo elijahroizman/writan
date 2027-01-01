@@ -32,12 +32,13 @@ test('a font outside the file is wanted for Cyrillic, Greek and Czech letters, b
   }
 })
 
-test('a ligature is known by the letters in its name, unless the font says what its codes are', async () => {
+test('a ligature is known by the letters in its name', async () => {
   const font = (more = '') => `<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Gotham-Bold ${more} /Encoding << /Differences [2 /f_f_i /o 13 /f_f.alt /f_fi /one.tab /f_unknown] >> >>`
   const found = async (...fonts) => (await scanAll(classic([CATALOG, PAGES, page('/F 4 0 R /G 5 0 R'), ...fonts]))).ligatures
   assert.deepEqual(await found(font(), DESCRIPTOR), new Map([['Gotham-Bold', new Map([[2, 'ffi'], [13, 'ff'], [14, 'ffi'], [16, '']])]]))
   assert.equal((await found(font(), font().replace('f_f_i', '.notdef'))).get('Gotham-Bold').get(2), 'ffi')
-  assert.deepEqual(await found(font('/ToUnicode 6 0 R'), DESCRIPTOR), new Map())
+  // PDFium asks for them only where the ToUnicode doesn't say.
+  assert.deepEqual(await found(font('/ToUnicode 6 0 R'), DESCRIPTOR), new Map([['Gotham-Bold', new Map([[2, 'ffi'], [13, 'ff'], [14, 'ffi']])]]))
   // Another subset of the font, where those codes are something else.
   for (const name of ['f_j', 'odd']) {
     for (const fonts of [[font(), font().replace('f_f_i', name)], [font().replace('f_f_i', name), font()]]) {

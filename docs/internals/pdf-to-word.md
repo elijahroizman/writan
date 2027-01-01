@@ -8,6 +8,8 @@
 - **Every PDF page ends in a page break**, so an error on one page can't move the next.
 - **What floats can't push text.** Pictures, rules, boxes outside tables and turned text are anchored at their place on the page (`crates/office-convert-wasm/src/pdf_docx/floats.rs`).
 - **Columns are real Word columns.** A stretch with other columns than the one above it becomes a section of its own (`crates/office-convert-wasm/src/pdf_docx/columns.rs`).
+- **What's in one column never mixes with the next.** Gaps with running text on both sides (`of_prose`) split lines before tables are looked for. Otherwise a table takes in the text beside it, and the whole page comes apart.
+- **What lies across some columns is placed**, such as a caption under a wide photo. In the text it would stop the columns beside it.
 
 ## Only what the page shows
 
@@ -22,7 +24,9 @@ So the converter never trusts the file's commands. It draws the page with the wo
 
 ## Pictures and drawings
 
-A drawing goes in without its labels, which become text boxes over it, so the words stay editable. A chart whose labels line up like a table must stay a figure, and a shaded table must stay text. Both decisions are in `layout`. If you change one, convert files of both kinds.
+A drawing goes in without its labels, which become text boxes over it, so the words stay editable. A chart whose labels line up like a table must stay a figure, and a shaded table must stay text. Both decisions are in `layout`. If you change one, convert files of both kinds. An axis that counts up evenly from 0 marks a chart.
+
+Every shape has to end up in some picture. One in a group that's too big or wordy for a figure is drawn behind the text. Leave it out, and it's gone from the copy without a trace.
 
 ## Tables
 
@@ -41,7 +45,7 @@ Tablextract keeps a lot of memory. It runs in a worker of its own, only on pages
 
 ## Fonts
 
-A Word document only names its fonts. `crates/office-convert-wasm/src/pdf_docx/fonts.rs` keeps fonts that come with Word and swaps any other for the closest common one, with letter spacing to match the PDF's widths.
+A Word document only names its fonts. `crates/office-convert-wasm/src/pdf_docx/fonts.rs` keeps fonts that come with Word and swaps any other for the closest common one, with letter spacing to match the PDF's widths. One that comes with Word is swapped too when this computer lacks it (`missingFonts`): drawn in something wider, every line would break elsewhere.
 
 Embedding the PDF's own fonts, or training a network to redraw or pick them, isn't worth it:
 
@@ -51,7 +55,7 @@ Embedding the PDF's own fonts, or training a network to redraw or pick them, isn
 
 Condensed fonts are kept apart from the rest of their family (`textStyle` in the worker). Together, neither gets the right face or spacing.
 
-Ligatures can lose letters or split words. PDFium doesn't know names such as `f_f_i`, so `scanFonts` reads them from the font's encoding. Some fonts also draw a space on top of a ligature, which the worker skips.
+Ligatures can lose letters or split words. PDFium doesn't know names such as `f_f_i`, so `scanFonts` reads them from the font's encoding. Ghostscript gives some ligatures only their last letter, so "The" reads as "he": the glyph's name and its width tell those. Some fonts also draw a space on top of a ligature, which the worker skips.
 
 Some journals' fonts call signs by other letters, so a minus sign reads as `2`. `SIGNS` maps the ones seen on real pages. Add to it only from a page you've looked at.
 
@@ -75,5 +79,7 @@ The networks' inputs are computed twice, in Rust and in the Python that trains t
 ## Measuring a change
 
 `node scripts/compare-pdf-to-docx.mjs` converts a set of PDFs, draws the PDF and the Word pages, and reports how alike they look, how much text survived, whether page counts match, and the time. `--ai` turns the networks on, `--pdf <file>` adds your own, and `--save <folder>` keeps the pictures. It needs a build made with `VITE_TEST_HOOKS=1`.
+
+Averages hide a page that comes apart, and one extra page moves all those after it. Also convert pages on their own and count those that run over.
 
 Run it before and after, and look at the pictures: a better score on one kind of table often costs another. `tests/stress/ui/pdf-to-word.mjs` checks conversion in the app.

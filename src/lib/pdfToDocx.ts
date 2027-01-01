@@ -7,6 +7,7 @@ import { PdfEngine, Priority } from '../editors/pdf/engine/client'
 import type { LayoutPicture, PageInfo, PageLayout, TableHint } from '../editors/pdf/engine/protocol'
 import { isScannedPage } from '../editors/pdf/ocr'
 import type { OcrPageResult } from './ocr/types'
+import { missingFont } from '../check/fonts'
 import { tableHinter } from '../editors/pdf/engine/tableHintsClient'
 import { pdfToDocxOffThread, warmConvertWorker } from './convertClient'
 import mathModelUrl from './mathModel.bin?url'
@@ -132,7 +133,10 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
     // The worker takes `blob`, which nothing here uses again.
     const model = opts.tableModel ? await fetchModel(tableModelUrl, signal) : undefined
     const mathModel = math ? await fetchModel(mathModelUrl, signal) : undefined
-    const json = JSON.stringify({ title: opts.title, pages: out })
+    // Word's fonts that this computer lacks would be drawn in another of other widths. (The last three are what others are taken for.)
+    const fonts = new Set(['Garamond', 'Gill Sans MT', 'Franklin Gothic Book'])
+    for (const page of out) for (const f of page.fragments) for (const span of f.spans) if (span.font) fonts.add(span.font)
+    const json = JSON.stringify({ title: opts.title, missingFonts: [...fonts].filter(missingFont), pages: out })
     out.length = media.length = 0
     return await pdfToDocxOffThread(json, blob, { tables: model, math: mathModel }, signal)
   } finally {

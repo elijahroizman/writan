@@ -37,7 +37,7 @@ The copy is made for editing, so it won't match the PDF exactly. Before you rely
 
 - **Formulas.** Without the Labs switch they're plain text. With it, long ones can come out wrong.
 - **Tables without lines.** Cells can be split or joined in the wrong place.
-- **Page ends.** Fonts that don't come with Word are replaced with similar ones, which can move a line to the next page.
+- **Page ends.** Fonts that don't come with Word, or that your computer doesn't have, are replaced with similar ones, which can move a line to the next page.
 
 ## Limits
 
