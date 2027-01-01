@@ -273,6 +273,11 @@ button {
   border-radius: var(--radius-sm);
 }
 
+/* Two windows, the one in front at the bottom left, as Windows draws Restore. */
+.restore-icon {
+  transform: scaleX(-1);
+}
+
 .window-close:hover {
   background: var(--danger);
   color: white;
