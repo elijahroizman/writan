@@ -120,6 +120,8 @@ try {
   const { xml: plainXml } = await convertPaper()
   assert.doesNotMatch(plainXml, /<m:oMath[ >]/, 'With the switch off they stay text')
   assert.ok(text(plainXml).length > 2000, 'And the words are there')
+  assert.ok(text(plainXml).includes('∑'), 'With signs, not the letters at their codes')
+  assert.ok(Math.max(...[...plainXml.matchAll(/<w:sz w:val="(\d+)"/g)].map((m) => +m[1])) <= 40, 'No bigger than the title')
   assert.equal(models.length + mathModels.length, loaded, 'And no model loads')
   console.log('PASS formulas become equations')
 

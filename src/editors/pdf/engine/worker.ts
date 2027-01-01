@@ -1991,6 +1991,11 @@ function mathFont(base: string): boolean {
   return /^(?:MT2(?:MI|SY|EX)|CM(?:MI|SY|EX|BSY|BMI|MIB)\d|MS[AB]M\d|EU(?:FM|RM|SY|EX)\d|LMMath|HFBR(?:MI|SY)|rtxmi|rpxmi|[tp]x(?:mi|sy|ex)|New[TP]XMI|StandardSym|.*Math(?:-|$|Italic|Symbol|Extension))/i.test(base.replace(/^([A-Z]{6}\+)+/, ''))
 }
 
+// What TeX's font of large signs (CMEX) has at each code from 0. Its names say nothing to PDFium, so a sum reads as `X`.
+const LARGE_SIGNS = [
+  ...'()[]⌊⌋⌈⌉{}⟨⟩|‖/\\()()[]⌊⌋⌈⌉{}⟨⟩/\\()[]⌊⌋⌈⌉{}⟨⟩/\\/\\⎛⎞⎡⎤⎣⎦⎢⎥⎧⎫⎩⎭⎨⎬⎪⏐⎝⎠⎜⎟⟨⟩⨆⨆∮∮⨀⨀⨁⨁⨂⨂∑∏∫⋃⋂⨄⋀⋁∑∏∫⋃⋂⨄⋀⋁∐∐ˆˆˆ˜˜˜[]⌊⌋⌈⌉{}√√√√√',
+]
+
 /** Whether the page has text in a math font. */
 function checkWordLayout(pagePtr: number, stats: PageTextStats) {
   const seen = new Set<number>()
@@ -2930,6 +2935,11 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     let tp = 0
     let count = 0
     const styles = new Map<number, FontStyle>()
+    const styleOf = (obj: number): FontStyle => {
+      let style = styles.get(obj)
+      if (!style) styles.set(obj, (style = textStyle(obj)))
+      return style
+    }
     const fragments: PageLayout['fragments'] = []
     // Text reads upright on screen when it's turned back against the page's own turn (PDFium
     // measures the character's angle the other way round from the page's /Rotate).
@@ -3003,7 +3013,10 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     const joinedIn = new Map<number, Map<number, string> | undefined>()
     /** The letters of a ligature that PDFium only knows the code of. */
     const ligatureAt = (i: number, code: number): string => {
-      if (!ligatures.size || mod.FPDFText_IsGenerated(tp, i) || mod.FPDFText_HasUnicodeMapError(tp, i) !== 1) return ''
+      if (mod.FPDFText_HasUnicodeMapError(tp, i) !== 1 || mod.FPDFText_IsGenerated(tp, i)) return ''
+      // (The network that reads formulas has a table of its own.)
+      if (!glyphs && code < LARGE_SIGNS.length && /^CMEX\d/.test(styleOf(mod.FPDFText_GetTextObject(tp, i)).name ?? '')) return LARGE_SIGNS[code]
+      if (!ligatures.size) return ''
       const font = mod.FPDFTextObj_GetFont(mod.FPDFText_GetTextObject(tp, i))
       if (!joinedIn.has(font)) joinedIn.set(font, font ? ligatures.get(fontKey(fontName((buf, len) => mod.FPDFFont_GetBaseFontName(font, buf, len)))) : undefined)
       return joinedIn.get(font)?.get(code) ?? ''
@@ -3115,12 +3128,11 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         }
         let size = setSize
         const thick = isUpright ? box.h : Math.abs(Math.sin(turn)) > 0.5 ? box.w : box.h
-        let style = styles.get(obj)
-        if (!style) styles.set(obj, (style = textStyle(obj)))
+        let style = styleOf(obj)
         const drawn = size < 2 ? drawnSize(obj) : 0
         if (drawn >= thick * 0.3) size = drawn
         // (The boxes of a math font's signs are as high as its tallest ones.)
-        else if (!(size > 0) || (!(glyphs && style.math) && (size > thick * 3 || size < thick * 0.4))) size = thick / 1.2
+        else if (!(size > 0) || (!style.math && (size > thick * 3 || size < thick * 0.4))) size = thick / 1.2
         if (slant && !style.italic) style = { ...style, italic: true }
         if (obj !== lookOf || !obj) {
           lookOf = obj
