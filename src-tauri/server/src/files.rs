@@ -54,6 +54,26 @@ fn skipped(name: &str) -> bool {
     name.starts_with('.') || never_listed(name)
 }
 
+/// Whether the system keeps `entry` out of its own file manager: on Windows, `desktop.ini`, the
+/// "My Music" link in Documents that nobody may open, and the `~$` file beside a document open in
+/// Word.
+fn marked_hidden(entry: &fs::DirEntry) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 2;
+        // Already read with the folder.
+        entry
+            .metadata()
+            .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = entry;
+        false
+    }
+}
+
 /// The ones left out also when someone asks for hidden files.
 fn never_listed(name: &str) -> bool {
     matches!(
@@ -63,7 +83,7 @@ fn never_listed(name: &str) -> bool {
 }
 
 /// A folder's contents: subfolders first, then files, each by name. With `hidden`, also the ones
-/// whose names start with a dot.
+/// whose names start with a dot or that Windows hides.
 pub fn list_dir_sync(path: &str, hidden: bool) -> Result<Vec<DirEntry>, String> {
     let mut entries: Vec<DirEntry> = fs::read_dir(path)
         .map_err(|e| format!("Couldn't open the folder “{}”: {e}", display_name(path)))?
@@ -71,7 +91,9 @@ pub fn list_dir_sync(path: &str, hidden: bool) -> Result<Vec<DirEntry>, String> 
         .filter_map(|entry| {
             let file_name = entry.file_name();
             let name_cow = file_name.to_string_lossy();
-            if never_listed(&name_cow) || (!hidden && name_cow.starts_with('.')) {
+            if never_listed(&name_cow)
+                || (!hidden && (name_cow.starts_with('.') || marked_hidden(&entry)))
+            {
                 return None;
             }
             // Check dirent file_type first to avoid an extra stat() syscall per entry;
@@ -131,7 +153,7 @@ pub fn walk_dir_where(
         for entry in read.flatten() {
             let file_name = entry.file_name();
             let name = file_name.to_string_lossy();
-            if skipped(&name) {
+            if skipped(&name) || marked_hidden(&entry) {
                 continue;
             }
             let Ok(kind) = entry.file_type() else {
@@ -227,7 +249,7 @@ pub fn documents_sync(
                 software = true;
                 break;
             }
-            if skipped(&name) {
+            if skipped(&name) || marked_hidden(&entry) {
                 continue;
             }
             let Ok(kind) = entry.file_type() else {
