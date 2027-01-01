@@ -809,10 +809,10 @@ fn set_windows_icons<R: tauri::Runtime>(
 /// the taskbar build the button again. The ID it ends on is the one the installer gives Writan's
 /// shortcuts, so the button stays with a pinned Writan.
 ///
-/// `pins` are the pinned shortcuts that changed. `save_icon` tells the taskbar about each, and that's
-/// enough once a pin has had an icon of its own. The first change from the executable's icon only
-/// shows after the shortcut is saved again a few seconds later: after two seconds it didn't, after
-/// three it did.
+/// `pins` are the pinned shortcuts with Writan's icon. `save_icon` tells the taskbar about each,
+/// and that's enough once a pin has had an icon of its own. The first change from the executable's
+/// icon only shows after the shortcut is saved again a few seconds later: after two seconds it
+/// didn't, after three it did.
 #[cfg(windows)]
 fn refresh_taskbar_buttons<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -834,8 +834,8 @@ fn refresh_taskbar_buttons<R: tauri::Runtime>(
             };
             // Explorer takes a moment to read a changed shortcut's icon: half a second after the
             // change, a button built again could still get the old one; three seconds after, it
-            // got the new one (Windows 11 24H2). The taskbar has to see the window leave before
-            // it comes back.
+            // got the new one (Windows 11 24H2). The fourth second is to spare. The taskbar has to
+            // see the window leave before it comes back.
             std::thread::sleep(std::time::Duration::from_secs(4));
             if !pins.is_empty() {
                 let _guard = SYNC.lock();
@@ -1182,7 +1182,8 @@ impl Shortcut {
     }
 }
 
-/// Writes the icon and points Writan's shortcuts at it. Returns the pinned ones it changed.
+/// Writes the icon and points Writan's shortcuts at it. Returns the pinned ones for
+/// `refresh_taskbar_buttons` to save again.
 #[cfg(windows)]
 fn persist_windows_icon(
     config_dir: &Path,
@@ -1207,9 +1208,9 @@ fn persist_windows_icon(
         }
     }
 
-    let mut changed_pins = Vec::new();
+    let mut pins = Vec::new();
     let Ok(exe_path) = std::env::current_exe() else {
-        return changed_pins;
+        return pins;
     };
     let exe_norm = normalize_win_path(&exe_path.to_string_lossy());
     let icons_dir = config_dir.join(WIN_ICONS_DIR);
@@ -1219,7 +1220,7 @@ fn persist_windows_icon(
         let hash = sha256_hex(source_png);
         match write_windows_ico(&icons_dir, &hash, rgba, width, height) {
             Ok(p) => Some(p),
-            Err(_) => return changed_pins,
+            Err(_) => return pins,
         }
     };
 
@@ -1269,13 +1270,17 @@ fn persist_windows_icon(
             continue;
         }
         if normalize_win_path(&current_icon) == target_icon_norm && icon_index == 0 {
+            // Writan may have quit before `refresh_taskbar_buttons` saved it again.
+            if pinned && !is_default {
+                pins.push(lnk_path);
+            }
             continue;
         }
         if shortcut.save_icon(target_icon, 0, pinned) && pinned {
-            changed_pins.push(lnk_path);
+            pins.push(lnk_path);
         }
     }
 
     cleanup_stale_windows_icos(&icons_dir, ico_path.as_deref());
-    changed_pins
+    pins
 }

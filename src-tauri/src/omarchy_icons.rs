@@ -1,6 +1,6 @@
 //! Writan's icon in Omarchy's icon sets. Omarchy 4 draws the launcher's and dock's app icons from
-//! an icon set (Papercraft by default, Arcade or Cutout) in the colors of the theme in use, and a user's
-//! set with a built-in set's name is laid over it icon by icon, from
+//! an icon set (Papercraft by default, Arcade or Cutout) in the colors of the theme in use, and a
+//! user's set with a built-in set's name is laid over it icon by icon, from
 //! `~/.config/omarchy/icons/<set>/<Icon= name>.svg.tpl`. While Writan uses its Omarchy theme, it
 //! puts its own drawings there (src-tauri/linux/omarchy-icons), and Omarchy draws them on every
 //! theme or set switch, as it does its own apps'. With any other Writan theme, Writan takes them
