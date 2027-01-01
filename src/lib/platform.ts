@@ -244,6 +244,14 @@ export async function clipboardPicture(): Promise<Uint8Array> {
   return new Uint8Array(data ?? [])
 }
 
+/** The clipboard's text, for Paste in a menu. Empty when it has none, and rejects when the page isn't let read it. */
+export async function clipboardText(): Promise<string> {
+  // WebKitGTK never lets the page read it (src-tauri/src/clipboard.rs).
+  if (!isTauri || !isLinux) return navigator.clipboard.readText()
+  const { invoke } = await core()
+  return (await invoke<string | null>('clipboard_text')) ?? ''
+}
+
 /** Fetch a public https resource (used for video thumbnails). */
 export async function fetchBytes(url: string): Promise<Uint8Array> {
   if (!isTauri) {
