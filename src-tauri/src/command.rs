@@ -150,8 +150,21 @@ fn remove() -> i32 {
 fn attach_console() {
     #[cfg(windows)]
     unsafe {
-        use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+        use windows::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_DISK, FILE_TYPE_PIPE};
+        use windows::Win32::System::Console::{
+            AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE,
+            STD_OUTPUT_HANDLE,
+        };
+        // Attaching points output at the terminal even when a script or an agent reads it, or `>`
+        // sends it to a file: `writan.cmd` starts Writan without saying so. Those stay as they were.
+        let redirected = [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|id| {
+            let handle = GetStdHandle(id).ok().filter(|h| !h.is_invalid())?;
+            matches!(GetFileType(handle), FILE_TYPE_DISK | FILE_TYPE_PIPE).then_some((id, handle))
+        });
         let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        for (id, handle) in redirected.into_iter().flatten() {
+            let _ = SetStdHandle(id, handle);
+        }
     }
 }
 
