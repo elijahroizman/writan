@@ -3486,6 +3486,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     }
     // Pictures drawn in strips, or overlapping, are one picture; one inside a drawing is part of it.
     let pictures = mergeBoxes(images, 1, (a, b) => ({ box: unionBox(a.box, b.box), scale: Math.max(a.scale, b.scale) }))
+    const inFigures: typeof pictures = []
     pictures = pictures.filter((pic) => {
       const figure = figures.findIndex((f) => overlaps(f.box, pic.box))
       if (figure === -1) return true
@@ -3493,6 +3494,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       const both = unionBox(figures[figure].box, pic.box)
       if (!fits(both) || textIn(both) >= both.w * both.h * 0.15) return true
       figures[figure] = { ...figures[figure], box: unionBox(figures[figure].box, pic.box) }
+      inFigures.push(pic)
       return false
     })
     // Those that would grow to that together stay apart, and the text between them stays text.
@@ -3511,6 +3513,9 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     if (letters(held) * 2 > letters(loose) && drawings.reduce((sum, f) => sum + f.box.w * f.box.h, 0) > pageArea * 0.25) {
       backdrops.push(...drawings)
       figures = charts
+      // Backdrops are drawn without photos, so those in them are pictures of their own again.
+      const within = (all: Drawing[], pic: { box: Box }) => all.some((f) => centerIn(f.box, pic.box))
+      pictures.push(...inFigures.filter((pic) => within(drawings, pic) && !within(charts, pic)))
       // Their lines and boxes are in the picture of them.
       const drawnThere = (b: Box) => drawings.some((f) => centerIn(f.box, b))
       for (const list of [rules, boxes]) for (let i = list.length - 1; i >= 0; i--) if (drawnThere(list[i])) list.splice(i, 1)

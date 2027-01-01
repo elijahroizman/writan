@@ -156,6 +156,9 @@ try {
   assert.match(await convertPage(`${shapes}${words(396, 'Approved')}`), /Approved/)
   const squares = [40, 60, 80].map((x) => ` ${x} 40 8 8 re f ${x} 740 8 8 re f`).join('')
   assert.match(await convertPage(`${shapes}${squares}${words(396, 'Approved')}`), /Approved/, 'With more to the shapes, too')
+  const alone = media
+  assert.match(await convertPage(`${shapes}${squares} q 60 0 0 60 100 100 cm /Im Do Q${words(396, 'Approved')}`), /Approved/)
+  assert.equal(media, alone + 1, 'A photo on a drawing that goes behind the words is there, once')
   const borders = ' 0 G 1 w 20 420 572 340 re S 20 30 572 340 re S'
   assert.match(await convertPage(`${shapes}${squares}${borders}${words(396, 'Approved')}`), /Approved/, 'And with lines round them')
   const prices = [['Tea', 3], ['Coffee', 5], ['Cake', 4], ['Juice', 6]].map(([what, price], i) => `${words(300 - i * 30, what)} BT /F 12 Tf 500 ${300 - i * 30} Td (${price}.00) Tj ET`).join('')
