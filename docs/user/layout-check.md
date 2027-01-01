@@ -36,9 +36,9 @@ After the first check, the list updates as you edit.
 
 A problem has no button when Writan can't know the right fix, such as which cell a broken formula should use.
 
-## Use it from a terminal or an agent
+## Use it from an agent
 
-`writan check` does the same check in a [terminal](command-line.md#check-and-draw-office-files). [AI agents](ai-agents.md) can run it on the documents you have open.
+[AI agents](ai-agents.md) can run the check on the documents you have open.
 
 ## Limits
 

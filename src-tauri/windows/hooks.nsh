@@ -92,7 +92,7 @@
 ;; The `writan` command (src-tauri/src/command.rs): bin\writan.cmd runs the
 ; executable. The folder holds only the script, so `writan` in a terminal finds
 ; it and not the executable, which a terminal wouldn't wait for. The script
-; waits for subcommands, which print to the terminal, and doesn't wait for the
+; waits for the help and the version, which print to the terminal, and doesn't wait for the
 ; app it opens.
 !macro WriteWritanCommand
   CreateDirectory "$INSTDIR\bin"
@@ -100,7 +100,7 @@
   FileWrite $0 "@echo off$\r$\n"
   FileWrite $0 "rem Installed by Writan. Runs Writan's writan command.$\r$\n"
   FileWrite $0 "set $\"WRITAN_EXE=%~dp0..\${MAINBINARYNAME}.exe$\"$\r$\n"
-  FileWrite $0 "for %%c in (mcp status serve pair check render -h --help -v --version) do if $\"%~1$\"==$\"%%c$\" goto wait$\r$\n"
+  FileWrite $0 "for %%c in (-h --help -v --version) do if $\"%~1$\"==$\"%%c$\" goto wait$\r$\n"
   FileWrite $0 "start $\"$\" $\"%WRITAN_EXE%$\" %*$\r$\n"
   FileWrite $0 "exit /b$\r$\n"
   FileWrite $0 ":wait$\r$\n"

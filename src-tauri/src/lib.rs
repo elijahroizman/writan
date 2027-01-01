@@ -6,14 +6,13 @@ mod cli;
 mod clipboard;
 /// Public because the standalone relay (src-tauri/relay) uses parts of it the app doesn't.
 pub mod collab;
-/// The `writan` command's subcommands, which `main.rs` runs before the app.
+/// The `writan` command, which `main.rs` runs before the app.
 pub mod command;
 mod defaults;
 mod dev_copy;
 mod files;
 mod frontend;
 mod github_star;
-mod headless;
 mod heic;
 mod history;
 mod icon;
@@ -32,7 +31,7 @@ mod open_dialog;
 mod prop_tests;
 mod quit;
 mod region;
-/// Opening files on the person's other computers (`writan serve`, pairing).
+/// Opening files on the person's other computers.
 pub mod remote;
 mod render_report;
 mod services;
@@ -238,10 +237,8 @@ pub fn run() {
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
-    // `writan check` or `writan render`: a hidden window and none of the app around it.
-    let headless = headless::job().is_some();
     #[cfg(target_os = "macos")]
-    if !headless {
+    {
         enable_spell_checking();
         // Captured before an update moves this bundle aside. See `relaunch_in_place`.
         update::remember_bundle();
@@ -259,7 +256,7 @@ pub fn run() {
     // its paths to this one and quits. (A Mac sends them to the running app itself.)
     // Skip during opt-in startup benchmarks so measuring cold start doesn't collide with an open app.
     #[cfg(not(target_os = "macos"))]
-    let builder = if perf_startup_file.is_none() && !headless {
+    let builder = if perf_startup_file.is_none() {
         builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             if args.iter().any(|a| a == frontend::FLAG) {
                 frontend::back_to_own(app);
@@ -272,14 +269,10 @@ pub fn run() {
     // Windows and Linux draw their menu commands in the tab strip instead; a native menu would
     // take a second strip of window chrome. The frontend already owns their shortcuts there.
     #[cfg(target_os = "macos")]
-    let builder = if headless {
-        builder
-    } else {
-        builder.menu(menu::build)
-    };
+    let builder = builder.menu(menu::build);
     // On Omarchy, Hyprland tiles the window: no window buttons or drag area, and any size.
     #[cfg(target_os = "linux")]
-    let tiled = !headless && omarchy::current_dir().is_some();
+    let tiled = omarchy::current_dir().is_some();
     #[cfg(target_os = "linux")]
     let builder = if tiled {
         builder.plugin(omarchy::tiling_plugin())
@@ -337,14 +330,6 @@ pub fn run() {
         .setup(move |app| {
             #[cfg(target_os = "linux")]
             keep_letter_widths();
-            if headless {
-                headless::open(app.handle())?;
-                return Ok(());
-            }
-            // For `writan status`.
-            if !perf_for_setup {
-                command::app_started();
-            }
             // Before the window loads anything: which interface it loads.
             if !perf_for_setup && !tauri::is_dev() {
                 frontend::start(app.handle(), default_frontend);
@@ -428,9 +413,6 @@ pub fn run() {
             render_report::render_report_send,
             heic::decode_heic,
             snapshot::window_snapshot,
-            headless::headless_job,
-            headless::headless_print,
-            headless::headless_done,
             clipboard::clipboard_picture,
             clipboard::clipboard_text,
             cli::cli_status,
@@ -574,10 +556,6 @@ pub fn run() {
         ])
         .build({
             let mut context = tauri::generate_context!();
-            if headless {
-                // headless::open makes its own hidden window.
-                context.config_mut().app.windows.clear();
-            }
             frontend::wrap_assets(&mut context);
             context
         })
@@ -615,7 +593,6 @@ pub fn run() {
         // Quitting pauses what's shared, as closing its tab would, and lets the last usage events go.
         RunEvent::Exit => {
             window_state::save_on_exit(app);
-            command::app_quit();
             remote::client::shutdown();
             collab::end_on_exit();
             agent_launch::stop_all();

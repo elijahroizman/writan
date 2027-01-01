@@ -672,33 +672,6 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     if (!this.disposed) this.onDemandArrived()
   }
 
-  /** Whether something was drawn as a placeholder, its on-demand code not being here yet. */
-  get waitsForCode(): boolean {
-    return !this.disposed && this.module.onDemandWanted()
-  }
-
-  /**
-   * Whether everything drawn so far was drawn whole. If not, loads the on-demand module (and the
-   * math font if needed), clears caches, and returns false so the caller redraws (for previews).
-   */
-  async drewWhole(): Promise<boolean> {
-    if (!this.waitsForCode) {
-      if (this.commandsHere && !this.sawOnDemand) {
-        this.onDemandArrived()
-        return false
-      }
-      return true
-    }
-    try {
-      await loadOnDemand('slides', this.module)
-      if (!this.disposed && this.doc.hasMath()) await giveMathFont(this.module)
-    } catch (err) {
-      throw new Error('Something in this presentation couldn’t be drawn. Check your connection and try again.', { cause: err })
-    }
-    this.onDemandArrived()
-    return false
-  }
-
   /**
    * Runs `draw` inside `withFonts` and guarantees the captured output contains no on-demand
    * placeholders or missing-math-font equations, even if `office_slides_on_demand.wasm` arrives

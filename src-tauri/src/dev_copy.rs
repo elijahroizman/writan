@@ -1,5 +1,5 @@
 //! Removing Writan Dev (identity.rs) with everything it keeps on the computer: the Remove button in
-//! Settings › General, or `writan-dev remove`.
+//! Settings › General.
 //!
 //! Every path is spelled out whole and named by Writan Dev's own identifier or command, never
 //! matched by a pattern: the installed Writan's identifier is the start of Writan Dev's.

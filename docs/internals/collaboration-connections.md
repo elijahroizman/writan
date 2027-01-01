@@ -158,7 +158,7 @@ Home lists the documents others let this person into (`src-tauri/src/collab/shar
 
 An agent joins through Writan's MCP server and works on a copy of its own, without a tab, that follows the relay like a guest's. The tools run in the page (`src/collab/agents/tools.ts`), because the page has the engine. The server only passes calls on.
 
-In the app the server is a process of its own, `writan mcp` (`src-tauri/src/collab/background.rs`), at `http://127.0.0.1:<port>/mcp`. The port stays the same, so an agent is set up once. It ends with the app unless **Run MCP in the background** is on. The same process serves [files to paired computers](remote-files.md).
+In the app the server is a process of its own (`src-tauri/src/collab/background.rs`), at `http://127.0.0.1:<port>/mcp`. The port stays the same, so an agent is set up once. It ends with the app unless **Run MCP in the background** is on. The same process serves [files to paired computers](remote-files.md).
 
 **The address holds no secret, so these checks are all that protects it** (`src-tauri/src/collab/mcp.rs`):
 

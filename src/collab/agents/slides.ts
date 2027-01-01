@@ -697,8 +697,7 @@ function findHit(e: SlidesEngine, i: number, id: string): Element | null {
 // ── Seeing
 
 /** A slide as a picture, each shape outlined with its id; or just one shape, closer up. */
-/** `type` is the picture's: JPEG for agents, PNG for `writan render`, which can make it up to `widest` pixels wide. */
-export async function viewSlide(e: SlidesEngine, args: Args, type: 'image/jpeg' | 'image/png' = 'image/jpeg', widest = 2000): Promise<Answer> {
+export async function viewSlide(e: SlidesEngine, args: Args): Promise<Answer> {
   const i = placeIndex(e, args.slide)
   const labels = args.labels !== false
   const els = elementsOf(e, i)
@@ -718,14 +717,14 @@ export async function viewSlide(e: SlidesEngine, args: Args, type: 'image/jpeg' 
     view = { x: Math.max(0, el.x - pad), y: Math.max(0, el.y - pad), w: Math.min(e.width, el.x + el.width + pad) - Math.max(0, el.x - pad), h: Math.min(e.height, el.y + el.height + pad) - Math.max(0, el.y - pad) }
     if (view.w < 4 || view.h < 4) throw new ToolError(`Shape "${id}" is off the slide, so there’s nothing to show.`)
   }
-  const want = Math.min(widest, Math.max(200, num(args, 'width') ?? 1280))
+  const want = Math.min(2000, Math.max(200, num(args, 'width') ?? 1280))
   // A small shape close up is drawn at most three times its size, unless a width asks for more.
   const scale = Math.min(want / (view?.w ?? e.width), view && num(args, 'width') === undefined ? 3 : Infinity)
   await e.outlined()
   const items = await whileOpen(e, e.drawWhole(() => e.paintItems(i), { outlines: true }))
   const canvas = await draw({ width: e.width, height: e.height, items, styles: e.styles, media: e.media }, scale, marks, view)
   const { width: w, height: h } = canvas
-  const picture = await canvasPicture(canvas, type)
+  const picture = await canvasPicture(canvas)
   const text = [
     `${placeName(e, i).replace(/^./, (c) => c.toUpperCase())}${id ? `, shape "${id}"` : ''}, ${w} × ${h} (the slide is ${r(e.width)} × ${r(e.height)} pixels).${labels ? ' Each shape is outlined in pink with its id.' : ''}`,
     ...slideLines(e, i).slice(1),

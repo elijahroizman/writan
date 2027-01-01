@@ -1,29 +1,24 @@
-//! The `writan` command, the same on macOS, Windows and Linux:
+//! The `writan` command, which opens files and folders, the same on macOS, Windows and Linux:
 //!
 //! ```text
 //! writan [paths]    open files in tabs and a folder in the sidebar
 //! writan --as docx report.pdf   open a PDF's Word copy (the right-click menus run this too)
-//! writan mcp        run the MCP server for agents in the foreground (the login item runs this)
-//! writan status     say whether the app and the server are running, and where
-//! writan serve      share all folders, or some, with paired computers, without the app
-//! writan pair       pair with a computer showing a code
-//! writan check      list a document's layout problems, without opening a window (headless.rs)
-//! writan render     write each page or slide of a document as a picture, the same way
 //! ```
 //!
-//! `main.rs` calls `run` before anything else. A subcommand runs here and the process exits with
-//! its code. Opening files checks the paths first. Then on Windows and Linux the app starts with
-//! them (a second copy hands them to the running one), and on a Mac `open -a` hands them to the
-//! app bundle this executable is in.
+//! `main.rs` calls `run` before anything else. It checks the paths first. Then on Windows and
+//! Linux the app starts with them (a second copy hands them to the running one), and on a Mac
+//! `open -a` hands them to the app bundle this executable is in.
+//!
+//! The app and the login item also run this executable as the server for agents and paired
+//! computers, with `mcp --desktop` or `mcp --login` (`collab/background.rs`). Those aren't for
+//! people: `writan mcp` is a path like any other.
 //!
 //! How the command gets on the PATH is in `cli.rs`. On a Mac it's a script that runs this
 //! executable with `WRITAN_CLI=1`, which tells a terminal's `writan` from Launch Services starting
 //! the app.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
-
-use serde::Serialize;
+use std::path::Path;
 
 use crate::collab::background;
 use crate::identity::{APP, COMMAND};
@@ -39,19 +34,10 @@ fn usage() -> String {
 
 Usage:
   writan [file or folder]...   open files in tabs and a folder in the sidebar
-  writan mcp                   run the MCP server for AI agents in the foreground
-  writan status [--json]       show whether Writan and its MCP server are running, and where
-  writan check <file> [--json] list a PowerPoint, Word or Excel file's layout problems
-  writan render <file> [--out <folder>] [--width <pixels>]
-                               write each slide, page or sheet as a PNG picture
-
-  check and render measure text with this computer's fonts and Writan's layout engine,
-  without opening a window. check exits with 1 when it finds problems.
 
   writan .             open this folder
   writan notes.md      open a file, or create an empty Markdown, text or LaTeX file
   writan a.pdf b.docx  open several files
-  writan ./mcp         open a file or folder named like a command
   writan --as docx report.pdf
                        convert a PDF to a Word document and open that
 
@@ -65,8 +51,8 @@ Options:
     .replace("\n  writan ", &format!("\n  {COMMAND} "))
 }
 
-/// Runs a subcommand, or checks the paths to open. `Some(code)`: exit with it. `None`: start the
-/// app with these arguments.
+/// Runs the server, or checks the paths to open. `Some(code)`: exit with it. `None`: start the app
+/// with these arguments.
 pub fn run() -> Option<i32> {
     // `ssh` asking for a password.
     if let Some(code) = crate::remote::askpass::run() {
@@ -75,43 +61,16 @@ pub fn run() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("mcp") if args.get(2).is_some_and(|a| a == "--desktop") => {
-            Some(background::serve(background::Start::Desktop, |_| {}))
+            Some(background::serve(background::Start::Desktop, || {}))
         }
         Some("mcp") if args.get(2).is_some_and(|a| a == "--login") => {
-            Some(background::serve(background::Start::Managed, |_| {}))
+            Some(background::serve(background::Start::Managed, || {}))
         }
-        Some("mcp") => {
-            attach_console();
-            Some(serve_mcp())
-        }
-        // Login items written before `writan mcp` existed. Remove in the release after 1.2.
-        Some(background::LEGACY_FLAG) => {
-            Some(background::serve(background::Start::Managed, |_| {
-                background::renew_login_item()
-            }))
-        }
-        Some(command @ ("check" | "render")) => {
-            attach_console();
-            crate::headless::start(command, &args[2..])
-        }
-        Some("status") => {
-            attach_console();
-            Some(status(args.iter().skip(2).any(|a| a == "--json")))
-        }
-        // For servers paired with a nightly before 1.2, whose service still runs this.
-        Some("serve") => {
-            attach_console();
-            Some(serve_files())
-        }
-        Some("pair") => {
-            attach_console();
-            fail(MOVED);
-            Some(1)
-        }
-        Some("remove") if crate::identity::DEV_COPY => {
-            attach_console();
-            Some(remove())
-        }
+        // Login items written by 1.1. Remove in the release after 1.2.
+        Some(background::LEGACY_FLAG) => Some(background::serve(
+            background::Start::Managed,
+            background::renew_login_item,
+        )),
         Some("-h" | "--help") => {
             attach_console();
             print!("{}", usage());
@@ -126,27 +85,7 @@ pub fn run() -> Option<i32> {
     }
 }
 
-/// `writan-dev remove`: what the button in Settings does, from a terminal.
-fn remove() -> i32 {
-    if app_pid().is_some() {
-        fail("quit Writan Dev first");
-        return 1;
-    }
-    match crate::dev_copy::remove() {
-        Ok(by_hand) => {
-            println!("Removed Writan Dev.");
-            by_hand.iter().for_each(|line| println!("{line}"));
-            0
-        }
-        Err(e) => {
-            fail(&e);
-            1
-        }
-    }
-}
-
-/// A Windows executable built for the GUI has no console. A subcommand run from a terminal
-/// writes to the terminal's.
+/// A Windows executable built for the GUI has no console. What it prints goes to the terminal's.
 fn attach_console() {
     #[cfg(windows)]
     unsafe {
@@ -306,306 +245,5 @@ fn open_on_mac(
         Ok(s) if s.success() => Ok(()),
         Ok(_) => Err("couldn't open Writan".into()),
         Err(e) => Err(e.to_string()),
-    }
-}
-
-/// `writan mcp`: the server in the foreground, saying where it is.
-fn serve_mcp() -> i32 {
-    let sharing = crate::remote::Config::load().sharing();
-    let Some(config) = background::Config::load().filter(|c| c.enabled || sharing) else {
-        fail(
-            "agents aren't let in. Turn on Settings › AI agents › Let agents into your documents.",
-        );
-        return 1;
-    };
-    if let Some(health) = background::running(&config) {
-        // A file host has the port but no MCP. Serve it for the life of this command.
-        if config.enabled && health.mcp == Some(false) {
-            let Some(mut stream) = background::attach(&config) else {
-                fail("couldn't connect to Writan's file host");
-                return 1;
-            };
-            announce(&config);
-            let _ = std::io::Read::read(&mut stream, &mut [0]);
-            return 0;
-        }
-        fail(&format!(
-            "the MCP server is already running at {}",
-            config.url()
-        ));
-        return 1;
-    }
-    let code = background::serve(background::Start::Foreground, announce);
-    if code != 0 {
-        fail(&format!("couldn't listen on 127.0.0.1:{}", config.port));
-    }
-    code
-}
-
-/// What the server says once it has its port.
-fn announce(config: &background::Config) {
-    if config.enabled {
-        println!("Writan's MCP server is at {}", config.url());
-    }
-    let remote = crate::remote::Config::load();
-    print_shared(&remote, "Sharing with your paired computers:");
-    let _ = std::io::stdout().flush();
-}
-
-/// Prints the folders this computer shares under `title`, if it shares any.
-fn print_shared(remote: &crate::remote::Config, title: &str) {
-    let folders = remote.shared();
-    if folders.is_empty() {
-        return;
-    }
-    println!("{title}");
-    for f in &folders {
-        if remote.all_folders() {
-            println!("  {f} (all folders)");
-        } else {
-            println!("  {f}");
-        }
-    }
-}
-
-const MOVED: &str = "a server doesn't need Writan installed any more. In Writan on your own computer, open Settings › Other computers › Add a server, and type what you'd type after `ssh`.";
-
-/// `writan serve`: goes on sharing with the computers paired before servers were added over SSH.
-fn serve_files() -> i32 {
-    let remote = crate::remote::Config::load();
-    if !remote.sharing() {
-        fail(MOVED);
-        return 1;
-    }
-    println!("Sharing goes on for the computers already paired. Add this one again to stop needing this: {MOVED}");
-    // Agents on this computer get an MCP server, unless the app turned them off here.
-    let config = match background::Config::load() {
-        Some(c) => c,
-        None => match background::Config::for_agents() {
-            Ok(c) => c,
-            Err(e) => {
-                fail(&e);
-                return 1;
-            }
-        },
-    };
-    if background::running(&config).is_some() {
-        if background::reload_if_running() {
-            return 0;
-        }
-        fail("the server running here didn't answer");
-        return 1;
-    }
-    background::set_headless();
-    let code = background::serve(background::Start::Foreground, announce);
-    if code != 0 {
-        fail(&format!("couldn't listen on 127.0.0.1:{}", config.port));
-    }
-    code
-}
-
-// ── writan status
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Status {
-    version: &'static str,
-    app: AppStatus,
-    mcp: McpStatus,
-    sharing: SharingStatus,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SharingStatus {
-    /// This computer's name, as its paired computers list it.
-    name: String,
-    /// It shares its whole home folder, the one folder in `folders`.
-    all_folders: bool,
-    /// The folders it shares with them.
-    folders: Vec<String>,
-    /// The computers it paired with.
-    computers: Vec<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AppStatus {
-    running: bool,
-    pid: Option<u32>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct McpStatus {
-    /// Settings › AI agents lets agents in.
-    enabled: bool,
-    running: bool,
-    /// The version of Writan the running server is.
-    version: Option<String>,
-    /// The address agents on this computer use.
-    url: Option<String>,
-    /// The address agents on the person's tailnet use, when it's shared there.
-    tailnet_url: Option<String>,
-    /// A tool call while Writan is closed opens it.
-    opens_writan: bool,
-}
-
-fn status(json: bool) -> i32 {
-    let pid = app_pid();
-    let config = background::Config::load();
-    let health = config
-        .as_ref()
-        .and_then(|c| background::running(c).filter(|h| h.mcp.unwrap_or(c.enabled)));
-    let tailnet_url = match (&config, &health) {
-        (Some(_), Some(_)) => background::tailnet_status().url.map(|u| format!("{u}/mcp")),
-        _ => None,
-    };
-    let s = Status {
-        version: VERSION,
-        app: AppStatus {
-            running: pid.is_some(),
-            pid,
-        },
-        mcp: McpStatus {
-            enabled: config.as_ref().is_some_and(|c| c.enabled),
-            running: health.is_some(),
-            version: health.map(|h| h.version),
-            url: config.as_ref().filter(|c| c.enabled).map(|c| c.url()),
-            tailnet_url,
-            opens_writan: config.as_ref().is_some_and(|c| c.opens_writan()),
-        },
-        sharing: {
-            let remote = crate::remote::Config::load();
-            SharingStatus {
-                name: remote.name.clone(),
-                all_folders: remote.all_folders(),
-                folders: remote.shared(),
-                computers: remote.machines.iter().map(|m| m.name.clone()).collect(),
-            }
-        },
-    };
-    if json {
-        println!("{}", serde_json::to_string_pretty(&s).unwrap_or_default());
-    } else {
-        print!("{}", describe(&s));
-    }
-    0
-}
-
-fn describe(s: &Status) -> String {
-    let mut out = format!("{APP} {}\n", s.version);
-    out += &match s.app.pid {
-        Some(pid) => format!("App:         running (process {pid})\n"),
-        None => "App:         not running\n".into(),
-    };
-    let m = &s.mcp;
-    out += &match (m.enabled, m.running) {
-        (false, _) => "MCP server:  off (turn it on in Settings › AI agents)\n".into(),
-        (true, false) => format!("MCP server:  not running (start it with `{COMMAND} mcp`)\n"),
-        (true, true) => match m.version.as_deref() {
-            Some(v) if v != s.version => format!("MCP server:  running, Writan {v}\n"),
-            _ => "MCP server:  running\n".into(),
-        },
-    };
-    if let Some(url) = &m.url {
-        out += &format!("  Address:   {url}\n");
-    }
-    if let Some(url) = &m.tailnet_url {
-        out += &format!("  Tailscale: {url}\n");
-    }
-    if m.enabled {
-        let opens = if m.opens_writan { "yes" } else { "no" };
-        out += &format!("  Opens Writan for agents: {opens}\n");
-    }
-    let sh = &s.sharing;
-    if sh.computers.is_empty() {
-        out += "Computers:   none paired (Settings › Other computers)\n";
-    } else {
-        out += &format!("Computers:   {}\n", sh.computers.join(", "));
-    }
-    if !sh.folders.is_empty() {
-        out += &format!("Shares as {}:\n", sh.name);
-        for f in &sh.folders {
-            let all = if sh.all_folders { " (all folders)" } else { "" };
-            out += &format!("  {f}{all}\n");
-        }
-    }
-    out
-}
-
-// ── Whether the app is running
-
-/// The file the app keeps its process id in while it runs.
-fn pid_file() -> Option<PathBuf> {
-    Some(background::data_dir()?.join("app.pid"))
-}
-
-/// Called when the app starts.
-pub fn app_started() {
-    if let Some(file) = pid_file() {
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(file, std::process::id().to_string());
-    }
-}
-
-/// Called when the app quits.
-pub fn app_quit() {
-    if let Some(file) = pid_file() {
-        if std::fs::read_to_string(&file).is_ok_and(|t| t.trim() == std::process::id().to_string())
-        {
-            let _ = std::fs::remove_file(file);
-        }
-    }
-}
-
-/// The running app's process id. A file left by an app that crashed names a process that's gone
-/// or isn't Writan.
-fn app_pid() -> Option<u32> {
-    let pid: u32 = std::fs::read_to_string(pid_file()?)
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
-    is_writan(pid).then_some(pid)
-}
-
-fn is_writan(pid: u32) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| {
-            exe.file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with("writan"))
-        })
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("/bin/ps")
-            .args(["-p", &pid.to_string(), "-o", "comm="])
-            .output()
-            .is_ok_and(|o| {
-                o.status.success() && String::from_utf8_lossy(&o.stdout).contains("writan")
-            })
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .is_ok_and(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .to_ascii_lowercase()
-                    .contains(&format!("\"{}.exe\"", COMMAND))
-            })
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    {
-        let _ = pid;
-        false
     }
 }

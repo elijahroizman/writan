@@ -5,7 +5,7 @@ import { Bot, Check } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { AGENT_IDS, AGENTS, type AgentId } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
-import { type CliStatus, cliStatus, COMMAND, confirmDialog, isTauri, setCliInstalled, showError } from '../lib/platform'
+import { confirmDialog, isTauri } from '../lib/platform'
 import { useAi } from '../state/ai'
 import { ProviderSettings } from './ProviderSettings'
 import { Button, CopyButton, SettingsSection, Spinner, Switch } from './ui'
@@ -89,50 +89,9 @@ export function AiPage() {
             </span>
           </div>
           {isTauri && tailnet && <TailnetRow tailnet={tailnet} setTailnet={setTailnet} />}
-          {isTauri && <CommandRow />}
         </SettingsSection>
       )}
     </>
-  )
-}
-
-/** The `writan` command runs this server (`writan mcp`, which the login item runs too) and
- * says where it is (`writan status`). On a Mac it's installed from here. */
-function CommandRow() {
-  const [status, setStatus] = useState<CliStatus | null>(null)
-  const [busy, setBusy] = useState(false)
-  useEffect(() => {
-    void cliStatus().then(setStatus, () => {})
-  }, [])
-  if (!status) return null
-  const usable = status.installed && !status.outdated
-  const install = async () => {
-    setBusy(true)
-    try {
-      await setCliInstalled(true)
-    } catch (err) {
-      await showError(String(err), 'Couldn’t install the command')
-    } finally {
-      setStatus(await cliStatus())
-      setBusy(false)
-    }
-  }
-  return (
-    <div className="item-row">
-      <span className="item-text">
-        <span className="settings-label">Command line</span>
-        <span className="settings-hint">
-          <code>{COMMAND} status</code> shows this address. <code>{COMMAND} mcp</code> runs the server in your terminal.
-        </span>
-      </span>
-      {!usable && status.supported && !status.taken && (
-        <span className="settings-inline">
-          <Button disabled={busy} onClick={() => void install()}>
-            {busy ? <Spinner size={14} /> : null} {status.outdated ? 'Update command' : 'Install command'}
-          </Button>
-        </span>
-      )}
-    </div>
   )
 }
 

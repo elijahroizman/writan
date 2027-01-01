@@ -4,7 +4,7 @@
 //! ```sh
 //! # The computer with the files: shares a folder, shows a code and allows whoever enters it.
 //! cargo run --example remote_peer -- share ~/reports
-//! writan serve
+//! writan mcp --login
 //! # The other computer:
 //! cargo run --example remote_peer -- open <code>
 //! ```

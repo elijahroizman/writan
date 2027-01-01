@@ -1,7 +1,7 @@
 // The layout check: what's wrong with how a document is laid out, with a fix for each problem
 // that has one. It measures with the real fonts and Writan's own layout engine. The sidebar's
-// Check block (CheckSection.tsx), the MCP tools check_document and fix_problem
-// (collab/agents/check.ts) and `writan check` (headless.ts) all call these.
+// Check block (CheckSection.tsx) and the MCP tools check_document and fix_problem
+// (collab/agents/check.ts) call these.
 
 import type { SheetsEngine } from '../engine/sheets/engine'
 import type { SlidesEngine } from '../engine/slides/engine'
@@ -47,4 +47,4 @@ export function selectProblem(d: Checked, p: Problem) {
   }
 }
 
-export { plainProblem, type Problem } from './types'
+export { type Problem } from './types'

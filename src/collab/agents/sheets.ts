@@ -1223,17 +1223,16 @@ const MAX_PIXELS = 40_000_000
 /**
  * A sheet as the grid shows it: cells with their letters and numbers, pictures and charts. The
  * agent sees what people see — #### where a column is too narrow, say — and each chart is
- * outlined with its number, as edit_chart numbers them. `type` is the picture's: JPEG for agents,
- * PNG for `writan render`, which can make it up to `widest` pixels wide.
+ * outlined with its number, as edit_chart numbers them.
  */
-export async function viewSheet(e: SheetsEngine, args: Args, type: 'image/jpeg' | 'image/png' = 'image/jpeg', widest = 2400): Promise<Answer> {
+export async function viewSheet(e: SheetsEngine, args: Args): Promise<Answer> {
   const s = sheetIndex(e, str(args, 'sheet'))
   const g = e.geometryOf(s)
   // Everything here is where it's drawn, which in a right-to-left sheet isn't from column A.
   const drawn = <T extends { x: number; w: number }>(b: T): T => ({ ...b, x: g.left(b.x, b.w) })
   const charts = e.chartsOf(s).map(drawn)
   const labels = args.labels !== false
-  const want = Math.min(widest, Math.max(200, num(args, 'width') ?? 1400))
+  const want = Math.min(2400, Math.max(200, num(args, 'width') ?? 1400))
   const overlap = (v: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }) => b.x + b.w > v.x && b.x < v.x + v.w && b.y + b.h > v.y && b.y < v.y + v.h
 
   // `chart` shows just that chart, closer up; `range` the cells given; the content otherwise.
@@ -1339,7 +1338,7 @@ export async function viewSheet(e: SheetsEngine, args: Args, type: 'image/jpeg' 
   if (labels) for (const [i, c] of charts.entries()) if (overlap(view, c)) mark(ctx, { label: `chart ${i + 1}`, x: c.x, y: c.y, w: c.w, h: c.h }, 1 / scale)
 
   const { width: w, height: h } = canvas
-  const picture = await canvasPicture(canvas, type)
+  const picture = await canvasPicture(canvas)
   const shown = cells ? `${refName(cells.r0, cells.c0)}:${refName(cells.r1, cells.c1)}` : 'the cells under it'
   const text = [
     `Sheet “${e.sheets[s].name}”${at !== undefined ? `, chart ${at}` : `, ${shown}`}, ${w} × ${h}.${labels && charts.length ? ' Each chart is outlined in pink with its number.' : ''}`,

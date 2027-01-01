@@ -117,8 +117,6 @@ pub struct Mcp {
     remote: Vec<(u64, UnboundedSender<Cmd>)>,
     /// Whether to take what Tailscale passes on, asked for each such request.
     on_tailnet: fn() -> bool,
-    /// What an agent is told when no page is open and Writan can't be opened.
-    closed: &'static str,
     sessions: HashMap<String, Session>,
     /// Tool calls waiting for the page, by id, with the bridge each went to.
     calls: HashMap<u64, (u64, Sender<Value>)>,
@@ -143,7 +141,6 @@ impl Mcp {
             bridge: None,
             remote: Vec::new(),
             on_tailnet: || true,
-            closed: CLOSED,
             sessions: HashMap::new(),
             calls: HashMap::new(),
             tools: None,
@@ -162,11 +159,6 @@ impl Mcp {
                 .strip_prefix("/mcp/")
                 .is_some_and(|t| same(t.trim_end_matches('/'), token)),
         }
-    }
-
-    /// What agents are told while no page is open, on a computer without the app (`writan serve`).
-    pub fn set_closed_message(&mut self, message: &'static str) {
-        self.closed = message;
     }
 
     pub fn set_on_tailnet(&mut self, on: fn() -> bool) {
@@ -788,9 +780,8 @@ fn call_page(
         if !m.sessions.contains_key(session) {
             return json_rpc_error(id, -32603, "This MCP session ended. Start a new one.");
         }
-        let closed = m.closed;
         let Some((bridge_id, bridge)) = m.page() else {
-            return json_rpc_error(id, -32603, closed);
+            return json_rpc_error(id, -32603, CLOSED);
         };
         let call = NEXT_CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let text = json!({
@@ -799,7 +790,7 @@ fn call_page(
         })
         .to_string();
         if bridge.send(Cmd::Text(Utf8Bytes::from(text))).is_err() {
-            return json_rpc_error(id, -32603, closed);
+            return json_rpc_error(id, -32603, CLOSED);
         }
         m.calls.insert(call, (bridge_id, tx));
         call
@@ -836,7 +827,7 @@ fn wait_for_page(mcp: &SharedMcp, generation: u64, method: &str, id: &Value) -> 
             }
         }
         let Some(opener) = m.opener.clone() else {
-            return Err(json_rpc_error(id, -32603, m.closed));
+            return Err(json_rpc_error(id, -32603, CLOSED));
         };
         // Calls that come together open Writan once.
         let opening = m.opened.is_some_and(|at| at.elapsed() < OPEN_TIMEOUT);

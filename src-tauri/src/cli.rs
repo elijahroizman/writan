@@ -60,8 +60,6 @@ pub struct CliStatus {
     installed: bool,
     /// Something else called `writan` is already where the command would go.
     taken: bool,
-    /// Installed by an older Writan, which only opened files. Installing it again updates it.
-    outdated: bool,
     path: String,
 }
 
@@ -70,16 +68,13 @@ pub fn cli_status<R: Runtime>(app: AppHandle<R>) -> CliStatus {
     let _ = &app;
     #[cfg(target_os = "macos")]
     {
-        let existing = std::fs::read_to_string(TARGET).ok();
-        let ours = existing.as_deref().is_some_and(|s| s.contains(MARKER));
+        let existing = std::fs::read_to_string(TARGET).unwrap_or_default();
+        let ours = existing.contains(MARKER);
         CliStatus {
             supported: true,
-            installed: ours,
+            // 1.1's script refuses `--as` and `--default-frontend`, so it's offered again.
+            installed: ours && existing.contains(crate::command::CLI_ENV),
             taken: std::path::Path::new(TARGET).exists() && !ours,
-            outdated: ours
-                && !existing
-                    .as_deref()
-                    .is_some_and(|s| s.contains(crate::command::CLI_ENV)),
             path: TARGET.into(),
         }
     }
@@ -90,7 +85,6 @@ pub fn cli_status<R: Runtime>(app: AppHandle<R>) -> CliStatus {
             supported: false,
             installed: std::path::Path::new(&path).exists(),
             taken: false,
-            outdated: false,
             path,
         }
     }
@@ -103,7 +97,6 @@ pub fn cli_status<R: Runtime>(app: AppHandle<R>) -> CliStatus {
             supported: false,
             installed: path.as_ref().is_some_and(|p| p.is_file()),
             taken: false,
-            outdated: false,
             path: path
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default(),
@@ -115,7 +108,6 @@ pub fn cli_status<R: Runtime>(app: AppHandle<R>) -> CliStatus {
             supported: false,
             installed: false,
             taken: false,
-            outdated: false,
             path: String::new(),
         }
     }
