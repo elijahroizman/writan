@@ -193,6 +193,13 @@ try {
   assert.equal(media, 1, 'The logo stays')
   console.log('PASS a page never becomes a picture of its words')
 
+  // Ligatures: one PDFium only knows the code of, and one with a space put on its second half.
+  const widths = Array.from({ length: 126 }, (_, i) => (i === 31 ? 278 : 600)).join(' ')
+  const joined = `5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 1/LastChar 126/Widths[${widths}]/Encoding<</Type/Encoding/BaseEncoding/WinAnsiEncoding/Differences[1/f_f_i/fi]>>>>endobj`
+  const ligatures = await convertPage('BT /F 12 Tf 72 600 Td (An o\\001cial page of words) Tj 0 -40 Td [(Our )(\\002)325( )-47(ndings and the rest)] TJ ET', '', [joined])
+  assert.match(ligatures, /An official page/, 'A ligature is the letters in its name')
+  assert.match(ligatures, /Our findings and/, 'A space on top of one is no gap')
+
   const field = (rest) => `7 0 obj<</Type/Annot/Subtype/Widget/T(Field)/Rect[80 660 400 690]/DA(/F 12 Tf 0 g)${rest}>>endobj`
   const form = (rest) => convertPage(words(720, 'A form'), '/Annots[7 0 R]', [field(rest)])
   assert.match(await form('/FT/Tx/F 4/V(Seen)'), /Seen/)

@@ -247,6 +247,8 @@ let watchBlanks = false
 const blankChecked = new Set<number>()
 /** Names of the open file's fonts that aren't in it and don't say what their codes stand for. */
 let unknownFonts = new Set<string>()
+/** The open file's ligatures that PDFium gives no letters for. */
+let ligatures: FontScan['ligatures'] = new Map()
 const MAX_CHECKED = 4096
 /** Pages drawn since, which are looked at once nothing more urgent waits (lookForBlanks). */
 const blankTodo = new Set<number>()
@@ -279,6 +281,7 @@ async function getPageFonts(bytes: ArrayBuffer, password: string): Promise<Array
   }
   watchBlanks = wants.length > 0 || scan.others || scan.unknown.size > 0
   unknownFonts = scan.unknown
+  ligatures = scan.ligatures
   blankChecked.clear()
   blankTodo.clear()
   if (!scan.others || !file) return bytes
@@ -2020,6 +2023,8 @@ interface FontStyle {
   mono?: boolean
 }
 
+const CONDENSED = /Condensed|Compressed|Narrow|(?:Cond|Cn)(?![a-z])/
+
 /** A family name from a PDF font's name: `ABCDEF+TimesNewRomanPS-BoldMT` is Times New Roman. */
 function cleanFontName(raw: string): string | undefined {
   let name = raw.replace(/^([A-Z]{6}\+)+/, '').trim()
@@ -2086,10 +2091,13 @@ function textStyle(obj: number): FontStyle {
   free(anglePtr)
   const tex = base.replace(/^[A-Z]{6}\+/, '').match(/^(cmr|cmbx|cmti|cmss|cmtt)\d+$/i)?.[1].toLowerCase()
   const known = (tex && KNOWN_FONTS[tex]) || cleanFontName(base)
+  let name = (known && Object.values(KNOWN_FONTS).includes(known) ? known : cleanFontName(family)) ?? known
+  // Narrow letters are a font of their own: with the family's others, neither would get the right stand-in.
+  if (name && CONDENSED.test(base) && !CONDENSED.test(name)) name = name === 'Arial' ? 'Arial Narrow' : `${name} Condensed`
   return {
     name: base.replace(/^([A-Z]{6}\+)+/, ''),
     math: mathFont(base),
-    font: (known && Object.values(KNOWN_FONTS).includes(known) ? known : cleanFontName(family)) ?? known,
+    font: name,
     // Fill-and-stroke thickens the letters: how PDFs fake bold.
     bold: tex === 'cmbx' || (weight >= 600 && !PLAIN_NAME.test(base) && !(known && Object.values(KNOWN_FONTS).includes(known))) || BOLD_NAME.test(base) || BOLD_NAME.test(family) || (flags & (1 << 18)) !== 0 || (mode === 2 && thickOutline(obj)),
     italic: tex === 'cmti' || ITALIC_NAME.test(base) || ITALIC_NAME.test(family) || (flags & 64) !== 0 || angle !== 0,
@@ -2947,6 +2955,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     let frag: Building | null = null
     let pendingSpace = false
     let realSpace = false
+    let coveredSpace = false
     const flush = () => {
       if (frag) {
         const last = frag.spans[frag.spans.length - 1]
@@ -2989,11 +2998,19 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     }
     // Every upright character, for reading the formulas among them (`pdf_docx/math.rs`).
     const glyphs: MathGlyphs | undefined = math ? { fonts: [], chars: [] } : undefined
+    const joinedIn = new Map<number, Map<number, string> | undefined>()
+    /** The letters of a ligature that PDFium only knows the code of. */
+    const ligatureAt = (i: number, code: number): string => {
+      if (!ligatures.size || mod.FPDFText_IsGenerated(tp, i) || mod.FPDFText_HasUnicodeMapError(tp, i) !== 1) return ''
+      const font = mod.FPDFTextObj_GetFont(mod.FPDFText_GetTextObject(tp, i))
+      if (!joinedIn.has(font)) joinedIn.set(font, font ? ligatures.get(fontKey(fontName((buf, len) => mod.FPDFFont_GetBaseFontName(font, buf, len)))) : undefined)
+      return joinedIn.get(font)?.get(code) ?? ''
+    }
     for (const read of textPages) {
       tp = read
       count = mod.FPDFText_CountChars(tp)
       heights = undefined
-      pendingSpace = realSpace = false
+      pendingSpace = realSpace = coveredSpace = false
       for (let i = 0; i < count; i++) {
         let code = mod.FPDFText_GetUnicode(tp, i)
         // Older math fonts have signs where text has spaces and line ends.
@@ -3007,18 +3024,27 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
             low = '*'
           }
         }
-        if (sign) {
+        const ligated = sign ? '' : ligatureAt(i, code)
+        if (sign || ligated) {
           // (Below.)
         } else if (code === 13 || code === 10 || code === 32 || code === 0xa0 || code === 9 || code === 0x3000) {
-          pendingSpace = true
-          if ((code === 32 || code === 0xa0 || code === 9 || code === 0x3000) && !mod.FPDFText_IsGenerated(tp, i)) {
-            realSpace = true
+          const typed = (code === 32 || code === 0xa0 || code === 9 || code === 0x3000) && !mod.FPDFText_IsGenerated(tp, i)
+          // Some fonts put a space on the second half of each ligature: `fi` and then `eld`.
+          if (typed && frag && !(frag as Building).angle && mod.FPDFText_GetLooseCharBox(tp, i, rect)) {
+            const space = displayBox(p, getF(rect), getF(rect + 12), getF(rect + 8), getF(rect + 4))
+            const { lastLeft, lastRight, y0, y1 } = frag as Building
+            if (space.x > lastLeft && space.x + space.w < lastRight && space.y < y1 && space.y + space.h > y0) {
+              coveredSpace = true
+              continue
+            }
           }
+          pendingSpace = true
+          if (typed) realSpace = true
           continue
         }
         // PDFium reports a hyphen that ends a line as 2: a word broken across lines, or a hyphenated one.
-        if (!sign && (code === 0xfffe || code === 0xfffd || code === 0xfeff || (code < 0x20 && code !== 2) || (code >= 0x7f && code < 0xa0))) continue
-        const ch = sign ? '\ufffd' : code === 2 ? '-' : String.fromCodePoint(code)
+        if (!sign && !ligated && (code === 0xfffe || code === 0xfffd || code === 0xfeff || (code < 0x20 && code !== 2) || (code >= 0x7f && code < 0xa0))) continue
+        const ch = sign ? '\ufffd' : ligated ? ligated : code === 2 ? '-' : String.fromCodePoint(code)
         if (low) i++
         if (/\s/.test(ch)) {
           pendingSpace = true
@@ -3159,7 +3185,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
               const prev = f.spans.length > 1 && !span.text ? f.spans[f.spans.length - 2] : span
               // PDFium inserts synthetic line breaks between characters of rotated text; on rotated
               // fragments, only insert a space for real stream spaces or a geometric word gap.
-              const wantSpace = angleDeg === 0 ? pendingSpace || gap > 0.25 * s : realSpace || gap > 0.22 * s
+              const wantSpace = angleDeg === 0 ? pendingSpace || gap > (coveredSpace ? 0.1 : 0.25) * s : realSpace || gap > 0.22 * s
               if (!ligature && wantSpace && !/\s$/.test(prev.text)) {
                 span.text = span.text ? `${span.text} ` : ' '
                 span.g?.push(-1)
@@ -3167,7 +3193,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
               // (Text drawn twice to look bold is said once. Two letters of one shape, as in `ff`, are both there.)
               if (!ligature || obj === f.lastObj || !span.text.endsWith(ch)) {
                 span.text += ch
-                span.g?.push(glyph)
+                for (let n = ligated.length || 1; n > 0; n--) span.g?.push(glyph)
               }
               const right = Math.max(span.x + span.w, box.x + box.w)
               span.x = Math.min(span.x, box.x)
@@ -3198,7 +3224,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
             baseline,
             size,
             rtl: isRtl,
-            spans: [{ text: ch, x: box.x, w: box.w, baseline, size, font: style.font, serif: style.serif, mono: style.mono, bold: style.bold, italic: style.italic, color, link, ...(glyphs ? { g: [glyph] } : {}) }],
+            spans: [{ text: ch, x: box.x, w: box.w, baseline, size, font: style.font, serif: style.serif, mono: style.mono, bold: style.bold, italic: style.italic, color, link, ...(glyphs ? { g: Array(ligated.length || 1).fill(glyph) } : {}) }],
             lastLeft: box.x,
             lastRight: box.x + box.w,
             lastObj: obj,
@@ -3211,6 +3237,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         }
         pendingSpace = false
         realSpace = false
+        coveredSpace = false
       }
       flush()
     }

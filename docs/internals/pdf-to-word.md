@@ -43,6 +43,16 @@ Tablextract keeps a lot of memory. It runs in a worker of its own, only on pages
 
 A Word document only names its fonts. `crates/office-convert-wasm/src/pdf_docx/fonts.rs` keeps fonts that come with Word and swaps any other for the closest common one, with letter spacing to match the PDF's widths.
 
+Embedding the PDF's own fonts, or training a network to redraw or pick them, isn't worth it:
+
+- With the real fonts installed, pages of 28 public PDFs that had come apart still did. Their trouble is layout.
+- By letter shapes, the rules already pick the closest of the five faces, or one about as close, for nearly every body font.
+- Many fonts only allow printing and viewing, and a subset lacks the letters someone editing would type.
+
+Condensed fonts are kept apart from the rest of their family (`textStyle` in the worker). Together, neither gets the right face or spacing.
+
+Ligatures can lose letters or split words. PDFium doesn't know names such as `f_f_i`, so `scanFonts` reads them from the font's encoding. Some fonts also draw a space on top of a ligature, which the worker skips.
+
 Some journals' fonts call signs by other letters, so a minus sign reads as `2`. `SIGNS` maps the ones seen on real pages. Add to it only from a page you've looked at.
 
 ## The two networks

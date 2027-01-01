@@ -666,6 +666,8 @@ export interface FontScan {
   others: boolean
   /** Names (fontKey) of fonts that aren't in the file and don't say what their codes stand for, so nobody can tell what they show. */
   unknown: Set<string>
+  /** The letters of ligatures PDFium can't name (`f_f_i`), by their code, for each font (`fontKey`) that has some. */
+  ligatures: Map<string, Map<number, string>>
   /** Whether some of the file couldn't be read, so there may be more. */
   unread: boolean
   /** How to encrypt what's added to the file: undefined when it isn't encrypted, null when this doesn't know. */
@@ -673,7 +675,7 @@ export interface FontScan {
 }
 
 /** What a file is taken for when it can't be read at all. */
-export const unreadable = (b: Uint8Array): FontScan => ({ wants: [], others: false, unknown: new Set(), unread: true, security: async () => (find(b, '/Encrypt') >= 0 ? null : undefined) })
+export const unreadable = (b: Uint8Array): FontScan => ({ wants: [], others: false, unknown: new Set(), ligatures: new Map(), unread: true, security: async () => (find(b, '/Encrypt') >= 0 ? null : undefined) })
 
 /**
  * Reads the fonts a PDF's pages and form use, and returns what those that aren't in the file need, for
@@ -688,6 +690,7 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = '', 
   if (!isDict(root)) return unreadable(b)
   let others = false
   let unknown = new Set<string>()
+  const ligatures: FontScan['ligatures'] = new Map()
   const wants = new Map<string, FontWant>()
   let onPages = true
   const want = (charset: number, face?: string) => {
@@ -701,6 +704,23 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = '', 
   const seen = new Set<number>()
   /** True the first time a reference is seen; a direct value is never seen before. */
   const first = (v: Value | undefined) => !isRef(v) || (!seen.has(v.r) && !!seen.add(v.r))
+
+  /** Notes the ligatures in a font's /Differences, and the other names PDFium may not know. */
+  const joined = (key: string, differences: Value[]) => {
+    const letters = ligatures.get(key) ?? new Map<number, string>()
+    let code = 0
+    for (const v of differences) {
+      if (typeof v === 'number') code = v
+      else if (typeof v === 'string') {
+        const parts = v.slice(1).split('.')[0].split('_').map(letterOf)
+        const known = parts.every(Boolean)
+        // Subsets of one font share its name. Where they don't agree, nobody can tell which a letter is in.
+        if (parts.length > 1 || !known) letters.set(code, known && (letters.get(code) ?? parts.join('')) === parts.join('') ? parts.join('') : '')
+        code++
+      }
+    }
+    if (letters.size) ligatures.set(key, letters)
+  }
 
   const font = async (dict: Dict, num: number) => {
     const subtype = dict.get('Subtype')
@@ -732,11 +752,14 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = '', 
       return
     }
     if (subtype !== '/Type1' && subtype !== '/TrueType' && subtype !== '/MMType1') return
-    if (/^(Symbol|ZapfDingbats|Wingdings|Webdings)/i.test(name) || (await embedded(pdf, dict))) return
-    // A font that isn't in the file draws what its encoding names, and PDFium's fonts have the Western European letters.
+    const inFile = await embedded(pdf, dict)
+    if (/^(Symbol|ZapfDingbats|Wingdings|Webdings)/i.test(name) || (inFile && dict.has('ToUnicode'))) return
     const encoding = await pdf.get(dict.get('Encoding'))
     const differences = isDict(encoding) ? await pdf.get(encoding.get('Differences')) : undefined
     if (!Array.isArray(differences)) return
+    if (typeof base === 'string' && !dict.has('ToUnicode')) joined(fontKey(base.slice(1)), differences)
+    if (inFile) return
+    // A font that isn't in the file draws what its encoding names, and PDFium's fonts have the Western European letters.
     const glyphs = differences.filter((n) => typeof n === 'string').map((n) => n.slice(1))
     if (hasOtherScripts(glyphs.map(letterOf).join(''))) others = true
     else if (glyphs.some(needsFont)) want(WESTERN, name)
@@ -829,8 +852,9 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = '', 
       ;({ others, unknown } = before)
     }
   }
+  for (const [key, letters] of ligatures) if (![...letters.values()].some(Boolean)) ligatures.delete(key)
   // Without a page, what PDFium makes of the file is something else.
-  return { wants: [...wants.values()], others, unknown, unread: pdf.unread || !read, security: () => pdf.security() }
+  return { wants: [...wants.values()], others, unknown, ligatures, unread: pdf.unread || !read, security: () => pdf.security() }
 }
 
 async function embedded(pdf: Pdf, font: Dict): Promise<boolean> {

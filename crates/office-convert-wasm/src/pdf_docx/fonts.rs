@@ -148,15 +148,17 @@ fn kind_of(key: &str) -> Option<Kind> {
         "janson",
         "bembo",
         "footlight",
-        "slab",
         "roman",
-        "serif",
         "computer modern",
         "century",
     ];
-    if SANS.iter().any(|k| key.contains(k)) {
+    // Short names are also parts of others: Harding isn't DIN.
+    let named = |k: &&str| if k.len() > 5 || *k == "sans" { key.contains(*k) } else { key.split(' ').any(|word| word.starts_with(*k)) };
+    if key.contains("slab") || (key.contains("serif") && !key.contains("sans")) {
+        Some(Kind::Serif)
+    } else if SANS.iter().any(named) {
         Some(Kind::Sans)
-    } else if SERIF.iter().any(|k| key.contains(k)) {
+    } else if SERIF.iter().any(named) {
         Some(Kind::Serif)
     } else {
         None
@@ -344,6 +346,27 @@ pub(super) fn settle(pages: &mut [PageIn]) {
         if let Some((font, gap)) = chosen.get(&key(s)) {
             s.spacing = gap * s.size;
             s.font.clone_from(font);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_inside_another_says_nothing_about_a_font() {
+        for (name, kind) in [
+            ("harding text", None),
+            ("winter", None),
+            ("din next", Some(Kind::Sans)),
+            ("meta", Some(Kind::Sans)),
+            ("meta serif", Some(Kind::Serif)),
+            ("roboto slab", Some(Kind::Serif)),
+            ("microsoft sans serif", Some(Kind::Sans)),
+            ("adobe caslon pro", Some(Kind::Serif)),
+        ] {
+            assert_eq!(kind_of(name), kind, "{name}");
         }
     }
 }
