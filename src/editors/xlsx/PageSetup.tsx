@@ -98,7 +98,8 @@ export const PageSetupSection = memo(function PageSetupSection(props: { engine: 
   )
 })
 
-export function PageFields({ engine, setPage, onBreaksMenu, onHeaders }: { engine: SheetsEngine; setPage: SetPage; onBreaksMenu: (x: number, y: number) => void; onHeaders: () => void }) {
+/** `part` is the paper and scale, or the rest, for the smart sidebar, which has no room for both in one block. */
+export function PageFields({ engine, setPage, onBreaksMenu, onHeaders, part }: { engine: SheetsEngine; setPage: SetPage; onBreaksMenu: (x: number, y: number) => void; onHeaders: () => void; part?: 'page' | 'more' }) {
   const tabbed = useTabbedSidebars()
   const { sheet, revision } = useEngineSelector(engine, (e) => ({ sheet: e.state.sheet, revision: e.revision }), { sheet: 0, revision: 0 })
   const [known, setKnown] = useState(false)
@@ -172,7 +173,8 @@ export function PageFields({ engine, setPage, onBreaksMenu, onHeaders }: { engin
   const { fit } = setup
   const fitted = fit?.join() ?? 'percent'
   const flag = (label: string, checked: boolean, patch: (on: boolean) => PagePatch) => <BlockRow end={<Switch label={label} checked={checked} onChange={(on) => change(patch(on))} />}>{label}</BlockRow>
-  return (
+  const noted = note && <p className="ed-empty" role="alert">{note}</p>
+  const page = (
     <>
       <div className="grid-1">
         <SelectField value={setup.paperCode === null ? null : String(setup.paperCode)} placeholder="Custom" options={PAPERS} onChange={(v) => change({ paper: Number(v) })} />
@@ -206,6 +208,18 @@ export function PageFields({ engine, setPage, onBreaksMenu, onHeaders }: { engin
         ))}
       </div>
       {text('Print area', 'Print area', setup.area, 'Whole sheet', 'area')}
+    </>
+  )
+  if (part === 'page')
+    return (
+      <>
+        {page}
+        {noted}
+      </>
+    )
+  return (
+    <>
+      {!part && page}
       <span className="field-caption">Repeat on each page</span>
       <div className="grid-2">
         {text('Rows', 'Rows to repeat', lineText(setup.titleRows, true), 'None', 'titleRows')}
@@ -243,7 +257,7 @@ export function PageFields({ engine, setPage, onBreaksMenu, onHeaders }: { engin
         onChange={(v) => change({ overThenDown: v === 'over' })}
       />
       <NumberField label="First page number" value={setup.firstPage} min={0} max={32767} onCommit={(v) => change({ firstPage: Math.round(v) })} />
-      {note && <p className="ed-empty" role="alert">{note}</p>}
+      {noted}
     </>
   )
 }

@@ -3368,10 +3368,10 @@ export const ValidationSectionShell = memo(function ValidationSectionShell({ eng
   )
 })
 
-export const PageSetupSectionShell = memo(function PageSetupSectionShell(props: { engine: SheetsEngine; setPage: SetPage; onBreaksMenu: (x: number, y: number) => void; onHeaders: () => void }) {
+export const PageSetupSectionShell = memo(function PageSetupSectionShell(props: { engine: SheetsEngine; setPage: SetPage; onBreaksMenu: (x: number, y: number) => void; onHeaders: () => void; part?: 'page' | 'more' }) {
   const tabbed = useTabbedSidebars()
   return (
-    <Section title="Page setup" collapsible={!tabbed} defaultOpen={tabbed}>
+    <Section title={props.part === 'more' ? 'Print options' : 'Page setup'} collapsible={!tabbed} defaultOpen={tabbed}>
       <LazyPageFields {...props} />
     </Section>
   )

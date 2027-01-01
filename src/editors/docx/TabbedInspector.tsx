@@ -22,6 +22,7 @@ import { ListMenu } from './ListMenu'
 import { NewShapes } from './NewShapes'
 import { BreakMenu, Columns, HeaderFooterSection, PAPER } from './PageLayout'
 import { ParagraphFormat } from './ParagraphFormat'
+import type { Moment } from '../smart/choose'
 import type { ReferenceDialog } from './References'
 import { Restriction } from './Restriction'
 import { sortStyles, StyleMenu } from './StyleMenu'
@@ -38,6 +39,17 @@ const TableStyleGallery = lazy(() => import('./TableStyleGallery').then((m) => (
 function CommandAct({ slot, ...act }: { slot: Parameters<typeof useEditorCommand>[0]; label: string; title?: string; icon: ReactNode }) {
   const cmd = useEditorCommand(slot)
   return <Act {...act} active={cmd.isActive} disabled={!cmd.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => cmd.execute()} />
+}
+
+const AT_START: Moment = { sel: 'caret', in: 'body', para: 'body' }
+/** What's selected and where, for the smart sidebar. */
+function momentOf({ state: s }: WordEngine): Moment {
+  const style = (s.style ?? '').toLowerCase()
+  return {
+    sel: s.image ? 'image' : s.drawing ? 'shape' : s.mathTag ? 'equation' : s.table?.cells ? 'cells' : s.hasSelection ? 'text' : 'caret',
+    in: s.textBox ? 'textbox' : (s.headerFooter ?? (s.note !== null ? 'footnote' : s.table ? 'table' : 'body')),
+    para: /^toc/.test(style) ? 'toc' : /title/.test(style) ? 'title' : /heading/.test(style) ? 'heading' : /caption/.test(style) ? 'caption' : /quote/.test(style) ? 'quote' : s.list ? 'list' : 'body',
+  }
 }
 
 export function Inspector({
@@ -162,10 +174,14 @@ export function Inspector({
     </InsertBlock>
   )
 
+  const moment = useWordSelector(momentOf, AT_START)
+
   return (
     <TabbedBlocks
       kind="docx"
       asked={[comments.draft, headerFooter?.editing]}
+      moment={moment}
+      wanted={[...(comments.draft ? ['comments'] : []), ...(headerFooter?.editing ? ['header-footer'] : [])]}
       aside={aside}
       names={{ image: pictured ? 'Image' : 'Shape' }}
       blocks={{

@@ -3,6 +3,8 @@ import { Fragment, useContext, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { Paintbrush, SlidersHorizontal } from 'lucide-react'
 import { InspectorTabs } from '../components/Inspector'
+import { SmartBlocks } from './smart/SmartBlocks'
+import type { Moment } from './smart/choose'
 import { IconButton, normalizeHex, PillTabs, Section, ThemeColorsButton } from '../components/ui'
 import type { ThemeColors } from '../lib/themeColors'
 import { copyFormat, pasteFormat, startPainting, stopPainting, usePainter, type Painted } from '../engine/painter'
@@ -34,7 +36,13 @@ export function InspectorBlocks({ kind, blocks, aside, names, tab }: { kind: Sid
  * An inspector with tabs. It stays on the one that was picked, but goes to Edit once something new is in `asked`, which
  * goes on there, such as a comment to write. `edit` goes in place of Edit's blocks.
  */
-export function TabbedBlocks({ kind, blocks, aside, names, asked, edit }: { kind: TabbedSidebarKind; blocks: Partial<Record<string, ReactNode>>; aside?: readonly string[]; names?: BlockNames; asked: readonly unknown[]; edit?: ReactNode }) {
+export function TabbedBlocks({ moment, wanted, ...props }: Parameters<typeof Tabbed>[0] & { /** What's selected, for the smart sidebar, and the blocks something `asked` for needs. */ moment: Moment; wanted?: readonly string[] }) {
+  const smart = useSettings((s) => s.labs.smartSidebar)
+  if (!smart) return <Tabbed {...props} />
+  return props.edit || <SmartBlocks kind={props.kind} blocks={props.blocks} aside={props.aside} names={props.names} moment={moment} wanted={wanted} />
+}
+
+function Tabbed({ kind, blocks, aside, names, asked, edit }: { kind: TabbedSidebarKind; blocks: Partial<Record<string, ReactNode>>; aside?: readonly string[]; names?: BlockNames; asked: readonly unknown[]; edit?: ReactNode }) {
   const { tab, setTab, slot, openMenu } = useContext(InspectorTabs)
   const was = useRef(asked)
   useEffect(() => {

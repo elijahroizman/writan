@@ -15,6 +15,7 @@ import { MathInspectorSection } from '../../math/MathInspectorSection'
 import { withKeys } from '../../state/shortcuts'
 import { AltTextSection } from '../AltText'
 import { UrlField } from '../UrlField'
+import type { Moment } from '../smart/choose'
 import { Act, ActGrid, BlockRow, ColorDots, Count, FormatPainter, InsertBlock, LookGrid, NamedColors, TabbedBlocks, Tools } from '../blocks'
 import { LayerButtons } from '../shapes/LayerButtons'
 import { TextFields } from '../shapes/TextFields'
@@ -39,6 +40,11 @@ const BackgroundFields = lazy(() => import('./LooksSections').then((m) => ({ def
 const NONE: string[] = []
 
 const NO_COMMENTS = ['comments']
+
+const COMMENTS = ['comments']
+/** What the smart sidebar calls what's selected, and a slide's layout. */
+const SELECTED: Partial<Record<Element['type'], string>> = { image: 'image', chart: 'chart', connector: 'line', table: 'table' }
+const LAYOUTS: Partial<Record<string, string>> = { title: 'title', ctrTitle: 'title', obj: 'content', tx: 'content', twoObj: 'two', twoTxTwoObj: 'two', secHead: 'section', blank: 'blank' }
 
 export function Inspector({
   deck,
@@ -109,6 +115,14 @@ export function Inspector({
   const mathTag = el?.mathTag ?? inText
   const hasText = useEngineSelector(engine, (e) => e.selectedTextJson() !== 'null', false)
   const commented = !!comments.draft || !!slide?.comments?.length
+  const typed = useEngineSelector(engine, (e) => (e.state.editing ? (e.state.text?.rects.length ? 'text' : 'caret') : ''), '')
+  const onTable = !!el && el.type === 'table'
+  const cells = useEngineSelector(engine, (e) => onTable && !!e.state.text?.rects.length, false)
+  const moment: Moment = {
+    sel: count > 1 ? 'several' : !el ? (selectedSlides.length > 1 ? 'slides' : 'none') : mathTag ? 'equation' : onTable ? (cells ? 'cells' : typed || 'table') : typed || (el.clip ? 'video' : (SELECTED[el.type] ?? 'shape')),
+    in: !el || count > 1 ? 'none' : onTable ? 'table' : el.placeholder ? (/title/i.test(el.placeholder) ? 'title' : 'body') : el.type === 'text' ? 'textbox' : typed ? 'shape' : 'none',
+    para: LAYOUTS[engine.layouts.find((l) => l.path === slide?.layout)?.type ?? ''] ?? 'other',
+  }
   const inserts = (
     <InsertSection
       engine={engine}
@@ -129,6 +143,8 @@ export function Inspector({
       <TabbedBlocks
         kind="pptx"
         asked={[comments.draft]}
+        moment={moment}
+        wanted={comments.draft ? COMMENTS : NONE}
         names={el ? { object: objectName(el) } : count > 1 ? { object: 'Objects' } : undefined}
         aside={commented ? NONE : NO_COMMENTS}
         blocks={{

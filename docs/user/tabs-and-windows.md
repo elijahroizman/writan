@@ -65,6 +65,16 @@ Turn on **Settings › Labs › Tabs in the inspector** to split the inspector o
 
 Some blocks have other names or places there. Right-click the inspector, or use the button beside the tabs, to turn on hidden ones. What you turn on or off there doesn't change the inspector without tabs.
 
+### Try the smart inspector
+
+Turn on **Settings › Labs › Smart inspector** to have the inspector of Word, PowerPoint and Excel show the blocks you're likely to need next, on one page that never scrolls. It's a beta, and the other pages here describe the inspector without it.
+
+- **More**, at the bottom, has every block that isn't showing. Pick one to bring it up.
+- The blocks change with what you select and do, but always keep the same order. While the pointer is over them, they wait until you select something else or one of them needs more room.
+- A small AI model on your computer picks them from what you've selected and the kinds of things you just did, such as typing or adding a table. It knows that a heading or a number is selected, not what it says, and nothing is sent anywhere.
+
+It picks its own blocks, so **Settings › Sidebars** and the inspector's right-click menu don't apply. If **Tabs in the inspector** is on too, this one is used.
+
 ## See two documents side by side
 
 **Split view** (⇧⌘\\) puts two Word documents or PDFs next to each other. Pick what goes beside the one in front: an open tab, a recent file, **Choose a file…**, or a second copy of the same document.

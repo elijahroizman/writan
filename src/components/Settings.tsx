@@ -18,7 +18,7 @@ import { DEFAULT_THEME_ID } from '../lib/themeRuntime'
 import { allThemes, publishedThemePath, unpublishTheme, useAppearance } from '../state/appearance'
 import { turnOnLatex, useEnabledKinds, useLatex } from '../state/latex'
 import type { SettingsPage, SidebarKind } from '../state/settings'
-import { DEFAULT_SETTINGS, INSPECTOR_TABS, inspectorBlocks, isDefaultSidebar, PREVIEW_DELAYS, RECENT_DAYS, SIDEBAR_KINDS, sidebarKind, sidebarOf, useSettings, useTabbedSidebars } from '../state/settings'
+import { DEFAULT_SETTINGS, INSPECTOR_TABS, inspectorBlocks, isDefaultSidebar, PREVIEW_DELAYS, RECENT_DAYS, SIDEBAR_KINDS, sidebarKind, sidebarOf, useSettings } from '../state/settings'
 import { INSTALL_CHOICES, offerTexInstall, refreshTex, turnOffLatex } from '../lib/tex'
 import { useTex } from '../state/tex'
 import { MAX_NAME, personName, setPersonName, useName } from '../state/name'
@@ -805,6 +805,9 @@ function LabsPage() {
       <SettingsRow label="Tabs in the inspector" hint="In Word, Excel and PowerPoint, Edit has what you insert and select, and Document has the settings of the whole file.">
         <Switch label="Tabs in the inspector" checked={labs.tabbedSidebars} onChange={(tabbedSidebars) => setLabs({ tabbedSidebars })} />
       </SettingsRow>
+      <SettingsRow label="Smart inspector" hint="In Word, Excel and PowerPoint, a small AI model shows the controls you’re likely to use next, and the rest are under More. It runs on this computer, and nothing is sent anywhere.">
+        <Switch label="Smart inspector" checked={labs.smartSidebar} onChange={(smartSidebar) => setLabs({ smartSidebar })} />
+      </SettingsRow>
     </SettingsSection>
   )
 }
@@ -893,7 +896,8 @@ function SidebarsPage() {
 
   useEffect(() => () => dragCleanup.current?.(), [])
 
-  const defs = inspectorBlocks(kind, useTabbedSidebars())
+  // The smart inspector picks its own blocks, so this is for the one without it.
+  const defs = inspectorBlocks(kind, useSettings((s) => s.labs.tabbedSidebars))
   const byId = new Map(defs.map((d) => [d.id, d]))
   const hidden = new Set(config.hidden)
   const canReorder = config.order.length > 1
