@@ -120,7 +120,6 @@ try {
   const { xml: plainXml } = await convertPaper()
   assert.doesNotMatch(plainXml, /<m:oMath[ >]/, 'With the switch off they stay text')
   assert.ok(text(plainXml).length > 2000, 'And the words are there')
-  assert.ok(text(plainXml).includes('∑'), 'With signs, not the letters at their codes')
   assert.ok(Math.max(...[...plainXml.matchAll(/<w:sz w:val="(\d+)"/g)].map((m) => +m[1])) <= 40, 'No bigger than the title')
   assert.equal(models.length + mathModels.length, loaded, 'And no model loads')
   console.log('PASS formulas become equations')
@@ -214,6 +213,9 @@ try {
   assert.match(ligatures, /An official page/, 'A ligature is the letters in its name')
   assert.match(ligatures, /Our findings and/, 'A space on top of one is no gap')
   assert.match(ligatures, /Statistics of Education/, 'But one on top of a letter is')
+  // TeX's font of large signs, which has a bracket at 0 and a sum where others have X.
+  const signs = '5 0 obj<</Type/Font/Subtype/Type1/BaseFont/CMEX10/FirstChar 0/LastChar 88/Widths[' + '600 '.repeat(89) + ']/Encoding<</Type/Encoding/Differences[0/parenleftbig/parenrightbig 88/summationdisplay]>>>>endobj'
+  assert.match((await convertPage('BT /F 12 Tf 72 600 Td (\\000X\\001) Tj ET', '', [signs])).replaceAll(' ', ''), /\(∑\)/, 'Large signs are themselves')
 
   const field = (rest) => `7 0 obj<</Type/Annot/Subtype/Widget/T(Field)/Rect[80 660 400 690]/DA(/F 12 Tf 0 g)${rest}>>endobj`
   const form = (rest) => convertPage(words(720, 'A form'), '/Annots[7 0 R]', [field(rest)])

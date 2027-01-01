@@ -28,7 +28,7 @@ The limits most likely to matter before you rely on Writan for something. Each p
 ## PDF and pictures
 
 - Saving changes to a PDF with a certificate signature makes the signature invalid. Writan asks first, and can't add one. See [sign and fill in](pdf-sign-and-fill.md).
-- A PDF turned into a Word document isn't an exact copy. Check long formulas, and tables without lines. See [PDF to Word](pdf-to-word.md#check-the-result).
+- A PDF turned into a Word document isn't an exact copy. Formulas become plain text unless a Labs switch is on. Check tables without lines. See [PDF to Word](pdf-to-word.md#check-the-result).
 
 ## Sharing and agents
 

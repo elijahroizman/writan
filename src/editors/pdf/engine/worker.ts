@@ -1994,7 +1994,11 @@ function mathFont(base: string): boolean {
 // What TeX's font of large signs (CMEX) has at each code from 0. Its names say nothing to PDFium, so a sum reads as `X`.
 const LARGE_SIGNS = [
   ...'()[]⌊⌋⌈⌉{}⟨⟩|‖/\\()()[]⌊⌋⌈⌉{}⟨⟩/\\()[]⌊⌋⌈⌉{}⟨⟩/\\/\\⎛⎞⎡⎤⎣⎦⎢⎥⎧⎫⎩⎭⎨⎬⎪⏐⎝⎠⎜⎟⟨⟩⨆⨆∮∮⨀⨀⨁⨁⨂⨂∑∏∫⋃⋂⨄⋀⋁∑∏∫⋃⋂⨄⋀⋁∐∐ˆˆˆ˜˜˜[]⌊⌋⌈⌉{}√√√√√',
+  // Parts of roots, arrows and braces that lie on their side.
+  ...'          ',
 ]
+/** And what fonts with names for the parts of tall brackets have them as, from U+F8E6. */
+const TALL_PARTS = '⏐⎯®©™⎛⎜⎝⎡⎢⎣⎧⎨⎩⎪⎮⎞⎟⎠⎤⎥⎦⎫⎬⎭'
 
 /** Whether the page has text in a math font. */
 function checkWordLayout(pagePtr: number, stats: PageTextStats) {
@@ -3013,8 +3017,10 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     const joinedIn = new Map<number, Map<number, string> | undefined>()
     /** The letters of a ligature that PDFium only knows the code of. */
     const ligatureAt = (i: number, code: number): string => {
-      if (mod.FPDFText_HasUnicodeMapError(tp, i) !== 1 || mod.FPDFText_IsGenerated(tp, i)) return ''
-      // (The network that reads formulas has a table of its own.)
+      // (The network that reads formulas has tables of its own.)
+      if (!glyphs && code >= 0xf8e6 && code <= 0xf8fe) return TALL_PARTS[code - 0xf8e6]
+      // A code of 0 isn't said to be one.
+      if ((code !== 0 && mod.FPDFText_HasUnicodeMapError(tp, i) !== 1) || mod.FPDFText_IsGenerated(tp, i)) return ''
       if (!glyphs && code < LARGE_SIGNS.length && /^CMEX\d/.test(styleOf(mod.FPDFText_GetTextObject(tp, i)).name ?? '')) return LARGE_SIGNS[code]
       if (!ligatures.size) return ''
       const font = mod.FPDFTextObj_GetFont(mod.FPDFText_GetTextObject(tp, i))
@@ -3031,7 +3037,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         // Older math fonts have signs where text has spaces and line ends.
         const sign = !!glyphs && code <= 32 && !mod.FPDFText_IsGenerated(tp, i) && mathFont(textStyle(mod.FPDFText_GetTextObject(tp, i)).name ?? '')
         let low = ''
-        if (glyphs && code >= 0xfe00 && code <= 0xfe0f) continue
+        if (code >= 0xfe00 && code <= 0xfe0f && (glyphs || styleOf(mod.FPDFText_GetTextObject(tp, i)).math)) continue
         if (glyphs && code >= 0xd800 && code < 0xdc00 && i + 1 < count) {
           const next = mod.FPDFText_GetUnicode(tp, i + 1)
           if (next >= 0xdc00 && next < 0xe000) {
