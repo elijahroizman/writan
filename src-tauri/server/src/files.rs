@@ -377,6 +377,25 @@ pub fn stamp_of(meta: &fs::Metadata) -> String {
     format!("{}-{modified}", meta.len())
 }
 
+/// `path` for what calls Windows without the standard library, as `tempfile` does: past about 260
+/// characters Windows takes only one that starts with `\\?\`, and says the folder isn't there.
+#[cfg(windows)]
+fn any_length(path: &Path) -> PathBuf {
+    // Short enough, also with a temporary file's name.
+    if path.as_os_str().len() < 240 {
+        return path.to_path_buf();
+    }
+    match (fs::canonicalize(parent_dir(path)), path.file_name()) {
+        (Ok(dir), Some(name)) => dir.join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+#[cfg(not(windows))]
+fn any_length(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
 /// Keeps the file's owner and group when this account may, as root saving someone else's file.
 #[cfg(unix)]
 fn keep_owner(tmp: &fs::File, meta: &fs::Metadata) {
@@ -406,7 +425,7 @@ pub(crate) fn atomic_write_with(
     } else {
         None
     };
-    let path = resolved.as_deref().unwrap_or(path);
+    let path = &any_length(resolved.as_deref().unwrap_or(path));
     // Replacing the file would succeed on a Mac or Linux, since only its folder needs to be
     // writable, but a read-only file is one someone meant not to change.
     if fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
@@ -503,7 +522,7 @@ fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
         fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
     }
     let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
-    let (from, to) = (wide(from), wide(to));
+    let (from, to) = (wide(&any_length(from)), wide(&any_length(to)));
     // SAFETY: both are strings that end in a zero and outlive the call, which only reads them.
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
         return Err(std::io::Error::last_os_error());
