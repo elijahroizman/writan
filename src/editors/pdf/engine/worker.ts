@@ -2943,6 +2943,8 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       size: number
       rtl: boolean
       spans: LayoutSpan[]
+      /** Whether its last letters are one shape: a ligature. */
+      joined: boolean
       lastLeft: number
       lastRight: number
       lastObj: number
@@ -3030,7 +3032,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         } else if (code === 13 || code === 10 || code === 32 || code === 0xa0 || code === 9 || code === 0x3000) {
           const typed = (code === 32 || code === 0xa0 || code === 9 || code === 0x3000) && !mod.FPDFText_IsGenerated(tp, i)
           // Some fonts put a space on the second half of each ligature: `fi` and then `eld`.
-          if (typed && frag && !(frag as Building).angle && mod.FPDFText_GetLooseCharBox(tp, i, rect)) {
+          if (typed && frag && (frag as Building).joined && !(frag as Building).angle && mod.FPDFText_GetLooseCharBox(tp, i, rect)) {
             const space = displayBox(p, getF(rect), getF(rect + 12), getF(rect + 8), getF(rect + 4))
             const { lastLeft, lastRight, y0, y1 } = frag as Building
             if (space.x > lastLeft && space.x + space.w < lastRight && space.y < y1 && space.y + space.h > y0) {
@@ -3207,6 +3209,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
                 f.baseline = baseline
               }
               if (!f.rtl && isRtl && !f.spans.some((sp) => LTR_CHAR.test(sp.text))) f.rtl = true
+              f.joined = ligature || ligated.length > 1
               f.lastLeft = box.x
               f.lastRight = box.x + box.w
               f.lastObj = obj
@@ -3225,6 +3228,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
             size,
             rtl: isRtl,
             spans: [{ text: ch, x: box.x, w: box.w, baseline, size, font: style.font, serif: style.serif, mono: style.mono, bold: style.bold, italic: style.italic, color, link, ...(glyphs ? { g: Array(ligated.length || 1).fill(glyph) } : {}) }],
+            joined: ligated.length > 1,
             lastLeft: box.x,
             lastRight: box.x + box.w,
             lastObj: obj,
