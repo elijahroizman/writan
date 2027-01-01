@@ -1269,11 +1269,11 @@ fn persist_windows_icon(
         if !should_update_shortcut_icon(&current_icon, &exe_path, &icons_dir, is_default) {
             continue;
         }
-        if normalize_win_path(&current_icon) == target_icon_norm && icon_index == 0 {
-            // Writan may have quit before `refresh_taskbar_buttons` saved it again.
-            if pinned && !is_default {
-                pins.push(lnk_path);
-            }
+        // A pin with the right icon is saved all the same: if Writan quit before
+        // `refresh_taskbar_buttons` was done with it, its button shows the old one, and takes both
+        // saves to change.
+        let has_icon = normalize_win_path(&current_icon) == target_icon_norm && icon_index == 0;
+        if has_icon && (!pinned || is_default) {
             continue;
         }
         if shortcut.save_icon(target_icon, 0, pinned) && pinned {
