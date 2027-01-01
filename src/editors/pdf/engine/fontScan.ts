@@ -714,8 +714,9 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = '', 
       else if (typeof v === 'string') {
         const parts = v.slice(1).split('.')[0].split('_').map(letterOf)
         const known = parts.every(Boolean)
+        const text = known ? parts.join('').normalize('NFKC') : ''
         // Subsets of one font share its name. Where they don't agree, nobody can tell which a letter is in.
-        if (parts.length > 1 || !known) letters.set(code, known && (letters.get(code) ?? parts.join('')) === parts.join('') ? parts.join('') : '')
+        if (v !== '/.notdef' && (parts.length > 1 || !known)) letters.set(code, (letters.get(code) ?? text) === text ? text : '')
         code++
       }
     }

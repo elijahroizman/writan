@@ -152,8 +152,9 @@ fn kind_of(key: &str) -> Option<Kind> {
         "computer modern",
         "century",
     ];
-    // Short names are also parts of others: Harding isn't DIN.
-    let named = |k: &&str| if k.len() > 5 || *k == "sans" { key.contains(*k) } else { key.split(' ').any(|word| word.starts_with(*k)) };
+    // Short names that are also parts of others start a word: Harding isn't DIN.
+    const STARTS: &[&str] = &["din", "gill", "inter", "lato", "meta", "vera"];
+    let named = |k: &&str| if STARTS.contains(k) { key.split(' ').any(|word| word.starts_with(*k)) } else { key.contains(*k) };
     if key.contains("slab") || (key.contains("serif") && !key.contains("sans")) {
         Some(Kind::Serif)
     } else if SANS.iter().any(named) {
@@ -364,7 +365,7 @@ mod tests {
             ("meta serif", Some(Kind::Serif)),
             ("roboto slab", Some(Kind::Serif)),
             ("microsoft sans serif", Some(Kind::Sans)),
-            ("adobe caslon pro", Some(Kind::Serif)),
+            ("lmroman10", Some(Kind::Serif)),
         ] {
             assert_eq!(kind_of(name), kind, "{name}");
         }
