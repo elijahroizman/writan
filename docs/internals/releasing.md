@@ -4,7 +4,7 @@
 
 | | Stable | Nightly |
 | --- | --- | --- |
-| What it is | A tested release, tagged `vX.Y.Z` | A build of `main`, made at night if the app changed, or when the maintainer asks |
+| What it is | A tested release, tagged `vX.Y.Z` | A build of `main`, made when the maintainer asks |
 | Workflow | `.github/workflows/release.yml` | `.github/workflows/nightly.yml` |
 | Mac and Windows feed | `latest.json` on GitHub's latest release | `latest.json` on the pre-release tagged `nightly` |
 | Linux | Writan's APT, dnf and pacman repositories | Packages on the nightly's own pre-release |
@@ -53,7 +53,7 @@ Both use `.github/workflows/build.yml`, the same app ID and the same signing key
 
 ## Cut a nightly
 
-A scheduled agent makes one each night if the app changed. Otherwise, only make one when the maintainer asks.
+Only make one when the maintainer asks.
 
 1. If a nightly is already being made (`gh run list --workflow nightly.yml --limit 3`), wait until it's done, or its changes end up in your notes too.
 2. In a worktree nobody else is using, go to `main` as it is on GitHub, with its tags:
@@ -96,7 +96,7 @@ Write for someone who uses Writan and wants to know in ten seconds what's worth 
 - **Slide animations.** Add, reorder and play them, including motion paths.
 ```
 
-- **One to six,** the most useful first. Fewer is fine: a night with one good change gets one line.
+- **One to six,** the most useful first. Fewer is fine: a nightly with one good change gets one line.
 - **One feature each.** Ten commits about shapes are one highlight about shapes. Protecting sheets and number formats are two features, even though both are in Excel. A name like "More control in Excel" is a sign that you joined several.
 - **More than six features?** Pick the six most useful and leave the rest out, even good ones. Never join features to fit them in: the link has every change.
 - **Leave out** small fixes, refactors, tests, docs, and anything only agents or developers would notice. The script counts the fixes and links to every change.
