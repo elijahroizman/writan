@@ -688,7 +688,7 @@ fn announce_linux_icon() {
         let _ = bus.flush_sync(gio::Cancellable::NONE);
     }
     // GNOME looks at the icon folders again when it next needs an icon, which it does after any
-    // change in the folder of the user's apps.
+    // change in the folder of the user's apps. It waits five seconds first.
     if let Some(apps) = xdg_data_home().map(|data| data.join("applications")) {
         let nudge = apps.join(format!(".{}-icon", crate::identity::COMMAND));
         let _ = std::fs::create_dir_all(&apps);

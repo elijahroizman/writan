@@ -64,4 +64,4 @@ An agent [connected to Writan](ai-agents.md) on this computer can make a theme a
 
 ## Change the app icon
 
-**App icon** has **Dark**, **Accent** and **Light**. **Accent** takes the theme's accent color.
+**App icon** has **Dark**, **Accent** and **Light**. **Accent** takes the theme's accent color. GNOME's dock can take ten seconds to show the new icon.
