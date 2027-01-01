@@ -563,30 +563,15 @@ function CommandLineRow() {
       setBusy(false)
     }
   }
-  const update = async () => {
-    setBusy(true)
-    try {
-      await setCliInstalled(true)
-    } catch (err) {
-      await showError(String(err), 'Couldn’t update the command')
-    } finally {
-      setStatus(await cliStatus())
-      setBusy(false)
-    }
-  }
   return (
     <SettingsRow
       label="Command line"
       hint={
         status.taken ? (
           `Something else is already at ${status.path}.`
-        ) : status.outdated ? (
-          <>
-            This older <code>{COMMAND}</code> only opens files. Update it for <code>{COMMAND} status</code> and <code>{COMMAND} mcp</code>.
-          </>
         ) : status.installed ? (
           <>
-            <code>{COMMAND} .</code> opens the folder you’re in, <code>{COMMAND} status</code> shows what’s running. Installed at {status.path}.
+            <code>{COMMAND} .</code> opens the folder you’re in. Installed at {status.path}.
           </>
         ) : (
           <>
@@ -596,8 +581,8 @@ function CommandLineRow() {
       }
     >
       {status.supported && !status.taken && (
-        <Button disabled={busy} onClick={() => void (status.outdated ? update() : toggle())}>
-          {status.outdated ? 'Update command' : status.installed ? 'Remove command' : 'Install command'}
+        <Button disabled={busy} onClick={() => void toggle()}>
+          {status.installed ? 'Remove command' : 'Install command'}
         </Button>
       )}
     </SettingsRow>

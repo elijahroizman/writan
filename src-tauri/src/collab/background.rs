@@ -1,5 +1,5 @@
-//! Writan's MCP server for AI agents (`mcp.rs`) in a process of its own (`writan mcp`, see
-//! `command.rs`), with a stable address for agents.
+//! Writan's MCP server for AI agents (`mcp.rs`) in a process of its own, which
+//! `command.rs` runs, with a stable address for agents.
 //!
 //! The app starts it when agents are let in (`enable`), and keeps a control connection open.
 //! When the app exits, even unexpectedly, the connection closes and the server stops serving MCP
@@ -21,14 +21,13 @@
 //!
 //! The same process serves the folders this computer shares with its paired computers
 //! (`remote/host.rs`). It runs while agents are let in or folders are shared, and serves MCP only
-//! while agents are let in. `writan serve` runs it in the foreground on a computer without the
-//! app (`HEADLESS`), where it keeps running either way.
+//! while agents are let in.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -42,10 +41,10 @@ use super::socket::runtime;
 use super::tailnet::{self, Tailnet};
 use crate::identity::{self, IDENTIFIER};
 
-/// The subcommand that runs Writan's executable as the server: `writan mcp`.
+/// The argument that runs Writan's executable as the server, before `--desktop` or `--login`.
 pub const COMMAND: &str = "mcp";
 
-/// What login items written before `writan mcp` run. Remove in the release after 1.2.
+/// What login items written by 1.1 run. Remove in the release after 1.2.
 pub const LEGACY_FLAG: &str = "--mcp-server";
 
 /// The server's port when it's free.
@@ -67,21 +66,6 @@ static LOCK: Mutex<()> = Mutex::new(());
 /// How often agents were turned off, so that sharing on the tailnet that was asked for before that
 /// doesn't count after it.
 static TURNED_OFF: AtomicUsize = AtomicUsize::new(0);
-
-/// Set by `writan serve`: no app on this computer, so a call never opens one and the server keeps
-/// running with nothing to serve yet.
-static HEADLESS: AtomicBool = AtomicBool::new(false);
-
-/// What agents on a computer without the app hear while no paired Writan has its files open.
-const HEADLESS_CLOSED: &str = "No Writan has this computer's files open. Ask your person to open a folder from this computer in Writan on another computer.";
-
-pub fn set_headless() {
-    HEADLESS.store(true, Ordering::Relaxed);
-}
-
-fn headless() -> bool {
-    HEADLESS.load(Ordering::Relaxed)
-}
 
 /// What the app and the server share, in `mcp.json`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -132,15 +116,6 @@ impl Config {
         format!("http://127.0.0.1:{}/mcp", self.port)
     }
 
-    /// A new config that lets agents on this computer in, for `writan serve` on a computer
-    /// without the app. Saved.
-    pub fn for_agents() -> Result<Config, String> {
-        let mut c = new_config()?;
-        c.enabled = true;
-        c.save()?;
-        Ok(c)
-    }
-
     pub fn load() -> Option<Config> {
         let bytes = std::fs::read(data_dir()?.join("mcp.json")).ok()?;
         serde_json::from_slice(&bytes).ok()
@@ -185,8 +160,8 @@ fn spawn_detached(mut cmd: Command) -> std::io::Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .env_remove("WRITAN_PERF_STARTUP_FILE")
-        // A server started from the Mac's `writan mcp` mustn't pass the terminal's marker on to
-        // the app it opens, which would take it for the command and quit.
+        // The terminal's marker mustn't reach an app the server opens, which would take it for the
+        // command and quit.
         .env_remove(crate::command::CLI_ENV);
     #[cfg(unix)]
     {
@@ -213,13 +188,11 @@ fn spawn_detached(mut cmd: Command) -> std::io::Result<()> {
 /// What `/health/<nonce>` says: that this is Writan's server, which build runs it, and its proof
 /// that it holds the key.
 #[derive(Serialize, Deserialize, Debug)]
-pub struct Health {
+struct Health {
     app: String,
-    pub version: String,
+    version: String,
     exe: String,
     proof: String,
-    #[serde(default)]
-    pub mcp: Option<bool>,
     #[serde(default)]
     protocol: u32,
 }
@@ -271,11 +244,6 @@ fn health(config: &Config) -> Option<Health> {
         .filter(|h| h.app == "writan-mcp" && mcp::same(&h.proof, &proof(&config.key, &nonce)))
 }
 
-/// The server on `config.port`, if it's this config's (`writan status`).
-pub fn running(config: &Config) -> Option<Health> {
-    health(config)
-}
-
 /// Asks the server for `action`, once it has proved it holds the key it's sent.
 fn control(config: &Config, action: &str) -> bool {
     health(config).is_some()
@@ -297,8 +265,8 @@ fn attach_app(config: &Config) -> Option<()> {
 }
 
 /// The server must have just proved it holds the key (`health`). The connection lets agents
-/// in while the app or an explicit foreground `writan mcp` is running.
-pub(crate) fn attach(config: &Config) -> Option<TcpStream> {
+/// in while the app is running.
+fn attach(config: &Config) -> Option<TcpStream> {
     let path = format!("/control/{}/attach", config.key);
     let mut stream = request(config.port, "POST", &path)?;
     let mut response = [0; ATTACHED.len()];
@@ -509,12 +477,7 @@ pub fn set_sharing(sharing: bool) -> Result<(), String> {
     run_current(config).map(|_| ())
 }
 
-/// Asks a server that's already running to read its settings again. False when none runs.
-pub fn reload_if_running() -> bool {
-    Config::load().is_some_and(|c| control(&c, "reload"))
-}
-
-/// Points the login item at `writan mcp`, for a server a 1.1 login item started with
+/// Points the login item at `mcp --login`, for a server a 1.1 login item started with
 /// `--mcp-server` while the app stays closed.
 pub fn renew_login_item() {
     // A development build would take the installed app's login item out (`login_item`).
@@ -692,15 +655,13 @@ pub enum Start {
     /// Follow the saved settings and the number of attached clients.
     #[default]
     Managed,
-    /// An explicit `writan mcp` or `writan serve` from the terminal.
-    Foreground,
 }
 
 /// Runs the server until the app stops it. Returns the process's exit code: 0 when agents aren't
 /// let in, 1 when something else has the port. `listening` runs once it has the port.
-pub fn serve(start: Start, listening: impl FnOnce(&Config)) -> i32 {
-    let Some(config) = Config::load()
-        .filter(|c| c.enabled || headless() || crate::remote::Config::load().sharing())
+pub fn serve(start: Start, listening: impl FnOnce()) -> i32 {
+    let Some(config) =
+        Config::load().filter(|c| c.enabled || crate::remote::Config::load().sharing())
     else {
         return 0;
     };
@@ -711,7 +672,7 @@ pub fn serve(start: Start, listening: impl FnOnce(&Config)) -> i32 {
         // Another server has the port, likely this one started twice.
         return 1;
     };
-    listening(&config);
+    listening();
     let mcp: SharedMcp = Arc::new(Mutex::new(None));
     let key: Arc<str> = config.key.into();
     runtime().block_on(async move {
@@ -757,11 +718,7 @@ fn new_mcp(config: &Config) -> Mcp {
     if let Some(dir) = data_dir() {
         state.keep_tools_in(dir.join("mcp-tools.json"));
     }
-    if headless() {
-        state.set_closed_message(HEADLESS_CLOSED);
-    } else {
-        state.set_opener(opener(config.opens_writan()));
-    }
+    state.set_opener(opener(config.opens_writan()));
     state
 }
 
@@ -776,11 +733,7 @@ static SERVER: LazyLock<tokio::sync::Mutex<Server>> = LazyLock::new(Default::def
 
 impl Server {
     fn serves_mcp(&self, config: &Config) -> bool {
-        config.enabled
-            && (config.background
-                || self.attachments > 0
-                || self.start == Start::Foreground
-                || headless())
+        config.enabled && (config.background || self.attachments > 0)
     }
 
     /// Brings the server in line with the settings: MCP on or off, folders served or not. Quits when
@@ -792,16 +745,14 @@ impl Server {
             let mut guard = mcp.lock().unwrap();
             match (&config, guard.as_mut()) {
                 (Some(c), Some(m)) if enabled => {
-                    if !headless() {
-                        m.set_opener(opener(c.opens_writan()));
-                    }
+                    m.set_opener(opener(c.opens_writan()));
                 }
                 (Some(c), None) if enabled => *guard = Some(new_mcp(c)),
                 // Agents' sessions and the pages' bridges end with it.
                 _ => *guard = None,
             }
         }
-        let sharing = crate::remote::Config::load().sharing() || headless();
+        let sharing = crate::remote::Config::load().sharing();
         crate::remote::host::recheck();
         let host = &mut self.host;
         match (sharing, host.is_some()) {
@@ -865,7 +816,6 @@ async fn controls(
             serde_json::json!({
                 "app": "writan-mcp",
                 "version": VERSION,
-                "mcp": mcp.lock().unwrap().is_some(),
                 "exe": executable().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
                 "proof": proof(key, &p["/health/".len()..]),
                 "protocol": PROTOCOL,

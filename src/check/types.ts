@@ -1,6 +1,6 @@
 // What the layout check finds (check/index.ts): one problem, where it is, and its fix. The
-// sidebar's Check block, the MCP server's check_document and fix_problem, and `writan check` all
-// list the same problems from the same code.
+// sidebar's Check block and the MCP server's check_document and fix_problem list the same problems
+// from the same code.
 
 export type ProblemKind =
   | 'overflow'
@@ -35,14 +35,8 @@ export interface Problem {
   /** The fix, as its button says it. None when there's no fix that is always right. */
   fix?: string
   place: Place
-  /** Makes the fix, on the engine that was checked. Left out of JSON. */
+  /** Makes the fix, on the engine that was checked. */
   apply?: () => void
-}
-
-/** What a problem tells an agent or a terminal: everything but `apply`. */
-export function plainProblem(p: Problem) {
-  const { id, kind, where, text, fix } = p
-  return fix ? { id, kind, where, text, fix } : { id, kind, where, text }
 }
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`

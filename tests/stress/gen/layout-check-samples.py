@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Builds the layout check's samples (tests/stress/samples/L1-layout-check.*): one of each
-problem the check finds, for tests/stress/ui/layout-check.mjs and `writan check`.
+problem the check finds, for tests/stress/ui/layout-check.mjs.
 
 Needs python-pptx, python-docx and openpyxl:
   uv run --with python-pptx --with python-docx --with openpyxl tests/stress/gen/layout-check-samples.py

@@ -17,9 +17,7 @@ A save whose answer was lost can still have reached the file. The page remembers
 
 ## The server process
 
-The process that runs the MCP server, `writan mcp`, serves files too. Sharing a folder with a paired computer keeps it running after quit and starts it at login. That alone doesn't let agents in while the app is closed.
-
-`writan serve` stays for servers paired with a nightly before servers were added over SSH, whose systemd service still runs it. It lets in only computers already paired. `writan pair` only says what to do instead. Remove both in the release after 1.2.
+The process that runs the MCP server serves files too. Sharing a folder with a paired computer keeps it running after quit and starts it at login. That alone doesn't let agents in while the app is closed.
 
 ## Adding a computer with a code
 

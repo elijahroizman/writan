@@ -2,9 +2,9 @@
 
 `src/check/` finds layout problems in an open document and fixes them. `src-tauri/src/snapshot.rs` takes pictures of the window. AI agents use both to see what they've made.
 
-## One check in three places
+## One check in two places
 
-The same code runs in the sidebar's **Check** block, in the MCP tools `check_document` and `fix_problem`, and in `writan check`. Add a check in `src/check/`, never in one of the three, so they keep listing the same problems.
+The same code runs in the sidebar's **Check** block and in the MCP tools `check_document` and `fix_problem`. Add a check in `src/check/`, never in one of the two, so they keep listing the same problems.
 
 - **A problem's id** is its kind and place, such as `overflow:2:7` for slide 2, shape 7. Agents pass it back to `fix_problem`, so an id has to stay the same between two checks of an unchanged document.
 - **A fix checks again first**, and runs only if the problem is still there, as one undo step.
@@ -29,7 +29,3 @@ Screenshots come from the webview itself, so they show what's on screen, at the 
 - [Rendering reports](render-reports.md) also hide their own dialog.
 
 Browser tests use Playwright's page screenshot instead (`window_snapshot` in `tests/stress/ui/harness.mjs`).
-
-## `writan check` and `writan render`
-
-Both need the engines and the page's fonts, so `src-tauri/src/headless.rs` starts a separate Writan process with a hidden window that loads `headless.html`. It skips the single-instance plugin, the window state and the menu, so a running Writan is never disturbed. Anything you add to the app's startup has to skip this mode too, unless the check needs it. A run stops after five minutes with exit code 2.

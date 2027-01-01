@@ -53,7 +53,7 @@ node scripts/dev-app.mjs all --branch fix/some-branch # another branch, for ever
 
 GitHub builds it in about 10 minutes, and the script prints where it saved each installer. The platforms are listed in `scripts/dev-app.mjs`. Without the script, start **Dev app** in the Actions tab.
 
-To delete it with everything it keeps, use **Remove Writan Dev** in **Settings › General**, or quit it and run `writan-dev remove`.
+To delete it with everything it keeps, use **Remove Writan Dev** in **Settings › General**.
 
 **When you add something the app keeps outside its data folder, or registers with the system**, give it a separate name for Writan Dev in `src-tauri/src/identity.rs`, and remove it in `src-tauri/src/dev_copy.rs`. Otherwise the two apps overwrite each other.
 

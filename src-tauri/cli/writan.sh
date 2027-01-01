@@ -3,8 +3,6 @@
 #
 # Runs Writan's own `writan` command (src-tauri/src/command.rs) from the app:
 #   writan [file or folder]...   open files in tabs and a folder in the sidebar
-#   writan mcp                   run the MCP server for AI agents
-#   writan status                show what's running, and where
 # `writan --help` lists the rest.
 
 app='@APP@'

@@ -456,9 +456,9 @@ function CommandRow({ onInstalled }: { onInstalled: () => void }) {
         )
       }
     >
-      {status.supported && !status.taken && (!status.installed || status.outdated) ? (
+      {status.supported && !status.taken && !status.installed ? (
         <Button disabled={busy} onClick={() => void install()}>
-          {busy ? <Spinner size={14} /> : null} {status.outdated ? 'Update' : 'Install'}
+          {busy ? <Spinner size={14} /> : null} Install
         </Button>
       ) : status.installed ? (
         <Done>Installed</Done>

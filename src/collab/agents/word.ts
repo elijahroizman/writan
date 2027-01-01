@@ -1905,8 +1905,7 @@ function pictureNow(e: WordEngine, n: number, which: number): string {
 
 // ── Seeing
 
-/** `type` is the picture's: JPEG for agents, PNG for `writan render`, which can make it up to `widest` pixels wide. */
-export async function viewPage(e: WordEngine, args: Args, type: 'image/jpeg' | 'image/png' = 'image/jpeg', widest = 2000): Promise<Answer> {
+export async function viewPage(e: WordEngine, args: Args): Promise<Answer> {
   const total = e.state.page.total
   const n = int(args, 'page') ?? 1
   if (n < 1 || n > total) throw new ToolError(`There’s no page ${n}; the document has ${plural(total, 'page')}.`)
@@ -1914,10 +1913,10 @@ export async function viewPage(e: WordEngine, args: Args, type: 'image/jpeg' | '
   let p = await paint()
   if (!(await e.drewWhole().catch(() => true))) p = await paint()
   if (!p) throw new ToolError('That page couldn’t be drawn.')
-  const want = Math.min(widest, Math.max(200, num(args, 'width') ?? 1000))
+  const want = Math.min(2000, Math.max(200, num(args, 'width') ?? 1000))
   const canvas = await draw({ width: p.width, height: p.height, items: p.items, styles: e.styles, media: e.media }, want / p.width)
   const { width: w, height: h } = canvas
-  return { text: `Page ${n} of ${total}, ${w} × ${h}.`, pictures: [await canvasPicture(canvas, type)] }
+  return { text: `Page ${n} of ${total}, ${w} × ${h}.`, pictures: [await canvasPicture(canvas)] }
 }
 
 // ── What changed, for wait_for_changes

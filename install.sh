@@ -22,7 +22,6 @@ fail() {
 nightly=no
 for arg in "$@"; do
   case "$arg" in
-    --systemd) fail "servers don't need Writan installed any more. In Writan on your own computer, open Settings › Other computers › Add a server." ;;
     --nightly) nightly=yes ;;
     *) fail "unknown option $arg. The only option is --nightly." ;;
   esac
