@@ -3,12 +3,13 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { showDialog } from '../lib/dialogs'
 import { autosaveBlock, retryAutosave, useAutosaveStatus } from '../lib/autosave'
 import { isDevCopy, isLinux, isMac, isOmarchy, isTauri, isWindows, revealInFinder, revealLabel } from '../lib/platform'
+import { focusActiveEditorIfIdle, isShown } from '../lib/editorFocus'
 import { keyLabel } from '../lib/keys'
 import { NARROW_TITLEBAR, useTileFit } from '../state/tileFit'
 import { displayPath, isRemotePath, isServerPath } from '../lib/remote'
 import { useEnabledKinds } from '../state/latex'
 import { useSettings } from '../state/settings'
-import { keysFor, withKeys } from '../state/shortcuts'
+import { keysFor, pressed, withKeys } from '../state/shortcuts'
 import { canRename, HOME_TAB_ID, SPLIT_KINDS, stripEntries, useWorkspace } from '../state/workspace'
 import type { DocKind } from '../lib/kinds'
 import { commandAvailable, pickSplit, runCommand } from '../App'
@@ -110,16 +111,95 @@ const closeEntry = (id: string, group?: string) => (group ? useWorkspace.getStat
  * window buttons sit in the tab strip, so the top of the window is one strip, as on a Mac. */
 const frameless = isTauri && (isWindows || isLinux)
 
-function AppMenuButton({ label, open, setOpen }: { label: string; open: boolean; setOpen: (at: { x: number; y: number } | null) => void }) {
+/** Where a menu opens, and the button that takes the focus back when the keyboard opened it. */
+interface MenuAt {
+  x: number
+  y: number
+  opener?: HTMLElement
+}
+
+/** File, View and Help, in order, and the keys that open each one. */
+const APP_MENUS = ['file', 'view', 'help'] as const
+type AppMenuKind = (typeof APP_MENUS)[number]
+const MENU_KEYS: Record<AppMenuKind, string> = { file: 'Alt+F', view: 'Alt+V', help: 'Alt+H' }
+
+const onMenus = () => document.activeElement?.classList.contains('app-menu-button') ?? false
+/** From the menus back to the document. */
+function leaveMenus() {
+  if (!onMenus()) return
+  ;(document.activeElement as HTMLElement).blur()
+  focusActiveEditorIfIdle()
+}
+
+/**
+ * The menus by keyboard, as in other Windows and Linux apps: Alt moves to them, and Alt+F, Alt+V
+ * and Alt+H open one. Alt again, or Esc, goes back to the document.
+ */
+function useMenuKeys(open: (kind: AppMenuKind, opener: HTMLElement) => void) {
+  const latest = useRef(open)
+  latest.current = open
+  useEffect(() => {
+    if (!frameless) return
+    const button = (kind: AppMenuKind) => document.querySelector<HTMLElement>(`.app-menu-button[data-menu='${kind}']`) ?? document.querySelector<HTMLElement>('.app-menu-button')
+    // Nothing opens over a dialog, another menu or a slideshow.
+    const busy = () => [...document.querySelectorAll('.modal-backdrop, .dialog-backdrop, .menu-backdrop, .present, .presenter')].some(isShown)
+    // Alt went down, and nothing was pressed or clicked since. Followed in the capture phase, since a
+    // shortcut that runs stops there.
+    let alone = false
+    const follow = (e: KeyboardEvent) => {
+      alone = e.key === 'Alt' && !e.ctrlKey && !e.shiftKey && !e.metaKey && (alone || !e.repeat)
+    }
+    const down = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || busy()) return
+      if (e.key === 'Escape') {
+        if (!onMenus()) return
+        // Used here, so it doesn't leave focus mode too.
+        e.preventDefault()
+        return leaveMenus()
+      }
+      const kind = APP_MENUS.find((k) => pressed(e, MENU_KEYS[k]))
+      const opener = kind && button(kind)
+      if (!opener) return
+      e.preventDefault()
+      latest.current(kind, opener)
+    }
+    const up = (e: KeyboardEvent) => {
+      if (e.key !== 'Alt' || !alone) return
+      alone = false
+      if (busy()) return
+      e.preventDefault()
+      if (onMenus()) leaveMenus()
+      else button('file')?.focus()
+    }
+    const forget = () => (alone = false)
+    window.addEventListener('keydown', follow, true)
+    window.addEventListener('keydown', down)
+    window.addEventListener('keyup', up)
+    window.addEventListener('pointerdown', forget, true)
+    window.addEventListener('wheel', forget, { capture: true, passive: true })
+    window.addEventListener('blur', forget)
+    return () => {
+      window.removeEventListener('keydown', follow, true)
+      window.removeEventListener('keydown', down)
+      window.removeEventListener('keyup', up)
+      window.removeEventListener('pointerdown', forget, true)
+      window.removeEventListener('wheel', forget, true)
+      window.removeEventListener('blur', forget)
+    }
+  }, [])
+}
+
+function AppMenuButton({ label, kind, open, setOpen }: { label: string; kind: AppMenuKind; open: boolean; setOpen: (at: MenuAt | null) => void }) {
   return (
     <button
       type="button"
+      data-menu={kind}
       className={`app-menu-button ${open ? 'open' : ''}`}
       onClick={(e) => {
         if (open) setOpen(null)
         else {
           const r = e.currentTarget.getBoundingClientRect()
-          setOpen({ x: r.left, y: r.bottom + 6 })
+          setOpen({ x: r.left, y: r.bottom + 6, opener: e.detail ? undefined : e.currentTarget })
         }
       }}
     >
@@ -146,7 +226,7 @@ function WindowControls() {
         <Minus size={15} />
       </IconButton>
       <IconButton label={maximized ? 'Restore' : 'Maximize'} className="window-control" onClick={() => void win().then((w) => w.toggleMaximize())}>
-        <Square size={12} />
+        {maximized ? <Copy size={12} className="restore-icon" /> : <Square size={12} />}
       </IconButton>
       <IconButton label="Close" className="window-control window-close" onClick={() => void win().then((w) => w.close())}>
         <X size={15} />
@@ -201,10 +281,19 @@ export function TitleBar() {
   const split = useWorkspace((s) => s.split)
   const { activate, closeTab, moveTab, newDocument, openDialog, duplicateTab, closeOthers, splitWith } = useWorkspace.getState()
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
-  const [appMenu, setAppMenu] = useState<{ kind: 'file' | 'view' | 'help'; x: number; y: number } | null>(null)
+  const [appMenu, setAppMenu] = useState<(MenuAt & { kind: AppMenuKind; fromDocument?: boolean }) | null>(null)
   // In a narrow Hyprland tile, File, View and Help fold into one button.
-  const [menuMenu, setMenuMenu] = useState<{ x: number; y: number } | null>(null)
+  const [menuMenu, setMenuMenu] = useState<MenuAt | null>(null)
   const narrow = useTileFit((s) => s.width < NARROW_TITLEBAR)
+  useMenuKeys((kind, opener) => {
+    const r = opener.getBoundingClientRect()
+    setAppMenu({ kind, x: r.left, y: r.bottom + 6, opener, fromDocument: !onMenus() })
+  })
+  const closeAppMenu = () => {
+    setAppMenu(null)
+    // Once the menu has given its button the focus, and the item picked has had its chance to take it.
+    if (appMenu?.fromDocument) requestAnimationFrame(leaveMenus)
+  }
   const kinds = useEnabledKinds()
   const [tabMenu, setTabMenu] = useState<{ x: number; y: number; id: string } | null>(null)
   const [fullscreen, setFullscreen] = useState(false)
@@ -302,16 +391,16 @@ export function TitleBar() {
               className={`app-menu-button ${menuMenu ? 'open' : ''}`}
               onClick={(e) => {
                 const r = e.currentTarget.getBoundingClientRect()
-                setMenuMenu(menuMenu ? null : { x: r.left, y: r.bottom + 6 })
+                setMenuMenu(menuMenu ? null : { x: r.left, y: r.bottom + 6, opener: e.detail ? undefined : e.currentTarget })
               }}
             >
               <Menu size={15} />
             </IconButton>
           ) : (
             <>
-              <AppMenuButton label="File" open={appMenu?.kind === 'file'} setOpen={(at) => setAppMenu(at && { kind: 'file', ...at })} />
-              <AppMenuButton label="View" open={appMenu?.kind === 'view'} setOpen={(at) => setAppMenu(at && { kind: 'view', ...at })} />
-              <AppMenuButton label="Help" open={appMenu?.kind === 'help'} setOpen={(at) => setAppMenu(at && { kind: 'help', ...at })} />
+              <AppMenuButton label="File" kind="file" open={appMenu?.kind === 'file'} setOpen={(at) => setAppMenu(at && { kind: 'file', ...at })} />
+              <AppMenuButton label="View" kind="view" open={appMenu?.kind === 'view'} setOpen={(at) => setAppMenu(at && { kind: 'view', ...at })} />
+              <AppMenuButton label="Help" kind="help" open={appMenu?.kind === 'help'} setOpen={(at) => setAppMenu(at && { kind: 'help', ...at })} />
             </>
           )}
         </div>
@@ -393,14 +482,15 @@ export function TitleBar() {
       {menuMenu && (
         <PopoverMenu
           anchor={menuMenu}
+          opener={menuMenu.opener}
           onClose={() => setMenuMenu(null)}
-          items={(['file', 'view', 'help'] as const).map((kind) => ({
+          items={APP_MENUS.map((kind) => ({
             label: { file: 'File', view: 'View', help: 'Help' }[kind],
             onSelect: () => setAppMenu({ kind, ...menuMenu }),
           }))}
         />
       )}
-      {appMenu && <PopoverMenu anchor={appMenu} onClose={() => setAppMenu(null)} items={appMenuItems()[appMenu.kind]} />}
+      {appMenu && <PopoverMenu key={appMenu.kind} anchor={appMenu} opener={appMenu.opener} onClose={closeAppMenu} items={appMenuItems()[appMenu.kind].map((item) => ({ ...item, onSelect: () => (item.onSelect(), void requestAnimationFrame(leaveMenus)) }))} />}
       {tabMenu && tabs.find((t) => t.id === tabMenu.id)?.group && (
         <PopoverMenu
           anchor={tabMenu}

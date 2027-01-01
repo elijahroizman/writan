@@ -110,6 +110,10 @@ During a [slideshow](presenting.md):
 | Extend the selection | ⇧-click, or ⇧ with an arrow key |
 | Select all text | ⌘A |
 
+## Menus on Windows and Linux
+
+Press Alt to move to **File**, or Alt+F, Alt+V and Alt+H to open **File**, **View** and **Help**.
+
 ## If a shortcut doesn't work
 
 - Shortcuts follow the characters on your keyboard. On a layout without Latin letters, such as Russian or Greek, use the key where the letter sits on a US keyboard.
