@@ -14,9 +14,9 @@ Writan has no window buttons on Omarchy. Close it with Hyprland's keys, Super+W 
 
 ## Change the launcher icon
 
-With the Omarchy theme on, Writan's icon matches Omarchy's **Papercraft** and **Arcade** icon sets. With any other Writan theme, or the **Original** set, you see Writan's own icon.
+With the Omarchy theme on, Writan's icon matches Omarchy's **Papercraft**, **Arcade** and **Cutout** icon sets. With any other Writan theme, or the **Original** set, you see Writan's own icon.
 
-The drawings are `writan.svg.tpl` in `~/.config/omarchy/icons/papercraft` and `~/.config/omarchy/icons/arcade`:
+The drawings are `writan.svg.tpl` in the folder of each set, such as `~/.config/omarchy/icons/papercraft`:
 
 - **To keep Writan's own icon**, delete the file. Writan won't put it back while you stay on the Omarchy theme.
 - **To draw your own**, edit the file and delete the comment at its top. Writan then leaves it alone.
