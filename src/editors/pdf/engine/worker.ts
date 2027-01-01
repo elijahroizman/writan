@@ -3537,13 +3537,15 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         for (const obj of texts) mod.FPDFPageObj_SetIsActive(obj, false)
         try {
           for (const f of figures) if (isBare(f)) drawFigure(f, true)
+          // (Photos are pictures of their own, and can have words in them that are text here.)
+          for (const obj of photos) mod.FPDFPageObj_SetIsActive(obj, false)
           for (const f of backdrops) {
             const box = clipToPage(f.box)
             if (box.w < 2 || box.h < 2) continue
             out.push({ box, figure: false, behind: true, ...renderRegion(pc.pagePtr, box, scaleFor(box, 2)) })
           }
         } finally {
-          for (const obj of texts) mod.FPDFPageObj_SetIsActive(obj, true)
+          for (const obj of [...texts, ...photos]) mod.FPDFPageObj_SetIsActive(obj, true)
         }
       }
       if (pictures.length) {

@@ -714,32 +714,39 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = '', 
   /** True the first time a reference is seen; a direct value is never seen before. */
   const first = (v: Value | undefined) => !isRef(v) || (!seen.has(v.r) && !!seen.add(v.r))
 
-  /** Notes the ligatures in a font's /Differences, and the other names PDFium may not know. */
-  const joined = (key: string, differences: Value[], mapped: boolean) => {
-    const letters = ligatures.get(key) ?? new Map<number, string>()
+  /** What a font's /Differences names at each code: its letters, or '' for a name that says none, and how many parts it has. */
+  const namesIn = (differences: Value[]) => {
+    const names: [code: number, text: string, parts: number][] = []
     let code = 0
     for (const v of differences) {
       if (typeof v === 'number') code = v
       else if (typeof v === 'string') {
         const parts = v.slice(1).split('.')[0].split('_').map(letterOf)
-        const known = parts.every(Boolean)
-        const text = known ? parts.join('').normalize('NFKC') : ''
-        // Subsets of one font share its name. Where they don't agree, nobody can tell which a letter is in.
-        // (One with a ToUnicode can still leave its ligatures out of it, but knows its other names.)
-        if (v !== '/.notdef' && (known ? parts.length > 1 : !mapped)) letters.set(code, (letters.get(code) ?? text) === text ? text : '')
+        if (v !== '/.notdef') names.push([code, parts.every(Boolean) ? parts.join('').normalize('NFKC') : '', parts.length])
         code++
       }
+    }
+    return names
+  }
+  /** Notes the ligatures in a font's /Differences, and the other names PDFium may not know. */
+  const joined = (key: string, differences: Value[], mapped: boolean) => {
+    const letters = ligatures.get(key) ?? new Map<number, string>()
+    for (const [code, text, parts] of namesIn(differences)) {
+      // Subsets of one font share its name. Where they don't agree, nobody can tell which a letter is in.
+      // (One with a ToUnicode can still leave its ligatures out of it, but knows its other names.)
+      if (text ? parts > 1 : !mapped) letters.set(code, (letters.get(code) ?? text) === text ? text : '')
     }
     if (letters.size) ligatures.set(key, letters)
   }
 
   /** Notes those of a font's ligatures that its ToUnicode gives one letter. */
-  const cut = async (key: string, dict: Dict) => {
-    const named = ligatures.get(key)
-    const widths = named && (await pdf.get(dict.get('Widths')))
+  const cut = async (key: string, dict: Dict, differences: Value[]) => {
+    // (This font's own: another subset can have something else at the same code.)
+    const named = new Map(namesIn(differences).flatMap(([code, text, parts]) => (text && parts > 1 ? [[code, text] as const] : [])))
+    const widths = named.size && (await pdf.get(dict.get('Widths')))
     const first = await pdf.get(dict.get('FirstChar'))
     const cmap = Array.isArray(widths) && typeof first === 'number' ? await pdf.stream(dict.get('ToUnicode')) : undefined
-    if (!named || !cmap || !Array.isArray(widths) || typeof first !== 'number') return
+    if (!cmap || !Array.isArray(widths) || typeof first !== 'number') return
     const letters = new Map<number, string>()
     const text = latin1(cmap, 0, Math.min(cmap.length, 64 * 1024))
     for (const block of text.matchAll(/beginbf(char|range)([^]*?)endbf\1/g)) {
@@ -801,7 +808,7 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = '', 
     if (!Array.isArray(differences)) return
     if (typeof base === 'string') {
       joined(fontKey(base.slice(1)), differences, dict.has('ToUnicode'))
-      if (dict.has('ToUnicode')) await cut(fontKey(base.slice(1)), dict)
+      if (dict.has('ToUnicode')) await cut(fontKey(base.slice(1)), dict, differences)
     }
     if (inFile) return
     // A font that isn't in the file draws what its encoding names, and PDFium's fonts have the Western European letters.

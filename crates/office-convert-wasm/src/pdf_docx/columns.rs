@@ -183,7 +183,10 @@ pub(super) fn arrange(items: Vec<Item>, page: &Geometry, body: f64, rtl: bool, f
     for (n, (split, mut items)) in bands.into_iter().enumerate() {
         let wanted = if split { &columns } else { &whole };
         let same = frames.last().is_some_and(|f| f.like(wanted) && f.page.width == page.width && f.page.height == page.height);
-        if !same || (n > 0 && split) {
+        // (LibreOffice sets the pages after a stretch that starts partway down one between the margins that page
+        // began with. So the next page starts a section too.)
+        let partway = n == 0 && frames.last().is_some_and(|f| f.continuous);
+        if !same || partway || (n > 0 && split) {
             let (left, right) = (wanted[0].0.max(0.0), (page.width - wanted[wanted.len() - 1].1).max(0.0));
             frames.push(Frame { page: Geometry { left, right, ..page.clone() }, columns: wanted.clone(), continuous: n > 0, gap: 1.0 });
         }

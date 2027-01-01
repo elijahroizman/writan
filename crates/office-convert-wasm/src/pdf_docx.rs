@@ -633,7 +633,7 @@ fn write_document(
                 continue;
             }
             if picture.behind {
-                pictures.push(pictures_in.len());
+                marks.push(floats::Float { b, what: floats::What::Picture(pictures_in.len()) });
                 pictures_in.push(picture);
                 continue;
             }
