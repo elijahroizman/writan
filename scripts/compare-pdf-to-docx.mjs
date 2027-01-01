@@ -7,6 +7,7 @@
 //   node scripts/compare-pdf-to-docx.mjs
 //   node scripts/compare-pdf-to-docx.mjs --save /tmp/pdf-docx-compare
 //   node scripts/compare-pdf-to-docx.mjs --pdf path/to/file.pdf [--password secret]
+//   node scripts/compare-pdf-to-docx.mjs --ai    (with the networks for tables and formulas)
 //
 // Needs a VITE_TEST_HOOKS=1 build in dist/ (or WRITAN_URL pointing at a running preview server).
 
@@ -19,12 +20,13 @@ import { chromium } from 'playwright'
 const root = path.resolve(import.meta.dirname, '..')
 
 function parseArgs(argv) {
-  const opts = { save: null, pdfs: [], password: '', only: null }
+  const opts = { save: null, pdfs: [], password: '', only: null, ai: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--save' && argv[i + 1]) opts.save = path.resolve(argv[++i])
     else if (a === '--pdf' && argv[i + 1]) opts.pdfs.push(path.resolve(argv[++i]))
     else if (a === '--password' && argv[i + 1]) opts.password = argv[++i]
+    else if (a === '--ai') opts.ai = true
     else if (a === '--only' && argv[i + 1]) opts.only = argv[++i]
   }
   return opts
@@ -428,12 +430,12 @@ try {
   const totals = { visual: 0, ink: 0, patch: 0, text: 0, count: 0 }
 
   for (const item of cases) {
-    const res = await page.evaluate(async ({ b64, password, title, wantImages }) => {
+    const res = await page.evaluate(async ({ b64, password, title, wantImages, ai }) => {
       const api = await window.__loadPdfOcrTestApi()
       const pdfBytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
 
       const t0 = performance.now()
-      const docxBytes = await api.pdfToDocx.pdfToDocx({ pdfBytes, password, title })
+      const docxBytes = await api.pdfToDocx.pdfToDocx({ pdfBytes, password, title, tableModel: ai, mathModel: ai })
       const ms = performance.now() - t0
 
       // Render every PDF page and collect all PDF text (including rotated glyphs!).
@@ -624,7 +626,7 @@ try {
         pdfEngine.destroy()
         wordEngine.dispose()
       }
-    }, { b64: item.bytes.toString('base64'), password: item.password, title: item.name, wantImages: !!opts.save })
+    }, { b64: item.bytes.toString('base64'), password: item.password, title: item.name, wantImages: !!opts.save, ai: opts.ai })
 
     const docxText = await docxPlainText(Buffer.from(res.docxB64, 'base64'))
     const textRecall = wordRecall(res.pdfTextAll, docxText)

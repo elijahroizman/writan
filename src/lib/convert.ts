@@ -171,12 +171,14 @@ export async function convertTab(tab: DocTab, target: ConvertFormat, options: Co
     // Only the pages are read: a Word copy leaves the PDF, and any signature on it, as it was.
     const pdfBytes = await readTabBytes(tab)
     const { pdfToDocx } = await import('./pdfToDocx')
+    const ai = useSettings.getState().labs.pdfToWordAi
     const bytes = await pdfToDocx({
       pdfBytes,
       password: getEditor(tab.id)?.getPassword?.() ?? '',
       layers: getEditor(tab.id)?.getLayers?.(),
       title: tab.title,
-      tableModel: useSettings.getState().labs.pdfTables,
+      tableModel: ai,
+      mathModel: ai,
       signal,
       onProgress,
       recognize: async (engine, pages, indices) => {

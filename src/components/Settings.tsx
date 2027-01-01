@@ -72,7 +72,7 @@ const PAGES: PageDef[] = [
   { id: 'ai', group: 'Collaboration', label: 'AI agents', icon: <Bot {...ic} />, keywords: 'ai agents provider model mcp claude code codex address background login' },
   // Files on the person's other computers need the app, which reaches them.
   ...(isTauri ? [{ id: 'computers' as const, group: 'Collaboration', label: 'Other computers', icon: <Monitor {...ic} />, keywords: 'other computers machines remote server pair pairing code tailscale tailnet folders files serve' }] : []),
-  { id: 'labs', group: 'App', label: 'Labs', icon: <FlaskConical {...ic} />, keywords: 'labs beta experimental experiments pdf word tables ai model tabs tabbed inspector sidebars edit document' },
+  { id: 'labs', group: 'App', label: 'Labs', icon: <FlaskConical {...ic} />, keywords: 'labs beta experimental experiments pdf word tables formulas equations math latex ai model tabs tabbed inspector sidebars edit document' },
   { id: 'updates', group: 'App', label: 'Updates', icon: <Download {...ic} />, keywords: 'updates stable nightly channel' },
   { id: 'about', group: 'App', label: 'About', icon: <Info {...ic} />, keywords: 'about version licenses open source privacy' },
 ]
@@ -799,8 +799,8 @@ function LabsPage() {
   const setLabs = useSettings((s) => s.setLabs)
   return (
     <SettingsSection title="Beta" hint="These features are experimental. They can change, break or go away at any time.">
-      <SettingsRow label="AI tables in PDF to Word" hint="When you convert a PDF to Word, a small AI model works out each table’s rows and columns. It runs on this computer, and nothing is sent anywhere.">
-        <Switch label="AI tables in PDF to Word" checked={labs.pdfTables} onChange={(pdfTables) => setLabs({ pdfTables })} />
+      <SettingsRow label="AI tables and formulas in PDF to Word" hint="Two small AI models help convert a PDF. One works out each table’s rows and columns, and the other turns LaTeX formulas into equations you can edit. They run on this computer, and nothing is sent anywhere.">
+        <Switch label="AI tables and formulas in PDF to Word" checked={labs.pdfToWordAi} onChange={(pdfToWordAi) => setLabs({ pdfToWordAi })} />
       </SettingsRow>
       <SettingsRow label="Tabs in the inspector" hint="In Word, Excel and PowerPoint, Edit has what you insert and select, and Document has the settings of the whole file.">
         <Switch label="Tabs in the inspector" checked={labs.tabbedSidebars} onChange={(tabbedSidebars) => setLabs({ tabbedSidebars })} />

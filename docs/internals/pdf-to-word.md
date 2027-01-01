@@ -30,7 +30,7 @@ There are three sources, and the rules in the Word writer always run:
 
 1. **Rules.** Drawn lines and aligned text (`find_ruled_tables` and `find_tables`).
 2. **Row hints.** Tablextract suggests rows from PDFium's text and lines (`src/editors/pdf/engine/tableHints.ts`). It only settles where rows end. Text and formatting still come from PDFium.
-3. **A network**, with **AI tables in PDF to Word** on in Settings. `best_tables` keeps the rules' reading only where it has all the same words and follows the drawn lines clearly better.
+3. **A network**, with **AI tables and formulas in PDF to Word** on in **Settings › Labs**. `best_tables` keeps the rules' reading only where it has all the same words and follows the drawn lines clearly better.
 
 Tablextract keeps a lot of memory. It runs in a worker of its own, only on pages that may have a table, and ends before the document is written. The PDF engine closes before that step too, because writing takes the most memory.
 
@@ -57,23 +57,23 @@ Some journals' fonts call signs by other letters, so a minus sign reads as `2`. 
 
 ## The two networks
 
-Both are small, run on the person's computer, and load only when needed. Without their file, conversion still works: tables come from the rules, and formulas come out as text.
+Both are small, run on the person's computer, and load only when needed. One Labs switch, **AI tables and formulas in PDF to Word**, turns both on. It starts off. Without them, or without their files, conversion still works: tables come from the rules, and formulas come out as text.
 
-**Formulas** (`src/lib/mathModel.bin`, read by `crates/office-convert-wasm/src/pdf_docx/math.rs`) load when a page has a math font.
+**Formulas** (`src/lib/mathModel.bin`, read by `crates/office-convert-wasm/src/pdf_docx/math.rs`) load when the switch is on and a page has a math font.
 
 - One part marks which characters are in a formula. The other writes the formula's structure by pointing at its symbols.
 - It can't invent a symbol. `Grammar` lets each one be used once and holds the structure to the page: a numerator is above its line.
 - What a symbol is comes from a table of TeX fonts' codes, never from the network. Math set in pictures of letters (Type 3 fonts) with no names can't be read.
 
-**Tables** (`src/lib/tableModel.bin`, read by `crates/office-convert-wasm/src/pdf_docx/net.rs`) load when the setting is on.
+**Tables** (`src/lib/tableModel.bin`, read by `crates/office-convert-wasm/src/pdf_docx/net.rs`) load when the switch is on.
 
 - It sees where words and lines are, and how much of each word is digits, letters or capitals. It never sees the text.
-- It's behind a Labs switch because it takes 0.15 to 0.3 seconds a page on a laptop from 2017.
+- It takes 0.15 to 0.3 seconds a page on a laptop from 2017.
 
 The networks' inputs are computed twice, in Rust and in the Python that trains them. If you change one, change the other and train again. The training code and steps are in [math-model](../../crates/office-convert-wasm/math-model/README.md) and [table-model](../../crates/office-convert-wasm/table-model/README.md).
 
 ## Measuring a change
 
-`node scripts/compare-pdf-to-docx.mjs` converts a set of PDFs, draws the PDF and the Word pages, and reports how alike they look, how much text survived, whether page counts match, and the time. `--pdf <file>` adds your own, and `--save <folder>` keeps the pictures. It needs a build made with `VITE_TEST_HOOKS=1`.
+`node scripts/compare-pdf-to-docx.mjs` converts a set of PDFs, draws the PDF and the Word pages, and reports how alike they look, how much text survived, whether page counts match, and the time. `--ai` turns the networks on, `--pdf <file>` adds your own, and `--save <folder>` keeps the pictures. It needs a build made with `VITE_TEST_HOOKS=1`.
 
 Run it before and after, and look at the pictures: a better score on one kind of table often costs another. `tests/stress/ui/pdf-to-word.mjs` checks conversion in the app.

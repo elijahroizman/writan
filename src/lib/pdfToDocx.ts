@@ -20,6 +20,8 @@ export interface PdfToDocxOptions {
   title?: string
   /** Finds tables with the network as well as by their borders and alignment. */
   tableModel?: boolean
+  /** Makes formulas in TeX's fonts equations, with a network. Without it they're text. */
+  mathModel?: boolean
   signal?: AbortSignal
   onProgress?: (message: string) => void
   /** Recognizes the text of the given pages (scans) with the conversion's own PDF engine. */
@@ -78,8 +80,8 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
       return await ocrResultsToDocx(results, opts.title, { width: pages[0].width, height: pages[0].height }, signal)
     }
 
-    // Pages with math in them send its symbols too, and a network reads the formulas.
-    const math = stats.some((stat) => stat.math)
+    // The network that reads formulas needs the symbols of pages with math in them.
+    const math = !!opts.mathModel && stats.some((stat) => stat.math)
     const out: PageOut[] = []
     const hints: Promise<TableHint[] | undefined>[] = []
     const media: Uint8Array[] = []
