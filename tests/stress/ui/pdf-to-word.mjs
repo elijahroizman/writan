@@ -73,16 +73,16 @@ try {
   // The Word editor shows it.
   await page.locator('.docx-page').first().waitFor()
 
-  // Labs has the network find tables, and only then is it loaded.
+  // Labs has networks read tables and formulas, and only then are they loaded.
   assert.deepEqual(models, [], 'The table model stays on the server while its switch is off')
   await page.keyboard.press('Control+,')
   await page.locator('.settings').getByText('Labs', { exact: true }).first().click()
-  const labs = page.getByRole('switch', { name: 'AI tables in PDF to Word' })
+  const labs = page.getByRole('switch', { name: 'AI tables and formulas in PDF to Word' })
   await labs.waitFor()
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT })
   assert.equal(await labs.getAttribute('aria-checked'), 'false', 'It starts off')
   await labs.click()
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.settings')).labs.pdfTables), true, 'The switch is remembered')
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.settings')).labs.pdfToWordAi), true, 'The switch is remembered')
   const again = await page.evaluate(async () => {
     const { convert } = await window.__loadPdfOcrTestApi()
     const tab = window.__workspace.useWorkspace.getState().tabs.find((t) => t.kind === 'pdf')
@@ -99,16 +99,28 @@ try {
   // A paper TeX made: its formulas are equations, and nothing of it is a picture.
   assert.deepEqual(mathModels, [], 'The math model stays on the server until a page has a math font')
   const paper = [...readFileSync(new URL('../samples/formulas.pdf', import.meta.url))]
-  const math = await page.evaluate(async (bytes) => {
-    const { pdfToDocx } = await window.__loadPdfOcrTestApi()
-    return Array.from(await pdfToDocx.pdfToDocx({ pdfBytes: new Uint8Array(bytes), title: 'Formulas' }))
-  }, paper)
+  const convertPaper = async () => {
+    const bytes = await page.evaluate(async (paper) => {
+      const { convert } = await window.__loadPdfOcrTestApi()
+      const ws = window.__workspace.useWorkspace
+      if (!ws.getState().tabs.some((t) => t.title.startsWith('Formulas'))) ws.getState().openUnsaved(new Uint8Array(paper), 'Formulas.pdf')
+      const { bytes } = await convert.convertTab(ws.getState().tabs.find((t) => t.title.startsWith('Formulas')), 'docx')
+      return Array.from(bytes)
+    }, paper)
+    const zip = await JSZip.loadAsync(Buffer.from(bytes))
+    return { zip, xml: await zip.file('word/document.xml').async('string') }
+  }
+  const { zip: mathZip, xml: mathXml } = await convertPaper()
   assert.equal(mathModels.length, 1, 'The conversion loads the math model')
-  const mathZip = await JSZip.loadAsync(Buffer.from(math))
-  const mathXml = await mathZip.file('word/document.xml').async('string')
   assert.ok(mathXml.match(/<m:oMath[ >]/g)?.length > 100, 'Its formulas are equations')
   assert.ok(/<m:rad>/.test(mathXml) && /<m:nary>/.test(mathXml) && /<m:f>/.test(mathXml), 'With roots, sums and fractions')
   assert.deepEqual(Object.keys(mathZip.files).filter((name) => name.startsWith('word/media/')), [], 'It has no pictures')
+  await labs.click()
+  const loaded = models.length + mathModels.length
+  const { xml: plainXml } = await convertPaper()
+  assert.doesNotMatch(plainXml, /<m:oMath[ >]/, 'With the switch off they stay text')
+  assert.ok(text(plainXml).length > 2000, 'And the words are there')
+  assert.equal(models.length + mathModels.length, loaded, 'And no model loads')
   console.log('PASS formulas become equations')
 
   let media = 0

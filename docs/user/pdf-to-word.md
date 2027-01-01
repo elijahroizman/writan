@@ -17,7 +17,6 @@ Lines and pages end where the PDF's do as far as possible, and these become real
 - **Text**, in its fonts, sizes, colors and links, joined into paragraphs, headings and lists.
 - **Columns**, as Word columns. Text runs from one to the next as you edit.
 - **Tables**, with their column widths, row heights, borders and shading. You can add rows and columns.
-- **Formulas** from PDFs made with LaTeX, as [equations](equations.md) you can edit.
 - **Form fields**, which you can still fill in.
 - **Pictures and drawings**, in their places. The labels on a chart or drawing usually become text boxes over it.
 
@@ -25,20 +24,23 @@ Text typed on the PDF becomes text boxes. Stamps, signatures, drawings and highl
 
 Scanned pages are read with [text recognition](text-recognition.md) first. Check that the right languages are chosen before you convert.
 
-## Get better tables
+## Get better tables and formulas
 
-Tables with few or no lines are hard to tell from other text. If they come out wrong, turn on **AI tables in PDF to Word** in **Settings › Labs** and convert again. A small AI model on your computer then works out each table's rows and columns. It's a beta.
+Turn on **AI tables and formulas in PDF to Word** in **Settings › Labs**, then convert again. It uses two small AI models that run on your computer, and it's a beta:
+
+- **Tables** with few or no lines are hard to tell from other text. One model works out each table's rows and columns.
+- **Formulas** from PDFs made with LaTeX become [equations](equations.md) you can edit. Without the switch they come out as plain text, so fractions and roots lose their shape.
 
 ## Check the result
 
 The copy is made for editing, so it won't match the PDF exactly. Before you rely on it, look at:
 
-- **Formulas.** Long ones can come out wrong.
+- **Formulas.** Without the Labs switch they're plain text. With it, long ones can come out wrong.
 - **Tables without lines.** Cells can be split or joined in the wrong place.
 - **Page ends.** Fonts that don't come with Word are replaced with similar ones, which can move a line to the next page.
 
 ## Limits
 
-- Formulas are read only from PDFs that use LaTeX's math fonts. In some old PDFs those fonts are pictures of letters, and symbols can go missing.
+- Formulas become equations only from PDFs that use LaTeX's math fonts. In some old PDFs those fonts are pictures of letters, and symbols can go missing.
 - A form field where several answers are picked becomes plain text, since Word's lists hold one.
 - When every page is a scan, you get the text the recognition reads, not the pictures or the exact layout. Blank pages are left out.

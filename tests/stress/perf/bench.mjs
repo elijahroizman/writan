@@ -4796,7 +4796,7 @@ try {
       const res = await fetch(`/__fs?path=${encodeURIComponent(file)}`)
       if (!res.ok) throw new Error(`Failed to read ${file}: ${res.status}`)
       const pdfBytes = new Uint8Array(await res.arrayBuffer())
-      const phase = await window.__perfProbe.measure(() => pdfToDocx.pdfToDocx({ pdfBytes, title: 'dense-layout', tableModel: model === 'tableModel' }))
+      const phase = await window.__perfProbe.measure(() => pdfToDocx.pdfToDocx({ pdfBytes, title: 'dense-layout', tableModel: model === 'tableModel', mathModel: model === 'mathModel' }))
       const bytes = phase.result
       if (bytes.length < 1000 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new Error('Expected a DOCX zip')
       // Whether this build has the network at all: main may not.

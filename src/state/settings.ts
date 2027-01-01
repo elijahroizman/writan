@@ -35,8 +35,8 @@ export interface SidebarConfig {
 
 /** Features still being tried out, on the Labs page. All start off. */
 export interface LabsSettings {
-  /** Converting a PDF to Word finds tables with the network in `lib/tableModel.bin`. */
-  pdfTables: boolean
+  /** Converting a PDF to Word uses the networks in `lib/tableModel.bin` and `lib/mathModel.bin`, for tables and formulas. */
+  pdfToWordAi: boolean
   /** The Office inspectors have an Edit and a Document tab, and other blocks. */
   tabbedSidebars: boolean
 }
@@ -356,7 +356,7 @@ export const DEFAULT_SETTINGS: Settings = {
   recentDays: 30,
   sidebars: validateSidebars(INSPECTOR_BLOCKS),
   tabbedSidebars: null,
-  labs: { pdfTables: false, tabbedSidebars: false },
+  labs: { pdfToWordAi: false, tabbedSidebars: false },
 }
 
 const KEY = 'workspace.settings'
@@ -390,7 +390,8 @@ function load(): Settings {
     const stored = validateSidebars(INSPECTOR_BLOCKS, parsed.sidebars)
     const sidebars = version < VERSION ? upgradeSidebars(stored, parsed.sidebars, version) : stored
     const on = (lab: keyof LabsSettings) => isRecord(parsed.labs) && parsed.labs[lab] === true
-    const labs = { pdfTables: on('pdfTables'), tabbedSidebars: on('tabbedSidebars') }
+    // It was `pdfTables` when it was only for tables.
+    const labs = { pdfToWordAi: on('pdfToWordAi') || (isRecord(parsed.labs) && parsed.labs.pdfTables === true), tabbedSidebars: on('tabbedSidebars') }
     const tabbed = version === 5 ? parsed.sidebars : parsed.tabbedSidebars
     const tabbedSidebars = isRecord(tabbed) ? validateSidebars(TABBED_BLOCKS, tabbed) : labs.tabbedSidebars ? addTabs(sidebars) : null
     if (!isRecord(parsed.autosave)) return { ...DEFAULT_SETTINGS, appIcon, previewDelay, history, recentDays, sidebars, tabbedSidebars, labs }
