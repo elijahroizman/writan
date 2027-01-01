@@ -348,6 +348,13 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>>
         // For a changed interface, which isn't built knowing it (`isDevCopy` in lib/platform.ts).
         builder = builder.initialization_script("window.__writanDevCopy = true;");
     }
+    // For Paste in a menu: WebView2 otherwise asks whether "tauri.localhost" may see the clipboard.
+    // A video's player still can't read it. Linux reads it in clipboard.rs instead, since WebKitGTK
+    // would let the player.
+    #[cfg(windows)]
+    {
+        builder = builder.enable_clipboard_access();
+    }
     builder
         .visible(false)
         .on_new_window(move |url, features| crate::audience::open(&handle, url.as_str(), features))

@@ -432,6 +432,7 @@ pub fn run() {
             headless::headless_print,
             headless::headless_done,
             clipboard::clipboard_picture,
+            clipboard::clipboard_text,
             cli::cli_status,
             cli::cli_install,
             cli::cli_uninstall,

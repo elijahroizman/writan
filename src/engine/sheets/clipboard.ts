@@ -3,6 +3,8 @@
 // can't: there the page gets only the text, so the rest comes from here while it's sure to be the
 // same copy.
 
+import { clipboardText } from '../../lib/platform'
+
 export interface SheetClipboard {
   text: string
   /** `ClipboardRange` in Rust, as JSON. */
@@ -61,7 +63,7 @@ export async function readClipboard(): Promise<SheetClipboard | null | 'unreadab
   // Asking for permission can itself take the focus.
   const sure = last?.sure
   try {
-    const text = await navigator.clipboard.readText()
+    const text = await clipboardText()
     return text ? { text, spreadsheet: copiedWith(text, sure) } : null
   } catch {
     return last && sure ? last.data : 'unreadable'
