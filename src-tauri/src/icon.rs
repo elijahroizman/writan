@@ -11,7 +11,8 @@
 //! stays after Writan quits:
 //! - macOS sets (or clears) a custom icon on the `.app` bundle via `NSWorkspace`, without touching
 //!   the bundle's signed contents.
-//! - Linux writes user-level overrides into `$XDG_DATA_HOME/icons/hicolor` (`writan.png`).
+//! - Linux writes user-level overrides into `$XDG_DATA_HOME/icons/hicolor` (`writan.png`) and has
+//!   the desktop load them (`announce_linux_icon`).
 //! - Windows writes a content-hashed `.ico` into Writan's config folder and points existing Writan
 //!   shortcuts (Start Menu, Desktop, pinned taskbar) at it.
 //!
@@ -147,21 +148,29 @@ pub async fn set_app_icon<R: tauri::Runtime>(
             let _ = image;
             set_windows_icons(&app, &rgba, width, height)?
         };
+        #[cfg(windows)]
+        let mut pins = Vec::new();
         if !tauri::is_dev() {
             if let Some(config_dir) = config_dir {
-                let _ = tauri::async_runtime::spawn_blocking(move || {
+                let done = tauri::async_runtime::spawn_blocking(move || {
                     let _guard = SYNC.lock();
                     #[cfg(target_os = "linux")]
                     persist_linux_icon(&config_dir, is_default, &bytes, &rgba, width, height);
                     #[cfg(windows)]
-                    persist_windows_icon(&config_dir, is_default, &bytes, &rgba, width, height);
+                    persist_windows_icon(&config_dir, is_default, &bytes, &rgba, width, height)
                 })
                 .await;
+                #[cfg(target_os = "linux")]
+                let _ = done;
+                #[cfg(windows)]
+                if let Ok(changed) = done {
+                    pins = changed;
+                }
             }
         }
         // After the shortcuts have the new icon: the taskbar takes it from them.
         #[cfg(windows)]
-        refresh_taskbar_buttons(&app, windows);
+        refresh_taskbar_buttons(&app, windows, pins);
         Ok(())
     }
 }
@@ -645,16 +654,48 @@ pub(crate) fn dev_copy_icons() -> Vec<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn xdg_hicolor_dir() -> Option<PathBuf> {
-    let data_home = std::env::var_os("XDG_DATA_HOME")
+fn xdg_data_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| {
             std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .map(|home| home.join(".local/share"))
-        })?;
-    Some(data_home.join("icons/hicolor"))
+        })
+}
+
+#[cfg(target_os = "linux")]
+fn xdg_hicolor_dir() -> Option<PathBuf> {
+    Some(xdg_data_home()?.join("icons/hicolor"))
+}
+
+/// Has the desktop's dock, taskbar and launcher load the icon again. They keep the one they have
+/// until something makes them look, and each listens for something else.
+#[cfg(target_os = "linux")]
+fn announce_linux_icon() {
+    use gtk::{gio, glib::prelude::ToVariant};
+
+    // KDE Plasma: what its own settings send after an icon change, with the group (0, the desktop).
+    if let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
+        let _ = bus.emit_signal(
+            None,
+            "/KIconLoader",
+            "org.kde.KIconLoader",
+            "iconChanged",
+            Some(&(0i32,).to_variant()),
+        );
+        let _ = bus.flush_sync(gio::Cancellable::NONE);
+    }
+    // GNOME looks at the icon folders again when it next needs an icon, which it does after any
+    // change in the folder of the user's apps. It waits five seconds first.
+    if let Some(apps) = xdg_data_home().map(|data| data.join("applications")) {
+        let nudge = apps.join(format!(".{}-icon", crate::identity::COMMAND));
+        let _ = std::fs::create_dir_all(&apps);
+        let _ = std::fs::write(&nudge, "");
+        let _ = std::fs::remove_file(&nudge);
+    }
+    crate::omarchy_icons::reload();
 }
 
 #[cfg(target_os = "linux")]
@@ -683,6 +724,7 @@ fn persist_linux_icon(
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+        announce_linux_icon();
     }
 }
 
@@ -766,8 +808,17 @@ fn set_windows_icons<R: tauri::Runtime>(
 /// `persist_windows_icon` changes the shortcut. Moving the window to another app ID and back makes
 /// the taskbar build the button again. The ID it ends on is the one the installer gives Writan's
 /// shortcuts, so the button stays with a pinned Writan.
+///
+/// `pins` are the pinned shortcuts with Writan's icon. `save_icon` tells the taskbar about each,
+/// and that's enough once a pin has had an icon of its own. The first change from the executable's
+/// icon only shows after the shortcut is saved again a few seconds later: after two seconds it
+/// didn't, after three it did.
 #[cfg(windows)]
-fn refresh_taskbar_buttons<R: tauri::Runtime>(app: &tauri::AppHandle<R>, windows: Vec<isize>) {
+fn refresh_taskbar_buttons<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    windows: Vec<isize>,
+    pins: Vec<PathBuf>,
+) {
     let app_id = app.config().identifier.clone();
     let app = app.clone();
     let _ = std::thread::Builder::new()
@@ -783,9 +834,20 @@ fn refresh_taskbar_buttons<R: tauri::Runtime>(app: &tauri::AppHandle<R>, windows
             };
             // Explorer takes a moment to read a changed shortcut's icon: half a second after the
             // change, a button built again could still get the old one; three seconds after, it
-            // got the new one (Windows 11 24H2). The taskbar has to see the window leave before
-            // it comes back.
-            std::thread::sleep(std::time::Duration::from_secs(3));
+            // got the new one (Windows 11 24H2). The fourth second is to spare. The taskbar has to
+            // see the window leave before it comes back.
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            if !pins.is_empty() {
+                let _guard = SYNC.lock();
+                let _com = ComGuard::new();
+                for pin in &pins {
+                    // With the icon it has now, in case another was chosen since.
+                    if let Some(shortcut) = Shortcut::open(pin) {
+                        let (icon, index) = shortcut.icon();
+                        shortcut.save_icon(Path::new(&icon), index, true);
+                    }
+                }
+            }
             set(format!("{app_id}.icon"));
             std::thread::sleep(std::time::Duration::from_millis(400));
             set(app_id);
@@ -1006,6 +1068,122 @@ fn cleanup_stale_windows_icos(icons_dir: &Path, keep: Option<&Path>) {
     }
 }
 
+/// COM on this thread, for shortcuts.
+#[cfg(windows)]
+struct ComGuard(bool);
+
+#[cfg(windows)]
+impl ComGuard {
+    fn new() -> Self {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        Self(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}
+
+#[cfg(windows)]
+fn to_wide(s: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+fn from_wide_buf(buf: &[u16]) -> String {
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len])
+}
+
+/// A `.lnk` file opened for changing its icon.
+#[cfg(windows)]
+struct Shortcut {
+    path: Vec<u16>,
+    link: windows::Win32::UI::Shell::IShellLinkW,
+    file: windows::Win32::System::Com::IPersistFile,
+}
+
+#[cfg(windows)]
+impl Shortcut {
+    fn open(path: &Path) -> Option<Self> {
+        use windows::Win32::System::Com::{
+            CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM,
+        };
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+        use windows_core::{Interface, PCWSTR};
+
+        let path = to_wide(path.as_os_str());
+        unsafe {
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+            let file: IPersistFile = link.cast().ok()?;
+            // STGM_READWRITE = 0x00000002
+            file.Load(PCWSTR(path.as_ptr()), STGM(2)).ok()?;
+            Some(Self { path, link, file })
+        }
+    }
+
+    fn target(&self) -> Option<String> {
+        let mut buf = [0u16; 1024];
+        unsafe { self.link.GetPath(&mut buf, std::ptr::null_mut(), 0) }.ok()?;
+        Some(from_wide_buf(&buf))
+    }
+
+    /// The icon's file and its index there. Empty when the shortcut has its target's.
+    fn icon(&self) -> (String, i32) {
+        let mut buf = [0u16; 1024];
+        let mut index = 0i32;
+        match unsafe { self.link.GetIconLocation(&mut buf, &mut index) } {
+            Ok(()) => (from_wide_buf(&buf), index),
+            Err(_) => (String::new(), 0),
+        }
+    }
+
+    /// Saves the shortcut with this icon and tells Explorer. Returns whether it was saved.
+    fn save_icon(&self, icon: &Path, index: i32, pinned: bool) -> bool {
+        use windows::Win32::UI::Shell::{
+            SHChangeNotify, SHCNE_RENAMEITEM, SHCNE_UPDATEITEM, SHCNF_FLUSH, SHCNF_PATHW,
+        };
+        use windows_core::PCWSTR;
+
+        let icon = to_wide(icon.as_os_str());
+        let path = self.path.as_ptr();
+        unsafe {
+            if self
+                .link
+                .SetIconLocation(PCWSTR(icon.as_ptr()), index)
+                .is_err()
+                || self.file.Save(PCWSTR(path), true).is_err()
+            {
+                return false;
+            }
+            // Flush: Explorer has read the new icon before the taskbar is asked to.
+            let flags = SHCNF_PATHW | SHCNF_FLUSH;
+            SHChangeNotify(SHCNE_UPDATEITEM, flags, Some(path.cast()), None);
+            // A pinned button ignores that. Being told that the pin was renamed, here to its own
+            // name, makes the taskbar read it again (Windows 11). Really renaming it makes Explorer
+            // add a second pin.
+            if pinned {
+                SHChangeNotify(
+                    SHCNE_RENAMEITEM,
+                    flags,
+                    Some(path.cast()),
+                    Some(path.cast()),
+                );
+            }
+        }
+        true
+    }
+}
+
+/// Writes the icon and points Writan's shortcuts at it. Returns the pinned ones for
+/// `refresh_taskbar_buttons` to save again.
 #[cfg(windows)]
 fn persist_windows_icon(
     config_dir: &Path,
@@ -1014,37 +1192,12 @@ fn persist_windows_icon(
     rgba: &[u8],
     width: u32,
     height: u32,
-) {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
-        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM,
-    };
+) -> Vec<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{
-        FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_RoamingAppData, IShellLinkW, SHChangeNotify,
-        SHGetKnownFolderPath, ShellLink, KNOWN_FOLDER_FLAG, SHCNE_UPDATEITEM, SHCNF_FLUSH,
-        SHCNF_PATHW,
+        FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_RoamingAppData, SHGetKnownFolderPath,
+        KNOWN_FOLDER_FLAG,
     };
-    use windows_core::{Interface, PCWSTR};
-
-    struct ComGuard(bool);
-    impl Drop for ComGuard {
-        fn drop(&mut self) {
-            if self.0 {
-                unsafe { CoUninitialize() };
-            }
-        }
-    }
-
-    fn to_wide(s: &OsStr) -> Vec<u16> {
-        s.encode_wide().chain(std::iter::once(0)).collect()
-    }
-
-    fn from_wide_buf(buf: &[u16]) -> String {
-        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        String::from_utf16_lossy(&buf[..len])
-    }
 
     fn known_folder(id: &windows_core::GUID) -> Option<PathBuf> {
         unsafe {
@@ -1055,8 +1208,9 @@ fn persist_windows_icon(
         }
     }
 
+    let mut pins = Vec::new();
     let Ok(exe_path) = std::env::current_exe() else {
-        return;
+        return pins;
     };
     let exe_norm = normalize_win_path(&exe_path.to_string_lossy());
     let icons_dir = config_dir.join(WIN_ICONS_DIR);
@@ -1066,21 +1220,21 @@ fn persist_windows_icon(
         let hash = sha256_hex(source_png);
         match write_windows_ico(&icons_dir, &hash, rgba, width, height) {
             Ok(p) => Some(p),
-            Err(_) => return,
+            Err(_) => return pins,
         }
     };
 
-    let com_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    let _com = ComGuard(com_hr.is_ok());
+    let _com = ComGuard::new();
 
+    // Each with whether it's pinned to the taskbar.
     let mut shortcuts = Vec::new();
     let shortcut = format!("{}.lnk", crate::identity::APP);
     if let Some(programs) = known_folder(&FOLDERID_Programs) {
-        shortcuts.push(programs.join(&shortcut));
-        shortcuts.push(programs.join(crate::identity::APP).join(&shortcut));
+        shortcuts.push((programs.join(&shortcut), false));
+        shortcuts.push((programs.join(crate::identity::APP).join(&shortcut), false));
     }
     if let Some(desktop) = known_folder(&FOLDERID_Desktop) {
-        shortcuts.push(desktop.join(&shortcut));
+        shortcuts.push((desktop.join(&shortcut), false));
     }
     if let Some(roaming) = known_folder(&FOLDERID_RoamingAppData) {
         let taskbar = roaming.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
@@ -1092,7 +1246,7 @@ fn persist_windows_icon(
                     .and_then(|e| e.to_str())
                     .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
                 {
-                    shortcuts.push(path);
+                    shortcuts.push((path, true));
                 }
             }
         }
@@ -1100,67 +1254,33 @@ fn persist_windows_icon(
 
     let target_icon = ico_path.as_deref().unwrap_or(&exe_path);
     let target_icon_norm = normalize_win_path(&target_icon.to_string_lossy());
-    let target_icon_wide = to_wide(target_icon.as_os_str());
 
-    for lnk_path in shortcuts {
+    for (lnk_path, pinned) in shortcuts {
         if !lnk_path.is_file() {
             continue;
         }
-        let lnk_wide = to_wide(lnk_path.as_os_str());
-        unsafe {
-            let Ok(link): windows_core::Result<IShellLinkW> =
-                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
-            else {
-                continue;
-            };
-            let Ok(persist): windows_core::Result<IPersistFile> = link.cast() else {
-                continue;
-            };
-            // STGM_READWRITE = 0x00000002
-            if persist.Load(PCWSTR(lnk_wide.as_ptr()), STGM(2)).is_err() {
-                continue;
-            }
-            let mut target_buf = [0u16; 1024];
-            if link
-                .GetPath(&mut target_buf, std::ptr::null_mut(), 0)
-                .is_err()
-            {
-                continue;
-            }
-            if normalize_win_path(&from_wide_buf(&target_buf)) != exe_norm {
-                continue;
-            }
-
-            let mut icon_buf = [0u16; 1024];
-            let mut icon_index = 0i32;
-            let current_icon = if link.GetIconLocation(&mut icon_buf, &mut icon_index).is_ok() {
-                from_wide_buf(&icon_buf)
-            } else {
-                String::new()
-            };
-
-            if !should_update_shortcut_icon(&current_icon, &exe_path, &icons_dir, is_default) {
-                continue;
-            }
-            if normalize_win_path(&current_icon) == target_icon_norm && icon_index == 0 {
-                continue;
-            }
-
-            if link
-                .SetIconLocation(PCWSTR(target_icon_wide.as_ptr()), 0)
-                .is_ok()
-                && persist.Save(PCWSTR(lnk_wide.as_ptr()), true).is_ok()
-            {
-                // Flush: Explorer has read the new icon before the taskbar is asked to.
-                SHChangeNotify(
-                    SHCNE_UPDATEITEM,
-                    SHCNF_PATHW | SHCNF_FLUSH,
-                    Some(lnk_wide.as_ptr() as *const core::ffi::c_void),
-                    None,
-                );
-            }
+        let Some(shortcut) = Shortcut::open(&lnk_path) else {
+            continue;
+        };
+        if shortcut.target().map(|t| normalize_win_path(&t)) != Some(exe_norm.clone()) {
+            continue;
+        }
+        let (current_icon, icon_index) = shortcut.icon();
+        if !should_update_shortcut_icon(&current_icon, &exe_path, &icons_dir, is_default) {
+            continue;
+        }
+        // A pin with the right icon is saved all the same: if Writan quit before
+        // `refresh_taskbar_buttons` was done with it, its button shows the old one, and takes both
+        // saves to change.
+        let has_icon = normalize_win_path(&current_icon) == target_icon_norm && icon_index == 0;
+        if has_icon && (!pinned || is_default) {
+            continue;
+        }
+        if shortcut.save_icon(target_icon, 0, pinned) && pinned {
+            pins.push(lnk_path);
         }
     }
 
     cleanup_stale_windows_icos(&icons_dir, ico_path.as_deref());
+    pins
 }
