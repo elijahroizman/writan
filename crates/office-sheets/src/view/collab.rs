@@ -837,7 +837,7 @@ impl SheetsView {
         main_first(&mut steps);
         self.shrink_anew(&mut steps);
         let (mut done, mut stays) = (Vec::new(), true);
-        if steps.iter().any(|s| matches!(s, CStep::Grow(growth) if self.row_in_use(growth))) {
+        if self.keeps_row(&steps) {
             // It stays, as rows that were put in do.
         } else if !mixed || self.refit(&mut steps, made, whole) {
             collab::Replayed { done, stays } = collab::replay(self, &steps, whole);
@@ -2519,6 +2519,19 @@ impl SheetsView {
         let but: std::collections::HashSet<CellRef> = cells.iter().map(|c| c.0).collect();
         let mut rows = self.sheets()[sheet].rows.iter().flat_map(|r| r.cells.iter().map(|c| (CellRef::new(r.index, c.col), c)));
         rows.any(|(at, c)| renamed.covers(at) && !but.contains(&at) && c.formula.as_deref().is_some_and(|f| renamed.misses(f, true)))
+    }
+
+    /// Whether the row that `steps`, past [`Self::shrink_anew`], would take out of a protected sheet's table has to stay: someone
+    /// has filled it in, or it isn't the last one now.
+    fn keeps_row(&self, steps: &[CStep]) -> bool {
+        let growth = steps.iter().find_map(|s| match s {
+            CStep::Grow(growth) if growth.undone && !growth.locks.is_empty() => Some(growth),
+            _ => None,
+        });
+        let Some(growth) = growth else { return false };
+        let live = self.doc.package.as_ref().and_then(|pkg| pkg.part(&growth.part).ok());
+        let last = |s: &CStep| matches!(s, CStep::Part { name, before, .. } if *name == growth.part && Some(before.as_slice()) == live);
+        !steps.iter().any(last) || self.row_in_use(growth, false)
     }
 
     /// Makes undoing a growth in `steps` go by the table as it is now, as others can have had it grow too. What they typed over
@@ -4205,7 +4218,7 @@ impl Shared for SheetsView {
             "part" if grows && alone => Some(step).filter(|s| self.still_grows(s)).and_then(|s| self.take_part(s, all, after)),
             _ if grows && !alone => growing.and_then(|g| self.take_grown(g, step, all)),
             "grow" => {
-                let growth = Growth::deserialize(&step["growth"]).ok().filter(|growth| !self.row_in_use(growth))?;
+                let growth = Growth::deserialize(&step["growth"]).ok().filter(|growth| alone || !self.row_in_use(growth, true))?;
                 self.growing = (!growth.undone).then(|| Growing::Part(growth.clone()));
                 Some(CStep::Grow(growth))
             }
@@ -9078,16 +9091,18 @@ mod tests {
 
     #[test]
     fn a_protected_table_has_the_row_others_still_use_after_an_undo() {
-        let mut room = protected(2);
-        assert!(room.views[0].add_table_row(0, at("D4")));
-        room.sync();
-        assert!(room.views[1].add_table_row(0, at("D5")));
-        set(&mut room, 1, "B6", "1");
-        room.views[0].undo();
-        room.sync();
-        assert_eq!(range_of(&room), "B2:D6");
-        assert_eq!(["D5", "D6"].map(|c| room.views[0].cell_info(0, at(c)).display), ["0.00", "0.00"]);
-        assert_eq!(open_cells(&room.views[0], "B5 C5 D5 B6 C6 D6"), [true, true, false, true, true, false]);
+        for text in ["1", ""] {
+            let mut room = protected(2);
+            assert!(room.views[0].add_table_row(0, at("D4")));
+            room.sync();
+            assert!(room.views[1].add_table_row(0, at("D5")));
+            set(&mut room, 1, "B6", text);
+            assert!(!room.views[0].undo());
+            room.sync();
+            assert_eq!(range_of(&room), "B2:D6");
+            assert_eq!(["D5", "D6"].map(|c| room.views[0].cell_info(0, at(c)).display), ["0.00", "0.00"]);
+            assert_eq!(open_cells(&room.views[0], "B5 C5 D5 B6 C6 D6"), [true, true, false, true, true, false]);
+        }
     }
 
     /// Three people add rows to a protected table, fill them in, put rows in and take their changes back.

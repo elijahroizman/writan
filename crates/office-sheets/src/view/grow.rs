@@ -279,15 +279,16 @@ impl SheetsView {
     }
 
     /// Whether someone has filled in the row that undoing one from [`Self::add_table_row`] would take. What they typed would be
-    /// left under the table in locked cells, where nobody can take it out and no other row can go.
-    pub(super) fn row_in_use(&self, growth: &Growth) -> bool {
+    /// left under the table in locked cells, where nobody can take it out and no other row can go. It's the table's last row,
+    /// or with `gone`, as the table is without it already, the one under that.
+    pub(super) fn row_in_use(&self, growth: &Growth, gone: bool) -> bool {
         if !growth.undone || growth.locks.is_empty() {
             return false;
         }
         let xml = self.doc.package.as_ref().and_then(|pkg| pkg.xml_shared(&growth.part).ok());
         let Some((range, sheet)) = xml.and_then(|xml| tables::range(&xml.root)).zip(self.table_sheet(&growth.part)) else { return false };
         let cell = |row, col| self.sheets()[sheet].cell(CellRef::new(row, col)).filter(|c| !is_blank(c));
-        let last = range.end.row;
+        let last = range.end.row + u32::from(gone);
         // A formula that the row over it has too came with the row.
         let came = |col| last > 0 && cell(last - 1, col).is_some_and(crate::cell_has_formula);
         (range.start.col..=range.end.col).any(|col| cell(last, col).is_some_and(|c| !crate::cell_has_formula(c) || !came(col)))
