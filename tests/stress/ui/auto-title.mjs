@@ -1,4 +1,5 @@
-// A new document is named after its text by the provider from Settings (src/lib/autoTitle.ts): not before
+// A new document is named after its text by the provider from Settings (src/lib/autoTitle.ts): not unless
+// that's turned on, as choosing the provider alone used to do, not before
 // there's enough of it, once more when there's a page, and never one that has a file or that somebody
 // named. The model is played by this script.
 import { launch, start, check, done, settled, tabs } from './harness.mjs'
@@ -20,6 +21,8 @@ const { browser, page, logs } = await launch({
     }
   },
 })
+const naming = (on) => page.evaluate((v) => window.__ai.useAi.getState().setFeature('naming', v), on)
+const ai = (on) => page.evaluate((v) => window.__ai.useAi.getState().setOn(v), on)
 const asked = () => page.evaluate(() => window.__asked)
 const titles = async () => (await tabs(page)).map((t) => t.title).join()
 const make = async (kind) => {
@@ -37,6 +40,16 @@ const isNamed = (title) => settled(titles, (t) => t.includes(title), 8000).then(
 
 try {
   await start(page)
+  await make('txt')
+  await paste(text(90, 'private'))
+  await pause()
+  check('choosing a provider alone sends nothing', (await asked()).length === 0 && (await titles()) === 'Untitled Text', await titles())
+  await page.evaluate(() => {
+    const ws = window.__workspace.useWorkspace
+    ws.setState((s) => ({ tabs: s.tabs.map((t) => ({ ...t, dirty: false })) }))
+    return ws.getState().closeTab(ws.getState().activeId)
+  })
+  await naming(true)
   await make('txt')
   await paste(text(30))
   await pause()
@@ -78,11 +91,30 @@ try {
   await page.waitForTimeout(300)
   check('a Word document is asked about too, and stays untitled without a name', (await titles()).endsWith('Untitled Document') && (await asked())[3].prompt.includes('word69'), await titles())
 
+  // Turned off while an edit waits to be asked about, and while the model thinks
+  await make('txt')
+  await paste(text(90))
+  await ai(false)
+  await pause()
+  check('nothing is asked with the main switch off, not even about an edit before', (await asked()).length === 4)
+  await ai(true)
+  await page.evaluate(() => ((window.__answerDelay = 1500), (window.__answer = 'Too Late')))
+  await paste(' more')
+  await page.waitForFunction(() => window.__asked.length === 5, null, { timeout: 8000 })
+  check('turning it on again asks again', true)
+  await naming(false)
+  await page.waitForTimeout(2000)
+  check('an answer after naming was turned off isn’t used', (await titles()).endsWith('Untitled Text'), await titles())
+  await paste(` ${text(300)}`)
+  await pause()
+  check('and nothing more is asked', (await asked()).length === 5)
+
+  await naming(true)
   await page.evaluate(() => window.__ask.choose(null))
   await make('txt')
   await paste(text(90))
   await pause()
-  check('nothing is asked without a chosen provider', (await asked()).length === 4)
+  check('nothing is asked without a chosen provider', (await asked()).length === 5)
 } catch (err) {
   check('ran to the end', false, String(err?.stack ?? err))
 } finally {

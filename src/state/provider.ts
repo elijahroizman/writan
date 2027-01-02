@@ -1,5 +1,5 @@
 // The provider Writan uses for what it does with AI by itself and has no model of its own for (Settings ›
-// AI agents › Provider). Now that's Ask at the caret (collab/agents/ask.ts) and naming new documents
+// AI agents › Provider). Each such feature has its own switch (state/ai.ts). Now that's Ask at the caret (collab/agents/ask.ts) and naming new documents
 // (lib/autoTitle.ts). Nothing is asked until the person chooses one. Which model that is, and how it
 // runs, is in src-tauri/src/agent_launch.rs.
 

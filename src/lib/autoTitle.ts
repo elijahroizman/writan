@@ -1,5 +1,5 @@
-// Names a new document after what's in it, with the provider chosen in Settings › AI agents
-// (state/provider.ts), so its tab says what it is and Save suggests that. Only a document made in Writan
+// Names a new document after what's in it, if that's turned on in Settings › AI agents, with the provider
+// chosen there (state/provider.ts), so its tab says what it is and Save suggests that. Only a document made in Writan
 // that has no file yet and that nobody named, and nothing says so when it doesn't work.
 //
 // When, and with what words, was tried on 24 documents of every sort with Claude Sonnet 5.6 at low
@@ -8,6 +8,7 @@
 // which is mostly right, and another once there's a page to go by. Slides and sheets say what they are
 // in fewer words.
 
+import { useAi } from '../state/ai'
 import { askModel, canUseProviders, useProvider } from '../state/provider'
 import { canRename, changingPassword, getEditor, notBack, onEdited, useWorkspace, type DocTab } from '../state/workspace'
 import { KINDS } from './kinds'
@@ -50,7 +51,7 @@ function open(id: string): DocTab | null {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === id)
   // Nor one that's getting a password, before it's saved with it.
   const ours = tab && tab.password === undefined && !changingPassword.has(id) && !tab.path && !tab.near && canRename(tab) && !notBack(tab) && (isUntitled(tab) || tab.title === namings.get(id)?.given)
-  return ours && useProvider.getState().provider ? tab : null
+  return ours && useAi.getState().naming && useProvider.getState().provider ? tab : null
 }
 
 /** Words, or in a script without spaces, every two letters. A number by itself says nothing. */

@@ -61,7 +61,7 @@ export function canAsk(): boolean {
   const ws = useWorkspace.getState()
   const tab = ws.tabs.find((t) => t.id === ws.activeId)
   // Agents can't open one with a password (`openToAgents`).
-  return canUseProviders() && !!tab && KINDS.has(tab.kind) && tab.password === undefined && !isLocked(tab)
+  return canUseProviders() && useAi.getState().ask && !!tab && KINDS.has(tab.kind) && tab.password === undefined && !isLocked(tab)
 }
 
 /** Opens the box at the selection in the tab in front, or closes it. After an ask that failed there,
@@ -125,10 +125,17 @@ export async function connectIfNeeded(agent: Provider, url: string): Promise<voi
   if (!(await invoke<{ mcp: boolean }>('agents_installed', { agent })).mcp) await invoke('agents_install_mcp', { agent, url })
 }
 
+/** The MCP address, if an ask may run now. */
+function allowed(): string {
+  const { local, state } = useAgentsStatus.getState()
+  if (!useAi.getState().ask) throw new Error('Turn on Ask at the caret in Settings › AI agents.')
+  if (!useAi.getState().agents || state !== 'on' || !local) throw new Error('Turn on Let agents into your documents in Settings › AI agents.')
+  return local
+}
+
 /** Asks the chosen provider to do `instruction` at the selection in `tab`, or `about` an earlier one. Resolves once the ask is under way. */
 export async function ask(tab: string, instruction: string, anchor: Anchor, about?: string): Promise<void> {
-  const local = useAgentsStatus.getState().local
-  if (!useAi.getState().agents || useAgentsStatus.getState().state !== 'on' || !local) throw new Error('Turn on Let agents into your documents in Settings › AI agents.')
+  allowed()
   const agent = chosen()
   const { documents } = await import('./tools')
   const doc = documents().find((d) => d.document === tab)
@@ -136,6 +143,8 @@ export async function ask(tab: string, instruction: string, anchor: Anchor, abou
   const id = crypto.randomUUID()
   const selection = about ?? (await selectionIn(tab, doc.kind))
   const prompt = promptFor(doc.document, doc.title, instruction, selection)
+  // Again: it may have been turned off meanwhile. From here on, turning it off stops the run.
+  const local = allowed()
   const url = `${local}?agent=${agent}&ask=${id}`
   const path = useWorkspace.getState().tabs.find((t) => t.id === tab)?.path
   // The document's folder, so "the numbers from Q3.xlsx next to it" means something.
@@ -215,6 +224,14 @@ useWorkspace.subscribe((state, prev) => {
     if (a.state === 'starting' || a.state === 'working') void stopAsk(a.id)
     else dismissAsk(a.id)
   }
+})
+
+// Turning it off, or agents, stops what's running: an agent that only lost its way into the document
+// would go on.
+useAi.subscribe((now, before) => {
+  if ((now.ask && now.agents) || !(before.ask && before.agents)) return
+  closeAsk({ refocus: false })
+  for (const a of Object.values(useAsk.getState().asks)) if (a.state === 'starting' || a.state === 'working') void stopAsk(a.id)
 })
 
 let listener: Promise<unknown> | null = null

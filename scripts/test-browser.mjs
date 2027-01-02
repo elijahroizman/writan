@@ -75,6 +75,7 @@ const all = [
   ['tests/stress/ui/editor-focus.mjs', 4],
   ['tests/stress/ui/latex-preview.mjs', 4],
   ['tests/stress/ui/latex-switch.mjs', 4],
+  ['tests/stress/ui/ai-switches.mjs', 4],
   ['tests/stress/ui/word-writing.mjs', 4],
   ['tests/stress/ui/onboarding.mjs', 4],
   ['tests/stress/ui/track-changes-recording.mjs', 4],
