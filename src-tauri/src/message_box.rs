@@ -117,9 +117,10 @@ mod platform {
     };
     use objc2_foundation::NSString;
 
+    type Up = (Retained<NSAlert>, Vec<Retained<NSButton>>);
     thread_local! {
         /// The box that's up, and its buttons.
-        static UP: RefCell<Option<(Retained<NSAlert>, Vec<Retained<NSButton>>)>> = const { RefCell::new(None) };
+        static UP: RefCell<Option<Up>> = const { RefCell::new(None) };
     }
 
     /// A sheet on the window. The place of the button pressed, in the page's list.
