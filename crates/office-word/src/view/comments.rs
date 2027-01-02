@@ -79,6 +79,9 @@ pub(crate) struct Comments {
     count: u64,
     /// Goes up when a comment changes, and when one only moves, for the page.
     version: (u64, u64),
+    /// Deleted ones that only this copy's undo history knows, as they'd be sent if it brings them back. Nobody else gets
+    /// to see what they said before that.
+    held: Vec<Value>,
 }
 
 /// An object of `fields`.
@@ -1065,7 +1068,7 @@ impl Comments {
             }
         }
         let settled = Arc::new(table);
-        Comments { now: settled.clone(), settled, tag, count: 0, version: (1, 1) }
+        Comments { now: settled.clone(), settled, tag, count: 0, version: (1, 1), held: Vec::new() }
     }
 
     /// Goes past the number of a comment this copy made, whenever it was: a new one with the id of
@@ -1186,6 +1189,9 @@ impl WordView {
         }
         let c = self.comments.as_ref()?;
         let mut id = op["id"].as_str().unwrap_or("").to_string();
+        if op["do"] == "restore" && c.held.iter().any(|h| h["id"] == *id) {
+            return self.unhold(&id);
+        }
         let there = !c.now.is_deleted(&id);
         let ok = match op["do"].as_str()? {
             "resolve" => {
@@ -1202,19 +1208,7 @@ impl WordView {
             }
             "restore" => !there && !c.now.root(&id).is_some_and(|r| c.now.is_deleted(r)),
             "add" => {
-                id = format!("{}-{}", c.tag, c.count + 1);
-                op["id"] = string(&id);
-                // A Word paragraph id that no other comment here has.
-                let mut n = 0u32;
-                for b in id.bytes() {
-                    n = n.wrapping_mul(0x0100_0193) ^ u32::from(b);
-                }
-                let mut para = String::new();
-                while para.is_empty() || self.has_comment_para(&para) {
-                    n = n % 0x7fff_fffe + 1;
-                    para = format!("{n:08X}");
-                }
-                op["para"] = para.into();
+                id = self.name_comment(&mut op)?;
                 match op["root"].as_str() {
                     Some(root) => !c.now.is_deleted(root),
                     None => send_place(self.blocks(StoryId::Body), &mut op["at"]).is_some(),
@@ -1225,6 +1219,76 @@ impl WordView {
         if !ok {
             return None;
         }
+        self.say_comment(op);
+        Some(id)
+    }
+
+    /// Gives a new comment its id, and a Word paragraph id that no other comment here has.
+    fn name_comment(&self, op: &mut Value) -> Option<String> {
+        let c = self.comments.as_ref()?;
+        let id = format!("{}-{}", c.tag, c.count + 1);
+        op["id"] = string(&id);
+        let mut n = 0u32;
+        for b in id.bytes() {
+            n = n.wrapping_mul(0x0100_0193) ^ u32::from(b);
+        }
+        let mut para = String::new();
+        while para.is_empty() || self.has_comment_para(&para) {
+            n = n % 0x7fff_fffe + 1;
+            para = format!("{n:08X}");
+        }
+        op["para"] = para.into();
+        Some(id)
+    }
+
+    /// Says where a comment to add is, as [`Self::hold_comment`] takes it.
+    pub(super) fn place_comment(&self, at: &mut Value) -> bool {
+        send_place(self.blocks(StoryId::Body), at).is_some()
+    }
+
+    /// Keeps a deleted comment for undo to bring back: an `add`, with where it was ([`Self::place_comment`]). What it's called.
+    /// `alone` when it was deleted itself, not only what it answers.
+    pub(super) fn hold_comment(&mut self, mut op: Value, alone: bool) -> Option<String> {
+        if self.comments.is_none() {
+            self.comments_start();
+        }
+        let id = self.name_comment(&mut op)?;
+        op["alone"] = alone.into();
+        let c = self.comments.as_mut()?;
+        c.counted(&id);
+        c.held.push(op);
+        Some(id)
+    }
+
+    /// Adds a comment kept by [`Self::hold_comment`], with the answers that went with it.
+    fn unhold(&mut self, id: &str) -> Option<String> {
+        let c = self.comments.as_mut()?;
+        let (now, held) = std::mem::take(&mut c.held).into_iter().partition(|h| h["id"] == *id || h["root"] == *id && h["alone"] != true);
+        c.held = held;
+        let now: Vec<Value> = now;
+        // Not an answer to one that's gone.
+        let there = |root: &str| c.now.find(root).is_some_and(|i| !i.deleted) || now.iter().any(|h| h["id"] == *root);
+        if !now.iter().all(|h| h["root"].as_str().is_none_or(there)) {
+            c.held.extend(now);
+            return None;
+        }
+        for mut op in now {
+            let resolved = op["resolved"] == true;
+            if let Value::Object(op) = &mut op {
+                op.remove("alone");
+                op.remove("resolved");
+            }
+            let id = op["id"].clone();
+            self.say_comment(op);
+            if resolved {
+                self.say_comment(object(&mut [("do", "resolve".into()), ("id", id), ("on", true.into())]));
+            }
+        }
+        Some(id.to_string())
+    }
+
+    /// Does `op` to a comment here, and sends it.
+    fn say_comment(&mut self, op: Value) {
         // A change of its own: where its text is, is in the document as it is now.
         collab::stage(self);
         let was = self.comments_now();
@@ -1238,7 +1302,6 @@ impl WordView {
             collab::stage(self);
         }
         self.stale = true;
-        Some(id)
     }
 
     fn has_comment_para(&self, para: &str) -> bool {

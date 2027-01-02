@@ -68,6 +68,23 @@ impl ShapeChange {
         [&mut self.from, &mut self.to].into_iter().flatten().map(|p| &mut p.picture)
     }
 
+    pub(super) fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// What it is before the change (`undone`), or after it.
+    pub(super) fn end(&self, undone: bool) -> Option<&SheetPicture> {
+        if undone { &self.from } else { &self.to }.as_ref().map(|p| &p.picture)
+    }
+
+    /// Changes what it is on both sides. `None` when `f` can't.
+    pub(super) fn each_side(&mut self, f: &mut dyn FnMut(&SheetPicture) -> Option<SheetPicture>) -> Option<()> {
+        for p in self.sides() {
+            *p = f(p)?;
+        }
+        Some(())
+    }
+
     pub(super) fn approx_bytes(&self) -> usize {
         // The markup is most of it, and both sides often have the same.
         let ids: HashMap<usize, &Origin> =

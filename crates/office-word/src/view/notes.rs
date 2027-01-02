@@ -403,6 +403,34 @@ impl WordView {
         self.take_note(kind, id, blocks)
     }
 
+    /// Keeps a note that saving left out, for undo to bring back what refers to it. The others get it with that, not before.
+    pub(super) fn hold_note(&mut self, kind: NoteKind, id: &str, blocks: Vec<Block>) -> usize {
+        // As the others will read it, so that its paragraphs get the same ids.
+        let blocks = serde_json::to_value(&blocks).and_then(serde_json::from_value).unwrap_or(blocks);
+        let note = self.take_note(kind, id, blocks);
+        self.held_notes.push((kind, id.to_string()));
+        note
+    }
+
+    /// Sends the notes kept by [`Self::hold_note`] that `steps` bring back.
+    pub(super) fn send_held_notes(&mut self, steps: &[super::WStep]) {
+        if self.held_notes.is_empty() {
+            return;
+        }
+        let back = |(kind, id): &(NoteKind, String)| {
+            steps.iter().any(|s| matches!(s, super::WStep::Text(_, s) if referenced(&s.inserted, *kind).contains(id)))
+        };
+        let (now, held) = std::mem::take(&mut self.held_notes).into_iter().partition(back);
+        self.held_notes = held;
+        let now: Vec<(NoteKind, String)> = now;
+        for (kind, id) in now {
+            if let Some(i) = self.note_index(kind, &id) {
+                let blocks = self.blocks(StoryId::Note(i)).to_vec();
+                self.shared_extra(serde_json::json!({ "note": id, "kind": kind, "blocks": blocks }));
+            }
+        }
+    }
+
     /// [`WordView::add_note`] for a note another copy made.
     pub(super) fn take_note(&mut self, kind: NoteKind, id: &str, blocks: Vec<Block>) -> usize {
         if let Some(i) = self.note_index(kind, id) {

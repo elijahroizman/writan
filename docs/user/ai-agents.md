@@ -91,7 +91,7 @@ Web pages and the public internet can't reach the address. What an agent sends t
 
 ## Limits
 
-- When the first agent joins a document, your own undo history starts over. You can't undo what you did before that.
+- Once the first agent has joined, undo can't bring back everything you deleted before that: not a slide with a chart or embedded object, a sheet with a table or chart, a workbook's chart, or a comment that was in the Word file. It can't undo a presentation's theme from before either. It says so, and goes on to the change before.
 - Agents can't edit PDFs, CSV, Markdown, text files or pictures, and can't join documents with a password.
 - An agent in a container can't connect through a name such as `host.docker.internal`. It has to use `127.0.0.1`, `localhost` or the Tailscale address.
 - Ask at the caret isn't in the browser version. At most 8 of these agents run at once, and quitting Writan stops them.

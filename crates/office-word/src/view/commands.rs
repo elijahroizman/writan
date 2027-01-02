@@ -760,6 +760,11 @@ impl WordView {
     fn step_back(&mut self, undo: bool) -> Option<bool> {
         self.caret_near = None;
         let e = if undo { self.history.undo() } else { self.history.redo() }?;
+        if e.stuck {
+            self.undo_stays = Stays::Unable;
+            self.history.undone_or_redone(undo, Vec::new());
+            return Some(false);
+        }
         let (outside, mut steps): (Vec<WStep>, Vec<WStep>) = e.steps.iter().cloned().partition(|s| matches!(s, WStep::External(_)));
         if undo {
             steps = steps.iter().rev().map(WStep::inverse).collect();

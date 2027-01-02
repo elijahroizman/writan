@@ -157,6 +157,8 @@ pub enum Stays {
     Some,
     /// All of a change, so it went on to the one before.
     All,
+    /// The same, but for what it needs, which isn't in the document since it was opened again.
+    Unable,
 }
 
 /// What came of undoing or redoing an entry of the history.
@@ -409,6 +411,8 @@ pub struct Replica<S> {
     recent: VecDeque<Applied<S>>,
     /// Pictures every copy has.
     media: HashSet<String>,
+    /// Pictures only the undo history shows (see [`crate::reopened`]), which go with a change that brings one back.
+    held: HashSet<String>,
     /// Another copy's change was applied since [`Replica::take_changed_by_others`].
     others: bool,
     /// Changes made here that were dropped, oldest first.
@@ -436,6 +440,7 @@ impl<S: Step> Replica<S> {
             pending: VecDeque::new(),
             recent: VecDeque::new(),
             media: doc.media.iter().map(|m| m.id.clone()).collect(),
+            held: HashSet::new(),
             others: false,
             lost: VecDeque::new(),
             lost_count: 0,
@@ -462,6 +467,11 @@ impl<S: Step> Replica<S> {
     fn go_on(&mut self, count: u64) {
         self.count = self.count.max(count);
         self.staged = self.staged.max(count);
+    }
+
+    /// Keeps pictures `ids` from going to the others before a change shows them.
+    pub fn hold(&mut self, ids: impl IntoIterator<Item = String>) {
+        self.held.extend(ids);
     }
 
     /// Notes steps made here, to send.
@@ -705,7 +715,10 @@ pub fn take<V: Shared>(v: &mut V) -> Option<Value> {
         let Some(p) = r.pending.front_mut() else { break };
         let steps = p.applied.as_deref().unwrap_or_default();
         let steps: Vec<Value> = steps.iter().map(|s| v.send_step(s)).collect();
+        r.held = still_held(&r.held, steps.iter().chain([&p.extra]));
+        r.media.extend(r.held.iter().cloned());
         let media = send_media(v.doc(), &mut r.media, None);
+        r.media.retain(|id| !r.held.contains(id));
         r.count += 1;
         p.id = format!("{}:{}", r.client, r.count);
         p.base = r.seq;
@@ -778,7 +791,12 @@ pub fn unsent<V: Shared>(v: &mut V) -> Value {
     let Some(mut r) = v.replica().take() else { return json!([]) };
     stage_outbox(v, &mut r);
     // The pictures go with the first. Which ones every copy has is still for `take` to note.
-    let mut media = send_media(v.doc(), &mut r.media.clone(), None);
+    let mut known = r.media.clone();
+    if !r.held.is_empty() {
+        let waiting: Vec<Value> = r.pending.iter().flat_map(|p| p.applied.iter().flatten()).map(|s| v.send_step(s)).collect();
+        known.extend(still_held(&r.held, waiting.iter().chain(r.pending.iter().map(|p| &p.extra))));
+    }
+    let mut media = send_media(v.doc(), &mut known, None);
     let mut out = Vec::new();
     for p in &r.pending {
         let mut change = json!({ "made": p.made, "back": p.back, "own": [p.serial, p.upto] });
@@ -2099,6 +2117,15 @@ fn digest(bytes: &[u8]) -> String {
     let mut hash = std::hash::DefaultHasher::new();
     std::hash::Hasher::write(&mut hash, bytes);
     format!("{:016x}", std::hash::Hasher::finish(&hash))
+}
+
+/// The pictures `held` that nothing of what's `sent` shows.
+fn still_held<'a>(held: &HashSet<String>, sent: impl Iterator<Item = &'a Value>) -> HashSet<String> {
+    if held.is_empty() {
+        return HashSet::new();
+    }
+    let sent: Vec<String> = sent.map(Value::to_string).collect();
+    held.iter().filter(|id| !sent.iter().any(|s| s.contains(*id))).cloned().collect()
 }
 
 /// `there` are the ones the document this is for has, under another name: a big one only says which it is.

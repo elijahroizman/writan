@@ -4,6 +4,7 @@
 
 import { useMemo } from 'react'
 import { create } from 'zustand'
+import type { EngineKind } from '../engine/load'
 import { isTauri } from '../lib/platform'
 import { collabHooks } from '../state/workspace'
 
@@ -12,8 +13,17 @@ export const MAX_CHANGE = (64 << 20) - (64 << 10)
 
 export const SHAREABLE = new Set(['docx', 'pptx', 'xlsx'])
 
+/** An undo history between the engine it's from and the one that opens the same document again. */
+export interface Past {
+  free(): void
+}
+
 /** What an engine's WebAssembly document offers for sharing. */
 export interface CollabDoc {
+  /** Takes the undo history out, for this document opened again from the bytes it was just saved as. */
+  historyOut(): Past
+  /** Goes on with it there, after `collabStart`. It can't be used again. */
+  historyIn(past: Past): void
   collabStart(client: string): void
   collabStop(): void
   collabTake(): string | undefined
@@ -71,13 +81,14 @@ export interface Lost {
 
 /** An open document's engine, as sharing sees it. */
 export interface CollabEngine {
+  readonly kind: EngineKind
   readonly doc: CollabDoc
   /** Set while shared: told after every change, selection included, to send it. */
   collab: { changed(): void } | null
   /** For a tab's engine: told when undo found nothing it could take back. */
   nothingToUndo: (() => void) | null
   /** For a tab's engine: told when undo or redo left a change as it is (engine/base.ts). */
-  undoLeft: ((cmd: 'undo' | 'redo', all: boolean, done: boolean) => void) | null
+  undoLeft: ((cmd: 'undo' | 'redo', all: boolean, done: boolean, gone: boolean) => void) | null
   refresh(): void
   /** The code for commands that few use (engine/onDemand.ts): whether it's here, and loads it. */
   readonly commandsHere: boolean
@@ -255,10 +266,11 @@ export function noteLeft(tabId: string, title: string, detail: string) {
   }, 6500)
 }
 
-export function noteUndoLeft(tabId: string, cmd: 'undo' | 'redo', all: boolean, done: boolean) {
+export function noteUndoLeft(tabId: string, cmd: 'undo' | 'redo', all: boolean, done: boolean, gone: boolean) {
   const title = all ? `Your change can’t be ${cmd === 'undo' ? 'undone' : 'redone'}` : 'Some of that change stays as it is'
   const next = done && all ? (cmd === 'undo' ? ' The one before it was undone.' : ' The next one was redone.') : ''
-  noteLeft(tabId, title, `Someone changed the same thing after you did.${next}`)
+  const why = gone ? 'It needs something the document no longer has.' : 'Someone changed the same thing after you did.'
+  noteLeft(tabId, title, `${why}${next}`)
 }
 
 export function forgetUndoLeft(tabId: string) {

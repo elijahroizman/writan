@@ -11,6 +11,7 @@
 // (transport.ts). Nothing here depends on which: a cloud relay speaking the same messages only
 // changes the invite's address.
 
+import { holdEngine } from '../engine/load'
 import { stripExtension } from '../lib/kinds'
 import { base64ToBytes, bytesToBase64 } from '../lib/base64'
 import { convertedFrom } from '../lib/oldFormats'
@@ -21,6 +22,7 @@ import { MAX_CHANGE,
   colorFor,
   collabRuntime,
   engineTabs,
+  tabEngines,
   numbered,
   shownName,
   keeperOf,
@@ -34,6 +36,7 @@ import { MAX_CHANGE,
   type CollabDoc,
   type CollabEngine,
   type Lost,
+  type Past,
   type Peer,
   type Place,
   type Share,
@@ -57,6 +60,7 @@ export {
   useCollab,
   usePresence,
   type Lost,
+  type Past,
   type Peer,
 }
 
@@ -1213,6 +1217,7 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
       if (getEditor(tabId) === editor && editor.getRevision?.() === revision) bytes = written
     }
     if (link.closed) throw new Error('Sharing was stopped.')
+    takeHistory(tabId)
     useWorkspace.getState().reloadBytes(tabId, bytes, unsaved)
     const transport = await connect(hosting.local.url, {
       message: (data) => onMessage(link, data),
@@ -2348,14 +2353,59 @@ function catchUp(link: Link, unsent: Unsent | null) {
   })
 }
 
+/** Undo histories on their way to the same document opened again, by tab: the load they're for, and what keeps the memory
+ * they're in. */
+const pasts = new Map<string, { past: Past; loadId: number; release: () => void }>()
+
+const tabOf = (tabId: string) => useWorkspace.getState().tabs.find((t) => t.id === tabId)
+
+/** Takes the undo history of a tab that loads its own bytes again next. */
+function takeHistory(tabId: string) {
+  const engine = tabEngines.get(tabId)
+  const tab = tabOf(tabId)
+  if (!engine || !tab) return
+  dropHistory(tabId)
+  pasts.set(tabId, { past: engine.doc.historyOut(), loadId: tab.loadId + 1, release: holdEngine(engine.kind) })
+  // The tab can close before it's open again, or load something else.
+  const stop = useWorkspace.subscribe(() => {
+    const kept = pasts.get(tabId)
+    if (kept && (tabOf(tabId)?.loadId ?? Infinity) <= kept.loadId) return
+    stop()
+    dropHistory(tabId)
+  })
+}
+
+function dropHistory(tabId: string) {
+  const kept = pasts.get(tabId)
+  pasts.delete(tabId)
+  kept?.past.free()
+  kept?.release()
+}
+
+/** Goes on with the undo history in the tab's new engine, also when sharing it has failed meanwhile. */
+function giveHistory(tabId: string, engine: CollabEngine) {
+  const kept = pasts.get(tabId)
+  if (!kept || tabOf(tabId)?.loadId !== kept.loadId) return
+  pasts.delete(tabId)
+  try {
+    engine.doc.historyIn(kept.past)
+  } finally {
+    kept.release()
+  }
+}
+
 /** Connects a tab's engine, once it's open, to the tab's sharing. Returns the undo. */
 export function attach(tabId: string, engine: CollabEngine): () => void {
   const link = links.get(tabId)
-  if (!link || link.closed) return () => {}
+  if (!link || link.closed) {
+    giveHistory(tabId, engine)
+    return () => {}
+  }
   link.engine = engine
   engineTabs.set(engine, tabId)
   // From now on changes here are kept to send, even made before the relay's welcome.
   engine.doc.collabStart(link.client)
+  giveHistory(tabId, engine)
   engine.collab = { changed: () => flush(link) }
   if (link.unsent !== undefined) catchUp(link, link.unsent)
   start(link)

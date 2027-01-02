@@ -21,6 +21,31 @@ pub use js_sys as __js_sys;
 #[doc(hidden)]
 pub use serde_json as __serde_json;
 
+/// Generates the bindings that take a document's undo history along when it's opened again (see
+/// `office_engine::reopened`): `$past`, which holds it for the page meanwhile, and `historyOut` and `historyIn`.
+#[macro_export]
+macro_rules! impl_wasm_past {
+    ($ty:ty, $past:ident, $of:ty) => {
+        #[::wasm_bindgen::prelude::wasm_bindgen]
+        pub struct $past($of);
+
+        #[::wasm_bindgen::prelude::wasm_bindgen]
+        impl $ty {
+            /// Takes the undo history out, for the same document opened again from the bytes it was just saved as.
+            #[wasm_bindgen(js_name = historyOut)]
+            pub fn history_out(&mut self) -> $past {
+                $past(self.view.history_out())
+            }
+
+            /// Goes on with the history of this document from before it was opened again.
+            #[wasm_bindgen(js_name = historyIn)]
+            pub fn history_in(&mut self, past: $past) {
+                self.view.history_in(past.0);
+            }
+        }
+    };
+}
+
 /// Generates the shared `collabStart`/`collabStop`/`collabTake`/`collabStage`/`collabReceive`/`collabPending`,
 /// `collabLost`/`collabRestore`/`collabDismiss`, `collabWatch`/`collabUndo` and `save` bindings (and, with `presence`, the `collabPresence`/`remoteOverlay` bindings) for
 /// a WebAssembly document class: a struct with a `view` and a `host`.
@@ -125,7 +150,7 @@ macro_rules! impl_wasm_doc_common {
 
             /// What the last undo or redo left as it is, since someone else changed the same thing
             /// after: 0 for nothing, 1 for some of the change it undid, 2 for all of one, so it went
-            /// on to the one before.
+            /// on to the one before, and 3 when that's for what it needs, which the document hasn't got any more.
             #[wasm_bindgen(js_name = undoStays)]
             pub fn undo_stays(&self) -> u32 {
                 self.view.undo_stays() as u32

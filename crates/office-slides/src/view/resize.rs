@@ -72,6 +72,10 @@ struct LayoutChart {
 }
 
 impl Deck {
+    pub(super) fn with_slides(&self, slides: Vec<Slide>) -> Deck {
+        Deck { slides, ..self.clone() }
+    }
+
     /// The deck, only with the layouts nobody changed from `made` to `now`.
     pub(super) fn unchanged(&self, made: &Deck, now: &Deck) -> Deck {
         let find = |d: &Deck, part: &str| d.templates.iter().find(|(p, _)| p == part).map(|(_, xml)| xml.clone());

@@ -745,7 +745,14 @@ impl SheetsView {
         let mut plan = CalcPlan::default();
         let mut sel = if undo { e.before } else { e.after };
         let mixed = self.history.is_mixed(&e);
-        if self.replica.is_some() || mixed {
+        if e.stuck {
+            self.undo_stays = Stays::Unable;
+            self.history.undone_or_redone(undo, Vec::new());
+            self.history_without(&e.steps, undo);
+            return Some(false);
+        }
+        // What was changed to fit the file as sharing opened it again is checked first, also once that's over.
+        if self.replica.is_some() || mixed || self.history.is_from(&e, self.from_before) {
             let steps = if undo { shareable(&e.steps).rev().map(CStep::inverse).collect() } else { shareable(&e.steps).cloned().collect() };
             let whole = e.undoes.is_some();
             let stayed = std::mem::take(&mut self.undo_stays);

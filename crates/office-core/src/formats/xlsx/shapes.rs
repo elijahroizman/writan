@@ -67,7 +67,7 @@ pub fn stands_alone(el: &Element, pkg: Option<&Package>) -> bool {
     }
     let needs = needs(el);
     let there = |id: &String| {
-        let part = id.strip_prefix(REL).and_then(|rel| rel.splitn(3, '|').nth(2)).or_else(|| from_media_ref(id));
+        let part = needed_part(id).or_else(|| from_media_ref(id));
         part.is_some_and(|part| pkg.is_some_and(|p| p.has(part)))
     };
     !needs.is_empty() && needs.iter().all(there)
@@ -84,6 +84,11 @@ pub fn needs(el: &Element) -> std::collections::HashSet<String> {
         None
     });
     out
+}
+
+/// The part of the workbook that one of [`needs`] is, when it isn't a picture.
+pub fn needed_part(id: &str) -> Option<&str> {
+    id.strip_prefix(REL)?.splitn(3, '|').nth(2)
 }
 
 /// A picture's or shape's markup as it is now, on its own (`xdr:pic`, `xdr:sp`…). `pkg` is the workbook's.

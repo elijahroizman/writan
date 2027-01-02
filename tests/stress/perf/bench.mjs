@@ -682,6 +682,57 @@ try {
     })
     const { mainThread, ...rest } = stats
     console.log(JSON.stringify({ type, file, appMs, ...rest, mainThread: summarizeMainThread({ total: mainThread }), errors: logs, failures }, null, 2))
+  } else if (type === 'agent-join') {
+    // The first agent joining a document someone has worked in: it's opened again from its own bytes, as every
+    // copy opens it, and takes their undo history along. Builds from before that start without it, and
+    // `undone` says how much of it is there.
+    const file = target ?? `${root}generated/normal-document.docx`
+    await open(page, file)
+    await page.waitForFunction(() => window.__collab.tabEngines.get(window.__workspace.useWorkspace.getState().activeId), null, { timeout: 60000 })
+    await page.waitForFunction(() => !window.__docxEditor?.progressive)
+    const stats = await page.evaluate(async () => {
+      const { useWorkspace } = window.__workspace
+      const id = useWorkspace.getState().activeId
+      const engine = () => window.__collab.tabEngines.get(id)
+      const was = engine()
+      const { kind } = was
+      await was.loadCommands?.()
+      const edits = 100
+      for (let i = 0; i < edits; i++) {
+        if (kind === 'word') {
+          was.run({ cmd: 'select', anchor: [[i % 20], 0], focus: [[i % 20], 0] })
+          was.run({ cmd: 'insertText', text: 'Worked on ' })
+        } else if (kind === 'slides') {
+          was.run({ cmd: 'setActive', index: i % was.slides.length })
+          was.run({ cmd: 'moveFrames', ids: [Number(was.elements[0].id)], dx: 5, dy: 2 })
+        } else was.run({ cmd: 'input', sheet: 0, row: i, col: 1, text: String(i) })
+      }
+      const bytes = was.save()
+      // What it takes to keep the history, which older builds throw away: not in `joinMs`.
+      let historyMs = was.doc.historyOut ? 0 : null
+      const timed = (f) => {
+        const start = performance.now()
+        const out = f()
+        historyMs += performance.now() - start
+        return out
+      }
+      const phase = await window.__perfProbe.measure(async () => {
+        const past = was.doc.historyOut ? timed(() => was.doc.historyOut()) : null
+        useWorkspace.getState().reloadBytes(id, bytes, true)
+        while (!engine() || engine() === was) await new Promise((r) => setTimeout(r))
+        engine().doc.collabStart('person')
+        if (past) timed(() => engine().doc.historyIn(past))
+      })
+      const now = engine()
+      let undone = 0
+      const start = performance.now()
+      while (now.run({ cmd: 'undo' }) === true) undone++
+      const undoAllMs = undone ? performance.now() - start : null
+      if (now.doc.historyIn && undone !== edits) throw Error(`${undone} of ${edits} changes went back`)
+      return { joinMs: phase.ms - (historyMs ?? 0), historyMs, undone, undoAllMs, mainThread: phase.mainThread }
+    })
+    const { mainThread, ...rest } = stats
+    console.log(JSON.stringify({ type, file, appMs, ...rest, mainThread: summarizeMainThread({ total: mainThread }), errors: logs, failures }, null, 2))
   } else if (type === 'docx-frames') {
     // How far apart the frames are while a page is drawn again and again: typing, moving the caret and
     // scrolling, one step each frame.
