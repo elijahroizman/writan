@@ -4,6 +4,7 @@
 
 import * as platform from './platform'
 import { pickPdfPath, writeAndOpenPdf } from './savePdf'
+import { copyKeptOut, isKeptOut } from '../state/keptOut'
 import { groupMembers, saveNear, useWorkspace } from '../state/workspace'
 
 export async function exportImageSet(group: string): Promise<boolean> {
@@ -19,6 +20,7 @@ export async function exportImageSet(group: string): Promise<boolean> {
       const name = tab.path ? platform.basename(tab.path) : tab.title
       images.push({ bytes: await readTabBytes(tab), nameOrMime: name })
     }
+    copyKeptOut({ tab: members.find(isKeptOut)?.id }, { file: path })
     await writeAndOpenPdf(path, await exportImagesToPdf(images))
     return true
   } catch (err) {

@@ -488,9 +488,10 @@ const BATCHABLE = new Set([...WORD_TOOLS, ...SLIDES_TOOLS, ...SHEETS_TOOLS].map(
  * this one, or `session.machine`. Agents can be kept out of the document while it runs, and then it says
  * nothing more about that, errors included. */
 export async function runTool(session: AgentSession, name: string, args: Args, local = false): Promise<Answer> {
-  const tab = str(args, 'document')
+  // Some take a second document, as to copy a slide from.
+  const named = JSON.stringify(args)
   const still = () => {
-    if (useWorkspace.getState().tabs.some((t) => t.id === tab && isKeptOut(t))) throw new ToolError(KEPT_OUT)
+    if (useWorkspace.getState().tabs.some((t) => isKeptOut(t) && named.includes(`"${t.id}"`))) throw new ToolError(KEPT_OUT)
   }
   still()
   try {

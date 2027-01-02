@@ -10,7 +10,7 @@ import { markQuit, lastQuit } from '../lib/quitMark'
 import { closeFolderOnQuit, openFolderOf, useFolder } from './folder'
 import { kindEnabled, turnOnLatex } from './latex'
 import { useSettings } from './settings'
-import { copyKeptOut, followTabs, moveKeptOut, pruneKeptOut } from './keptOut'
+import { copyKeptOut, filesKeptOut, followTabs, moveKeptOut, pruneKeptOut } from './keptOut'
 import { track } from './analytics'
 import { recordSave } from '../lib/starPrompt'
 import { showHidden } from './tileFit'
@@ -741,6 +741,8 @@ export const recoveryHooks = {
   shared: (_tabId: string) => {},
   /** Unsaved documents the last run left behind. */
   load: async (): Promise<RecoveredDoc[]> => [],
+  /** The tab ids of everything that's stored, or null when that can't be read. */
+  ids: async (): Promise<string[] | null> => null,
   /** Those documents are open again: [their old tab id, the tab now showing them]. */
   adopt: (_pairs: [string, string][]) => {},
   /** Leave a tab's stored edits for the next launch, whatever becomes of the tab. */
@@ -1172,6 +1174,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             return { id: newId(), kind, title, path, bytes: null, deferred: true, loadId: 0, dirty: false }
           }
           try {
+            const kept = filesKeptOut().length ? await (await import('../lib/keptOutFile')).keptOutFile(path) : undefined
+            if (kept) copyKeptOut({ file: kept }, { file: path })
             if (!deferInactive && isTemplate(path)) return fromTemplate(path, kind, await platform.readFile(path))
             const [bytes, paused] = await Promise.all([platform.readFile(path, { hold: true }), OFFICE.has(kind) && collabHooks.paused(path)])
             const id = newId()
@@ -2031,7 +2035,9 @@ async function reopen(session: Session) {
  */
 async function recover(session: Session): Promise<Map<string, string>> {
   const stored = await recoveryHooks.load()
-  pruneKeptOut([...stored, ...useWorkspace.getState().tabs].map((t) => t.id))
+  // Also those it couldn't bring back this time. When it can't say, they may all still be there.
+  const ids = await recoveryHooks.ids()
+  if (ids) pruneKeptOut([...ids, ...useWorkspace.getState().tabs.map((t) => t.id)])
   const docs = await goOnSharing(stored, session.activeTab)
   if (!docs.length) return new Map()
   const tabs = [...useWorkspace.getState().tabs]

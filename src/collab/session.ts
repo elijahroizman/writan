@@ -325,10 +325,9 @@ useKeptOut.subscribe(() => {
 
 /** Whoever shares the document a guest's tab follows lets agents into it, or doesn't. */
 function heardAgents(link: Link, on: unknown) {
-  if (link.role !== 'guest' || link.agent || typeof on !== 'boolean') return
-  update(link.tabId, { agents: on })
   // Its owner's own choice is on this computer.
-  if (link.owns) return
+  if (link.role !== 'guest' || link.agent || link.owns || typeof on !== 'boolean') return
+  update(link.tabId, { agents: on })
   const { tabs } = useWorkspace.getState()
   const tab = tabs.find((t) => t.id === link.tabId)
   if (tab) letAgentsIn(tab, on, tabs, sessionFor, 'host')

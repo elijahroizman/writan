@@ -32,22 +32,22 @@ function keptOutShows(): boolean {
  * drawn anew first. Tabs behind it are made see-through, as an agent's own theme could show them.
  */
 export async function withoutKeptOut<T>(take: () => Promise<T>): Promise<T | null> {
-  if (!Object.keys(useKeptOut.getState().kept).length) return take()
   if (keptOutShows()) return null
+  const any = Object.keys(useKeptOut.getState().kept).length > 0
   let shown = false
   const look = () => {
     shown ||= keptOutShows()
   }
   const stops = [useWorkspace, useKeptOut, useLost, useKept].map((store) => (store as typeof useWorkspace).subscribe(look))
-  const behind = [...document.querySelectorAll<HTMLElement>('.view[data-active="false"]')]
+  const behind = any ? [...document.querySelectorAll<HTMLElement>('.view[data-active="false"]')] : []
   for (const view of behind) {
     view.style.setProperty('transition', 'none', 'important')
     view.style.setProperty('opacity', '0', 'important')
   }
-  usePictured.setState({ on: true })
+  usePictured.setState({ on: any })
   try {
     // A window that's hidden, or behind others, may draw nothing, and then what's in it isn't known.
-    const drawn = await Promise.race([painted().then(() => true), new Promise<false>((r) => setTimeout(r, 2000, false))])
+    const drawn = !any || await Promise.race([painted().then(() => true), new Promise<false>((r) => setTimeout(r, 2000, false))])
     const { activeId, tabs } = useWorkspace.getState()
     if (shown || (!drawn && (activeId === HOME_TAB_ID || tabs.some(isKeptOut)))) return null
     const taken = await take()

@@ -115,7 +115,7 @@ function agentsItem(tabs: DocTab[]) {
       label: 'Let agents in',
       checked: on,
       // Whoever shares it decides for everyone.
-      disabled: shares.some((s) => s?.agents === false && !s.own && (s.status === 'live' || s.status === 'connecting')),
+      disabled: shares.some((s) => s?.role === 'guest' && s.agents === false && (s.status === 'live' || s.status === 'connecting')),
       onSelect: () => {
         for (const t of tabs) letAgentsIn(t, !on, useWorkspace.getState().tabs, sessionOf)
       },

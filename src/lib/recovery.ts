@@ -787,6 +787,15 @@ async function load(): Promise<RecoveredDoc[]> {
   }
 }
 
+/** The ids of everything in the store, whether `load` could read it or not. */
+async function ids(): Promise<string[] | null> {
+  try {
+    return ((await withStore('readonly', (s) => s.getAllKeys())) ?? []).map(String)
+  } catch {
+    return null
+  }
+}
+
 /**
  * recover() reopened these documents in new tabs: move each copy (and its WAL ops) to its new tab
  * id as stored. Writes the new WAL rows before moving `docs` and deletes old WAL rows last so an
@@ -919,6 +928,7 @@ export function startRecovery(): () => void {
     if (stored.has(tabId)) schedule(tabId, 0)
   }
   recoveryHooks.load = load
+  recoveryHooks.ids = ids
   recoveryHooks.adopt = adopt
   recoveryHooks.keep = keep
   recoveryHooks.drop = drop
@@ -960,6 +970,7 @@ export function startRecovery(): () => void {
     recoveryHooks.unchanged = () => {}
     recoveryHooks.shared = () => {}
     recoveryHooks.load = async () => []
+    recoveryHooks.ids = async () => null
     recoveryHooks.adopt = () => {}
     recoveryHooks.keep = () => {}
     recoveryHooks.drop = () => {}

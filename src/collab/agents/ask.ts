@@ -155,6 +155,7 @@ export async function ask(tab: string, instruction: string, anchor: Anchor, abou
       await connectIfNeeded(agent, local)
       // Agents were kept out of it meanwhile.
       if (!useAsk.getState().asks[id]) return
+      if (useWorkspace.getState().tabs.some((t) => t.id === tab && isKeptOut(t))) return dismissAsk(id)
       await invoke('agents_launch', { run: id, agent, url, prompt, cwd })
     })
     .catch((err) => ended(id, 'failed', String((err as Error)?.message ?? err)))

@@ -167,6 +167,12 @@ try {
   check('and a copy of its tab', (await tool('read_document', { document: await active() })).error === REFUSED)
   await ws((s, id) => s.closeTab(id), await active())
 
+  // One that the person opens through a link
+  await page.evaluate(() => window.__fake.links.set('/work/Link2.docx', '/work/Hidden.docx'))
+  await open(page, ['/work/Link2.docx'])
+  check('and its file opened through a link', (await tool('read_document', { document: await active() })).error === REFUSED)
+  await ws((s, id) => s.closeTab(id), await active())
+
   // Names for new documents
   const write = async (n) => {
     await page.locator('.view[data-active="true"] .cm-content').click()

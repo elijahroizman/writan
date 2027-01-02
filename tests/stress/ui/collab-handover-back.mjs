@@ -139,6 +139,24 @@ try {
   await open(mia.page, plan)
   await mia.ready()
   check('and Mia’s file is still the shared one', (await has(mia)) && (await mia.has('Once more.')))
+
+  // ── Mia keeps AI agents out of it (agents-kept-out-shared.mjs), which goes for everyone wherever it is
+  const agents = (on) => mia.page.evaluate((on) => window.__workspace.letAgentsIn(window.__workspace.useWorkspace.getState().tabs[0], on), on)
+  const heard = async (who, on) => (await settled(() => who.share(), (s) => s?.agents === on && s.status === 'live'))?.agents === on
+  await whenAsked(mia, null)
+  await agents(false)
+  check('everyone hears that agents stay out', (await heard(tom, false)) && (await heard(lee, false)))
+  await mia.close()
+  await settled(() => tabs(mia.page), (t) => !t.length)
+  check('also while Tom has it', (await stoodIn(tom)) && (await heard(tom, false)) && (await heard(lee, false)))
+  await open(mia.page, plan)
+  await mia.ready()
+  await has(mia)
+  await mia.page.locator('.tab.active').click({ button: 'right' })
+  const item = mia.page.getByRole('menuitemcheckbox', { name: 'Let agents in' })
+  check('and it’s still Mia’s to change', (await item.getAttribute('aria-checked')) === 'false' && (await item.isEnabled()))
+  await item.click()
+  check('which everyone hears too', (await heard(tom, true)) && (await heard(lee, true)))
 } catch (err) {
   check('the run finished', false, String(err?.stack ?? err))
   if (process.env.SHOTS) for (const [i, p] of people.entries()) await p.page.screenshot({ path: `${process.env.SHOTS}/b${i}.png` })

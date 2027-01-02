@@ -8,6 +8,7 @@ import { IconButton } from '../../components/ui'
 import { kindFromPath } from '../../lib/kinds'
 import * as platform from '../../lib/platform'
 import { formatVersionSize } from '../../state/modals'
+import { copyKeptOut } from '../../state/keptOut'
 import { kindEnabled } from '../../state/latex'
 import { isOwnFile, saveNear, useWorkspace, type DocTab } from '../../state/workspace'
 import { Priority } from './engine/client'
@@ -28,7 +29,10 @@ async function saveBytes(file: AttachedFile, bytes: Uint8Array, tab: DocTab) {
   const path = await platform.pickAnyPath(fileName(file), saveNear(tab))
   if (!path) return
   if (await isOwnFile(tab, path)) await platform.showMessage('An attached file can’t replace the PDF you have open. Choose another name for it.', 'Nothing was saved')
-  else await platform.writeFile(path, bytes)
+  else {
+    copyKeptOut({ tab: tab.id }, { file: path })
+    await platform.writeFile(path, bytes)
+  }
 }
 
 /** Open an attached file in a new tab, when Writan reads its kind; otherwise ask where to save it. */

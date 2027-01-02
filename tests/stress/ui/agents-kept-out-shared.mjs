@@ -120,6 +120,14 @@ try {
   check('it can’t come back', (await codex('read_document', { document: doc })).text === REFUSED)
   check('what was typed stays', await a.page.evaluate(() => document.querySelector('.docx-pages').innerText.includes('The secret.')))
 
+  const other = /document: "([^"]+)"/.exec((await codex('open_document', { new: 'docx' })).text)[1]
+  const put = await codex('add_picture', { document: other, after: 0, path: file })
+  check('nor does its file go in another document for it to see', put.text === REFUSED, put.text)
+  await codex('leave_document', { document: other })
+  await a.page.evaluate((id) => window.__workspace.useWorkspace.getState().closeTab(id), other)
+  await a.page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), doc)
+  await a.page.locator('.docx-content-mount').first().waitFor()
+
   // ── One started at the caret
   await toggle(a.page, true)
   await a.page.keyboard.press('Control+J')

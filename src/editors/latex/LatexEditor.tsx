@@ -163,7 +163,7 @@ export default function LatexEditor({ tab, active }: EditorProps) {
         },
         updateDocument: ({ bytes }) => !!opened && useWorkspace.getState().refreshUnsaved(opened, bytes),
         saveFile: ({ bytes, name }) =>
-          saveBytesAs(name, bytes, currentPath(tab.id)).catch(async (err) => {
+          saveBytesAs(name, bytes, currentPath(tab.id), undefined, tab.id).catch(async (err) => {
             await showError(err instanceof Error ? err.message : String(err))
             return false
           }),
