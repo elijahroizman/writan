@@ -8,6 +8,7 @@
 // which is mostly right, and another once there's a page to go by. Slides and sheets say what they are
 // in fewer words.
 
+import { isKeptOut, useKeptOut } from '../state/keptOut'
 import { askModel, canUseProviders, useProvider } from '../state/provider'
 import { canRename, changingPassword, getEditor, notBack, onEdited, useWorkspace, type DocTab } from '../state/workspace'
 import { KINDS } from './kinds'
@@ -36,6 +37,8 @@ interface Naming {
   next: number
   asked: number
   asking: boolean
+  /** Stops the question that's out. */
+  stop?: AbortController
 }
 const namings = new Map<string, Naming>()
 
@@ -49,7 +52,7 @@ const isUntitled = (tab: DocTab) => {
 function open(id: string): DocTab | null {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === id)
   // Nor one that's getting a password, before it's saved with it.
-  const ours = tab && tab.password === undefined && !changingPassword.has(id) && !tab.path && !tab.near && canRename(tab) && !notBack(tab) && (isUntitled(tab) || tab.title === namings.get(id)?.given)
+  const ours = tab && !isKeptOut(tab) && tab.password === undefined && !changingPassword.has(id) && !tab.path && !tab.near && canRename(tab) && !notBack(tab) && (isUntitled(tab) || tab.title === namings.get(id)?.given)
   return ours && useProvider.getState().provider ? tab : null
 }
 
@@ -109,7 +112,8 @@ async function name(id: string, naming: Naming) {
     naming.asked++
     const [, second] = wordsFor(tab)
     naming.next = Math.max(words * 2, second)
-    const title = titleFrom(await askModel(SYSTEM, `<document>\n${text.slice(0, ENOUGH)}\n</document>`))
+    naming.stop = new AbortController()
+    const title = titleFrom(await askModel(SYSTEM, `<document>\n${text.slice(0, ENOUGH)}\n</document>`, naming.stop.signal))
     const now = open(id)
     if (title && now) {
       // The second name is the last.
@@ -119,6 +123,7 @@ async function name(id: string, naming: Naming) {
     }
   } finally {
     naming.asking = false
+    naming.stop = undefined
   }
 }
 
@@ -146,9 +151,15 @@ export function startNaming(): () => void {
       slow.delete(id)
     }
   })
+  // A question can still be waiting for the provider's command to be found.
+  const stopKeptOut = useKeptOut.subscribe(() => {
+    const { tabs } = useWorkspace.getState()
+    for (const [id, naming] of namings) if (tabs.some((t) => t.id === id && isKeptOut(t))) naming.stop?.abort()
+  })
   return () => {
     stopEdits()
     stopTabs()
+    stopKeptOut()
     for (const { timer } of namings.values()) window.clearTimeout(timer)
     namings.clear()
   }

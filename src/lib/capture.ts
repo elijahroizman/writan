@@ -29,7 +29,7 @@ export interface CaptureOptions {
 }
 
 /** Two frames: the page has drawn what changed before them. */
-const painted = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+export const painted = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
 
 async function screenshot(): Promise<ImageBitmap> {
   const { invoke } = await import('@tauri-apps/api/core')

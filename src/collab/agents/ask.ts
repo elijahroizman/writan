@@ -7,6 +7,7 @@
 
 import { create } from 'zustand'
 import { useAi } from '../../state/ai'
+import { isKeptOut, useKeptOut } from '../../state/keptOut'
 import { canUseProviders, chosen, native, type Provider } from '../../state/provider'
 import { isLocked, useWorkspace } from '../../state/workspace'
 import { tabEngines } from '../state'
@@ -61,7 +62,7 @@ export function canAsk(): boolean {
   const ws = useWorkspace.getState()
   const tab = ws.tabs.find((t) => t.id === ws.activeId)
   // Agents can't open one with a password (`openToAgents`).
-  return canUseProviders() && !!tab && KINDS.has(tab.kind) && tab.password === undefined && !isLocked(tab)
+  return canUseProviders() && !!tab && KINDS.has(tab.kind) && tab.password === undefined && !isLocked(tab) && !isKeptOut(tab)
 }
 
 /** Opens the box at the selection in the tab in front, or closes it. After an ask that failed there,
@@ -152,6 +153,9 @@ export async function ask(tab: string, instruction: string, anchor: Anchor, abou
   void native()
     .then(async ({ invoke }) => {
       await connectIfNeeded(agent, local)
+      // Agents were kept out of it meanwhile.
+      if (!useAsk.getState().asks[id]) return
+      if (useWorkspace.getState().tabs.some((t) => t.id === tab && isKeptOut(t))) return dismissAsk(id)
       await invoke('agents_launch', { run: id, agent, url, prompt, cwd })
     })
     .catch((err) => ended(id, 'failed', String((err as Error)?.message ?? err)))
@@ -212,6 +216,18 @@ useWorkspace.subscribe((state, prev) => {
   if (state.tabs === prev.tabs) return
   for (const a of Object.values(useAsk.getState().asks)) {
     if (state.tabs.some((t) => t.id === a.tab)) continue
+    if (a.state === 'starting' || a.state === 'working') void stopAsk(a.id)
+    else dismissAsk(a.id)
+  }
+})
+
+// So does one that agents are kept out of from now on.
+useKeptOut.subscribe(() => {
+  const { asking, asks } = useAsk.getState()
+  const out = new Set(useWorkspace.getState().tabs.flatMap((t) => (isKeptOut(t) ? t.id : [])))
+  if (asking && out.has(asking.tab)) closeAsk()
+  for (const a of Object.values(asks)) {
+    if (!out.has(a.tab)) continue
     if (a.state === 'starting' || a.state === 'working') void stopAsk(a.id)
     else dismissAsk(a.id)
   }

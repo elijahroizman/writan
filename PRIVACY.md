@@ -160,6 +160,8 @@ If you choose **Share on Tailscale**, devices on your tailnet can also read and 
 - A question about a name can't read files, run commands or open web pages. Antigravity can still search the web. Writan deletes the question from Antigravity's history on your computer, unless you quit Writan before the answer. Grok Build may keep it in its own.
 - An agent can ask Writan to download a picture from a web address to put in a document.
 
+Turn off **Let agents in** in the menu of a document's tab to keep agents and your provider out of that one. What it can't keep from them is in [Keep agents out of one document](docs/user/ai-agents.md#keep-agents-out-of-one-document).
+
 What an agent does with your documents, including what it sends to its own provider, is up to the agent.
 
 ### Starring on GitHub

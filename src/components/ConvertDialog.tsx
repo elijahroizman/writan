@@ -14,6 +14,7 @@ import {
 } from '../lib/convert'
 import type { ConvertFormat } from '../lib/convert'
 import * as platform from '../lib/platform'
+import { isKeptOut } from '../state/keptOut'
 import { useConvertDialog } from '../state/modals'
 import { getEditor, saveNear, useWorkspace } from '../state/workspace'
 import { Dialog } from './Dialog'
@@ -239,12 +240,13 @@ function BundlePdfDialog() {
       })
       const cleanName = (name.trim() || 'Bundle').replace(/\.pdf$/i, '') + '.pdf'
       const near = saveNear(chosenTabs[0])
+      const from = (chosenTabs.find(isKeptOut) ?? chosenTabs[0]).id
       if (delivery === 'save') {
-        const saved = await platform.saveBytesAs(cleanName, pdfBytes, near)
+        const saved = await platform.saveBytesAs(cleanName, pdfBytes, near, undefined, from)
         if (saved) close()
       } else {
         close()
-        useWorkspace.getState().openUnsaved(pdfBytes, cleanName, { near })
+        useWorkspace.getState().openUnsaved(pdfBytes, cleanName, { near, from })
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))

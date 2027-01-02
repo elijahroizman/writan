@@ -44,6 +44,7 @@ import * as platform from '../../lib/platform'
 import { keyLabel } from '../../lib/keys'
 import { keysFor, withKeys } from '../../state/shortcuts'
 import { formatVersionSize } from '../../state/modals'
+import { copyKeptOut } from '../../state/keptOut'
 import { usePdfToWord } from '../../state/pdfToWord'
 import { isOwnFile, registerEditor, saveNear, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady, documentWaiting } from '../../lib/analytics/documents'
@@ -801,6 +802,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       await platform.showMessage('A copy can’t replace the PDF you have open. Choose another name for it.', 'Nothing was saved')
       return false
     }
+    copyKeptOut({ tab: tab.id }, { file: path })
     await platform.writeFile(path, bytes)
     return true
   }

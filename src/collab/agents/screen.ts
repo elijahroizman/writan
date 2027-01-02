@@ -5,9 +5,11 @@
 import { HEAD_H, HEAD_W, type SheetsEngine } from '../../engine/sheets/engine'
 import type { Element as Shape, SlidesEngine } from '../../engine/slides/engine'
 import type { WordEngine } from '../../engine/word/engine'
-import { canScreenshot, capture, type Area } from '../../lib/capture'
-import { useWorkspace } from '../../state/workspace'
+import { canScreenshot, capture, painted, type Area } from '../../lib/capture'
+import { isKeptOut, useKeptOut, usePictured } from '../../state/keptOut'
+import { HOME_TAB_ID, useWorkspace } from '../../state/workspace'
 import { engineOf } from '../session'
+import { useKept, useLost } from '../state'
 import { type Answer, type Args, canvasPicture, int, num, str } from './common'
 import { type Mark, markAll, textBoxes } from './picture'
 import { chartAt, rangeOf, refName, sheetIndex } from './sheets'
@@ -15,6 +17,60 @@ import { findShape, slideIndex } from './slides'
 
 /** Other people's carets, boxes and name tags aren't part of the document. */
 const PRESENCE = '.peer-caret, .peer-box, .peer-sel, .peer-tags, .peer-dots'
+
+/** Whether something of a document agents are kept out of is on screen: in front, beside it in split view, one of the
+ * pictures its sidebar lists, or quoted in the corner, where changes of this person's that were lost show from any tab.
+ * A dialog or menu can be about another tab than the one in front, such as its version history, or list the open
+ * workbooks' cells to link to. So with one on screen, no such document may be open at all. */
+function keptOutShows(): boolean {
+  const { activeId, split, tabs } = useWorkspace.getState()
+  const group = tabs.find((t) => t.id === activeId)?.group
+  const over = !!document.querySelector('.modal-backdrop, .dialog-backdrop, .menu-backdrop, .crop-overlay')
+  const quoted = (id: string) => !!useLost.getState()[id]?.length || !!useKept.getState()[id]?.length
+  return tabs.some((t) => (t.id === activeId || split?.includes(t.id) || (group && t.group === group) || over || quoted(t.id)) && isKeptOut(t))
+}
+
+/** How many pictures are being taken now. */
+let taking = 0
+
+/**
+ * What `take`, which pictures the window, gives; null when a document agents are kept out of was on screen
+ * at any moment of it. The window can still show the last tab just after another came to the front, so it's
+ * drawn anew first. Tabs behind it are made see-through, as an agent's own theme could show them.
+ */
+export async function withoutKeptOut<T>(take: () => Promise<T>): Promise<T | null> {
+  if (keptOutShows()) return null
+  const any = Object.keys(useKeptOut.getState().kept).length > 0
+  let shown = false
+  const look = () => {
+    shown ||= keptOutShows()
+  }
+  const stops = [useWorkspace, useKeptOut, useLost, useKept].map((store) => (store as typeof useWorkspace).subscribe(look))
+  const behind = any ? [...document.querySelectorAll<HTMLElement>('.view[data-active="false"]')] : []
+  for (const view of behind) {
+    view.style.setProperty('transition', 'none', 'important')
+    view.style.setProperty('opacity', '0', 'important')
+  }
+  if (any) {
+    taking++
+    usePictured.setState({ on: true })
+  }
+  try {
+    // A window that's hidden, or behind others, may draw nothing, and then what's in it isn't known.
+    const drawn = !any || await Promise.race([painted().then(() => true), new Promise<false>((r) => setTimeout(r, 2000, false))])
+    const { activeId, tabs } = useWorkspace.getState()
+    if (shown || (!drawn && (activeId === HOME_TAB_ID || tabs.some(isKeptOut)))) return null
+    const taken = await take()
+    return shown || keptOutShows() ? null : taken
+  } finally {
+    for (const stop of stops) stop()
+    // Another agent's can still be on its way.
+    if (any && !--taking) {
+      for (const view of document.querySelectorAll<HTMLElement>('.view')) for (const p of ['transition', 'opacity']) view.style.removeProperty(p)
+      usePictured.setState({ on: false })
+    }
+  }
+}
 
 /** The tab's view, when it's the one showing. */
 function viewOf(tab: string): HTMLElement | null {
@@ -70,7 +126,8 @@ interface Found {
 async function steady(tab: string, locate: () => Found | null, maxWidth: number): Promise<HTMLCanvasElement | null> {
   const before = locate()
   if (!before) return null
-  const canvas = await capture(before.area, { maxWidth, hide: PRESENCE })
+  const canvas = await withoutKeptOut(() => capture(before.area, { maxWidth, hide: PRESENCE }))
+  if (!canvas) return null
   const after = viewOf(tab) ? locate() : null
   if (after && after.shows === before.shows && sameArea(after.area, before.area)) return canvas
   canvas.width = canvas.height = 0

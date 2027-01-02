@@ -6,11 +6,15 @@ import { isDevCopy, isLinux, isMac, isOmarchy, isTauri, isWindows, listen, revea
 import { focusActiveEditorIfIdle, isShown } from '../lib/editorFocus'
 import { keyLabel } from '../lib/keys'
 import { NARROW_TITLEBAR, useTileFit } from '../state/tileFit'
+import { alsoElsewhere } from '../lib/keptOutFile'
 import { displayPath, isRemotePath, isServerPath } from '../lib/remote'
+import { useAi } from '../state/ai'
+import { isKeptOut, letAgentsIn } from '../state/keptOut'
 import { useEnabledKinds } from '../state/latex'
+import { useProvider } from '../state/provider'
 import { useSettings } from '../state/settings'
 import { keysFor, pressed, withKeys } from '../state/shortcuts'
-import { canRename, HOME_TAB_ID, SPLIT_KINDS, stripEntries, useWorkspace } from '../state/workspace'
+import { canRename, groupMembers, HOME_TAB_ID, sessionOf, SPLIT_KINDS, stripEntries, useWorkspace, type DocTab } from '../state/workspace'
 import type { DocKind } from '../lib/kinds'
 import { commandAvailable, pickSplit, runCommand } from '../App'
 import { keeperOf, useCollab } from '../collab/state'
@@ -99,6 +103,29 @@ const TabItem = memo(function TabItem({ id, group, title, kind, path, dirty, act
 const renameTab = (id: string) => {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === id)
   if (tab) useRenaming.setState({ on: tab.path ? { path: tab.path } : { tabId: id } })
+}
+
+/** Whether agents may work in a tab's document, or in a group's pictures see them. Nothing when none can come: they're
+ * off, no provider is chosen, and it isn't shared from here, where others bring theirs. */
+function agentsItem(tabs: DocTab[]) {
+  const shares = tabs.map((t) => useCollab.getState()[t.id])
+  if (!useAi.getState().agents && !useProvider.getState().provider && !shares.some((s) => (s?.role === 'host' && !s.private) || s?.own)) return []
+  const on = !tabs.some(isKeptOut)
+  return [
+    {
+      label: 'Let agents in',
+      checked: on,
+      // Whoever shares it decides for everyone.
+      disabled: shares.some((s) => s?.role === 'guest' && s.agents === false && (s.status === 'live' || s.status === 'connecting')),
+      onSelect: () => {
+        const open = () => useWorkspace.getState().tabs
+        for (const t of tabs) {
+          letAgentsIn(t, !on, open(), sessionOf)
+          if (t.path) void alsoElsewhere(t.path, !on, open, sessionOf)
+        }
+      },
+    },
+  ]
 }
 
 /** Hyprland tiles the window on Omarchy, so the tab strip doesn't move it or maximize it there. */
@@ -423,6 +450,7 @@ export function TitleBar() {
       ],
       [
         ...(canShare(id) ? [{ label: shared && !shared.private ? 'Sharing…' : 'Share…', onSelect: () => showSharePanel(id) }] : []),
+        ...agentsItem([tab]),
         ...(targetsForKind(tab.kind).length ? [{ label: 'Convert file…', onSelect: () => useConvertDialog.getState().openConvert(id) }] : []),
       ],
       [
@@ -555,6 +583,7 @@ export function TitleBar() {
               label: 'Export as PDF…',
               onSelect: () => void import('../lib/imageSet').then((m) => m.exportImageSet(tabs.find((t) => t.id === tabMenu.id)!.group!)),
             },
+            ...agentsItem(groupMembers(tabs, tabs.find((t) => t.id === tabMenu.id)!.group!)),
             { label: 'Close tab', shortcut: keysFor('close-tab'), separatorBefore: true, onSelect: () => void closeEntry(tabMenu.id, tabs.find((t) => t.id === tabMenu.id)?.group) },
             { label: 'Close other tabs', onSelect: () => void closeOthers(tabMenu.id) },
           ]}

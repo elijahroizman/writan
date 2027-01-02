@@ -236,7 +236,7 @@ impl Session {
         owner.is_some_and(|owner| self.first_of(owner) == self.first_of(seat))
     }
 
-    fn is_owner(&self, m: &Member) -> bool {
+    pub(super) fn is_owner(&self, m: &Member) -> bool {
         let claim = self.claimed_clients.get(&m.client);
         claim
             .and_then(|c| c.seat.as_deref())

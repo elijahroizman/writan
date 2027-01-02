@@ -159,11 +159,11 @@ export default function LatexEditor({ tab, active }: EditorProps) {
         sidebar,
         previewDelay: () => useSettings.getState().previewDelay,
         openDocument: ({ bytes, name }) => {
-          opened = useWorkspace.getState().openUnsaved(bytes, name, { replace: opened, near: currentPath(tab.id) })
+          opened = useWorkspace.getState().openUnsaved(bytes, name, { replace: opened, near: currentPath(tab.id), from: tab.id })
         },
         updateDocument: ({ bytes }) => !!opened && useWorkspace.getState().refreshUnsaved(opened, bytes),
         saveFile: ({ bytes, name }) =>
-          saveBytesAs(name, bytes, currentPath(tab.id)).catch(async (err) => {
+          saveBytesAs(name, bytes, currentPath(tab.id), undefined, tab.id).catch(async (err) => {
             await showError(err instanceof Error ? err.message : String(err), 'Couldn’t save the PDF')
             return false
           }),

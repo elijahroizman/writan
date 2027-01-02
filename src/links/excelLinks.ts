@@ -3,6 +3,8 @@ import type { RangeCellSnapshot, RangeSnapshot, SheetsEngine } from '../engine/s
 import { columnName } from '../lib/columnName'
 import { isProtected } from '../lib/officeTypes'
 import { CANT_LOAD, pathExists, readFile, showMessage } from '../lib/platform'
+import { isKeptOut } from '../state/keptOut'
+import { useWorkspace } from '../state/workspace'
 import { findLinkedChart, type LinkedChart, rememberChart } from './findChart'
 
 export const EXCEL_LINK_PREFIX = 'writan:excel-link:'
@@ -187,6 +189,14 @@ async function withWorkbookEngine<T>(
   }
 }
 
+/** Why a link in tab `into` doesn't update by itself: agents are kept out of the workbook it's `from` and not of that
+ * document, so they'd read there what's typed in the workbook. That can have closed since. */
+function keptApart(link: ExcelLink, from: OpenWorkbook, into: string): string | null {
+  const tab = useWorkspace.getState().tabs.find((t) => t.id === into)
+  if (!isKeptOut({ id: from.tabId, path: from.path }) || !tab || isKeptOut(tab)) return null
+  return `Agents aren’t let into “${link.workbookName}”, but are into this document, so this updates only when you update it.`
+}
+
 /** What a link shows now, or why that can't be had. */
 export async function resolveExcelLink(link: ExcelLink): Promise<ResolvedLinkData | { problem: string }> {
   try {
@@ -350,8 +360,9 @@ function makeLinkId(): string {
 export function useExcelLinks(
   target: LinkedDocumentTarget | null,
   initialBytes: Uint8Array | null,
-  onMutated?: () => void,
-  loadKey?: number,
+  onMutated: (() => void) | undefined,
+  loadKey: number | undefined,
+  tabId: string,
 ): ExcelLinksController {
   const [links, setLinks] = useState<ExcelLink[]>([])
   const [problems, setProblems] = useState<ReadonlyMap<string, string>>(new Map())
@@ -379,13 +390,15 @@ export function useExcelLinks(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dep])
 
-  /** Puts what a link shows now in the document. What changes in the link then, or why it can't be updated. */
-  const put = useCallback(async (link: ExcelLink): Promise<{ now: Partial<ExcelLink> } | { problem: string }> => {
+  /** Puts what a link shows now in the document. What changes in the link then, or why it can't be updated. `from`: the open workbook whose change brings this, when nobody asked for it. */
+  const put = useCallback(async (link: ExcelLink, from?: OpenWorkbook): Promise<{ now: Partial<ExcelLink> } | { problem: string }> => {
     const tag = linkTagFor(link.id)
     const gone = { problem: `The linked ${link.kind === 'range' ? 'table' : 'picture'} isn’t in this document anymore.` }
     if (!targetRef.current?.linkedTags().includes(tag)) return gone
     const data = await resolveExcelLink(link)
     if ('problem' in data) return data
+    const apart = from && keptApart(link, from, tabId)
+    if (apart) return { problem: apart }
     const t = targetRef.current
     try {
       const done = data.range ? t?.updateLinkedTable(tag, data.range.rows) : data.chart && (await t?.updateLinkedImage(tag, data.chart.bytes, 'image/png'))
@@ -393,11 +406,11 @@ export function useExcelLinks(
     } catch {
       return { problem: `Writan couldn’t load what it needs to update this. ${CANT_LOAD}` }
     }
-  }, [])
+  }, [tabId])
 
   /** [`put`], which the link then says the outcome of. */
-  const refresh = useCallback(async (link: ExcelLink) => {
-    const out = await put(link)
+  const refresh = useCallback(async (link: ExcelLink, from?: OpenWorkbook) => {
+    const out = await put(link, from)
     // Undo can bring back one that's gone, with nothing wrong with it.
     if (!targetRef.current?.linkedTags().includes(linkTagFor(link.id))) return out
     const problem = 'problem' in out ? out.problem : undefined
@@ -503,15 +516,14 @@ export function useExcelLinks(
       const t = targetRef.current
       const currentLinks = syncRestoredLinks()
       if (!t || !currentLinks.length) return
-      const matching = currentLinks.filter((l) => {
-        if (!l.autoUpdate) return false
-        const open = findOpenWorkbook(l)
-        return open != null && (tabs.length === 0 || tabs.includes(open.tabId))
+      const matching = currentLinks.flatMap((link) => {
+        const open = link.autoUpdate ? findOpenWorkbook(link) : null
+        return open && (tabs.length === 0 || tabs.includes(open.tabId)) ? [{ link, open }] : []
       })
       if (!matching.length) return
       const updates = new Map<string, Partial<ExcelLink>>()
-      for (const link of matching) {
-        const out = await refresh(link)
+      for (const { link, open } of matching) {
+        const out = await refresh(link, open)
         if ('now' in out) updates.set(link.id, out.now)
       }
       if (updates.size) {

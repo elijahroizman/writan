@@ -6,6 +6,7 @@ import type { DocKind } from './kinds'
 import { KINDS, kindFromPath } from './kinds'
 import { showDialog } from './dialogs'
 import { asFileType } from './officeTypes'
+import { copyKeptOut } from '../state/keptOut'
 import { PICTURE_EXTENSIONS, PICTURE_MIME, type PictureFormat } from './images/formats'
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -795,7 +796,7 @@ export async function toggleMaximize(): Promise<void> {
 }
 
 /** Save bytes somewhere the user picks, starting in the folder of the file at `near`, and protected if there's a `password`. Resolves false when cancelled. */
-export async function saveBytesAs(name: string, bytes: Uint8Array, near?: string | null, password?: string): Promise<boolean> {
+export async function saveBytesAs(name: string, bytes: Uint8Array, near?: string | null, password?: string, from?: string): Promise<boolean> {
   const protect = async (file: Uint8Array) => (password === undefined ? file : (await import('../engine/crypt/client')).protectDocument(file, password))
   if (!isTauri) {
     download(name, await protect(bytes))
@@ -807,6 +808,7 @@ export async function saveBytesAs(name: string, bytes: Uint8Array, near?: string
   // Linux's dialog leaves the name as it was typed. See pickSavePath.
   if (path && ext && !path.toLowerCase().endsWith(`.${ext.toLowerCase()}`) && !kindFromPath(path)) path = await confirmReplace(`${path}.${ext}`)
   if (!path) return false
+  copyKeptOut({ tab: from, file: near }, { file: path })
   // An Office file's type goes with the name picked.
   await writeFile(path, await protect(await asFileType(bytes, path)))
   return true
