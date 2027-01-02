@@ -16,13 +16,13 @@ const MOST_LINES: usize = 300;
 const PARTED: f32 = -1000.0;
 
 /// A layer's weights, a row for each input, and its biases.
-pub(super) struct Linear {
+pub(crate) struct Linear {
     pub(super) w: Vec<f32>,
     pub(super) b: Vec<f32>,
     inputs: usize,
 }
 
-pub(super) struct Norm {
+pub(crate) struct Norm {
     w: Vec<f32>,
     b: Vec<f32>,
 }
@@ -48,19 +48,19 @@ pub(super) struct Net {
     labels: Linear,
 }
 
-pub(super) struct Reader<'a>(pub &'a [u8]);
+pub(crate) struct Reader<'a>(pub &'a [u8]);
 
 impl Reader<'_> {
-    pub(super) fn take(&mut self, n: usize) -> Option<&[u8]> {
+    pub(crate) fn take(&mut self, n: usize) -> Option<&[u8]> {
         let (a, b) = self.0.split_at_checked(n)?;
         self.0 = b;
         Some(a)
     }
-    pub(super) fn floats(&mut self, n: usize) -> Option<Vec<f32>> {
+    pub(crate) fn floats(&mut self, n: usize) -> Option<Vec<f32>> {
         Some(self.take(n * 4)?.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
     }
     /// Each row's weights are bytes, times a scale of its own.
-    pub(super) fn linear(&mut self, inputs: usize, outputs: usize) -> Option<Linear> {
+    pub(crate) fn linear(&mut self, inputs: usize, outputs: usize) -> Option<Linear> {
         let scale = self.floats(outputs)?;
         let b = self.floats(outputs)?;
         let mut w = vec![0.0; inputs * outputs];
@@ -71,11 +71,11 @@ impl Reader<'_> {
         }
         Some(Linear { w, b, inputs })
     }
-    pub(super) fn norm(&mut self, n: usize) -> Option<Norm> {
+    pub(crate) fn norm(&mut self, n: usize) -> Option<Norm> {
         Some(Norm { w: self.floats(n)?, b: self.floats(n)? })
     }
     /// Rows of numbers `width` long, each its bytes times a scale of its own.
-    pub(super) fn rows(&mut self, count: usize, width: usize) -> Option<Vec<f32>> {
+    pub(crate) fn rows(&mut self, count: usize, width: usize) -> Option<Vec<f32>> {
         let scale = self.floats(count)?;
         Some(
             self.take(count * width)?
@@ -87,7 +87,7 @@ impl Reader<'_> {
     }
 }
 
-pub(super) fn dot(a: &[f32], b: &[f32]) -> f32 {
+pub(crate) fn dot(a: &[f32], b: &[f32]) -> f32 {
     let mut sum = [0.0f32; 16];
     let (a8, ar) = a.as_chunks::<16>();
     let (b8, br) = b.as_chunks::<16>();
@@ -101,7 +101,7 @@ pub(super) fn dot(a: &[f32], b: &[f32]) -> f32 {
 
 /// Adds `rows`, each `out.len()` long and `stride` after the last, to `out`, each times its number
 /// in `by`. Four at a time, and never a sum across a row, which processors are slow at.
-pub(super) fn blend(out: &mut [f32], by: &[f32], rows: &[f32], stride: usize) {
+pub(crate) fn blend(out: &mut [f32], by: &[f32], rows: &[f32], stride: usize) {
     let n = out.len();
     let (fours, rest) = by.as_chunks::<4>();
     for (k, [a, b, c, d]) in fours.iter().enumerate() {
@@ -117,11 +117,11 @@ pub(super) fn blend(out: &mut [f32], by: &[f32], rows: &[f32], stride: usize) {
 }
 
 impl Linear {
-    pub(super) fn outputs(&self) -> usize {
+    pub(crate) fn outputs(&self) -> usize {
         self.b.len()
     }
 
-    pub(super) fn run(&self, x: &[f32]) -> Vec<f32> {
+    pub(crate) fn run(&self, x: &[f32]) -> Vec<f32> {
         // A strip of outputs at a time, whose weights stay in the processor's cache.
         const STRIP: usize = 64;
         let outputs = self.b.len();
@@ -151,7 +151,7 @@ impl Linear {
 }
 
 impl Norm {
-    pub(super) fn run(&self, x: &[f32]) -> Vec<f32> {
+    pub(crate) fn run(&self, x: &[f32]) -> Vec<f32> {
         let n = self.w.len();
         let mut out = Vec::with_capacity(x.len());
         for row in x.chunks_exact(n) {
@@ -166,7 +166,7 @@ impl Norm {
 
 /// `e` to the power of `x`, for `x` up to 0, and 0 below -16. Made of steps the compiler can do
 /// for many numbers at once, unlike the standard library's.
-pub(super) fn exp(x: f32) -> f32 {
+pub(crate) fn exp(x: f32) -> f32 {
     // Adding this leaves the whole part in the low bits, rounded.
     const ROUND: f32 = 12_582_912.0;
     let t = x.max(-20.0) * std::f32::consts::LOG2_E;
@@ -182,11 +182,11 @@ pub(super) fn exp(x: f32) -> f32 {
     }
 }
 
-pub(super) fn relu(x: &mut [f32]) {
+pub(crate) fn relu(x: &mut [f32]) {
     x.iter_mut().for_each(|v| *v = v.max(0.0));
 }
 
-pub(super) fn add(x: &mut [f32], y: &[f32]) {
+pub(crate) fn add(x: &mut [f32], y: &[f32]) {
     x.iter_mut().zip(y).for_each(|(a, b)| *a += b);
 }
 

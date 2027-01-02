@@ -4811,6 +4811,23 @@ try {
       const timed = hasModel ? { modelMs: convertMs, mainThread, ...(modelPeakMb ? { modelPeakMb } : {}) } : { modelMs: null, mainThread: null }
       console.log(JSON.stringify({ type, appMs, [model]: hasModel, outputBytes, ...timed, errors: logs }))
     }
+  } else if (type === 'name') {
+    // Naming a document of a page or two, as a new one is: the first time, with the network to fetch and the worker to start, and then again.
+    let namePeakMb = 0
+    const sampler = process.platform === 'linux' ? setInterval(() => (namePeakMb = Math.max(namePeakMb, pageMemoryMb())), 50) : null
+    const stats = await page.evaluate(async () => {
+      const { nameFor } = await window.__loadPdfOcrTestApi()
+      if (!nameFor) return null
+      const text = `# Proposal: A Cargo Bike Scheme for Market Traders\n\n${'We ask the council for six electric cargo bikes that traders can borrow. Most stalls are restocked by van between 6 and 8 in the morning, which blocks the street. '.repeat(25)}`
+      const first = await window.__perfProbe.measure(() => nameFor(text))
+      if (!/Cargo Bike Scheme/.test(first.result ?? '')) throw new Error(`Expected the document's title, not ${first.result}`)
+      const again = []
+      for (let i = 0; i < 9; i++) again.push((await window.__perfProbe.measure(() => nameFor(text))).ms)
+      return { nameFirstMs: first.ms, nameMs: again.sort((a, b) => a - b)[4], mainThread: first.mainThread }
+    })
+    clearInterval(sampler)
+    const timed = stats ? { ...stats, mainThread: summarizeMainThread({ name: stats.mainThread }), ...(namePeakMb ? { namePeakMb } : {}) } : { nameMs: null, mainThread: null }
+    console.log(JSON.stringify({ type, appMs, ...timed, errors: logs }))
   } else if (type === 'convert') {
     const docxFile = `${root}generated/large-document.docx`
     const xlsxFile = `${root}generated/formula-workbook.xlsx`

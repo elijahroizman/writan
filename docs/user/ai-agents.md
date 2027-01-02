@@ -54,15 +54,17 @@ Do this before you close the document or the agent joins it again. After that, u
 
 ## Choose a provider for Writan
 
-Writan can do two things with AI by itself: [what you ask at the caret](#ask-at-the-caret), and [naming new documents](#names-for-new-documents). Choose who does them beside **Provider** in **Settings › AI agents**: Claude Code, Codex, Antigravity or Grok Build, if it's installed on this computer. Until you do, Writan uses none.
+An AI provider does what you [ask at the caret](#ask-at-the-caret). Choose which beside **Provider** in **Settings › AI agents**: Claude Code, Codex, Antigravity or Grok Build, if it's installed on this computer. Until you do, Writan uses none.
 
 Writan picks a fast model of that provider: Claude Sonnet, GPT Sol, Gemini Helium or Grok. It runs the provider's own command, signed in as you, so what it does counts toward your plan there. Choosing Antigravity or Grok Build also connects it, unless **Ask at the caret** is off.
 
 ## Names for new documents
 
-Turn on **Name new documents** in **Settings › AI agents**, and [choose a provider](#choose-a-provider-for-writan). A new document then gets a name after its text: at about 60 words, and a better one at about 250. Presentations and workbooks need fewer. The name shows in the tab, and **Save** suggests it.
+Turn on **Name new documents** in **Settings › AI agents**. A new document then gets a name from its text: at about 60 words, and perhaps a better one at about 250. Presentations and workbooks need fewer. The name shows in the tab, and **Save** suggests it.
 
-It stops once you save the document or [rename it](tabs-and-windows.md#rename-a-document). The provider gets the first two pages of text and nothing else.
+A small model inside Writan picks a phrase from the first page. It needs no provider, and nothing leaves your computer. When no phrase is clearly a good name, the document stays untitled.
+
+It stops once you save the document or [rename it](tabs-and-windows.md#rename-a-document).
 
 ## Ask at the caret
 
@@ -107,5 +109,6 @@ Web pages and the public internet can't reach the address. What an agent sends t
 - When the first agent joins a document, your own undo history starts over. You can't undo what you did before that.
 - Agents can't edit PDFs, CSV, Markdown, text files or pictures, and can't join documents with a password.
 - An agent in a container can't connect through a name such as `host.docker.internal`. It has to use `127.0.0.1`, `localhost` or the Tailscale address.
-- Ask at the caret isn't in the browser version. At most 8 of these agents run at once, and quitting Writan stops them.
+- Names for new documents can only use words that are in the document, so many letters, notes and spreadsheets stay untitled.
+- Ask at the caret and names for new documents aren't in the browser version. At most 8 agents asked at the caret run at once, and quitting Writan stops them.
 - With Antigravity and Grok Build, wait until it has joined a document before you ask there again. If you also use that agent there yourself, Writan can mix the two up, and the end of one takes the other out of the document.

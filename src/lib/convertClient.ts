@@ -44,6 +44,14 @@ export async function markdownOffThread(bytes: Uint8Array, name: string, signal?
   return res.text
 }
 
+/** The phrase in a document that names it, from its text as Markdown, or null when none clearly does. `model` is `nameModel.bin`, handed over to the worker. */
+export async function nameOffThread(text: string, model: Uint8Array): Promise<string | null> {
+  const owned = toTransferOwned(model)
+  const res = await rpc.call({ kind: 'nameDocument', text, model: owned }, [owned.buffer])
+  if (res.kind !== 'name') throw new Error('The Office conversion worker gave an unexpected answer.')
+  return res.name
+}
+
 /** An editable Word document rebuilt from OCR results (`json`, as `ocrToDocx` takes them) in a worker. */
 export function ocrToDocxOffThread(json: string, signal?: AbortSignal): Promise<Uint8Array> {
   return bytesReply(rpc.call({ kind: 'ocrToDocx', json }, [], signal))

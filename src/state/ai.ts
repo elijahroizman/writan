@@ -1,5 +1,6 @@
 // Settings › AI agents: the main switch, and one for each thing Writan does with AI. Which provider
-// does it is in state/provider.ts. Writan's own small models, which send nothing, aren't under these.
+// does it is in state/provider.ts. Writan's own small models, which send nothing, aren't under these,
+// except the one that names documents.
 
 import { create } from 'zustand'
 import { bytesToBase64Url } from '../lib/base64'
@@ -15,9 +16,8 @@ export interface AiFeatures {
   agents: boolean
   /** Ask at the caret (collab/agents/ask.ts), which also needs `agents`: its agent joins like any. */
   ask: boolean
-  /** New documents are named after their text (lib/autoTitle.ts). Off until turned on: it sends that
-   * text without being asked each time. Choosing a provider used to turn it on, which wasn't a choice
-   * about names, so it's off for those people too. */
+  /** New documents are named after their text (lib/autoTitle.ts), on this computer. Off until turned on. Choosing a
+   * provider used to turn it on, which wasn't a choice about names, so it's off for those people too. */
   naming: boolean
 }
 
