@@ -6,17 +6,17 @@
 //! agent can't see (bookmarks, a field's marks, text that's deleted already) stays. What it can see but left out stays
 //! too where its place is certain, or goes with the text around it. Otherwise nothing is changed and the agent is told.
 
-use std::collections::HashMap;
 use std::ops::Range;
 
 use office_core::formats::docx::controls as marks;
 use office_core::model::{Block, BreakKind, Inline, Link, Origin, Paragraph, Run, RunProps};
+use office_core::sort::sort_by;
 use office_core::xml::{ns, Element};
 use office_engine::edit::{self, Edit, Splice};
 use office_engine::para::words;
 use office_engine::pos::{self, Path, Pos, Selection};
 use office_engine::text;
-use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::control_edit::prompts;
 use super::fields::{self, Kept};
@@ -32,7 +32,7 @@ const PAGE_BREAK: &str = "[page break]";
 const COLUMN_BREAK: &str = "[column break]";
 
 /// What to rewrite: paragraphs `from` to `to` of the list of blocks at `container`.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default)]
 pub struct Rewrite {
     pub container: Vec<u32>,
     pub from: u32,
@@ -43,16 +43,15 @@ pub struct Rewrite {
 }
 
 /// A paragraph of the new text.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default)]
 pub struct Line {
     pub text: String,
     /// It gets a style of its own.
-    #[serde(default)]
     pub styled: bool,
 }
 
 /// What came of it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rewritten {
     /// For each new line, the blocks it's in, first and last, and whether that's a new paragraph. `None` for one
     /// that's after a line break in the paragraph before it.
@@ -68,8 +67,7 @@ pub struct Rewritten {
 }
 
 /// Why nothing was changed, and what it's about.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", tag = "why", content = "what")]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Refusal {
     /// The paragraphs aren't there as the agent read them.
     Missing,
@@ -88,6 +86,57 @@ pub enum Refusal {
     /// A form control in a line, which has no paragraphs in it.
     Line,
     Long,
+}
+
+// By hand, as what's derived for these is 6 KB.
+impl Rewrite {
+    pub fn read(draft: &Value) -> Option<Rewrite> {
+        let index = |v: &Value| u32::try_from(v.as_u64()?).ok();
+        let text = |v: &Value| v.as_str().map(str::to_string);
+        let mut out = Rewrite { from: index(&draft["from"])?, to: index(&draft["to"])?, ..Default::default() };
+        for v in draft["container"].as_array()? {
+            out.container.push(index(v)?);
+        }
+        for v in draft["shown"].as_array()? {
+            out.shown.push(v.as_array()?.iter().map(text).collect::<Option<_>>()?);
+        }
+        for v in draft["lines"].as_array()? {
+            out.lines.push(Line { text: text(&v["text"])?, styled: v["styled"] == true });
+        }
+        Some(out)
+    }
+}
+
+/// What came of it, for the page: what was done, or `why` not and about `what`.
+pub fn answer(done: &Result<Rewritten, Refusal>) -> Value {
+    let mut out = serde_json::Map::new();
+    match done {
+        Ok(done) => {
+            let line =
+                |l: &Option<(u32, u32, bool)>| l.map_or(Value::Null, |(a, b, new)| Value::Array(vec![a.into(), b.into(), new.into()]));
+            out.insert("lines".into(), Value::Array(done.lines.iter().map(line).collect()));
+            out.insert("end".into(), done.end.into());
+            for (name, all) in [("kept", &done.kept), ("floating", &done.floating), ("gone", &done.gone)] {
+                out.insert(name.into(), Value::Array(all.iter().map(|t| Value::String(t.clone())).collect()));
+            }
+        }
+        Err(refusal) => {
+            let (why, what) = match refusal {
+                Refusal::Missing => ("missing", None),
+                Refusal::Place(t) => ("place", Some(t)),
+                Refusal::Words(t) => ("words", Some(t)),
+                Refusal::Within(t) => ("within", Some(t)),
+                Refusal::Moved(t) => ("moved", Some(t)),
+                Refusal::Unknown(t) => ("unknown", Some(t)),
+                Refusal::Prompt(t) => ("prompt", Some(t)),
+                Refusal::Line => ("line", None),
+                Refusal::Long => ("long", None),
+            };
+            out.insert("why".into(), why.into());
+            what.into_iter().for_each(|t| _ = out.insert("what".into(), Value::String(t.clone())));
+        }
+    }
+    Value::Object(out)
 }
 
 /// Something in the text that stays or goes as a whole.
@@ -154,7 +203,7 @@ struct Old {
     /// One is a control that isn't filled in yet.
     unfilled: bool,
     /// Words that something starts or ends in, and where.
-    cut: HashMap<String, Vec<usize>>,
+    cut: Vec<(String, Vec<usize>)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -171,13 +220,6 @@ enum Hidden {
 struct Hunk {
     old: Range<usize>,
     new: Range<usize>,
-}
-
-/// How a stretch of text looks.
-#[derive(Clone, PartialEq)]
-struct Look {
-    props: RunProps,
-    link: Option<Box<Link>>,
 }
 
 /// What a hunk does to the document.
@@ -532,6 +574,10 @@ fn set_starts_page(p: &mut Paragraph, on: bool) {
     p.origin = Origin::new(o);
 }
 
+fn cut_of(cut: &[(String, Vec<usize>)], word: &str) -> Option<Vec<usize>> {
+    cut.iter().find(|(w, _)| w == word).map(|(_, at)| at.clone())
+}
+
 /// Adds splices to the ones of the same change, as one where they're in the same place.
 fn fold(splices: &mut Vec<Splice>, more: Vec<Splice>) {
     for s in more {
@@ -625,14 +671,16 @@ impl Old {
             (thing, self.holders.iter().map(held).collect::<Vec<_>>())
         };
         let edges: Vec<usize> = (1..stretches.len()).filter(|&k| around(k - 1) != around(k)).map(|k| stretches[k].0).collect();
-        let mut cut: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut cut: Vec<(String, Vec<usize>)> = Vec::new();
         let mut at = 0;
         let mut found = Vec::new();
         for word in words(read) {
             let to = at + word.len();
             let inside: Vec<usize> = edges.iter().filter(|&&e| at < e && e < to).map(|e| e - at).collect();
             if !inside.is_empty() {
-                cut.insert(word.to_string(), inside.clone());
+                // (Of the same word twice, the last counts.)
+                cut.retain(|(w, _)| w != word);
+                cut.push((word.to_string(), inside.clone()));
             }
             found.push((word, inside));
             at = to;
@@ -641,7 +689,7 @@ impl Old {
         let mut from = 0;
         for (word, inside) in found {
             // (The same word elsewhere comes apart the same way, as it does in the new text.)
-            let inside = if inside.is_empty() { cut.get(word).cloned().unwrap_or_default() } else { inside };
+            let inside = if inside.is_empty() { cut_of(&cut, word).unwrap_or_default() } else { inside };
             let mut at = from;
             for to in inside.into_iter().chain([word.len()]).map(|i| from + i) {
                 let thing = stretch(at).2;
@@ -664,8 +712,8 @@ impl Old {
 
     /// Where a word of the new text comes apart: as in the old text, or like "Jones's" there, when only the name is a link.
     fn cuts(&self, word: &str) -> Vec<usize> {
-        if let Some(cut) = self.cut.get(word) {
-            return cut.clone();
+        if let Some(cut) = cut_of(&self.cut, word) {
+            return cut;
         }
         if self.tokens.iter().any(|t| t.text == word) {
             return Vec::new();
@@ -688,7 +736,7 @@ impl Old {
     fn sequences(&self) -> Vec<Vec<String>> {
         let mut out: Vec<Vec<String>> = self.things.iter().map(|t| words(&t.says).into_iter().map(str::to_string).collect()).collect();
         out.retain(|s| s.len() > 1);
-        out.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        sort_by(&mut out, |a, b| b.len().cmp(&a.len()));
         out.dedup();
         out
     }
@@ -829,20 +877,18 @@ impl Old {
     /// What goes of a hunk's text: not what an agent doesn't see, unless it's of something that goes whole.
     fn pieces(&self, h: &Hunk, stays: &[bool]) -> Vec<Range<u32>> {
         let gone = || self.tokens[h.old.clone()].iter().zip(stays).filter(|(_, stays)| !**stays).map(|(t, _)| t);
-        let whole: Vec<Range<u32>> = self
-            .holders
-            .iter()
-            .filter(|c| c.link.is_none() && h.new.is_empty() && !h.old.is_empty())
-            .filter(|c| {
-                let mut within = self.tokens.iter().filter(|t| holds(&c.at, &t.at)).peekable();
-                let only_it = self.tokens[h.old.clone()].iter().all(|t| t.text.trim().is_empty() || holds(&c.at, &t.at));
-                !only_it && within.peek().is_some() && within.all(|t| gone().any(|g| g.at == t.at))
-            })
-            .map(|c| c.whole.clone())
-            .chain(gone().filter_map(|t| t.thing).map(|t| self.things[t].at.clone()))
-            .collect();
-        let mut all: Vec<Range<u32>> = gone().map(|t| t.at.clone()).chain(whole.iter().cloned()).collect();
-        all.sort_by_key(|r| r.start);
+        let mut whole: Vec<Range<u32>> = Vec::new();
+        for c in self.holders.iter().filter(|c| c.link.is_none() && h.new.is_empty() && !h.old.is_empty()) {
+            let within = || self.tokens.iter().filter(|t| holds(&c.at, &t.at));
+            let only_it = self.tokens[h.old.clone()].iter().all(|t| t.text.trim().is_empty() || holds(&c.at, &t.at));
+            if !only_it && within().next().is_some() && within().all(|t| gone().any(|g| g.at == t.at)) {
+                whole.push(c.whole.clone());
+            }
+        }
+        whole.extend(gone().filter_map(|t| t.thing).map(|t| self.things[t].at.clone()));
+        let mut all = whole.clone();
+        all.extend(gone().map(|t| t.at.clone()));
+        sort_by(&mut all, |a, b| a.start.cmp(&b.start));
         let mut out: Vec<Range<u32>> = Vec::new();
         for r in all {
             match out.last_mut().filter(|last| r.start <= last.end) {
@@ -851,11 +897,17 @@ impl Old {
             }
         }
         for (mark, _) in self.hidden.iter().filter(|(m, _)| !whole.iter().any(|w| holds(w, m))) {
-            out = out
-                .into_iter()
-                .flat_map(|r| if meets(&r, mark) { vec![r.start..mark.start.max(r.start), mark.end.min(r.end)..r.end] } else { vec![r] })
-                .filter(|r| r.start < r.end)
-                .collect();
+            let mut i = 0;
+            while i < out.len() {
+                if meets(&out[i], mark) {
+                    let rest = mark.end.min(out[i].end)..out[i].end;
+                    out[i].end = mark.start.max(out[i].start);
+                    out.insert(i + 1, rest);
+                    i += 1;
+                }
+                i += 1;
+            }
+            out.retain(|r| r.start < r.end);
         }
         out
     }
@@ -905,7 +957,7 @@ impl Old {
         }
         let like = self.sample(h);
         let run = |text: &str, like: &Run| Run { text: text.to_string(), tracked: Default::default(), ..like.clone() };
-        links.sort_by_key(|l| l.0.start);
+        sort_by(&mut links, |a, b| a.0.start.cmp(&b.0.start));
         let mut out = Vec::new();
         let mut at = 0;
         for (r, held) in links {
@@ -929,18 +981,24 @@ impl Old {
                 0
             }
         };
+        let alike = |a: &Run, b: &Run| a.props == b.props && a.link == b.link;
         // The look that most of some text has.
         let most = |places: &[Range<u32>], linked: bool| {
-            let mut tally: Vec<(Look, usize, &Run)> = Vec::new();
+            let mut tally: Vec<(&Run, usize)> = Vec::new();
             for r in self.runs.iter().filter(|r| linked || r.1.link.is_none()) {
                 let n: usize = places.iter().map(|at| letters_of(at, r)).sum();
-                let look = Look { props: r.1.props.clone(), link: r.1.link.clone() };
-                match tally.iter_mut().find(|t| t.0 == look) {
+                match tally.iter_mut().find(|t| alike(t.0, &r.1)) {
                     Some(t) => t.1 += n,
-                    None => tally.push((look, n, &r.1)),
+                    None => tally.push((&r.1, n)),
                 }
             }
-            tally.into_iter().rev().filter(|t| t.1 > 0).max_by_key(|t| t.1).map(|t| t.2)
+            let mut best: Option<(&Run, usize)> = None;
+            for t in tally {
+                if t.1 > best.map_or(0, |b| b.1) {
+                    best = Some(t);
+                }
+            }
+            best.map(|b| b.0)
         };
         let in_link = old.iter().any(|t| t.letters() > 0) && self.holders.iter().any(|c| c.link.is_some() && self.all_in(h, c));
         let places: Vec<Range<u32>> = old.iter().filter(|t| t.thing.is_none() && t.text != "\n").map(|t| t.at.clone()).collect();
@@ -957,7 +1015,6 @@ impl Old {
         // (A thing between says nothing of how text beside it looks.)
         let before = self.runs.iter().rev().find(|r| r.0.start < lo && r.0.end > line.start).map(|r| &r.1);
         let after = self.runs.iter().find(|r| r.0.end > hi && r.0.start < line.end).map(|r| &r.1);
-        let alike = |a: &Run, b: &Run| a.props == b.props && a.link == b.link;
         match (before, after) {
             (Some(a), Some(b)) if alike(a, b) || a.link.is_some() && a.link == b.link => plain(a),
             (a, b) => {

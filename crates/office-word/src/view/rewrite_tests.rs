@@ -6,7 +6,7 @@ use office_engine::collab::TestRoom;
 use office_engine::measure::FixedMeasurer;
 use office_engine::pos::{Path, Pos, Selection};
 
-use super::super::layout_tests::with_notes;
+use super::super::{layout_tests::with_notes, on_demand};
 use super::*;
 
 const LINKED: &str = r#"<w:hyperlink w:anchor="sign">"#;
@@ -311,6 +311,22 @@ fn what_the_new_text_leaves_out_stays_where_its_place_is_certain() {
     tracked(&mut v);
     becomes(&mut v, "It costs more[footnote 1] in June. That is all.", "It costs more^1 in June. [-We pay later.][-^2][- ]That is all.|");
     assert_eq!(read(&v), "It costs more[footnote 1] in June. That is all.");
+}
+
+#[test]
+fn the_page_is_told_what_was_done_or_why_not() {
+    let mut v = open(&terms());
+    let draft = |text: &str| {
+        let shown = objects(&open(&terms()), &Path::top(0));
+        serde_json::json!({ "container": [], "from": 0, "to": 0, "shown": [shown], "lines": [{ "text": text }] })
+    };
+    let told = on_demand::rewrite_paragraphs(&mut v, &draft(&TERMS.replace("4.2", "5")));
+    assert_eq!(told, serde_json::json!({ "why": "words", "what": "4.2" }));
+    let told = on_demand::rewrite_paragraphs(&mut v, &draft(&TERMS.replace("30", "45").replace("[footnote 1]", "")));
+    let says = serde_json::json!({ "lines": [[0, 0, false]], "end": 0, "kept": ["[footnote 1]"], "floating": [], "gone": [] });
+    assert_eq!(told, says);
+    assert!(read(&v).contains("45 days[footnote 1]"));
+    assert_eq!(on_demand::rewrite_paragraphs(&mut v, &serde_json::json!({ "from": -1 })), serde_json::Value::Null);
 }
 
 #[test]

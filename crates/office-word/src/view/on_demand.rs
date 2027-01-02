@@ -421,12 +421,7 @@ on_demand! {
     /// What rewriting paragraphs came to, or why it wasn't done ([`super::rewrite`]).
     fn rewrite(view: &mut WordView, draft: &Value) -> Value, else Value::Null;
     {
-        let Ok(draft) = serde::Deserialize::deserialize(draft) else { return Value::Null };
-        let said = match view.rewrite(&draft) {
-            Ok(done) => serde_json::to_value(done),
-            Err(why) => serde_json::to_value(why),
-        };
-        said.unwrap_or_default()
+        crate::view::rewrite::Rewrite::read(draft).map_or(Value::Null, |draft| crate::view::rewrite::answer(&view.rewrite(&draft)))
     }
 
     /// Takes the math font. The app sends it once this code is here.
