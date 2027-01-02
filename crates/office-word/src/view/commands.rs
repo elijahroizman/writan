@@ -2,7 +2,7 @@
 //! page setup, headers and footers, find and replace, undo.
 
 use office_core::drawing::{said, Color, ColorBase, Rgb};
-use office_core::formats::docx::cell_mark;
+use office_core::formats::docx::{cell_mark, read_blocks_in};
 use office_core::model::{Block, Cell, Image, Inline, Link, Origin, Paragraph, Row, RunProps, Strike, Table};
 use office_core::units::{Emu, FontSize, Percent};
 use office_core::xml::{ns, Element};
@@ -20,7 +20,7 @@ use super::resolve::emu_px;
 use super::section_edit::{ends_section, set_section_end};
 use super::state::ImageState;
 use super::{StoryId, WStep, WordView};
-use crate::{word, word_mut, ListKind, StoryKind};
+use crate::{word, word_mut, ListKind, NoteKind, StoryKind};
 
 /// The resolver also removes move boundaries and repairs table spans. Neither appears
 /// in the list of revisions. Keep those blocks in its input even at the edges of a story.
@@ -126,6 +126,66 @@ pub enum Toggle {
     SmallCaps,
     Superscript,
     Subscript,
+}
+
+/// Where `query` is in a paragraph's text.
+fn matches_in(p: &Paragraph, query: &str, match_case: bool, whole_word: bool) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    if query.is_empty() {
+        return out;
+    }
+    let q = query.as_bytes();
+    let flat = text::flat(p);
+    // Text deleted with tracking on is still in the paragraph, struck through; it isn't
+    // there to find (or to replace again).
+    let deleted: Vec<(u32, u32)> = p
+        .content
+        .iter()
+        .zip(&flat.spans)
+        .filter(|(inline, _)| matches!(inline, Inline::Text(r) if r.tracked.deleted.is_some()))
+        .map(|(_, &span)| span)
+        .collect();
+    let live = |a: usize, b: usize| !deleted.iter().any(|&(da, db)| (da as usize) < b && a < db as usize);
+    // "Figure 1" has a field's marks in it, which don't show.
+    let mut cuts: Vec<(usize, u32)> = Vec::new();
+    let mut shown = std::borrow::Cow::Borrowed(flat.text.as_str());
+    if p.content.iter().any(super::fields::is_mark) {
+        let mut text = String::new();
+        for (inline, &(a, b)) in p.content.iter().zip(&flat.spans) {
+            if super::fields::is_mark(inline) {
+                cuts.push((text.len(), b - a));
+            } else {
+                text.push_str(&flat.text[a as usize..b as usize]);
+            }
+        }
+        shown = text.into();
+    }
+    let whole =
+        |at: usize, end: bool| at + cuts.iter().take_while(|c| if end { c.0 < at } else { c.0 <= at }).map(|c| c.1 as usize).sum::<usize>();
+    let word = |a: usize, b: usize| {
+        let before = shown[..a].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+        let after = shown[b..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+        before && after
+    };
+    let mut done = 0;
+    let mut check = |a: usize, b: usize| {
+        if a >= done && (!whole_word || word(a, b)) && live(whole(a, false), whole(b, true)) {
+            out.push((whole(a, false) as u32, whole(b, true) as u32));
+            done = b;
+        }
+    };
+    if match_case || query.is_ascii() && shown.is_ascii() {
+        for (a, t) in shown.as_bytes().windows(q.len()).enumerate() {
+            if if match_case { t == q } else { t.eq_ignore_ascii_case(q) } {
+                check(a, a + q.len());
+            }
+        }
+    } else {
+        for (a, b) in text::find_ci(&shown, query) {
+            check(a, b);
+        }
+    }
+    out
 }
 
 impl WordView {
@@ -2213,69 +2273,66 @@ impl WordView {
     /// Every match of `query` in the current story: (path, start, end).
     pub fn find(&self, query: &str, match_case: bool, whole_word: bool) -> Vec<(Path, u32, u32)> {
         let mut out = Vec::new();
-        if query.is_empty() {
-            return out;
+        for (path, p) in super::history::body_paras(self.blocks(self.story)) {
+            out.extend(matches_in(p, query, match_case, whole_word).into_iter().map(|(a, b)| (path.clone(), a, b)));
         }
-        let blocks = self.blocks(self.story);
-        let mut at = pos::story_start(blocks).map(|p| p.path);
-        let q = query.as_bytes();
-        while let Some(path) = at {
-            if let Some(p) = pos::para(blocks, &path) {
-                let flat = text::flat(p);
-                // Text deleted with tracking on is still in the paragraph, struck through; it isn't
-                // there to find (or to replace again).
-                let deleted: Vec<(u32, u32)> = p
-                    .content
-                    .iter()
-                    .zip(&flat.spans)
-                    .filter(|(inline, _)| matches!(inline, Inline::Text(r) if r.tracked.deleted.is_some()))
-                    .map(|(_, &span)| span)
-                    .collect();
-                let live = |a: usize, b: usize| !deleted.iter().any(|&(da, db)| (da as usize) < b && a < db as usize);
-                // "Figure 1" has a field's marks in it, which don't show.
-                let mut cuts: Vec<(usize, u32)> = Vec::new();
-                let mut shown = std::borrow::Cow::Borrowed(flat.text.as_str());
-                if p.content.iter().any(super::fields::is_mark) {
-                    let mut text = String::new();
-                    for (inline, &(a, b)) in p.content.iter().zip(&flat.spans) {
-                        if super::fields::is_mark(inline) {
-                            cuts.push((text.len(), b - a));
-                        } else {
-                            text.push_str(&flat.text[a as usize..b as usize]);
-                        }
-                    }
-                    shown = text.into();
+        out
+    }
+
+    /// The body, and the headers, footers and notes it shows. A file also keeps ones nothing uses any
+    /// more, such as a note whose reference was deleted.
+    fn shown_stories(&self) -> Vec<StoryId> {
+        let mut out = vec![StoryId::Body];
+        let sections = crate::sections(&self.doc);
+        for kind in [StoryKind::Header, StoryKind::Footer] {
+            // A section without its own uses those of the one before it.
+            let mut linked: Vec<(String, usize)> = Vec::new();
+            for s in &sections {
+                for (slot, i) in super::paginate::section_stories(&self.doc, s, kind) {
+                    linked.retain(|(other, _)| *other != slot);
+                    linked.push((slot, i));
                 }
-                let whole = |at: usize, end: bool| {
-                    at + cuts.iter().take_while(|c| if end { c.0 < at } else { c.0 <= at }).map(|c| c.1 as usize).sum::<usize>()
-                };
-                let word = |a: usize, b: usize| {
-                    let before = shown[..a].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
-                    let after = shown[b..].chars().next().is_none_or(|c| !c.is_alphanumeric());
-                    before && after
-                };
-                let mut done = 0;
-                let mut check = |a: usize, b: usize| {
-                    if a >= done && (!whole_word || word(a, b)) && live(whole(a, false), whole(b, true)) {
-                        out.push((path.clone(), whole(a, false) as u32, whole(b, true) as u32));
-                        done = b;
-                    }
-                };
-                if match_case || query.is_ascii() && shown.is_ascii() {
-                    for (a, t) in shown.as_bytes().windows(q.len()).enumerate() {
-                        if if match_case { t == q } else { t.eq_ignore_ascii_case(q) } {
-                            check(a, a + q.len());
-                        }
-                    }
-                } else {
-                    for (a, b) in text::find_ci(&shown, query) {
-                        check(a, b);
+                for (slot, i) in &linked {
+                    let used = match slot.as_str() {
+                        "first" => s.title_page,
+                        "even" => self.extras.even_headers,
+                        _ => true,
+                    };
+                    if used && !out.contains(&StoryId::Story(*i)) {
+                        out.push(StoryId::Story(*i));
                     }
                 }
             }
-            at = pos::next_para(blocks, &path);
+        }
+        for kind in [NoteKind::Footnote, NoteKind::Endnote] {
+            let ids = super::notes::referenced(self.blocks(StoryId::Body), kind);
+            out.extend(ids.iter().filter_map(|id| self.note_index(kind, id)).map(StoryId::Note));
         }
         out
+    }
+
+    /// Whether [`WordView::find`] would come upon `query` in any part of the document: the body, a
+    /// header, footer or note, or a text box in one of them.
+    pub fn has_text(&mut self, query: &str) -> bool {
+        let has = |blocks: &[Block]| super::history::body_paras(blocks).iter().any(|(_, p)| !matches_in(p, query, false, false).is_empty());
+        let stories = self.shown_stories();
+        if stories.iter().any(|&story| has(self.blocks(story))) {
+            return true;
+        }
+        for story in stories {
+            let Some(part) = super::drawings::story_part(&self.doc, story) else { continue };
+            let mut boxes = Vec::new();
+            for (_, p) in super::history::body_paras(self.blocks(story)) {
+                for inline in &p.content {
+                    let Inline::Raw { xml } = inline else { continue };
+                    boxes.extend(super::box_text::boxes_in(xml).into_iter().map(|(_, _, text)| text.clone()));
+                }
+            }
+            if boxes.iter().any(|text| read_blocks_in(&mut self.doc, &part, text).is_ok_and(|blocks| has(&blocks))) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Replaces each `(path, start, end)` with `by`, last first so earlier offsets hold. The

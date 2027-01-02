@@ -48,6 +48,12 @@ Right-click the file's tab and choose **Version history…**. It's in the comman
 - Click a version's name to name it. Writan never thins out named versions.
 - **⋯** opens a version as a copy, or deletes it.
 
+### Find text you deleted
+
+In a Word document's version history, type the words in **Find text in versions**. Writan marks each version on the timeline that has them, and goes to the newest one. From there, **Restore** the version, or open it as a copy and take what you need.
+
+It matches the way [Find](find-and-replace.md) does, in the whole document: tables, headers, footers, notes and text boxes too.
+
 ## Bring back one paragraph, slide or range
 
 Right-click a paragraph in Word, a slide in the slide list, or selected cells in Excel, and choose **History**. The panel lists only the versions where that part changed, and who changed it.
@@ -71,6 +77,7 @@ Versions are on the computer the file is on, in Writan's own folder and not besi
 
 ## Limits
 
+- Searching versions only finds what's in a version Writan still has. Text that was only in ones [thinned out](#how-long-versions-are-kept) or deleted can't be found.
 - Autosave, version history and **Restore** need a file that has been saved once.
 - A file that's moved, or renamed outside Writan, starts a new history. [Rename it in Writan](tabs-and-windows.md#rename-a-document) to keep it.
 - A slide whose chart, diagram or video changed since can't be restored on its own. Restore the whole version instead.

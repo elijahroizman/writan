@@ -151,6 +151,8 @@ const noComments = (main) => main.comments === null
 const noAnimations = (main) => main.animations === null
 const noCopiedSlides = (main) => main.copies === null
 const noCopies = (main) => main.copyMs === null
+// Or search a document's versions.
+const noVersionSearch = (main) => main.searches === null
 // Or print a workbook.
 const noSheetPrint = (main) => main.prints === null
 
@@ -278,6 +280,7 @@ const ALL_SCENARIOS = [
   { name: 'copy and paste ten slides', type: 'pptx-copy-slides', file: 'normal-deck.pptx', seconds: [10, 14], metrics: [ms('saveMs', 8), ...[ms('copyMs', 8), ms('pasteMs', 8), ms('pastedSaveMs', 8)].map((m) => ({ ...m, mainCannot: noCopiedSlides }))] },
   { name: 'jump to first and last slides', type: 'pptx-navigation', seconds: [11, 26], metrics: [ms('jumpMedianMs', 6), ...mem] },
   { name: 'play the slideshow', type: 'pptx-present', file: 'normal-deck.pptx', seconds: [20, 34], metrics: [ms('presentMs', 6), ms('turnMedianMs', 4), ...mem] },
+  { name: 'search 300 versions of a normal Word document', type: 'docx-version-search', file: 'normal-document.docx', seconds: [14, 18], metrics: [ms('firstMs', 60), ms('searchMs', 80), ...(mem.length ? [{ ...mem[1], key: 'searchPeakMb' }] : []), ...mt].map((m) => ({ ...m, mainCannot: noVersionSearch })) },
   { name: 'slide history', type: 'pptx-history', seconds: [12, 10], metrics: [ms('slideStateMs', 1), ms('restoreSlideMs', 1), ...mem] },
 
   // PDF viewer: open, search, scroll, copy, select, zoom, highlight/save/flatten, photo cache

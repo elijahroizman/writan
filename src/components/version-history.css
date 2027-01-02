@@ -98,6 +98,40 @@
   text-overflow: ellipsis;
 }
 
+.vh-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+}
+
+.vh-search .field {
+  width: 200px;
+}
+
+.vh-found {
+  color: var(--fg-faint);
+  white-space: nowrap;
+}
+
+/* In a narrow window, the search goes on a line of its own. */
+@media (max-width: 900px) {
+  .vh-head {
+    flex-wrap: wrap;
+  }
+
+  .vh-search {
+    flex: 1 0 100%;
+    min-width: 0;
+    flex-direction: row-reverse;
+    order: 1;
+  }
+
+  .vh-search .field {
+    flex: 1;
+  }
+}
+
 .vh-actions {
   display: flex;
   flex: none;
@@ -396,12 +430,26 @@
   background: var(--fg-muted);
 }
 
-.vh-tick[data-on]::after {
+/* A version with the text searched for. */
+.vh-tick[data-found]::after {
   z-index: 1;
+  width: 6px;
+  height: 16px;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.vh-tick[data-on]::after {
+  z-index: 2;
   width: 12px;
   height: 12px;
+  border-radius: 6px;
   background: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.vh-tick[data-on][data-found]::after {
+  height: 20px;
 }
 
 .vh-daylabel {

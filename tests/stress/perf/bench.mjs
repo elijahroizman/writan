@@ -2,6 +2,7 @@
 // the preview server; this file is written so its JSON can also feed a comparison harness.
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import JSZip from 'jszip'
 import { launch, open } from '../ui/harness.mjs'
 import { pageMemoryMb } from './pss.mjs'
 
@@ -2781,6 +2782,58 @@ try {
       return { presentMs: median(starts), turnMedianMs: median(turns) }
     })
     console.log(JSON.stringify({ type, file, ...stats, errors: logs, failures }, null, 2))
+  } else if (type === 'docx-version-search') {
+    // Searching a full history (300 versions) for text only the older half has: until the newest of
+    // those shows, and until every version is read. Main may have no search box yet.
+    const file = target ?? `${root}generated/normal-document.docx`
+    const old = readFileSync(file)
+    const zip = await JSZip.loadAsync(old)
+    zip.file('word/document.xml', (await zip.file('word/document.xml').async('string')).replaceAll('measure003y4', 'rewritten'))
+    const now = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+    await page.evaluate(({ file, files }) => {
+      const bytes = files.map((b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))
+      const versions = Array.from({ length: 300 }, (_, i) => ({ id: String(i), hash: String(i), time: Date.now() - i * 3_600_000, size: 1, source: 'save' }))
+      const invoke = window.__TAURI_INTERNALS__.invoke
+      window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+        if (args?.path !== file) return invoke(cmd, args, opts)
+        if (cmd === 'history_list') return versions
+        // (A copy each time, as the app sends.)
+        if (cmd === 'history_read') return bytes[Number(args.id) < 150 ? 0 : 1].slice().buffer
+        return invoke(cmd, args, opts)
+      }
+    }, { file, files: [now, old].map((b) => b.toString('base64')) })
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .docx-page-content span', { timeout: 60000 })
+    await page.evaluate(() => window.__fake.emit('menu', 'version-history'))
+    await page.waitForSelector('.vh-canvas:not([data-loading]) .vp-page span')
+    const box = page.getByRole('textbox', { name: 'Find text in versions' })
+    if (!(await box.count())) {
+      console.log(JSON.stringify({ type, file, searches: null, errors: logs, failures }, null, 2))
+    } else {
+      const openMb = process.platform === 'linux' ? pageMemoryMb() : 0
+      let searchPeakMb = 0
+      const sampler = process.platform === 'linux' ? setInterval(() => (searchPeakMb = Math.max(searchPeakMb, pageMemoryMb())), 50) : null
+      await box.focus()
+      await resetProbe(page)
+      const times = await page.evaluate(async () => {
+        const until = async (ok) => {
+          const start = performance.now()
+          while (!ok()) {
+            if (performance.now() - start > 60000) throw Error('The search did not finish')
+            await new Promise((r) => setTimeout(r, 5))
+          }
+        }
+        const start = performance.now()
+        document.execCommand('insertText', false, 'MEASURE003y4')
+        await until(() => document.querySelector('.vh-tick[data-found]'))
+        const firstMs = performance.now() - start
+        await until(() => document.querySelector('.vh-found').textContent === 'In 150 versions')
+        return { firstMs, searchMs: performance.now() - start }
+      })
+      const mainThread = summarizeMainThread({ search: await finishProbe(page) })
+      clearInterval(sampler)
+      console.log(JSON.stringify({ type, file, searches: 1, ...times, ...(searchPeakMb ? { openMb, searchPeakMb } : {}), mainThread, errors: logs, failures }, null, 2))
+    }
   } else if (type === 'pptx-history') {
     const files = [1, 2, 3, 0].map((v) => `${root}generated/slide-history-${v}.pptx`)
     await open(page, files.at(-1))
