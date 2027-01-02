@@ -39,7 +39,7 @@
 
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --chrome: #0a0a0b;
+  --chrome: #09090a;
   --panel: #111112;
   --canvas: #111112;
   --raised: #1c1c1f;

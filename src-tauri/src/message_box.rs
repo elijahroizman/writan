@@ -55,7 +55,7 @@ impl Request {
     /// The button Enter presses: none that throws something away.
     fn enter(&self) -> Option<usize> {
         let safe = |b: &Button| !b.danger;
-        let at = |f: &dyn Fn(&Button) -> bool| self.buttons.iter().position(|b| f(b));
+        let at = |f: &dyn Fn(&Button) -> bool| self.buttons.iter().position(f);
         at(&|b| b.focus && safe(b)).or_else(|| at(&|b| b.primary && safe(b)))
     }
 

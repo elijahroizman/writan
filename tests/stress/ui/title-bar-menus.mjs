@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { launch, start, open, check, done, settled } from './harness.mjs'
 
 const { browser, page, logs } = await launch()
-const menu = () => page.locator('.menu .menu-item .label').allTextContents().then((t) => t.join())
+const menu = () => settled(() => page.locator('.menu .menu-item .label').allTextContents().then((t) => t.join()), (t) => t !== '', 2000)
 /** The menu button or the menu item that has the focus, or `document`. */
 const focused = () =>
   page.evaluate(() => {
