@@ -1,12 +1,14 @@
-// Settings › AI agents › Provider: whose model does what Writan does with AI by itself (state/provider.ts).
+// Settings › AI agents › Features: what Writan does with AI by itself (state/ai.ts), and whose model
+// does it (state/provider.ts).
 
 import { ChevronDown } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { connectIfNeeded } from '../collab/agents/ask'
 import { AGENTS } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
+import { useAi } from '../state/ai'
 import { canUseProviders, installedProviders, setProvider, useProvider, type Provider } from '../state/provider'
-import { Button, PopoverMenu, SettingsRow, SettingsSection } from './ui'
+import { Button, PopoverMenu, SettingsRow, SettingsSection, Switch } from './ui'
 
 function ProviderLogo({ id }: { id: Provider }) {
   const { logo, logoScale } = AGENTS[id]
@@ -20,6 +22,8 @@ function ProviderLogo({ id }: { id: Provider }) {
 export function ProviderSettings() {
   const provider = useProvider((s) => s.provider)
   const local = useAgentsStatus((s) => s.local)
+  const { agents, ask, naming } = useAi()
+  const { setFeature } = useAi.getState()
   const [installed, setInstalled] = useState<Provider[] | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; opener: HTMLElement } | null>(null)
 
@@ -41,12 +45,12 @@ export function ProviderSettings() {
     setMenu(null)
     setProvider(id)
     // Ask at the caret does this too, if it couldn't be done here.
-    if (id && local) void connectIfNeeded(id, local).catch(() => {})
+    if (id && local && ask) void connectIfNeeded(id, local).catch(() => {})
   }
   const none = !!installed && !installed.length
   return (
-    <SettingsSection title="Provider">
-      <SettingsRow label="Caret and new documents" hint={none ? 'Install Claude Code, Codex, Antigravity or Grok Build first.' : 'Does what you ask at the caret, and names new documents after their text.'}>
+    <SettingsSection title="Features">
+      <SettingsRow label="Provider" hint={none ? 'Install Claude Code, Codex, Antigravity or Grok Build first.' : undefined}>
         <Button
           disabled={!installed || (none && !provider)}
           aria-haspopup="menu"
@@ -61,6 +65,12 @@ export function ProviderSettings() {
           {provider ? AGENTS[provider].product : 'Choose…'}
           <ChevronDown size={14} />
         </Button>
+      </SettingsRow>
+      <SettingsRow label="Ask at the caret" hint={agents ? 'Select something and say what to do with it.' : 'Let agents into your documents first.'}>
+        <Switch label="Ask at the caret" checked={ask && agents} disabled={!agents} onChange={(on) => setFeature('ask', on)} />
+      </SettingsRow>
+      <SettingsRow label="Name new documents" hint={naming && !provider ? 'Choose a provider first.' : 'Sends the start of their text to the provider.'}>
+        <Switch label="Name new documents" checked={naming} onChange={(on) => setFeature('naming', on)} />
       </SettingsRow>
       {menu && (
         <PopoverMenu

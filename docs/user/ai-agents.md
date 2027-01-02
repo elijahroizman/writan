@@ -14,6 +14,19 @@ For any other agent, click **Copy address** and add it as a remote MCP server. P
 
 **Remove** takes Writan back out of an agent. To let none in, turn off **Let agents into your documents**.
 
+## Turn AI off
+
+**Use AI** in **Settings › AI agents** turns off everything Writan does with AI for you, and keeps your agents out. Turning it on again brings back what you had on. A guest's agent can still ask to join a document you share. Each feature also has its own switch there:
+
+| Switch | At first |
+| --- | --- |
+| **Let agents into your documents** | On |
+| **Run MCP in the background** | Off |
+| **Ask at the caret** | On, once you choose a provider |
+| **Name new documents** | Off |
+
+**Ask at the caret** needs agents to be let in. Turning either off stops an agent you asked that's still working.
+
 ## What an agent can do
 
 - **Read and look:** the text, tables, formulas and comments, plus pictures of pages, slides and cells.
@@ -41,15 +54,15 @@ Do this before you close the document or the agent joins it again. After that, u
 
 ## Choose a provider for Writan
 
-Writan can do two things with AI by itself: [what you ask at the caret](#ask-at-the-caret), and [naming new documents](#names-for-new-documents). Choose who does them under **Provider** in **Settings › AI agents**: Claude Code, Codex, Antigravity or Grok Build, if it's installed on this computer. Until you do, Writan uses none.
+Writan can do two things with AI by itself: [what you ask at the caret](#ask-at-the-caret), and [naming new documents](#names-for-new-documents). Choose who does them beside **Provider** in **Settings › AI agents**: Claude Code, Codex, Antigravity or Grok Build, if it's installed on this computer. Until you do, Writan uses none.
 
-Writan picks a fast model of that provider: Claude Sonnet, GPT Sol, Gemini Helium or Grok. It runs the provider's own command, signed in as you, so what it does counts toward your plan there. Choosing Antigravity or Grok Build also connects it.
+Writan picks a fast model of that provider: Claude Sonnet, GPT Sol, Gemini Helium or Grok. It runs the provider's own command, signed in as you, so what it does counts toward your plan there. Choosing Antigravity or Grok Build also connects it, unless **Ask at the caret** is off.
 
 ## Names for new documents
 
-Once you've chosen a provider, a new document gets a name after its text: at about 60 words, and a better one at about 250. Presentations and workbooks need fewer. The name shows in the tab, and **Save** suggests it.
+Turn on **Name new documents** in **Settings › AI agents**, and [choose a provider](#choose-a-provider-for-writan). A new document then gets a name after its text: at about 60 words, and a better one at about 250. Presentations and workbooks need fewer. The name shows in the tab, and **Save** suggests it.
 
-It stops once you save the document or [rename it](tabs-and-windows.md#rename-a-document). The provider gets the first two pages of text and nothing else. To turn this off, choose **None** as the provider.
+It stops once you save the document or [rename it](tabs-and-windows.md#rename-a-document). The provider gets the first two pages of text and nothing else.
 
 ## Ask at the caret
 
@@ -87,7 +100,7 @@ After **Share on Tailscale**, any device that can reach this computer on your ta
 
 Web pages and the public internet can't reach the address. What an agent sends to the company behind it is up to that agent.
 
-**Let agents into your documents** turns all of it off, also for an agent on [a server](files-on-servers.md#let-an-agent-on-the-server-help) or [another computer](files-on-other-computers.md#let-an-agent-help) you open files from. It stops sharing on Tailscale too, so click **Share on Tailscale** again if you want that after turning agents back on.
+**Let agents into your documents** turns all of it off, also for an agent on [a server](files-on-servers.md#let-an-agent-on-the-server-help) or [another computer](files-on-other-computers.md#let-an-agent-help) you open files from. So does **Use AI**. Both stop sharing on Tailscale too, so click **Share on Tailscale** again if you want that after turning agents back on.
 
 ## Limits
 

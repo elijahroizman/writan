@@ -1,5 +1,5 @@
 // The provider Writan uses for what it does with AI by itself and has no model of its own for (Settings ›
-// AI agents › Provider). Now that's Ask at the caret (collab/agents/ask.ts) and naming new documents
+// AI agents › Provider). Each such feature has its own switch (state/ai.ts). Now that's Ask at the caret (collab/agents/ask.ts) and naming new documents
 // (lib/autoTitle.ts). Nothing is asked until the person chooses one. Which model that is, and how it
 // runs, is in src-tauri/src/agent_launch.rs.
 
@@ -69,10 +69,18 @@ export function chosen(): Provider {
 /**
  * Asks the chosen provider's model a question and gives its answer. It gets only this, and can't reach
  * anything else on the computer: `system` says what to do, and `prompt` what with, which may be text
- * from a document.
+ * from a document. `signal` stops it, also while its command is still being found.
  */
-export async function askModel(system: string, prompt: string): Promise<string> {
+export async function askModel(system: string, prompt: string, signal: AbortSignal): Promise<string> {
   const agent = chosen()
   const { invoke } = await native()
-  return invoke<string>('agents_ask', { run: crypto.randomUUID(), agent, system, prompt })
+  signal.throwIfAborted()
+  const run = crypto.randomUUID()
+  const stop = () => void invoke('agents_stop', { run }).catch(() => {})
+  signal.addEventListener('abort', stop)
+  try {
+    return await invoke<string>('agents_ask', { run, agent, system, prompt })
+  } finally {
+    signal.removeEventListener('abort', stop)
+  }
 }

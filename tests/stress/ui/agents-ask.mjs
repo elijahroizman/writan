@@ -234,13 +234,41 @@ try {
     await page.getByRole('button', { name: 'Close', exact: true }).click()
   }
 
+  // Turned off in Settings, Ask stops what's running and ⌘J does nothing. So do agents and the main switch.
+  const ai = (what, on) => page.evaluate(([what, on]) => (what === 'on' ? window.__ai.useAi.getState().setOn(on) : window.__ai.useAi.getState().setFeature(what, on)), [what, on])
+  const shorten = async () => {
+    const before = (await launches()).length
+    await page.keyboard.press('Control+J')
+    await box.waitFor()
+    await page.keyboard.type('Shorten this')
+    await page.keyboard.press('Enter')
+    await page.waitForFunction((n) => window.__launches.length === n, before + 1)
+    return (await launches())[before]
+  }
+  await choose('Claude Code')
+  for (const [what, name] of [['ask', 'Ask at the caret'], ['agents', 'agents'], ['on', 'AI']]) {
+    await page.waitForFunction(() => window.__ai.useAgentsStatus.getState().state === 'on')
+    const { run } = await shorten()
+    await ai(what, false)
+    check(`turning ${name} off stops the run`, await page.waitForFunction((r) => window.__stops.includes(r), run).then(() => true, () => false))
+    check('and its note goes', (await page.locator('.ask-note').count()) === 0)
+    if (what !== 'agents') {
+      await page.keyboard.press('Control+J')
+      await page.waitForTimeout(300)
+      check('⌘J does nothing then', (await box.count()) === 0)
+    }
+    await ai(what, true)
+  }
+  await page.waitForFunction(() => window.__ai.useAgentsStatus.getState().state === 'on')
+  await end((await shorten()).run, { code: 1, error: 'No login.' })
+  await page.getByRole('button', { name: 'Try again' }).waitFor()
+  await ai('ask', false)
+  check('a failed one’s Try again goes too', (await page.locator('.ask-note').count()) === 0)
+  await ai('ask', true)
+  await page.waitForFunction(() => window.__ai.useAgentsStatus.getState().state === 'on')
+
   // Closing the document stops its agent.
-  await page.keyboard.press('Control+J')
-  await box.waitFor()
-  await page.keyboard.type('Shorten this')
-  await page.keyboard.press('Enter')
-  await page.waitForFunction(() => window.__launches.length === 4)
-  const l4 = (await launches())[3]
+  const l4 = await shorten()
   // Closed without asking about saving it.
   await page.evaluate((tab) => {
     const ws = window.__workspace.useWorkspace

@@ -1,5 +1,5 @@
-// Settings › AI agents. For now: letting AI agents into open documents through Writan's MCP server,
-// and setting that up in the agent someone uses. Later AI settings go on this page too.
+// Settings › AI agents: the main switch, and while it's on, a switch for each AI feature
+// (state/ai.ts), the provider, and setting Writan's MCP server up in the agent someone uses.
 
 import { Bot, Check } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -8,7 +8,7 @@ import { useAgentsStatus } from '../collab/agents/status'
 import { confirmDialog, isTauri } from '../lib/platform'
 import { useAi } from '../state/ai'
 import { ProviderSettings } from './ProviderSettings'
-import { Button, CopyButton, SettingsSection, Spinner, Switch } from './ui'
+import { Button, CopyButton, SettingsRow, SettingsSection, Spinner, Switch } from './ui'
 
 /** The browser's standalone relay has a secret in its address (`/mcp/<token>`): most of it is
  * hidden on screen. The app's address has none and shows whole. */
@@ -17,6 +17,20 @@ function masked(url: string) {
 }
 
 export function AiPage() {
+  const on = useAi((s) => s.on)
+  return (
+    <>
+      <SettingsSection title="AI">
+        <SettingsRow label="Use AI">
+          <Switch label="Use AI" checked={on} onChange={useAi.getState().setOn} />
+        </SettingsRow>
+      </SettingsSection>
+      {on && <AiFeatureSettings />}
+    </>
+  )
+}
+
+function AiFeatureSettings() {
   const agents = useAi((s) => s.agents)
   const background = useAi((s) => s.background)
   const { setAgents, setBackground } = useAi.getState()

@@ -146,7 +146,9 @@ When you [let another computer open your files](docs/user/files-on-other-compute
 
 ### AI agents
 
-**Let agents into your documents** in **Settings › AI agents** is on by default. Writan then listens for agents such as Claude Code and Codex on port 47815 of your computer, or another port if that one is taken.
+**Use AI** in **Settings › AI agents** turns off everything in this section. Each feature also has its own switch there.
+
+**Let agents into your documents** is on by default. Writan then listens for agents such as Claude Code and Codex on port 47815 of your computer, or another port if that one is taken.
 
 **The address has no secret in it.** Any program on this computer can use it, including one run by another user account. It can read and change the Word documents, presentations and workbooks you have open, open and save others, put pictures from your disk in them, and take a picture of Writan's window.
 
@@ -154,8 +156,8 @@ If you choose **Share on Tailscale**, devices on your tailnet can also read and 
 
 - By default, Writan stops listening when you quit. **Run MCP in the background** keeps the server running after you quit, starts it at login and lets agents open Writan.
 - An agent on a server or another computer you open files from can work in the documents you have open from there, while agents are let in on this computer.
-- **Ask at the caret** gives the provider you chose your request, the document's name and what you selected.
-- **Naming new documents** gives the provider you chose the first 6,000 characters of a document you make, up to four times, until you save or rename it. It happens by itself, but only after you choose one under **Provider** in **Settings › AI agents**. **None** there stops it.
+- **Ask at the caret** is on by default, but does nothing until you choose a provider there. It gives that provider your request, the document's name and what you selected.
+- **Name new documents** is off by default. While it's on, the provider you chose gets the first 6,000 characters of a document you make, up to four times, until you save or rename it. It happens by itself. Choosing a provider doesn't turn it on.
 - Both go through the provider's own command on your computer, with your account there. Writan never sees your login there.
 - A question about a name can't read files, run commands or open web pages. Antigravity can still search the web. Writan deletes the question from Antigravity's history on your computer, unless you quit Writan before the answer. Grok Build may keep it in its own.
 - An agent can ask Writan to download a picture from a web address to put in a document.

@@ -415,14 +415,19 @@ function commandItems(): PaletteItem[] {
   const toggles: (Omit<PaletteItem, 'group' | 'section' | 'run'> & { set(on: boolean): void })[] = [
     { id: 'toggle:autosave', label: 'Autosave', icon: <Save size={14} />, keywords: 'save automatically', on: settings.autosave.enabled, set: (enabled) => settings.setAutosave({ enabled }) },
     { id: 'toggle:history', label: 'Keep version history', icon: <History size={14} />, keywords: 'versions copies', on: settings.history, set: settings.setHistory },
-    {
-      id: 'toggle:agents',
-      label: 'Let AI agents into documents',
-      icon: <Bot size={14} />,
-      keywords: 'ai agents mcp claude codex',
-      on: useAi.getState().agents,
-      set: (on) => useAi.getState().setAgents(on),
-    },
+    // Only while AI is on, as in Settings.
+    ...(useAi.getState().on
+      ? [
+          {
+            id: 'toggle:agents',
+            label: 'Let AI agents into documents',
+            icon: <Bot size={14} />,
+            keywords: 'ai agents mcp claude codex',
+            on: useAi.getState().agents,
+            set: useAi.getState().setAgents,
+          },
+        ]
+      : []),
     {
       id: 'toggle:analytics',
       label: 'Send anonymous usage data',
