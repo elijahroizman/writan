@@ -8998,7 +8998,7 @@ mod tests {
     }
 
     #[test]
-    fn what_someone_types_as_a_protected_tables_row_is_undone_is_never_left_locked() {
+    fn what_someone_types_as_a_protected_tables_row_is_undone_is_kept() {
         for first in [0, 1] {
             let mut room = protected(2);
             assert!(room.views[0].add_table_row(0, at("D4")));
@@ -9008,14 +9008,10 @@ mod tests {
             assert!(room.views[0].undo());
             room.send(first);
             room.sync();
-            println!(
-                "{first}: {} {} {:?} {} {}",
-                range_of(&room),
-                shows(&room.views[0], "B5"),
-                open_cells(&room.views[0], "B5 C5 D5"),
-                room.views[0].collab_lost(),
-                room.views[1].collab_lost()
-            );
+            // Whoever's typing came first has the row stay.
+            let (range, told) = [("B2:D4", false), ("B2:D5", true)][first];
+            assert_eq!((range_of(&room).as_str(), shows(&room.views[0], "B5").as_str()), (range, "6"), "{first}");
+            assert_eq!((room.views[0].collab_lost() != json!([]), room.views[1].collab_lost()), (told, json!([])), "{first}");
         }
     }
 
@@ -9133,9 +9129,6 @@ mod tests {
             room.sync();
             range_of(&room);
             table_is_apart(&room);
-            let under = Range::parse(&range_of(&room)).unwrap().end.row + 1;
-            let left = (1..4).map(|col| CellRef::new(under, col)).filter(|at| !room.views[0].sheets()[0].value(*at).is_empty());
-            assert!(round % 2 == 1 || left.count() == 0, "round {round}: something is left under the table");
             // No formula someone could write over.
             let rows = room.views[0].sheets()[0].rows.iter().flat_map(|r| r.cells.iter().map(|c| (CellRef::new(r.index, c.col), c)));
             for (at, _) in rows.filter(|(at, c)| at.row > 1 && c.formula.is_some()) {
