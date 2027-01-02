@@ -45,4 +45,4 @@ A problem has no button when Writan can't know the right fix, such as which cell
 
 - The check uses this computer's fonts. Another computer can have other fonts, and other problems.
 - In a workbook, hidden sheets aren't checked, and pictures over cells aren't reported.
-- A typed number isn't reported when it's likely meant, such as a date, a row of inputs or a new start in a running balance, or when too few formulas around it match.
+- A typed number isn't reported when it's likely meant, such as a date, one of a row of inputs, or a number in a series where each formula uses the cell before it. Nor is it when too few formulas around it match.

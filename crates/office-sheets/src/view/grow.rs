@@ -358,14 +358,20 @@ impl SheetsView {
         Some((text, CellRef::new(*rows.start(), col)))
     }
 
-    /// The formula a table fills `at` with as it takes in the rows from `first` to there, if it ends right above them.
+    /// The formula a table that ends right above `first` fills `at` with, once something is typed in each row from there to
+    /// `at`. None if it wouldn't take those rows in.
     pub fn formula_under(&self, sheet: usize, at: CellRef, first: u32) -> Option<String> {
-        let pkg = self.doc.package.as_ref()?;
+        let pkg = self.doc.package.as_ref().filter(|_| self.protection(sheet).is_none())?;
         tables::parts(pkg, self.sheets().get(sheet)?).into_iter().find_map(|(_, part)| {
             let xml = pkg.xml_shared(&part).ok().filter(|x| x.root.is(ns::X, "table"))?;
             let range = tables::range(&xml.root)?;
-            let under = (first..=at.row).contains(&(range.end.row + 1)) && (range.start.col..=range.end.col).contains(&at.col);
-            if !under || count(&xml.root, "totalsRowCount", 0) > 0 {
+            let under = range.end.row + 1 == first && first <= at.row && (range.start.col..=range.end.col).contains(&at.col);
+            let to = Range { end: CellRef::new(at.row, range.end.col), ..range };
+            if !under
+                || count(&xml.root, "totalsRowCount", 0) > 0
+                || !strips(range, to).all(|r| self.room(sheet, r, &HashSet::new()))
+                || !self.filtered_out(sheet, range.start.row..=range.end.row).is_empty()
+            {
                 return None;
             }
             let column = columns(&xml.root).nth((at.col - range.start.col) as usize)?;
@@ -576,6 +582,25 @@ pub(super) mod tests {
 
     fn part(v: &mut SheetsView, name: &str) -> String {
         String::from_utf8(Package::read(&v.save().unwrap()).unwrap().part(name).unwrap().to_vec()).unwrap()
+    }
+
+    #[test]
+    fn a_table_that_wont_grow_has_no_formula_for_the_next_row() {
+        let grows = || {
+            let mut v = sales();
+            v.set_input(0, at("D3"), "=[@Bags]*[@Price]");
+            v
+        };
+        let under = |v: &SheetsView, a: &str| v.formula_under(0, at(a), 4);
+        let mut v = grows();
+        v.set_input(0, at("B6"), "Note");
+        assert!(under(&v, "D5").is_some());
+        assert_eq!(under(&v, "D6"), None, "something is in the way");
+        let mut v = grows();
+        v.protect(0, &super::super::protect::ProtectionDraft { on: true, ..Default::default() }).unwrap();
+        assert_eq!(under(&v, "D5"), None, "the sheet is protected");
+        v.set_input(0, at("B5"), "6");
+        assert_eq!((table(&v).as_str(), input(&v, &["D5"])), ("B2:D4", vec![String::new()]));
     }
 
     #[test]

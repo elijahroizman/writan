@@ -661,25 +661,28 @@ const afterCells = (e: SheetsEngine, s: number, refs: [number, number][]) => () 
 
 /** Refuses to type a value over a formula, which would stop the cell from updating. */
 function keepFormulas(e: SheetsEngine, s: number, entries: (readonly [[number, number], string])[]) {
-  const tables = (JSON.parse(e.doc.tables(s)) as TableView[]).length > 0
-  // The row being gone through, and the first of those right above it that get something too.
-  let row = -1
-  let first = 0
+  // A table takes in the rows written right under it, one after another, and fills in its formulas.
+  const tables = (JSON.parse(e.doc.tables(s)) as TableView[]).map((t) => {
+    const at = rangeOf(t.range)
+    const rows = new Set(entries.flatMap(([[r, c], text]) => (text.trim() && c >= at.c0 && c <= at.c1 ? [r] : [])))
+    let last = at.r1
+    while (rows.has(last + 1)) last++
+    return { ...at, last }
+  })
   const over = entries.flatMap(([[r, c], given]) => {
     const text = given.trim()
     // An empty cell doesn't pass for a result.
     if (!text) return []
-    if (r > row + 1) first = r
-    row = r
     const { input, formulaHidden, numberFormat } = cellOf(e, s, r, c)
     // Another formula takes its place, but in a cell formatted as text it would only be text.
-    const asText = text.startsWith('=') && text !== '='
-    if (asText && numberFormat !== '@') return []
+    const typed = text.startsWith('=') && text !== '='
+    const table = input ? undefined : tables.find((t) => c >= t.c0 && c <= t.c1 && r > t.r1 && r <= t.last)
+    const asText = typed && (table ? cellOf(e, s, table.r1, c).numberFormat : numberFormat) === '@'
+    if (typed && !asText) return []
     if (formulaHidden) return [`${refName(r, c)} (hidden)`]
     // Text can start with = too.
     if (input.startsWith('=') && e.cellText(s, r, c).text === undefined) return [`${refName(r, c)} ${clip(input)}${asText ? ' (formatted as text, which makes a formula typed there text)' : ''}`]
-    // A table takes in the rows written right under it, and fills in its formulas.
-    const filled = !tables || asText || input ? undefined : e.doc.formulaUnder(s, r, c, first)
+    const filled = table && e.doc.formulaUnder(s, r, c, table.r1 + 1)
     return filled ? [`${refName(r, c)} ${clip(filled)} (which its table fills in, so leave it out)`] : []
   })
   if (!over.length) return
