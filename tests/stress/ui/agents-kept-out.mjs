@@ -35,8 +35,11 @@ const { browser, page, logs } = await launch({
     // What's in the window each time an agent gets a picture of it, and what the person does meanwhile.
     window.__pictured = []
     window.__meanwhile = null
+    // How long comparing two files takes, as on a drive that's slow to answer.
+    window.__compare = 0
     const real = window.__TAURI_INTERNALS__.invoke
     window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+      if (cmd === 'same_file' && window.__compare) await new Promise((r) => setTimeout(r, window.__compare))
       if (cmd === 'window_snapshot') {
         await window.__meanwhile?.()
         window.__pictured.push({
@@ -252,6 +255,28 @@ try {
   await cell('third figure')
   await pages.getByText('third figure').waitFor()
   check('and follows it again once they’re let in', true)
+  // It's saved and closed while the first of two links updates, so the second would read its file.
+  await page.evaluate(() => (window.__fake.savePath = '/work/Book.xlsx'))
+  await ws((s, id) => s.save(id), book)
+  await front.locator(WORKBOOK).click()
+  await link.locator('[data-testid="excel-link-range"]').fill('A1:A1')
+  await link.locator('.dialog-actions .primary').click()
+  await link.waitFor({ state: 'detached' })
+  await keepBook(false)
+  await page.evaluate((id) => {
+    const s = window.__workspace.useWorkspace.getState()
+    window.__closed = false
+    window.__book.ensureEvaluated = async () => {
+      if (window.__closed) return
+      window.__closed = true
+      await s.save(id)
+      await s.closeTab(id)
+    }
+  }, book)
+  await cell('fourth figure')
+  await settled(() => ws((s, id) => s.tabs.some((t) => t.id === id), book), (there) => !there)
+  await page.waitForTimeout(1200)
+  check('nor when the workbook closes meanwhile', (await page.evaluate(() => new TextDecoder().decode(window.__fake.files.get('/work/Book.xlsx')).length > 0)) && !(await pages.innerText()).includes('fourth figure'))
   await page.evaluate(([report, book]) => {
     for (const id of [report, book]) window.__workspace.useWorkspace.getState().markDirty(id, false)
   }, [report, book])
@@ -268,7 +293,25 @@ try {
   await toggle('Secret')
   await settled(async () => (await tool('list_documents')).text, (t) => !t.includes('Secret'))
   check('and kept out under each', (await tool('read_document', { document: secret })).error === REFUSED && (await tool('read_document', { document: mapped })).error === REFUSED)
+  // A slow comparison from before doesn't undo a later choice, on either path.
+  const compare = (ms) => page.evaluate((ms) => (window.__compare = ms), ms)
+  const isOut = async (id) => (await tool('read_document', { document: id })).error === REFUSED
+  await compare(1500)
+  await toggle('Secret')
+  await compare(0)
+  await toggle('Secret')
+  await page.waitForTimeout(1800)
+  check('kept out again right after, it stays out under each', (await isOut(secret)) && (await isOut(mapped)))
+  // The other tab closes while its file is compared.
+  await toggle('Secret')
+  await settled(async () => (await tool('list_documents')).text, (t) => t.split('Secret.docx').length === 3)
+  await compare(1000)
+  await toggle('Secret')
   await ws((s, id) => s.closeTab(id), mapped)
+  await page.waitForTimeout(1300)
+  await compare(0)
+  const empty = await tool('replace_text', { document: other, find: 'not in it', replace: '' })
+  check('closing the other tab meanwhile leaves other documents alone', (await isOut(secret)) && empty.error !== REFUSED, JSON.stringify(empty))
 
   // It follows the document
   await ws((s, path) => s.rename({ path }, 'Hidden'), SECRET)
@@ -320,6 +363,12 @@ try {
   await page.getByRole('menuitem', { name: 'Duplicate tab' }).waitFor()
   check('without agents or a provider the menu doesn’t have it', (await item.count()) === 0)
   if (process.env.SHOTS) await shot(page, `${process.env.SHOTS}/menu-without.png`, page.getByRole('menu'))
+  await closeMenu()
+  // But the owner does while someone else has the document, as on their own computer.
+  await page.evaluate((id) => window.__collab.useCollab.setState({ [id]: { role: 'guest', own: true, status: 'live', you: null, invite: null, code: null, addresses: [], peers: [], message: null } }), again)
+  await menu('Elsewhere')
+  await page.getByRole('menuitem', { name: 'Duplicate tab' }).waitFor()
+  check('with someone else having it for its owner, the owner’s does', (await item.count()) === 1)
   await closeMenu()
 } catch (err) {
   check('the run finished', false, String(err?.stack ?? err))

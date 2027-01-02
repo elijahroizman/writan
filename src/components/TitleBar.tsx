@@ -109,7 +109,7 @@ const renameTab = (id: string) => {
  * off, no provider is chosen, and it isn't shared from here, where others bring theirs. */
 function agentsItem(tabs: DocTab[]) {
   const shares = tabs.map((t) => useCollab.getState()[t.id])
-  if (!useAi.getState().agents && !useProvider.getState().provider && !shares.some((s) => s?.role === 'host' && !s.private)) return []
+  if (!useAi.getState().agents && !useProvider.getState().provider && !shares.some((s) => (s?.role === 'host' && !s.private) || s?.own)) return []
   const on = !tabs.some(isKeptOut)
   return [
     {

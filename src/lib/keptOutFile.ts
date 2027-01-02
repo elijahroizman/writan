@@ -16,10 +16,19 @@ export async function findKeptOut(path: string) {
   for (const file of await same(path, sameNamed(path, filesKeptOut()))) copyKeptOut({ file }, { file: path })
 }
 
+/** The person's choices in order, and the last for each path: an earlier one can still be waiting for a drive. */
+let choices = 0
+const lastChoice = new Map<string, number>()
+
 /** The person let agents into the file at `path` or didn't, and it's the same under its other paths. */
 export async function alsoElsewhere(path: string, on: boolean, tabs: () => DocTab[], sessionOf: (tabId: string) => string | undefined) {
+  const choice = ++choices
+  lastChoice.set(path, choice)
   const open = tabs().flatMap((t) => t.path ?? [])
-  for (const file of await same(path, sameNamed(path, [...new Set([...open, ...(on ? filesKeptOut() : [])])]))) {
+  const files = await same(path, sameNamed(path, [...new Set([...open, ...(on ? filesKeptOut() : [])])]))
+  if (lastChoice.get(path) !== choice || isFileKeptOut(path) === on) return
+  for (const file of files) {
+    if ((lastChoice.get(file) ?? 0) > choice) continue
     letAgentsIn(tabs().find((t) => t.path === file) ?? { id: '', path: file }, on, tabs(), sessionOf)
   }
 }

@@ -28,7 +28,7 @@ const sessionKey = (id: string) => `session:${id}`
 function load(): Kept {
   try {
     const v: unknown = JSON.parse(localStorage.getItem(KEY) || '{}')
-    return v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([, who]) => who === 'person' || who === 'host' || who === 'both')) : {}
+    return v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([key, who]) => key !== tabKey('') && (who === 'person' || who === 'host' || who === 'both'))) : {}
   } catch {
     return {}
   }
@@ -79,6 +79,8 @@ const sessions = new Map<string, string>()
 
 /** What a tab's document is found by. `sessionOf` gives the session it's shared in. */
 const keysOf = (tab: Tab, sessionOf: (tabId: string) => string | undefined) => {
+  // A file whose tab closed
+  if (!tab.id) return tab.path ? [fileKey(tab.path)] : []
   const session = sessionOf(tab.id) ?? sessions.get(tab.id)
   if (session) sessions.set(tab.id, session)
   return [tabKey(tab.id), ...(tab.path ? [fileKey(tab.path)] : []), ...(session ? [sessionKey(session)] : [])]

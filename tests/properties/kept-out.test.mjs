@@ -5,7 +5,10 @@ import { beforeEach, test } from 'node:test'
 
 const stored = new Map()
 globalThis.localStorage = { getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => void stored.set(k, String(v)), removeItem: (k) => void stored.delete(k) }
+// An earlier build could store one for no tab at all.
+stored.set('workspace.agentsKeptOut', JSON.stringify({ 'tab:': 'person', 'tab:a': 'person' }))
 const k = await import('../../src/state/keptOut.ts')
+const atStart = k.tabsKeptOut()
 
 const sessions = {}
 const sessionOf = (id) => sessions[id]
@@ -85,6 +88,13 @@ test('a document without a file comes back by its tab or its session', () => {
   sessions['b-again'] = 's1'
   now(tab('a-again'), tab('b-again'), tab('c'))
   assert.equal(out(), 'a-again,b-again')
+})
+
+test('a file without a tab is kept out by its path alone', () => {
+  k.letAgentsIn({ id: '', path: '/a.docx' }, false, tabs, () => 's1')
+  assert.deepEqual([k.filesKeptOut(), k.tabsKeptOut(), k.isSessionKeptOut('s1')], [['/a.docx'], [], false])
+  // One that was stored before does nothing.
+  assert.deepEqual(atStart, ['a'])
 })
 
 test('what a host says is still known beside what this person chose', () => {
