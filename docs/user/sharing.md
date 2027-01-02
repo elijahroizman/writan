@@ -75,7 +75,7 @@ Your name shows to people you share with, and signs your comments and tracked ch
 
 ## Limits
 
-- When you start sharing, and each time you open the shared document again, your undo history starts over.
+- Each time you open the shared document again, your undo history starts over. Starting to share also ends undo [for a few deletions](ai-agents.md#limits).
 - Everyone's changes go through one computer: that of the person sharing, or of whoever has the document for them. While nobody has it, you can't see each other's changes.
 - Everyone needs a version of Writan that edits the same way, which usually means the same version. If yours doesn't match, Writan says what to do. The browser link always opens the right version.
 - Documents with a password can't be shared.

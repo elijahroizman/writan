@@ -52,6 +52,13 @@ try {
 
   await run(a.page, { cmd: 'duplicateSlides', indexes: [1] }, { cmd: 'duplicateSlides', indexes: [1] })
   await run(a.page, ...[1, 2, 3, 4, 5].map((n) => ({ cmd: 'notes', index: n - 1, text: `s${n}` })))
+  // Opened as it is now, so that undoing a scene below can't go on to any of that.
+  await a.page.evaluate(() => {
+    const ws = window.__workspace.useWorkspace.getState()
+    window.__was = window.__slides
+    ws.reloadBytes(ws.activeId, window.__slides.save(), true)
+  })
+  await a.page.waitForFunction(() => window.__slides !== window.__was && window.__slides?.slides?.length === 5)
   await a.page.getByRole('button', { name: 'Share on your network' }).click()
   await giveName(a.page, 'Ada')
   const invite = a.page.getByLabel('Invite link', { exact: true })

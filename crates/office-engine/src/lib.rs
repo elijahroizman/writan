@@ -27,6 +27,7 @@ pub mod on_demand;
 pub mod painter;
 pub mod para;
 pub mod pos;
+pub mod reopened;
 pub mod rich;
 pub mod style;
 pub mod testing;

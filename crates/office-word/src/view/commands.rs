@@ -769,6 +769,10 @@ impl WordView {
         if self.replica.is_some() || self.history.is_mixed(&e) {
             if !steps.is_empty() {
                 let whole = e.undoes.is_some();
+                if e.stuck {
+                    self.undo_stays = Stays::Unable;
+                    steps.clear();
+                }
                 let done = collab::undoing(self, e.undoes.clone(), |v| v.shared_replay(steps.clone(), whole));
                 let same = |(a, b): (&WStep, &WStep)| matches!((a, b), (WStep::Text(_, a), WStep::Text(_, b)) if a.container == b.container && a.index == b.index && a.inserted == b.inserted);
                 if done.iter().any(super::drawing_edit::restores_picture) {

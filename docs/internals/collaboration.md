@@ -86,6 +86,17 @@ Undo takes back only this copy's own changes. Each step's inverse is applied whe
 - **Inserted rows or columns** go only while nobody has used them and nothing elsewhere refers to them. Deleted ones come back if only cells, sizes and merged cells have changed since.
 - **It still applies after sharing stops**, for changes made before someone else's last one.
 
+### What was done before sharing started
+
+The host's tab opens the session's bytes again, and a document that was saved says the same in other words: bold comes back as `bold` and `boldComplex`, a new slide has a part. The old steps would no longer find what they made. So the page takes the history out of the old engine and gives it to the new one (`historyOut` and `historyIn`), which goes through it from the last change back (`reopened.rs` in each view, and `crates/office-engine/src/reopened.rs`).
+
+- **Each step is changed on both sides:** what it made to how the document now says that, and what it puts back to the same change made to that. The walk then goes on from what it puts back.
+- **What someone changed since isn't in the step.** The parts they left alone follow the document, so undoing it still merges with theirs, as above.
+- **Saving leaves out what nothing shows**, so undo can need what the file no longer has. Pictures and notes come along, and a picture is sent only once undo shows it. An entry that needs another part is marked `stuck` and passed over, never half done.
+- **A mistake here can only make a wrong undo**, never copies that differ: what undo does still goes to everyone as an ordinary change.
+
+A new kind of step needs a case there if it holds anything saving rewrites.
+
 ## Undoing an agent's changes
 
 An agent works in a copy of its own, so a person's undo doesn't reach what it did. The person's copy keeps every change since an agent's first, whoever made it, up to 16 MB (`crates/office-engine/src/trail.rs`). Undoing works out the document without the agent's changes and sends the difference as one ordinary change.

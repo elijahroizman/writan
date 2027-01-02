@@ -39,6 +39,7 @@ mod outline;
 mod painter;
 mod pattern;
 mod placeholder;
+pub mod reopened;
 mod resize;
 mod rich;
 mod sections;
@@ -1031,6 +1032,8 @@ mod look_tests;
 mod looks_tests;
 #[cfg(test)]
 mod painter_tests;
+#[cfg(test)]
+mod reopened_tests;
 #[cfg(test)]
 mod shapes_tests;
 #[cfg(test)]

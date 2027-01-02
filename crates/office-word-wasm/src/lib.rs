@@ -1496,6 +1496,7 @@ impl WordDoc {
 }
 
 office_wasm::impl_wasm_doc_common!(WordDoc, presence);
+office_wasm::impl_wasm_past!(WordDoc, WordPast, office_word::view::reopened::Past);
 
 // ---- one paragraph's history (office_word::view::history) ----
 

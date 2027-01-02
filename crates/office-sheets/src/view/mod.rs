@@ -36,6 +36,7 @@ pub mod pivot;
 mod print;
 mod print_comments;
 pub mod protect;
+pub mod reopened;
 mod repeat;
 mod rich;
 mod rules;
@@ -2821,6 +2822,8 @@ fn borders_of(doc: &Document, f: &CellFormat, mirrored: bool, x: f64, y: f64, w:
 
 #[cfg(test)]
 mod painter_tests;
+#[cfg(test)]
+mod reopened_tests;
 #[cfg(test)]
 mod shape_tests;
 #[cfg(test)]

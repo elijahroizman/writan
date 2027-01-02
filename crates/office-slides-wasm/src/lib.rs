@@ -865,6 +865,7 @@ fn text_pos(texts: &[(u32, Path, String)], id: u32, (path, units): (Vec<u32>, u3
 }
 
 office_wasm::impl_wasm_doc_common!(SlidesDoc, presence);
+office_wasm::impl_wasm_past!(SlidesDoc, SlidesPast, office_slides::view::reopened::Past);
 
 #[cfg(test)]
 mod tests {

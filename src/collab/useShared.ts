@@ -8,7 +8,7 @@ export function useShared(tabId: string, engine: CollabEngine | null) {
     if (!engine) return undefined
     tabEngines.set(tabId, engine)
     engine.nothingToUndo = () => void offerAgentUndo(tabId)
-    engine.undoLeft = (cmd, all, done) => noteUndoLeft(tabId, cmd, all, done)
+    engine.undoLeft = (cmd, all, done, gone) => noteUndoLeft(tabId, cmd, all, done, gone)
     const detach = collabRuntime.attach(tabId, engine)
     return () => {
       if (tabEngines.get(tabId) === engine) tabEngines.delete(tabId)

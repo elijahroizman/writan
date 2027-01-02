@@ -33,6 +33,7 @@ mod painter_shapes;
 mod para_make;
 pub mod parts;
 mod refs;
+pub mod reopened;
 mod resolve;
 mod restrict;
 mod rich;
@@ -3700,3 +3701,5 @@ pub(crate) fn note_places(p: &Page) -> Vec<NotePlace> {
     }
     out
 }
+#[cfg(test)]
+mod reopened_tests;

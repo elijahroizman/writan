@@ -335,7 +335,14 @@ impl SlidesView {
         let mut e = if undo { self.history.undo() } else { self.history.redo() }?;
         let mixed = self.history.is_mixed(&e);
         if self.replica.is_some() || mixed {
-            let steps = if undo { e.steps.iter().rev().map(SStep::inverse).collect() } else { e.steps.clone() };
+            let steps = match e.stuck {
+                true => {
+                    self.undo_stays = Stays::Unable;
+                    Vec::new()
+                }
+                false if undo => e.steps.iter().rev().map(SStep::inverse).collect(),
+                false => e.steps.clone(),
+            };
             let whole = e.undoes.is_some();
             let done = collab::undoing(self, e.undoes.clone(), |v| v.shared_replay(steps, whole));
             let nothing = done.is_empty();

@@ -1194,6 +1194,7 @@ fn run_feature_cmd(v: &mut SheetsView, cmd: Cmd) -> Result<serde_json::Value, St
 }
 
 office_wasm::impl_wasm_doc_common!(SheetsDoc);
+office_wasm::impl_wasm_past!(SheetsDoc, SheetsPast, office_sheets::view::reopened::Past);
 
 // ---- one range's history (office_sheets::view::history) ----
 

@@ -90,6 +90,8 @@ pub struct Entry<S, Sel> {
     pub after: Sel,
     /// The agents' changes it takes back, when it's an undo of theirs (see [`crate::trail`]).
     pub undoes: Option<crate::trail::Undoes>,
+    /// It can't go back since the document was opened again (see [`crate::reopened`]), so it's passed over.
+    pub stuck: bool,
     kind: Option<&'static str>,
     version: u64,
     bytes: usize,
@@ -200,7 +202,7 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         self.next_version += 1;
         let bytes = Entry::<S, Sel>::measure(&steps);
         self.undo_bytes = self.undo_bytes.saturating_add(bytes);
-        self.undo.push_back(Entry { steps, before, after, undoes: None, kind, version, bytes });
+        self.undo.push_back(Entry { steps, before, after, undoes: None, stuck: false, kind, version, bytes });
         self.enforce_budget();
         self.sealed = kind.is_none();
     }
@@ -236,6 +238,24 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         }
     }
 
+    /// Takes the history out, for the same document opened again.
+    pub fn take(&mut self) -> Self {
+        self.close_group();
+        self.sealed = true;
+        std::mem::take(self)
+    }
+
+    /// Goes through the entries from how the document is now: those to undo, the last one first (`true`), then
+    /// those to redo, the next one first. One that `f` says `false` of stays as it is from now on.
+    pub fn from_here(&mut self, mut f: impl FnMut(&mut Entry<S, Sel>, bool) -> bool) {
+        for (e, done) in self.undo.iter_mut().rev().map(|e| (e, true)).chain(self.redo.iter_mut().rev().map(|e| (e, false))) {
+            e.stuck |= !f(e, done);
+            e.bytes = Entry::<S, Sel>::measure(&e.steps);
+        }
+        self.undo_bytes = self.undo.iter().map(|e| e.bytes).sum();
+        self.enforce_budget();
+    }
+
     /// Ends the current run of typing, so the next change is undone on its own.
     pub fn seal(&mut self) {
         self.sealed = true;
@@ -246,8 +266,16 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
     pub fn begin_group(&mut self, before: Sel) {
         self.group_depth += 1;
         if self.group.is_none() {
-            self.group =
-                Some(Entry { steps: Vec::new(), before: before.clone(), after: before, undoes: None, kind: None, version: 0, bytes: 0 });
+            self.group = Some(Entry {
+                steps: Vec::new(),
+                before: before.clone(),
+                after: before,
+                undoes: None,
+                stuck: false,
+                kind: None,
+                version: 0,
+                bytes: 0,
+            });
         }
     }
 
@@ -319,6 +347,15 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
                 self.undo_bytes = self.undo_bytes.saturating_add(e.bytes);
                 self.undo.push_back(e);
             }
+        }
+    }
+
+    /// [`Self::undone`] or [`Self::redone`].
+    pub fn undone_or_redone(&mut self, undo: bool, steps: Vec<S>) {
+        if undo {
+            self.undone(steps);
+        } else {
+            self.redone(steps);
         }
     }
 

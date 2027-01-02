@@ -745,6 +745,12 @@ impl SheetsView {
         let mut plan = CalcPlan::default();
         let mut sel = if undo { e.before } else { e.after };
         let mixed = self.history.is_mixed(&e);
+        if e.stuck {
+            self.undo_stays = Stays::Unable;
+            self.history.undone_or_redone(undo, Vec::new());
+            self.history_without(&e.steps, undo);
+            return Some(false);
+        }
         if self.replica.is_some() || mixed {
             let steps = if undo { shareable(&e.steps).rev().map(CStep::inverse).collect() } else { shareable(&e.steps).cloned().collect() };
             let whole = e.undoes.is_some();

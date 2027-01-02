@@ -403,6 +403,11 @@ impl WordView {
         self.take_note(kind, id, blocks)
     }
 
+    /// Puts back a note that saving left out, for undo to bring back what refers to it.
+    pub(super) fn bring_note(&mut self, n: crate::stories::Note) {
+        self.add_note(n.kind, &n.id, n.blocks);
+    }
+
     /// [`WordView::add_note`] for a note another copy made.
     pub(super) fn take_note(&mut self, kind: NoteKind, id: &str, blocks: Vec<Block>) -> usize {
         if let Some(i) = self.note_index(kind, id) {

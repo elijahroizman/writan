@@ -3011,7 +3011,7 @@ fn past_each(moves: &[Moved], after: Option<&[Moved]>, step: CStep) -> CStep {
 
 /// Whether saving decides what an element of a sheet says: the cells it has, the parts with its drawings, and
 /// the usual margins when it had none.
-fn by_saving(e: &Element) -> bool {
+pub(super) fn by_saving(e: &Element) -> bool {
     match e.local.as_str() {
         "dimension" | "drawing" | "legacyDrawing" => true,
         "pageMargins" => super::page_setup::usual_margins(e),
@@ -3020,7 +3020,7 @@ fn by_saving(e: &Element) -> bool {
 }
 
 /// A sheet's new markup with what its last save decided, which is in `live`.
-fn keep_saved(live: &Origin, new: Origin) -> Origin {
+pub(super) fn keep_saved(live: &Origin, new: Origin) -> Origin {
     let Some(old) = live.get().filter(|old| old.elements().any(by_saving)) else { return new };
     let mut out = new.get().cloned().unwrap_or_else(super::rules::new_worksheet);
     let root = out.clone();
