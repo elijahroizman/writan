@@ -397,17 +397,19 @@ impl WordView {
         let empty = |u: &&Unit| same && u.top >= top && !u.break_after && !u.col_break && self.is_empty(si, u);
         let run = s.units[..s.first].iter().rev().take_while(empty).count();
         let run = &s.units[s.first - run..s.first];
+        // The space before and after a line's paragraph, which a page's first line doesn't show.
+        let space = |u: &Unit| self.para_of(si, u).map_or((0.0, 0.0), |p| (p.spec.space_before, p.spec.space_after));
         // Whether the last line here has room on the page before once what's from `y` down to it is gone.
         let fits = |y: f64, units: &[Unit]| {
             let room = before.map_or(f64::MIN, |p| room_end(p, &p.last_part()) - y);
-            units.first().is_some_and(|u| last.bottom - last.spare - u.top <= room + 0.01)
+            units.first().is_some_and(|u| space(u).0 + last.bottom - last.spare - u.top <= room + 0.01)
         };
         // The same without the break before the page, which can have a line of its own.
         // (A paragraph here that's set to start a page would do so still.)
         let unbroken = |u: &Unit| {
             let fix = self.without_break(si, u);
             let starts = on.iter().any(|u| u.line == 0 && u.keep.page_break_before);
-            if !starts && fits(if fix.delete.is_empty() { u.bottom } else { u.top }, on) {
+            if !starts && fits(if fix.delete.is_empty() { u.bottom + space(u).1 } else { u.top }, on) {
                 fix
             } else {
                 Fix::default()
@@ -531,7 +533,7 @@ impl WordView {
         let only = p.layout.lines.len() == 1 && pos::para(doc_blocks(&self.doc), &p.path).is_some_and(|p| text::len(p) == 0);
         // (On a grid, a line is never less than one step of it.)
         let after = self.para_of(s.section, before).map_or(0.0, |p| p.spec.space_after);
-        if !only || p.spec.grid.is_some() || room_end(page, &page.last_part()) - before.bottom - after < SHRUNK {
+        if !only || p.spec.grid.is_some() || room_end(page, &page.last_part()) - before.bottom - after < SHRUNK - 0.01 {
             return Fix::default();
         }
         let others = &s.on()[..s.on().len() - 1];

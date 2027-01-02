@@ -474,7 +474,11 @@ fn a_fix_that_cant_be_made_isnt_offered() {
         let (v, _) = open(&body);
         assert!(v.page_count() > 1 && v.find_page_gaps().iter().all(|g| !g.fixable), "{body}");
     }
-    // A line on a grid can't be made small, nor can one go where the space after the text before it is.
+    // The line after this break has no room above it, for the space between the two.
+    let spaced = format!(r#"<w:p><w:pPr><w:spacing w:after="400"/></w:pPr>{}{PB}</w:p>{EMPTY}"#, run("Said"));
+    let (v, _) = open(&format!("{}{spaced}", table(&[300, 315])));
+    assert_eq!((only(&v).why, only(&v).fixable), (Why::PageBreak, false));
+    // A line on a grid can't be made small.
     let grid = LETTER.replace("</w:sectPr>", r#"<w:docGrid w:type="lines" w:linePitch="360"/></w:sectPr>"#);
     let (v, _) = laid_out(&markup(&format!("{}{EMPTY}", table(&[300, 340])), Some(&grid)));
     assert_eq!((only(&v).why, only(&v).fixable), (Why::AfterTable, false));
@@ -546,14 +550,18 @@ fn random_documents_lose_only_the_gap() {
         }
         let (mut v, mut host) = open(&(body.clone() + EMPTY));
         let (before, pages, was) = (saved_document(&mut v), v.page_count(), places(&v));
-        for gap in v.find_page_gaps().into_iter().filter(|g| g.fixable) {
+        let gaps = v.find_page_gaps();
+        for gap in gaps.iter().filter(|g| g.fixable) {
             assert!(v.close_gap(&mut host, gap.page), "{gap:?}\n{body}");
             v.layout(&mut host);
             let (after, now) = (saved_document(&mut v), places(&v));
             assert_eq!((kept(&after), said(&after)), (kept(&before), said(&before)), "{gap:?}\n{body}");
             if gap.blank {
-                let want: Vec<_> = was.iter().map(|(t, p)| (t.clone(), p - usize::from(*p > gap.page))).collect();
-                assert_eq!((v.page_count(), now), (pages - 1, want), "{gap:?}\n{body}");
+                // (A blank page before it can go with it.)
+                let two = gaps.iter().any(|g| g.blank && g.page + 1 == gap.page) && v.page_count() + 2 == pages;
+                let gone = if two { 2 } else { 1 };
+                let want: Vec<_> = was.iter().map(|(t, p)| (t.clone(), if *p > gap.page { p - gone } else { *p })).collect();
+                assert_eq!((v.page_count(), now), (pages - gone, want), "{gap:?}\n{body}");
             } else {
                 let same = v.find_page_gaps().into_iter().any(|g| (g.page, g.why, &g.path) == (gap.page, gap.why, &gap.path));
                 assert!(!same, "{gap:?}\n{body}");
