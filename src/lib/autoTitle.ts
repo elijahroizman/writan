@@ -83,17 +83,17 @@ export function latexText(source: string): string {
     .replace(/(^|[^\\])%.*$/gm, '$1')
     .replace(/\\(["'`^~])\s*(?:\{\\?([a-zA-Z])\}|([a-zA-Z]))|\\([cv])(?:\{([a-zA-Z])\}|\s+([a-zA-Z]))/g, (_, mark, a, b, hook, c, d) => `${a ?? b ?? c ?? d}${ACCENTS[mark ?? hook]}`.normalize('NFC'))
     .replace(/\\ss(?![a-zA-Z])\s*/g, 'ß')
-  // What's in the braces, with one more pair in it, as in \title{On \emph{Cargo} Bikes}.
-  const TITLE = /\\title\s*\{((?:[^{}]|\{[^{}]*\})*)\}/
+  // What's in the braces, with one more pair in it, as in \title{On \emph{Cargo} Bikes}. A short title can come before them.
+  const TITLE = /\\title\s*(?:\[[^\]]*\])?\s*\{((?:[^{}]|\{[^{}]*\})*)\}/
   // Those whose braces hold no text.
   const COMMANDS = /\\(?:begin|end|label|ref|cite|thanks|includegraphics|usepackage|documentclass)\*?(?:\[[^\]]*\])?\{[^{}]*\}/g
-  const plain = (s: string) => s.replace(/\\([%&$#_])/g, '$1').replace(/\\\\|\\[a-zA-Z]+\*?|[{}]/g, ' ').replace(/[ \t]+/g, ' ')
+  const plain = (s: string) => s.replace(/\\([%&$#_])/g, '$1').replace(/\\\\(?:\[[^\]]*\])?|\\[a-zA-Z]+\*?/g, ' ').replace(/[{}]/g, '').replace(/[ \t]+/g, ' ')
   const title = plain((TITLE.exec(text)?.[1] ?? '').replace(COMMANDS, '')).replace(/\s+/g, ' ').trim()
   const body = text
     .slice(Math.max(0, text.indexOf('\\begin{document}')))
     .replace(COMMANDS, '')
     .replace(TITLE, '')
-    .replace(/\\(?:sub)*section\*?\s*\{([^{}]*)\}/g, '\n\n## $1\n\n')
+    .replace(/\\(?:sub)*section\*?\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}/g, '\n\n## $1\n\n')
   return `${title && `# ${title}\n\n`}${plain(body)}`
 }
 

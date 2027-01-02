@@ -140,11 +140,10 @@ def name(toks, i, j):
 
 
 def fits(toks, i, j):
-    """Whether the words from i to j can be a name: with letters, no address, not too long and not cut off by the limit."""
+    """Whether the words from i to j can be a name: with letters, no address, and not too long."""
     s = toks[i][0][toks[i][1] : toks[j][2]]
     return (
         len(s) <= WIDEST
-        and j - i + 1 < LONGEST
         and not re.search(r"@|://|www\.", s)
         and sum(c.isalpha() for c in s) >= (2 if DENSE.search(s) else 3)
     )
@@ -165,7 +164,8 @@ def whole(toks, i, j):
 def choose(toks, p):
     """The phrase that most overlaps what the network thinks likely, and how much. `p` has how likely each (first word, length) is."""
     top = [(p[k].item(), *divmod(k, LONGEST)) for k in p.topk(min(40, len(p))).indices.tolist()]
-    top = [(v, i, i + d) for v, i, d in top if v > 1e-6 and fits(toks, i, i + d)]
+    # One as long as the limit was cut off by it.
+    top = [(v, i, i + d) for v, i, d in top if v > 1e-6 and d + 1 < LONGEST and fits(toks, i, i + d)]
     best = (0.0, None)
     for _, i, j in top:
         s = sum(v * 2 * max(0, min(j, b) - max(i, a) + 1) / (j - i + 1 + b - a + 1) for v, a, b in top)

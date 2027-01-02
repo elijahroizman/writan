@@ -120,7 +120,7 @@ try {
   await make('latex')
   await page.locator('.view[data-active="true"] .cm-content').click()
   await page.keyboard.press('Control+a')
-  await page.keyboard.insertText(`\\documentclass{article}\n\\title{A Cargo \\emph{Bike} Scheme\\\\\n  for the Caf\\'e Traders}\n\\begin{document}\n\\maketitle\n${START.split('\n').at(-1)}${MORE}\n\\end{document}`)
+  await page.keyboard.insertText(`\\documentclass{article}\n\\title[Bikes]{A Cargo \\emph{Bike} Scheme\\\\[1em]\n  for the Caf{\\'e} Traders}\n\\begin{document}\n\\maketitle\n${START.split('\n').at(-1)}${MORE}\n\\end{document}`)
   check('LaTeX gets its title', await isNamed('A Cargo Bike Scheme for the Café Traders'), await last())
   const before = loads.length
 
