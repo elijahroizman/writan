@@ -65,11 +65,12 @@ export function checkSheets(e: SheetsEngine): Problem[] {
     for (const { id, pieces, range, row, col } of split) {
       const rule = e.rulesOf(s).find((r) => r.id === id)
       if (!rule) continue
+      const name = describe(rule).replace(/“/g, '‘').replace(/”/g, '’')
       problems.push({
         id: `split-rule:${s + 1}:${id}`,
         kind: 'split-rule',
         where: where(row, col),
-        text: `Conditional formatting “${describe(rule)}” is split into ${pieces} rules. One on ${onCells(range)} does the same.`,
+        text: `Conditional formatting “${name}” is split into ${pieces} rules. One on ${onCells(range)} does the same.`,
         fix: 'Join',
         place: { sheet: s, row, col },
         apply: () => e.run({ cmd: 'joinRule', sheet: s, id }),

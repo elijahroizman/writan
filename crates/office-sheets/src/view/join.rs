@@ -308,6 +308,8 @@ impl SheetsView {
         let at = area[0].start;
         let like = *pieces.iter().find(|p| p.area[0].start == at).unwrap_or(&pieces[0]);
         let mut one = on_cells(like.place, &with_rules(like.el, |n| n == like.nth), &area);
+        // A list that keeps another rule keeps this too.
+        one.attrs.retain(|a| a.local != "uid");
         let rule = one.elements_mut().find(|e| e.local == "cfRule")?;
         rule.set_attr("", "priority", rank.to_string());
         if area.len() > ranges.len() || !clear(rule, &area) || Some(self.one_says(like.place, &one)) != like.says {
