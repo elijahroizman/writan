@@ -118,7 +118,9 @@ impl SheetsView {
         // Where they were cut, what's left is their own.
         let own = |at: CellRef| from.is_none_or(|name| name == s.name) && source.contains(at);
         let values = kind == PasteKind::Values;
-        if cells.any(|(at, c)| !c.value.is_empty() || crate::cell_has_formula(c) || !values && !own(at) && c.style.unwrap_or(0) != 0) {
+        // A protected sheet keeps its formats.
+        let formats = !values && self.protection(sheet).is_none();
+        if cells.any(|(at, c)| !c.value.is_empty() || crate::cell_has_formula(c) || formats && !own(at) && c.style.unwrap_or(0) != 0) {
             return true;
         }
         let shown: HashSet<u32> = (to.row..=end.row).filter(|row| !hidden.contains(row)).collect();
