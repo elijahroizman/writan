@@ -51,10 +51,12 @@ interface EngineState<K extends EngineKind> {
   /** The module once it has started: what an idle reset resets. */
   loaded: Engines[K] | null
   holders: number
+  /** Bumped each time a holder acquires the engine, so an in-flight async reset cancels if reused. */
+  use: number
   idleTimer: ReturnType<typeof setTimeout> | undefined
 }
 
-const newState = <K extends EngineKind>(): EngineState<K> => ({ ready: null, wasm: null, loaded: null, holders: 0, idleTimer: undefined })
+const newState = <K extends EngineKind>(): EngineState<K> => ({ ready: null, wasm: null, loaded: null, holders: 0, use: 0, idleTimer: undefined })
 const states: { [K in EngineKind]: EngineState<K> } = { word: newState(), slides: newState(), sheets: newState() }
 
 export async function compileWasm(url: string): Promise<WebAssembly.Module> {
@@ -111,6 +113,7 @@ export function engineCode(kind: EngineKind): Promise<WebAssembly.Module> {
 export function holdEngine(kind: EngineKind): () => void {
   const state = states[kind]
   state.holders++
+  state.use++
   clearTimeout(state.idleTimer)
   let held = true
   return () => {
@@ -122,14 +125,16 @@ export function holdEngine(kind: EngineKind): () => void {
 
 async function stopEngine(kind: EngineKind) {
   const state = states[kind]
-  if (!state.loaded) return
+  if (!state.loaded || state.holders) return
+  const use = state.use
   // Once an instance runs, this only returns its exports.
   const { memory } = await state.loaded.default()
-  if (state.holders) return
+  if (state.holders || state.use !== use) return
   // Every document of this format is freed, so nothing points into the old memory. A stale
   // object would throw instead of reading the new instance (the reset function checks which
-  // instance made it).
-  state.loaded.__wbg_reset_state()
+  // instance made it). Instantiate asynchronously so modules over Chromium's 8 MB sync limit
+  // (such as local wasm-fast builds) don't fail on the main thread.
+  if (!(await state.loaded.__wbg_reset_state_async(() => !state.holders && state.use === use))) return
   const old = { collected: false }
   oldMemories.register(memory, old)
   void collectMemory(old)

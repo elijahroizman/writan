@@ -14,6 +14,7 @@ const IDLE_MS = 15_000
 let ready: Promise<ImagesWasm> | null = null
 let loaded: ImagesWasm | null = null
 let inFlight = 0
+let use = 0
 let idleTimer: ReturnType<typeof setTimeout> | undefined
 
 async function compileWasm(url: string): Promise<WebAssembly.Module> {
@@ -52,12 +53,16 @@ async function withWasm<T>(fn: (mod: ImagesWasm) => T): Promise<T> {
   const mod = await loadImagesWasm()
   clearTimeout(idleTimer)
   inFlight++
+  use++
   try {
     return fn(mod)
   } finally {
     if (--inFlight === 0) {
+      const at = use
       idleTimer = setTimeout(() => {
-        if (inFlight === 0 && loaded) loaded.__wbg_reset_state()
+        if (inFlight === 0 && use === at && loaded) {
+          void loaded.__wbg_reset_state_async(() => inFlight === 0 && use === at)
+        }
       }, IDLE_MS)
     }
   }
