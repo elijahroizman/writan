@@ -102,6 +102,13 @@ try {
   check('a right-click is on its cell too', (await focus()) === `${TOTAL},2` && (await scrolled()) === 1000, await focus())
   await page.keyboard.press('Escape')
 
+  await click(TOTAL, 3, true, { clickCount: 2 })
+  await scrollTo(100000)
+  await page.keyboard.press('Tab')
+  await frames()
+  const went = await cellAt(TOTAL, 4, false)
+  check('after scrolling away, Tab shows the cell it goes to', (await focus()) === `${TOTAL},4` && went.top >= (await scroller.boundingBox()).y + 21 && went.bottom <= (await bottom()) + 1, JSON.stringify(went))
+
   // An edit above shows in it at once.
   await select(60, 4)
   await page.keyboard.type('1000')
@@ -162,7 +169,14 @@ try {
   await frames()
   await page.mouse.up()
   const along = await page.evaluate(() => { const r = window.__sheets.range; return [r.r0, r.c0, r.r1, r.c1].join() })
-  check('a drag along it picks its cells', along === `${TOTAL},1,${TOTAL},4` && (await scrolled()) === 1000, along)
+  await page.mouse.move(b.x, b.y)
+  await page.mouse.down()
+  await page.mouse.move(b.x + 64, b.y, { steps: 4 })
+  await frames()
+  await page.mouse.up()
+  const past = await page.evaluate(() => { const r = window.__sheets.range; return [r.r0, r.c0, r.r1, r.c1].join() })
+  check('and past the table’s side the view stays', past === `${TOTAL},4,${TOTAL},5` && (await scrolled()) === 1000, `${past} ${await scrolled()}`)
+  check('a drag along it picks its cells', along === `${TOTAL},1,${TOTAL},4`, along)
 
   // The fill handle copies a total to the next column.
   await click(TOTAL, 3, true)
@@ -185,9 +199,16 @@ try {
   await page.mouse.move(corner.x + 20, corner.y - 60, { steps: 6 })
   await frames()
   const preview = await strip.locator('.sg-fill-preview').boundingBox()
+  // Held at the side, which scrolls the table out of view.
+  const side = await scroller.evaluate((el) => el.getBoundingClientRect().left + el.clientWidth - 20)
+  await page.mouse.move(side, corner.y, { steps: 3 })
+  await settled(() => scroller.evaluate((el) => el.scrollLeft), (x) => x > 600)
+  const far = await view.locator('.sg-body > .sg-fill-preview').boundingBox()
   await page.keyboard.press('Escape')
   await page.mouse.up()
   check('a fill from it never goes up', preview && preview.height < 20 * 6, JSON.stringify(preview))
+  check('nor once it scrolls sideways', far && far.height < 20 * 6 && (await scrolled()) === 1000 && (await scroller.evaluate((el) => el.scrollLeft)) > 600, JSON.stringify(far))
+  await scrollTo(1000)
 
   // Shift-click takes in all down to it, also when the pointer moves a little.
   await select(60, 4)
@@ -214,14 +235,16 @@ try {
   // The scrollbar is right above it, and at the edge again once it's in its place with its editor.
   const bar = () => page.evaluate(() => document.querySelector('.overlay-scrollbar-x[data-shown]')?.getBoundingClientRect().bottom ?? null)
   await scrollTo(1010)
-  await settled(bar, (b) => b !== null)
-  const above = await bar()
-  check('the scrollbar is above it', above !== null && above <= (await stripTop()) && above > (await stripTop()) - 12, `${above}`)
+  const heldAt = await stripTop()
+  const isAbove = (b) => b !== null && b <= heldAt && b > heldAt - 12
+  const above = await settled(bar, isAbove)
+  check('the scrollbar is above it', isAbove(above), `${above} ${heldAt}`)
   await click(TOTAL, 4, true, { clickCount: 2 })
   await scrollTo(100000)
-  await settled(bar, (b) => b !== null)
-  const atEdge = await bar()
-  check('and at the edge when it isn’t held', atEdge !== null && atEdge > (await bottom()) - 12 && atEdge <= (await bottom()), `${atEdge} ${await bottom()}`)
+  const edge = await bottom()
+  const atEdge = (b) => b !== null && b > edge - 12 && b <= edge
+  const moved = await settled(bar, atEdge)
+  check('and at the edge when it isn’t held', atEdge(moved), `${moved} ${edge}`)
   await page.keyboard.press('Escape')
   await scrollTo(1000)
 

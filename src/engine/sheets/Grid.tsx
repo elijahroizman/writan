@@ -379,9 +379,10 @@ export const Grid = memo(function Grid({
   const [view, setView] = useState({ left: 0, top: 0, w: 800, h: 600 })
   const drag = useRef<
     | null
-    // `on` is the cell that was pressed, which isn't where the selection starts with Shift.
-    | { kind: 'cells' | 'cols' | 'rows' | 'point'; from: [number, number]; on?: [number, number] }
-    | { kind: 'fill'; source: CellRange; startX: number; startY: number; moved: boolean }
+    // `on` is the cell that was pressed, which isn't where the selection starts with Shift. `held` is the total row
+    // it began in, when that's held at the bottom: it stays held until the drag ends.
+    | { kind: 'cells' | 'cols' | 'rows' | 'point'; from: [number, number]; on?: [number, number]; held?: number }
+    | { kind: 'fill'; source: CellRange; startX: number; startY: number; moved: boolean; held?: number }
     | { kind: 'resizeCol' | 'resizeRow'; index: number; start: number; size: number; now?: number }
     | { kind: 'chart'; index: number; handle: string; x: number; y: number; box: Box }
   >(null)
@@ -477,7 +478,8 @@ export const Grid = memo(function Grid({
   const viewH = view.h - HEAD_H
   const typedInHeld = useRef<boolean | null>(null)
   const inTotal = (t: HeldTotal, r: number, c: number) => r === t.row && c >= t.c0 && c <= t.c1
-  let totals = g.heldTotals({ top: view.top, left: view.left, w: view.w - HEAD_W, h: viewH }, z, [pinR, pinC], editingHere && typedInHeld.current ? fr : null)
+  const pressed = drag.current && 'held' in drag.current ? drag.current.held : undefined
+  let totals = g.heldTotals({ top: view.top, left: view.left, w: view.w - HEAD_W, h: viewH }, z, [pinR, pinC], editing !== null && editingHere && typedInHeld.current ? fr : pressed)
   if (editing === null) typedInHeld.current = null
   else if (editingHere) {
     typedInHeld.current ??= totals.some((t) => inTotal(t, fr, fc))
@@ -650,7 +652,7 @@ export const Grid = memo(function Grid({
     if ((isMac ? e.metaKey : e.ctrlKey) && !e.shiftKey && onOpenCell?.(...at)) return
     if (e.shiftKey) select(st.anchor, at, clicked(at))
     else select(at, at, clicked(at))
-    drag.current = { kind: 'cells', from: e.shiftKey ? st.anchor : at, on: at }
+    drag.current = { kind: 'cells', from: e.shiftKey ? st.anchor : at, on: at, held: totalAt(...at)?.row }
   }
   const onColHeadDown = (e: React.MouseEvent, c: number) => {
     if (e.button !== 0) return keepKeys(e)
@@ -685,7 +687,7 @@ export const Grid = memo(function Grid({
       return
     }
     select([e.shiftKey ? st.anchor[0] : r, g.info.cols - 1], [r, 0], false)
-    drag.current = { kind: 'rows', from: [e.shiftKey ? st.anchor[0] : r, 0], on: [r, 0] }
+    drag.current = { kind: 'rows', from: [e.shiftKey ? st.anchor[0] : r, 0], on: [r, 0], held: totals.find((t) => t.row === r)?.row }
   }
   const onFillHandleDown = (e: React.MouseEvent) => {
     if (e.button !== 0 || engine.readOnly) return
@@ -705,7 +707,7 @@ export const Grid = memo(function Grid({
       }
       return
     }
-    drag.current = { kind: 'fill', source, startX: e.clientX, startY: e.clientY, moved: false }
+    drag.current = { kind: 'fill', source, startX: e.clientX, startY: e.clientY, moved: false, held: totalAt(source.r1, source.c1)?.row }
     fillTargetRef.current = null
     setFillTarget(null)
     setFilling(true)
@@ -750,7 +752,6 @@ export const Grid = memo(function Grid({
           d.moved = true
         }
         const total = pin.totals.find((t) => d.source.c1 >= t.c0 && d.source.c1 <= t.c1)
-        const fromTotal = total?.row === d.source.r1
         let scrolled = false
         if (!fromUp) {
           const sc = scroller.current
@@ -761,7 +762,8 @@ export const Grid = memo(function Grid({
             let sx = 0
             // The view ends at a total row held at the bottom.
             const low = sr.bottom - edge - (total?.height ?? 0)
-            if (e.clientY > low && !fromTotal) sy = Math.min(48, Math.max(6, (e.clientY - low) * 0.45))
+            if (d.held !== undefined) sy = 0
+            else if (e.clientY > low) sy = Math.min(48, Math.max(6, (e.clientY - low) * 0.45))
             else if (d.source.r0 >= pin.pinR && e.clientY < sr.top + HEAD_H + pin.pinH + edge) sy = -Math.min(48, Math.max(6, (sr.top + HEAD_H + pin.pinH + edge - e.clientY) * 0.45))
             // From the side column A is at.
             const px = curG.rtl ? sr.right - e.clientX : e.clientX - sr.left
@@ -781,7 +783,7 @@ export const Grid = memo(function Grid({
         }
         // From a held total row it only goes along it: the rows above it on the screen aren't the ones above it.
         const [px, py] = pin.pointAt(e, [d.source.r0, d.source.c0])
-        const next = fillTargetAt([px, fromTotal ? curG.y(total.row) : py], d.source, curG)
+        const next = fillTargetAt([px, d.held === undefined ? py : curG.y(d.held)], d.source, curG)
         if (!sameRange(fillTargetRef.current, next)) {
           fillTargetRef.current = next
           setFillTarget(next)
@@ -832,7 +834,7 @@ export const Grid = memo(function Grid({
       const at = curCellAt(e, d.on ?? d.from)
       if (lastCell && lastCell[0] === at[0] && lastCell[1] === at[1]) return
       lastCell = at
-      if (d.kind === 'cells') curSelect(d.from, at, pin.clicked(at))
+      if (d.kind === 'cells') curSelect(d.from, at, at[0] === d.held ? 'col' : pin.clicked(at))
       else if (d.kind === 'cols') curSelect([curG.info.rows - 1, d.from[1]], [0, at[1]], 'col')
       else curSelect([d.from[0], curG.info.cols - 1], [at[0], 0], !pin.totals.some((t) => t.row === at[0]) && 'row')
     }

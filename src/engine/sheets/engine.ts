@@ -369,7 +369,7 @@ export class Geometry {
   /** The total rows that stay at the bottom of a view `h` pixels high, without its headings, that's scrolled to
    * `top` and `left` with some rows and columns frozen: those further down, of tables whose cells are in view. None
    * that would leave no room to scroll in. `keep` is a row that's held wherever the view is. */
-  heldTotals({ top, left, w, h }: { top: number; left: number; w: number; h: number }, zoom: number, [pinR, pinC]: [number, number], keep: number | null = null): HeldTotal[] {
+  heldTotals({ top, left, w, h }: { top: number; left: number; w: number; h: number }, zoom: number, [pinR, pinC]: [number, number], keep?: number): HeldTotal[] {
     const out: HeldTotal[] = []
     this.info.totals?.forEach((t, index) => {
       const size = this.totalSize(t, h, zoom, pinR, t.row === keep)
