@@ -4225,7 +4225,7 @@ impl Shared for SheetsView {
             "part" if grows && alone => {
                 let adds = matches!(&growing, Some(Growing::Part(growth)) if !growth.locks.is_empty());
                 let takes = self.still_grows(step) && (!adds || self.takes_rows(step["name"].as_str()?));
-                Some(step).filter(|_| takes).and_then(|s| self.take_part(s, all, after))
+                takes.then(|| self.take_part(step, all, after)).flatten()
             }
             _ if grows && !alone => growing.and_then(|g| self.take_grown(g, step, all)),
             "grow" => {
