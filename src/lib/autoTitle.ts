@@ -72,17 +72,27 @@ export async function nameFor(text: string): Promise<string | null> {
   return titleFrom((await nameOffThread(text, new Uint8Array(await response.arrayBuffer()))) ?? '')
 }
 
+/** The marks that LaTeX writes before a letter, as Unicode has them after it. */
+const ACCENTS: Record<string, string> = { '"': '\u0308', "'": '\u0301', '`': '\u0300', '^': '\u0302', '~': '\u0303', c: '\u0327', v: '\u030c' }
+
 /** LaTeX as Markdown, as far as a name needs: its title and sections as headings, and the text without commands. */
 export function latexText(source: string): string {
-  const text = source.replace(/(^|[^\\])%.*$/gm, '$1')
+  // More than the network reads, and little enough that no source holds up the page.
+  const text = source
+    .slice(0, 20_000)
+    .replace(/(^|[^\\])%.*$/gm, '$1')
+    .replace(/\\(["'`^~])\s*(?:\{\\?([a-zA-Z])\}|([a-zA-Z]))|\\([cv])(?:\{([a-zA-Z])\}|\s+([a-zA-Z]))/g, (_, mark, a, b, hook, c, d) => `${a ?? b ?? c ?? d}${ACCENTS[mark ?? hook]}`.normalize('NFC'))
+    .replace(/\\ss(?![a-zA-Z])\s*/g, 'ß')
   // What's in the braces, with one more pair in it, as in \title{On \emph{Cargo} Bikes}.
   const TITLE = /\\title\s*\{((?:[^{}]|\{[^{}]*\})*)\}/
+  // Those whose braces hold no text.
+  const COMMANDS = /\\(?:begin|end|label|ref|cite|thanks|includegraphics|usepackage|documentclass)\*?(?:\[[^\]]*\])?\{[^{}]*\}/g
   const plain = (s: string) => s.replace(/\\([%&$#_])/g, '$1').replace(/\\\\|\\[a-zA-Z]+\*?|[{}]/g, ' ').replace(/[ \t]+/g, ' ')
-  const title = plain(TITLE.exec(text)?.[1] ?? '').trim()
+  const title = plain((TITLE.exec(text)?.[1] ?? '').replace(COMMANDS, '')).replace(/\s+/g, ' ').trim()
   const body = text
     .slice(Math.max(0, text.indexOf('\\begin{document}')))
+    .replace(COMMANDS, '')
     .replace(TITLE, '')
-    .replace(/\\(?:begin|end|label|ref|cite|includegraphics|usepackage|documentclass)\*?(?:\[[^\]]*\])?\{[^{}]*\}/g, '')
     .replace(/\\(?:sub)*section\*?\s*\{([^{}]*)\}/g, '\n\n## $1\n\n')
   return `${title && `# ${title}\n\n`}${plain(body)}`
 }
