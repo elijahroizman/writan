@@ -345,6 +345,18 @@ on_demand! {
         view.change_cells(host, &draft)
     }
 
+    /// The blank pages and large gaps, and what causes each ([`PageGap`](super::page_gaps::PageGap)), as JSON.
+    fn read_gaps(view: &WordView) -> Option<String>, else None;
+    {
+        serde_json::to_string(&view.find_page_gaps()).ok()
+    }
+
+    /// Closes the one on a page. Says whether it could.
+    fn close_page(view: &mut WordView, host: &mut dyn Measurer, page: usize) -> bool, else false;
+    {
+        view.close_gap(host, page)
+    }
+
     /// Changes sections, their columns and headers, or the watermark, as `draft` (a [`LayoutDraft`]) says. Says whether
     /// it could.
     fn edit_layout(view: &mut WordView, draft: &Value) -> bool, else false;
@@ -517,6 +529,15 @@ pub fn set_table_look(view: &mut WordView, style: Option<&str>, flag: Option<(&s
 
 pub fn change_cells(view: &mut WordView, host: &mut dyn Measurer, draft: &Value) -> bool {
     edit_cells(view, host, draft)
+}
+
+/// The same for blank pages and large gaps, which the layout has to be up to date for.
+pub fn page_gaps(view: &WordView) -> Option<String> {
+    read_gaps(view)
+}
+
+pub fn close_gap(view: &mut WordView, host: &mut dyn Measurer, page: usize) -> bool {
+    close_page(view, host, page)
 }
 
 /// The same for sections, columns, headers and watermarks.

@@ -13,6 +13,9 @@ import { checkWord } from './word'
 
 export type Checked = { kind: 'pptx'; engine: SlidesEngine } | { kind: 'docx'; engine: WordEngine } | { kind: 'xlsx'; engine: SheetsEngine }
 
+/** Loads the code the check needs for a document: without it, blank pages and large gaps in Word aren't listed. */
+export const checkReady = (d: Checked): Promise<void> => (d.kind === 'docx' && !d.engine.commandsHere ? d.engine.loadCommands() : Promise.resolve())
+
 export function checkDocument(d: Checked): Problem[] {
   if (d.kind === 'pptx') return checkSlides(d.engine)
   if (d.kind === 'docx') return checkWord(d.engine)

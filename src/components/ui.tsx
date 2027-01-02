@@ -539,6 +539,8 @@ export interface MenuEntry {
   checked?: boolean
   /** Starts a group under this title. */
   heading?: string
+  /** A sentence above it, that it and the ones after answer. */
+  note?: string
   /** Optional warm-up triggered on pointerdown or after a brief hover/focus dwell. */
   onIntent?: () => void
 }
@@ -663,6 +665,7 @@ export function PopoverMenu({
           <Fragment key={i}>
             {item.separatorBefore && <div className="menu-sep" />}
             {item.heading && <div className="menu-heading">{item.heading}</div>}
+            {item.note && <div className="menu-note">{item.note}</div>}
             <button
               type="button"
               role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}

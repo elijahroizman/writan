@@ -485,6 +485,24 @@ try {
       return times.sort((x, y) => x - y)[2]
     })
     console.log(JSON.stringify({ type, file, appMs, ...stats, borderAllMs, mainThread, errors: logs, failures }, null, 2))
+  } else if (type === 'docx-check') {
+    // What the layout check asks the engine, as it does again after every change once it's on.
+    const file = target ?? `${root}generated/normal-document.docx`
+    await open(page, file)
+    await page.waitForFunction(() => window.__docxEditor && !window.__docxEditor.progressive, null, { timeout: 30000 })
+    const stats = await page.evaluate(async () => {
+      const editor = window.__docxEditor
+      await editor.loadCommands()
+      const times = []
+      for (let i = 0; i < 30; i++) {
+        const start = performance.now()
+        for (const read of ['paragraphs', 'splitParagraphs', 'pageGaps', 'directLooks', 'documentFonts']) JSON.parse(editor.doc[read]?.() ?? '[]')
+        times.push(performance.now() - start)
+        await new Promise((r) => requestAnimationFrame(() => setTimeout(r)))
+      }
+      return { checkMs: times.sort((x, y) => x - y)[times.length >> 1] }
+    })
+    console.log(JSON.stringify({ type, file, appMs, ...stats, errors: logs, failures }, null, 2))
   } else if (type === 'docx-agent') {
     // An AI agent working in a shared document the person also types in: its changes as the
     // relay sends them, applied to the person's copy, which keeps them to undo.

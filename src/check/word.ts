@@ -1,6 +1,7 @@
 // The layout check for a Word document: paragraphs split so one line sits alone on a page,
-// headings with nothing in them, a few paragraphs in another font or size than the rest of their
-// style, and fonts this computer lacks. Pages come from the engine's layout with the real fonts.
+// headings with nothing in them, blank pages and large gaps, a few paragraphs in another font or
+// size than the rest of their style, and fonts this computer lacks. Pages come from the engine's
+// layout with the real fonts.
 
 import type { WordEngine } from '../engine/word/engine'
 import { grouped } from '../collab/agents/common'
@@ -38,6 +39,92 @@ function selectParagraph(e: WordEngine, p: Para) {
 
 /** A page or column break typed into a paragraph: it's split across pages on purpose. */
 const BREAK = /[\f\v]/
+
+/** A blank page or a large gap on one, and its cause (crates/office-word/src/view/page_gaps.rs). */
+interface PageGap {
+  /** From 0. */
+  page: number
+  blank: boolean
+  why: 'oddPage' | 'evenPage' | 'emptyParagraphs' | 'afterTable' | 'pageBreak' | 'pushedBreak' | 'sectionBreak' | 'startsPage' | 'keepNext' | 'keepLines' | 'picture' | 'tableRow'
+  /** Where it is on the page, from its top. */
+  top: number
+  bottom: number
+  /** The paragraph that explains it. */
+  path: number[]
+  count: number
+  fixable: boolean
+}
+
+/** What's wrong, and what its button says. */
+function gapSays(g: PageGap): [string, string] {
+  const page = g.page + 1
+  const empty = g.count === 1 ? 'an empty paragraph' : `${g.count} empty paragraphs`
+  if (g.blank) {
+    const blank = `Page ${page} is blank because`
+    switch (g.why) {
+      case 'oddPage':
+      case 'evenPage':
+        return [`${blank} the next section starts on an ${g.why === 'oddPage' ? 'odd' : 'even'} page.`, '']
+      case 'afterTable':
+        return [`${blank} the empty paragraph that has to follow a table didn’t fit on page ${page - 1}.`, 'Shrink the paragraph']
+      case 'pageBreak':
+        return [`${blank} of an extra page break.`, 'Remove the page break']
+      case 'pushedBreak':
+        return [`${blank} page ${page - 1} is full, so the page break after it landed here.`, 'Remove the blank page']
+      case 'sectionBreak':
+        return [`${blank} it has only a section break.`, 'Remove the blank page']
+      default:
+        return [`${blank} it has only ${empty}.`, g.count === 1 ? 'Delete it' : 'Delete them']
+    }
+  }
+  const early = `Page ${page} ends early because`
+  switch (g.why) {
+    case 'pageBreak':
+      return [`${early} of a page break.`, '']
+    case 'sectionBreak':
+      return [`${early} of a section break.`, '']
+    case 'startsPage':
+      return [`${early} the next paragraph is set to start a new page.`, '']
+    case 'keepNext':
+      return [`${early} ${g.count === 1 ? 'a paragraph is' : `${g.count} paragraphs are`} set to “Keep with next”.`, 'Turn it off']
+    case 'keepLines':
+      return [`${early} the next paragraph is set to “Keep lines together”.`, 'Turn it off']
+    case 'picture':
+      return [`${early} the next picture doesn’t fit on it.`, '']
+    case 'tableRow':
+      return [`${early} the next table row doesn’t fit on it.`, '']
+    default:
+      return [`Page ${page} has a large gap because of ${empty}.`, '']
+  }
+}
+
+/** The blank pages and large gaps. None until `loadCommands` is done. */
+function pageGaps(e: WordEngine): { gap: PageGap; problem: Problem }[] {
+  return (JSON.parse(e.doc.pageGaps() ?? '[]') as PageGap[]).map((gap) => {
+    const [text, fix] = gapSays(gap)
+    const kind = gap.blank ? 'blank-page' : 'large-gap'
+    const problem: Problem = {
+      id: `${kind}:${gap.page + 1}`,
+      kind,
+      where: `Page ${gap.page + 1}`,
+      text,
+      fix: gap.fixable ? fix : undefined,
+      place: { paragraph: gap.path },
+      apply: gap.fixable
+        ? () => {
+            toBody(e)
+            e.run({ cmd: 'closeGap', page: gap.page })
+          }
+        : undefined,
+    }
+    return { gap, problem }
+  })
+}
+
+/** The blank page or large gap at a point on a page (from 0), for a right-click there. */
+export function gapAt(e: WordEngine, at: { page: number; y: number }): Problem | undefined {
+  return pageGaps(e).find(({ gap }) => gap.page === at.page && at.y >= gap.top && at.y <= gap.bottom)?.problem
+}
 
 export function checkWord(e: WordEngine): Problem[] {
   const problems: Problem[] = []
@@ -103,6 +190,8 @@ export function checkWord(e: WordEngine): Problem[] {
       })
     }
   }
+
+  problems.push(...pageGaps(e).map(({ problem }) => problem))
 
   // A few paragraphs in a font or size the rest of their style doesn't use.
   const looks = JSON.parse(e.doc.directLooks()) as Look[]

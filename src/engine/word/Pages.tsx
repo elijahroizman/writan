@@ -12,6 +12,8 @@ import { isMac, openExternal, showError, showMessage } from '../../lib/platform'
 import { pastesPlain, putRich, RICH_CLIPBOARD, type RichPara } from '../../lib/richText'
 import { keyLabel } from '../../lib/keys'
 import { spellingMenu } from '../../lib/spelling'
+import { fixProblem, selectProblem } from '../../check'
+import { gapAt } from '../../check/word'
 import { dimming, useFocus } from '../../state/focus'
 import { PeerCaret, PeerSelection, together } from '../../collab/cursors'
 import { tabEngines, usePlaces } from '../../collab/state'
@@ -589,19 +591,33 @@ export function Pages({ engine, zoom, scroller, pictureItems }: Props) {
     return pictureItems()
   }
 
-  // Right-click: what a picture offers, corrections for a misspelled word, and the history of the paragraph.
+  // Right-click: why a page is blank or ends early, what a picture offers, corrections for a misspelled word, and the
+  // history of the paragraph.
   const onContextMenu = (e: React.MouseEvent) => {
     const { clientX: x, clientY: y } = e
     const picture = pictureAt(x, y)
     const mark = picture.length ? null : spellingAt(engine, x, y)
     const history = historyItem(engine, x, y)
     const others = [...picture, ...contentsItems(engine, pagePoint(x, y)), ...(history ? [{ ...history, separatorBefore: picture.length > 0 }] : [])]
-    if (!mark && !others.length) return
-    e.preventDefault()
     if (!mark) {
-      setMenu({ x, y, items: others })
+      const show = () => {
+        const gap = picture.length ? [] : gapItems(engine, pagePoint(x, y))
+        const items = [...gap, ...others.map((item, i) => (i === 0 && gap.length ? { ...item, separatorBefore: true } : item))]
+        if (items.length) setMenu({ x, y, items })
+        return items.length > 0
+      }
+      // What says why there's a gap loads the first time someone asks beside the text.
+      if (engine.commandsHere || picture.length || (e.target as HTMLElement).closest('.docx-page-content span')) {
+        if (show()) e.preventDefault()
+        return
+      }
+      e.preventDefault()
+      const revision = engine.revision
+      const open = () => void (engine.revision === revision && mountRef.current && show())
+      void engine.loadCommands().then(open, open)
       return
     }
+    e.preventDefault()
     // The word is selected, as other apps do, so the correction replaces it.
     run({ cmd: 'select', anchor: [mark.path, mark.start], focus: [mark.path, mark.end] }, false)
     const revision = engine.revision
@@ -1103,7 +1119,34 @@ function paragraphAtPoint(engine: WordEngine, x: number, y: number) {
   return hit
 }
 
-/** "History" for the paragraph at a point, for the right-click menu. */
+/** Why there's a blank page or a large gap under the pointer, as the layout check says it, and its fix. */
+function gapItems(engine: WordEngine, at: { page: number; x: number; y: number }): MenuEntry[] {
+  const problem = !engine.state.headerFooter && engine.state.note === null ? gapAt(engine, at) : undefined
+  if (!problem) return []
+  const doc = { kind: 'docx', engine } as const
+  const items: MenuEntry[] = [
+    {
+      label: 'Go to it',
+      onSelect: () => {
+        engine.willReveal?.('near')
+        selectProblem(doc, problem)
+        engine.focus()
+      },
+    },
+  ]
+  if (problem.fix) {
+    items.unshift({
+      label: problem.fix,
+      onSelect: () => {
+        fixProblem(doc, problem.id, problem.text)
+        engine.focus()
+      },
+    })
+  }
+  items[0].note = problem.text
+  return items
+}
+
 /** What can be done with the table of contents under the pointer. */
 function contentsItems(engine: WordEngine, at: { page: number; x: number; y: number }): MenuEntry[] {
   const block = !engine.state.headerFooter && engine.state.note === null ? engine.doc.contentsAt(at.page, at.x, at.y) : undefined
@@ -1137,6 +1180,7 @@ function updateContents(engine: WordEngine, block: number, pagesOnly: boolean) {
   if (!tables && !indexes && !bibliographies) void showMessage('This table uses options Writan can’t follow, so it was left as it is. Update it in Word.', 'Update table').then(() => engine.focus())
 }
 
+/** "History" for the paragraph at a point, for the right-click menu. */
 function historyItem(engine: WordEngine, x: number, y: number): MenuEntry | null {
   const tabId = tabOf(engine)
   const hit = tabId ? paragraphAtPoint(engine, x, y) : null

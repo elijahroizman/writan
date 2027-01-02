@@ -11,7 +11,7 @@ export const CHECK_TOOLS: Tool[] = [
   {
     name: 'check_document',
     description:
-      'Checks how a document is laid out, measured with the real fonts, and lists each problem with its id and fix: text that runs past its box, titles that move between slides, shapes nearly lined up, a few in another font or size, text hard to read on its background, fonts this computer lacks; in Word, a line alone at the top or bottom of a page and empty headings; in Excel, numbers stored as text and #REF! formulas. Run it before you finish with a document, and after big changes.',
+      'Checks how a document is laid out, measured with the real fonts, and lists each problem with its id and fix: text that runs past its box, titles that move between slides, shapes nearly lined up, a few in another font or size, text hard to read on its background, fonts this computer lacks; in Word, a line alone at the top or bottom of a page, empty headings, and why a page is blank or ends early; in Excel, numbers stored as text and #REF! formulas. Run it before you finish with a document, and after big changes.',
     inputSchema: { type: 'object', properties: { document: doc }, required: ['document'] },
   },
   {

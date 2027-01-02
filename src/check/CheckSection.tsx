@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Section } from '../components/ui'
 import { Count } from '../editors/blocks'
-import { checkDocument, fixProblem, selectProblem, type Checked, type Problem } from './index'
+import { checkDocument, checkReady, fixProblem, selectProblem, type Checked, type Problem } from './index'
 import './check.css'
 
 /** How long the document has to stay unchanged before it's checked again. */
@@ -26,6 +26,16 @@ export function CheckSection({ doc }: { doc: Checked }) {
     } catch (err) {
       setError(String((err as Error)?.message ?? err))
     }
+  }
+
+  const start = async () => {
+    try {
+      await checkReady(doc)
+    } catch {
+      if (docRef.current.engine === engine && !engine.disposed) setError('Check your internet connection and try again.')
+      return
+    }
+    if (docRef.current.engine === engine && !engine.disposed) run()
   }
 
   // Once checked, check again when the document settles after a change. The engine is watched
@@ -71,7 +81,7 @@ export function CheckSection({ doc }: { doc: Checked }) {
   return (
     <Section title="Check" actions={<Count n={problems?.length} />}>
       {problems === null ? (
-        <Button block onClick={run}>
+        <Button block onClick={() => void start()}>
           Check layout
         </Button>
       ) : problems.length === 0 ? (

@@ -38,6 +38,7 @@ fn commands() -> Vec<Value> {
         json!({ "cmd": "saveList", "draft": { "new": true, "levels": [{ "format": "upperRoman", "text": "%1." }] } }),
         json!({ "cmd": "restartList", "at": 3 }),
         json!({ "cmd": "restartList" }),
+        json!({ "cmd": "closeGap", "page": 3 }),
         json!({ "cmd": "tableLook", "style": "GridTable4", "part": "lastRow", "on": true }),
         json!({ "cmd": "tableCells", "set": { "split": [1, 2] } }),
         json!({ "cmd": "spacing", "value": -10 }),

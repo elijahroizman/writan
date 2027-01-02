@@ -17,6 +17,8 @@ The same code runs in the sidebar's **Check** block and in the MCP tools `check_
 - **Titles** in a plain text box count too, since the Blank layout has no title placeholder. `src/check/titles.ts` finds them, and an agent's `add_slide` copies their place.
 - **Word fixes** first leave a header, footer or note that's being edited, because the check's paths are the body's.
 - **A paragraph with a break typed into it** is split on purpose, so it's never a widow or orphan.
+- **Blank pages and large gaps** are read from the finished pages (`crates/office-word/src/view/page_gaps.rs`), never noted while pages fill, so layout costs nothing more. What didn't fit is worked out again with the page filler's own `keep_back`. If that doesn't end the page where it ended, nothing is said. A new rule for where pages end needs a cause there too.
+- **A page someone ended on purpose** looks like a mistake only between two paragraphs of running text. Even then it has no button: fixing everything would take the breaks out of an exam with a question on each page.
 - **Fonts** that Writan ships, or matches width for width, never count as missing.
 
 ## Screenshots

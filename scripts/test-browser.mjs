@@ -92,6 +92,7 @@ const all = [
   ['tests/stress/ui/pdf-layers.mjs', 4],
   ['tests/stress/ui/pdf-xfa.mjs', 4],
   ['tests/stress/ui/layout-check.mjs', 3],
+  ['tests/stress/ui/page-gaps.mjs', 4],
   ['tests/stress/ui/version-history.mjs', 3],
   ['tests/stress/ui/pdf-selection.mjs', 3],
   ['tests/stress/ui/pdf-turned-fields.mjs', 3],

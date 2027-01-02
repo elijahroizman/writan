@@ -360,7 +360,7 @@ fn slices_height(slices: &[NoteSlice]) -> f64 {
 }
 
 /// The room a page's footnotes take, with the line above them: that of their tallest column.
-fn notes_height(p: &Page) -> f64 {
+pub(super) fn notes_height(p: &Page) -> f64 {
     let columns = p.footnotes.chunk_by(|a, b| a.x == b.x).map(slices_height);
     columns.reduce(f64::max).map_or(0.0, |h| h + NOTE_SEPARATOR)
 }

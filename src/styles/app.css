@@ -1906,6 +1906,14 @@ button.section-title:hover {
   font-size: 12px;
 }
 
+.menu-note {
+  max-width: 280px;
+  padding: 7px 9px 5px;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 17px;
+}
+
 .menu-item {
   display: flex;
   align-items: center;
