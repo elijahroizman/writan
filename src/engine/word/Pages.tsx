@@ -281,7 +281,8 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
       settling.current = false
     })
   }
-  useLayoutEffect(read, [engine.tick, engine.revision])
+  useLayoutEffect(() => () => readingRef.current?.reset(), [engine])
+  useLayoutEffect(read, [engine, engine.tick, engine.revision])
 
   // Listeners are added once and call the latest render's functions through these refs, so
   // a keystroke doesn't tear down and re-add them (and ResizeObserver's first call doesn't
@@ -812,9 +813,10 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
         if (composing.current || ev.isComposing) return
         const text = ev.data ?? ev.dataTransfer?.getData('text/plain') ?? ''
         ev.preventDefault()
-        // The system can have picked what it replaces, such as the letter that gets an accent.
-        followSelection()
+        // The system says or has selected what it replaces, such as the letter that gets an accent.
+        const picked = followSelection(ev.getTargetRanges()[0])
         if (text) run({ cmd: 'insertText', text })
+        else if (picked) run({ cmd: 'backspace', word: false })
         break
       }
       case 'historyUndo':
@@ -848,15 +850,16 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
   }, [])
 
   /** Takes the selection to where a screen reader, a braille display or a menu put it in the field. */
-  const followSelection = () => {
-    if (composing.current || settling.current || readingRef.current?.changing || document.activeElement !== inputRef.current) return
-    const to = readingRef.current?.moved()
+  const followSelection = (target?: StaticRange): boolean => {
+    if (composing.current || settling.current || readingRef.current?.changing || document.activeElement !== inputRef.current) return false
+    const to = readingRef.current?.moved(target)
     if (to) run(to === 'all' ? { cmd: 'selectAll' } : { cmd: 'select', ...to }, to !== 'all')
+    return !!to
   }
   const followRef = useRef(followSelection)
   followRef.current = followSelection
   useEffect(() => {
-    const follow = () => followRef.current()
+    const follow = () => void followRef.current()
     document.addEventListener('selectionchange', follow)
     return () => document.removeEventListener('selectionchange', follow)
   }, [])
@@ -864,6 +867,7 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
   const onCompositionStart = () => {
     followSelection()
     composing.current = true
+    composedLength.current = 0
     showComposed(0)
     inputRef.current!.parentElement!.classList.add('composing')
   }
@@ -877,11 +881,12 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
     box.style.width = inputRef.current!.style.left = inputRef.current!.style.top = ''
     if (over) run({ cmd: 'select', ...over })
     if (text) run({ cmd: 'insertText', text })
+    else if (over) run({ cmd: 'backspace', word: false })
     readAgain()
   }
   const onCompositionEnd = (e: React.CompositionEvent<HTMLDivElement>) => {
     composing.current = false
-    takeTyped(e.data || null)
+    takeTyped(e.data)
   }
   const onInput = (e: React.FormEvent<HTMLDivElement>) => {
     // Anything that got into the field outside a composition was typed: take it as text. WebKitGTK

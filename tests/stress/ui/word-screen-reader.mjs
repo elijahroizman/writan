@@ -149,9 +149,67 @@ try {
   })
   check('an accent takes the place of its letter', (await text()).at(-1).endsWith('caf é'), (await text()).at(-1))
 
+  // A correction says what it replaces, and can take text out without putting any in.
+  const replace = (from, to, data) =>
+    page.evaluate(([from, to, data]) => {
+      const node = getSelection().focusNode
+      const range = new StaticRange({ startContainer: node, startOffset: from, endContainer: node, endOffset: to })
+      const event = new InputEvent('beforeinput', { inputType: 'insertReplacementText', data, bubbles: true, cancelable: true, targetRanges: [range] })
+      if (!event.getTargetRanges().length) event.getTargetRanges = () => [range]
+      document.activeElement.dispatchEvent(event)
+    }, [from, to, data])
+  const last = async (type) => {
+    await press('Control+End', 'Enter')
+    await page.keyboard.insertText(type)
+  }
+  await last('see teh')
+  await replace(4, 7, 'the')
+  check('a correction takes the place of its word', (await text()).at(-1) === 'see the', (await text()).at(-1))
+  await replace(3, 7, '')
+  check('one without text takes it out', (await text()).at(-1) === 'see', (await text()).at(-1))
+
+  // Two emoji that start with the same unit.
+  await last('😀😃')
+  await press('ArrowLeft', 'Backspace')
+  check('deleting an emoji leaves the one beside it', (await text()).at(-1) === '😃' && (await at()).line === '😃', JSON.stringify(await at()))
+  /** What a system that writes in the field by itself does: puts text in, and says so after. */
+  const write = (from, to, data) =>
+    page.evaluate(([from, to, data]) => {
+      const node = getSelection().focusNode
+      node.replaceData(from, to - from, data)
+      document.activeElement.dispatchEvent(new InputEvent('input', { inputType: 'insertText', bubbles: true }))
+    }, [from, to, data])
+  await last('😀😃 cant')
+  await write(0, 2, '😁')
+  check('an emoji written over another is whole', (await text()).at(-1) === '😁😃 cant', (await text()).at(-1))
+  await press('End')
+  await write(8, 9, '')
+  check('text that’s only taken out is taken out', (await text()).at(-1) === '😁😃 can', (await text()).at(-1))
+
+  // The end of a line break, and of a paragraph that ends with a picture.
+  await last('one')
+  await press('Shift+Enter')
+  check('a break at the end has a line after it', await page.evaluate(() => getSelection().focusNode.parentElement.closest('p').lastChild.nodeName === 'BR'))
+  await page.evaluate((i) => {
+    const e = window.__docxEditor
+    const p = JSON.parse(e.doc.paragraphs())[i]
+    e.run({ cmd: 'select', anchor: [p.path, 8], focus: [p.path, p.text.length] })
+    e.run({ cmd: 'backspace', word: false })
+  }, await page.evaluate(() => JSON.parse(window.__docxEditor.doc.paragraphs()).findIndex((p) => p.text.startsWith('Before '))))
+  const where = () => page.evaluate(() => window.__docxEditor.doc.selection())
+  const ended = await where()
+  await press('ArrowLeft')
+  await page.evaluate(() => {
+    const p = [...document.querySelectorAll('.view[data-active=true] .wp-input p')].find((p) => p.textContent.startsWith('Before '))
+    const line = p.querySelector('.wp-line')
+    getSelection().collapse(line, line.childNodes.length)
+  })
+  check('the end of a line with a picture last is in that line', (await settled(where, (s) => s === ended)) === ended, `${await where()} ${ended}`)
+
   if (ENGINE === 'chromium') {
     const cdp = await context.newCDPSession(page)
     const compose = (data) => cdp.send('Input.imeSetComposition', { text: data, selectionStart: data.length, selectionEnd: data.length })
+    await last('Composed here.')
     await press('Home', 'ArrowRight')
     const before = (await text()).at(-1)
     const scrolled = () => page.evaluate(() => document.querySelector('.view[data-active=true] .docx-content-mount').getBoundingClientRect().top)
@@ -179,6 +237,26 @@ try {
     await compose('か')
     await cdp.send('Input.insertText', { text: 'か' })
     check('composed text takes the place of what’s selected', (await text()).at(-1) === `${before[0]}漢か${before.slice(3)}`, (await text()).at(-1))
+    await press('Shift+Home', 'Control+b')
+    const bold = () => page.evaluate(() => window.__docxEditor.state.bold)
+    const made = await bold()
+    await compose('か')
+    await compose('')
+    const kept = await bold()
+    await press('Control+z')
+    check('cancelling leaves what’s selected alone: undo takes back what was before', made && kept && !(await bold()), (await text()).at(-1))
+
+    // The number of a heading is in the field, but not in the document's text.
+    await last('Scope')
+    await page.evaluate(() => {
+      window.__docxEditor.run({ cmd: 'style', id: 'Heading1' })
+      window.__docxEditor.run({ cmd: 'list', kind: 'numbered' })
+    })
+    await press('Home')
+    const heading = { ...(await at()), all: await page.evaluate(() => getSelection().focusNode.parentElement.closest('h1')?.textContent) }
+    await compose('か')
+    await cdp.send('Input.insertText', { text: '漢' })
+    check('composing goes after a heading’s number', heading.all === '1. Scope' && (await text()).at(-1) === '漢Scope', JSON.stringify([heading, (await text()).at(-1)]))
   }
 
   // In a long document the field stays small, and text far from the screen is there once the caret is.

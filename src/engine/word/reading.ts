@@ -97,7 +97,7 @@ function linesOf(p: ReadPara, para: number): Item[] {
     else if (!last && !end?.text.endsWith('\n')) out.push(element('wbr'))
   })
   // The caret needs something to be on in an empty paragraph, and after a break at the end of one.
-  const end = p.lines.at(-1)?.at(-1)
+  const end = p.lines.flat().at(-1)
   if (!out.length) out.push(element('br', [], {}, { para, at: 0, to: 0 }))
   else if (end?.text.endsWith('\n')) out.push(element('br'))
   return out
@@ -144,15 +144,20 @@ function build({ paragraphs, tables }: Reading): Item[] {
   return root
 }
 
-/** What's the same at the start and at the end of two texts, and how long what's between is in each. */
+/** What's different between two texts, in whole characters: an emoji is two units, and two emoji can share either. */
 function change(was: string, now: string): { from: number; to: number; text: string } {
   let from = 0
   while (from < was.length && from < now.length && was[from] === now[from]) from++
+  if (/[\uD800-\uDBFF]/.test(was[from - 1] ?? '')) from--
   let to = was.length
   let end = now.length
   while (to > from && end > from && was[to - 1] === now[end - 1]) {
     to--
     end--
+  }
+  if (/[\uDC00-\uDFFF]/.test(was[to] ?? '')) {
+    to++
+    end++
   }
   return { from, to, text: now.slice(from, end) }
 }
@@ -162,6 +167,7 @@ function placesIn(items: Item[]): Item[] {
   return items.flatMap((item) => [...(item.of ? [item] : []), ...placesIn(item.kids)])
 }
 
+const indexIn = (node: Node): number => Array.prototype.indexOf.call(node.parentNode!.childNodes, node)
 const textOf = (places: Item[]) => places.map((p) => p.text).join('')
 
 /** Takes over the nodes of an item that looks the same. */
@@ -190,11 +196,13 @@ function nodesIn(field: Node): Node[] {
  * Takes text out as the browser does for a key. Only then does WebKit tell a screen reader what's gone, for it to
  * read out. False if that did something else to the field: it can take out what's beside the text, or put in a break.
  */
-function takeOut(field: Node, node: Text, from: number, to: number): boolean {
+function takeOut(field: HTMLElement, node: Text, from: number, to: number): boolean {
   const left = node.data.slice(0, from) + node.data.slice(to)
   const before = nodesIn(field)
-  window.getSelection()?.setBaseAndExtent(node, from, node, to)
-  document.execCommand('delete')
+  inPlace(field, () => {
+    window.getSelection()?.setBaseAndExtent(node, from, node, to)
+    document.execCommand('delete')
+  })
   const after = nodesIn(field)
   return node.data === left && after.length === before.length && after.every((n, i) => n === before[i])
 }
@@ -250,10 +258,8 @@ export class ReadingField {
     const places = placesIn(items)
     this.changing = true
     try {
-      inPlace(this.field, () => {
-        if (webKit && !this.takeGone(reading, places)) this.reset()
-        update(this.field, this.items, items)
-      })
+      if (webKit && !this.takeGone(reading, places)) this.reset()
+      update(this.field, this.items, items)
     } finally {
       this.changing = false
     }
@@ -307,10 +313,14 @@ export class ReadingField {
     this.reading = null
   }
 
-  /** The selection if something other than `place` moved it, such as a screen reader or a braille display. */
-  moved(): Ends | 'all' | null {
-    const ends = this.ends()
+  /**
+   * The selection if something other than `place` moved it, such as a screen reader or a braille display. Or `target`,
+   * what an edit by the system is to replace, if that isn't what's selected.
+   */
+  moved(target?: StaticRange): Ends | 'all' | null {
+    const ends = this.ends(target)
     if (!ends || JSON.stringify(ends) === this.put) return null
+    if (target) return JSON.stringify({ anchor: ends.focus, focus: ends.anchor }) === this.put ? null : ends
     const [first, last] = [this.places[0], this.places.at(-1)!]
     const whole = (end: Ends['anchor'], { of }: Item, offset: number) => end[0] === this.reading!.paragraphs[of!.para].path && end[1] === offset
     // All of the field is all of the document: it comes from a menu.
@@ -356,25 +366,34 @@ export class ReadingField {
     return null
   }
 
-  /** The caret's place in the field for an offset in a paragraph. */
-  private point(para: number, offset: number): [Node, number] {
-    let best: Item | undefined
-    for (const place of this.places) {
-      if (place.of!.para !== para) continue
-      best = place
-      if (offset < place.of!.to) break
+  /** What an offset in a paragraph is in, as an index in `places`, and where in its text. */
+  private placeAt(para: number, offset: number): [index: number, inText: number] {
+    let best = -1
+    for (const [i, { of }] of this.places.entries()) {
+      if (of!.para !== para) continue
+      best = i
+      if (offset < of!.to) break
     }
-    if (!best) return [this.field, 0]
-    const { at, to } = best.of!
-    if (best.tag === TEXT) return [best.node!, offset <= at ? 0 : to - at === best.text.length ? Math.min(offset - at, best.text.length) : best.text.length]
-    const parent = best.node!.parentNode!
-    return [parent, Array.prototype.indexOf.call(parent.childNodes, best.node) + (offset > at ? 1 : 0)]
+    if (best < 0) return [best, 0]
+    const { of, text } = this.places[best]
+    return [best, offset <= of!.at ? 0 : of!.to - of!.at === text.length ? Math.min(offset - of!.at, text.length) : text.length]
   }
 
-  private ends(): Ends | null {
+  /** The caret's place in the field for an offset in a paragraph. */
+  private point(para: number, offset: number): [Node, number] {
+    const [index, inText] = this.placeAt(para, offset)
+    if (index < 0) return [this.field, 0]
+    const { tag, node, of } = this.places[index]
+    return tag === TEXT ? [node!, inText] : [node!.parentNode!, indexIn(node!) + (offset > of!.at ? 1 : 0)]
+  }
+
+  private ends(target?: StaticRange): Ends | null {
     const selection = window.getSelection()
-    if (!selection?.anchorNode || !selection.focusNode || !this.places.length || !this.field.contains(selection.anchorNode) || !this.field.contains(selection.focusNode)) return null
-    return { anchor: this.offset(selection.anchorNode, selection.anchorOffset), focus: this.offset(selection.focusNode, selection.focusOffset) }
+    const [anchor, from, focus, to] = target
+      ? [target.startContainer, target.startOffset, target.endContainer, target.endOffset]
+      : [selection?.anchorNode, selection?.anchorOffset ?? 0, selection?.focusNode, selection?.focusOffset ?? 0]
+    if (!anchor || !focus || !this.places.length || !this.field.contains(anchor) || !this.field.contains(focus)) return null
+    return { anchor: this.offset(anchor, from), focus: this.offset(focus, to) }
   }
 
   /** The other way round from `point`. */
@@ -387,19 +406,19 @@ export class ReadingField {
     }
     const point = document.createRange()
     point.setStart(node, offset)
-    const next = this.places.find((p) => point.comparePoint(p.node!.parentNode!, Array.prototype.indexOf.call(p.node!.parentNode!.childNodes, p.node)) >= 0)
-    const last = this.places.at(-1)!
-    return next ? [path(next), next.of!.at] : [path(last), last.of!.to]
+    const after = this.places.findIndex((p) => point.comparePoint(p.node!.parentNode!, indexIn(p.node!)) >= 0)
+    const next = this.places[after]
+    const before = this.places.at(after < 0 ? -1 : after - 1)!
+    // At the end of a paragraph, what's next is in another one.
+    const block = (node instanceof Element ? node : node.parentElement)?.closest('p, li, h1, h2, h3, h4, h5, h6')
+    const atEnd = !next || (after > 0 && next.of!.para !== before.of!.para && !!block?.contains(before.node!))
+    return atEnd ? [path(before), before.of!.to] : [path(next), next.of!.at]
   }
 
   /** How much text there is in the field before an offset in a paragraph. */
   private textOffset([para, offset]: [number, number]): number {
-    let before = 0
-    for (const { of, text } of this.places) {
-      if (of!.para > para || (of!.para === para && offset <= of!.at)) break
-      before += of!.para === para && offset < of!.to ? Math.min(offset - of!.at, text.length) : text.length
-    }
-    return before
+    const [index, inText] = this.placeAt(para, offset)
+    return textOf(this.places.slice(0, Math.max(index, 0))).length + inText
   }
 
   /** The place in the document that's after so much of the field's text, at the start of a piece or the end of one. */

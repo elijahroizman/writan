@@ -6,6 +6,7 @@
 // until the person presses Enter.
 
 import { create } from 'zustand'
+import { focusInPlace } from '../../lib/inPlace'
 import { useAi } from '../../state/ai'
 import { canUseProviders, chosen, native, type Provider } from '../../state/provider'
 import { isLocked, useWorkspace } from '../../state/workspace'
@@ -92,7 +93,7 @@ export function closeAsk({ refocus = true } = {}) {
   useAsk.setState({ asking: null })
   if (!refocus) return
   // Back to where the person was.
-  asking.focus?.focus({ preventScroll: true })
+  if (asking.focus) focusInPlace(asking.focus)
 }
 
 /** The selection's place on screen. Each editor keeps its text field at the caret or the current

@@ -126,3 +126,15 @@ fn a_very_long_paragraph_gives_the_lines_near_the_caret() {
     caret(&mut v, &[0], middle + 100);
     assert_eq!(now, lines(&mut v));
 }
+
+#[test]
+fn a_contents_entry_has_its_tab() {
+    let field = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+    let mut v = open(&format!(
+        r#"<w:p><w:hyperlink w:anchor="_Toc1"><w:r><w:t>First chapter</w:t><w:tab/></w:r>{}<w:r><w:instrText>PAGEREF _Toc1</w:instrText></w:r>{}<w:r><w:t>3</w:t></w:r>{}</w:hyperlink></w:p>"#,
+        field("begin"),
+        field("separate"),
+        field("end")
+    ));
+    assert_eq!(says(&read(&mut v).paragraphs[0]), "First chapter\t3");
+}

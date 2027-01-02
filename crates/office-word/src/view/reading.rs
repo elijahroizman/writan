@@ -176,7 +176,8 @@ impl WordView {
                 let plain = || spec.text[start as usize..end.max(start) as usize].to_string();
                 let (says, picture) = match &item.kind {
                     _ if item.end < line.start || (item.end == line.start && item.start < item.end) => (None, false),
-                    ItemKind::Text(_) | ItemKind::Tab(_) => (Some(plain()), false),
+                    ItemKind::Text(_) => (Some(plain()), false),
+                    ItemKind::Tab(_) => (Some("\t".into()), false),
                     ItemKind::Break(_) | ItemKind::PageBreak | ItemKind::ColumnBreak => (Some("\n".into()), false),
                     ItemKind::Atomic { text, .. } => (Some(text.clone()), false),
                     ItemKind::Object { .. } => match inline.and_then(equation) {
