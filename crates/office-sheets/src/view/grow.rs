@@ -278,20 +278,19 @@ impl SheetsView {
         true
     }
 
-    /// Whether someone has filled in the row that undoing one from [`Self::add_table_row`] would take. What they typed would be
-    /// left under the table in locked cells, where nobody can take it out and no other row can go. It's the table's last row,
-    /// or with `gone`, as the table is without it already, the one under that.
-    pub(super) fn row_in_use(&self, growth: &Growth, gone: bool) -> bool {
-        if !growth.undone || growth.locks.is_empty() {
-            return false;
-        }
-        let xml = self.doc.package.as_ref().and_then(|pkg| pkg.xml_shared(&growth.part).ok());
-        let Some((range, sheet)) = xml.and_then(|xml| tables::range(&xml.root)).zip(self.table_sheet(&growth.part)) else { return false };
-        let cell = |row, col| self.sheets()[sheet].cell(CellRef::new(row, col)).filter(|c| !is_blank(c));
-        let last = range.end.row + u32::from(gone);
-        // A formula that the row over it has too came with the row.
-        let came = |col| last > 0 && cell(last - 1, col).is_some_and(crate::cell_has_formula);
-        (range.start.col..=range.end.col).any(|col| cell(last, col).is_some_and(|c| !crate::cell_has_formula(c) || !came(col)))
+    /// Whether the cells of `rows`, which undoing one from [`Self::add_table_row`] takes out of the table in `part`, have something
+    /// in them besides what `steps` are about to take out. What someone typed would be left under the table.
+    pub(super) fn rows_in_use(&self, part: &str, rows: std::ops::RangeInclusive<u32>, steps: &[CStep]) -> bool {
+        let xml = self.doc.package.as_ref().and_then(|pkg| pkg.xml_shared(part).ok());
+        let Some((range, sheet)) = xml.and_then(|xml| tables::range(&xml.root)).zip(self.table_sheet(part)) else { return false };
+        let came = |at: CellRef, now: &SheetCell| {
+            steps.iter().any(|s| {
+                let CStep::Cells { sheet: on, cells } = s else { return false };
+                *on == sheet && cells.iter().any(|c| c.0 == at && super::agents::same_content(c.1.as_ref(), Some(now)))
+            })
+        };
+        let mut all = rows.flat_map(|row| (range.start.col..=range.end.col).map(move |col| CellRef::new(row, col)));
+        all.any(|at| self.sheets()[sheet].cell(at).is_some_and(|c| !is_blank(c) && !came(at, c)))
     }
 
     /// Has formulas in `new`, cells just filled in by `step`, say which table they mean, when one takes them in next: outside
@@ -402,7 +401,7 @@ impl SheetsView {
                 v.put_formula(sheet, at, &f);
             }
             if let Some(row) = put.like.get(&at.col) {
-                // What someone put there stays locked as it is.
+                // What someone put there meanwhile stays locked as it is.
                 let lock = put.locks.get(&at.col).map(|lock| if blank { *lock } else { v.lock_of(sheet, at) });
                 v.look_like(sheet, CellRef::new(*row, at.col), at, lock, &mut looks);
             }
