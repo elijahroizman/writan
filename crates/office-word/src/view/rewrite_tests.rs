@@ -336,10 +336,64 @@ fn what_cant_be_kept_is_refused() {
 }
 
 #[test]
+fn part_of_a_word_can_be_in_something() {
+    let linked = p(&[r("See "), link("Jones"), r("'s house and the Jones's car")].concat());
+    becomes(&mut open(&linked), "See Jones's house and our Jones's car", "See <Jones>'s house and our Jones's car|");
+    becomes(&mut open(&linked), "See Smith's house and the Jones's car", "See <Smith>'s house and the Jones's car|");
+    let held = r#"<w:sdt><w:sdtPr><w:id w:val="5"/></w:sdtPr><w:sdtContent>"#;
+    let named = p(&[r("Client: "), held.into(), r("Jones"), "</w:sdtContent></w:sdt>".into(), r("'s house")].concat());
+    becomes(&mut open(&named), "Client: Smith's house", "Client: «Smith»'s house|");
+    let plural = p(&[r("All "), link("API"), r("s work")].concat());
+    becomes(&mut open(&plural), "Some APIs work", "Some <API>s work|");
+    assert_eq!(rewrite(&mut open(&plural), 0, 0, "All tools work"), Err(Refusal::Within("API".into())));
+}
+
+#[test]
+fn a_field_isnt_taken_for_the_same_words_elsewhere() {
+    let body = p(&[r("On page "), field("PAGEREF a", "4"), r(" we list 4 options.")].concat());
+    becomes(&mut open(&body), "On page 4 we have 4 options.", "On page {:4} we have 4 options.|");
+    assert_eq!(rewrite(&mut open(&body), 0, 0, "We list 4 options."), Err(Refusal::Words("4".into())));
+    becomes(&mut open(&body), "On page we list 4 options.", "On page we list 4 options.|");
+}
+
+#[test]
+fn a_page_setting_isnt_text() {
+    let paged = |inside: &str| format!("<w:p><w:pPr><w:pageBreakBefore/></w:pPr>{inside}</w:p>");
+    let body = [p(&r("One")), paged(&r("Chapter 2"))].concat();
+    for new in ["One\n[page break]Chapter two", "One\nChapter two"] {
+        let done = becomes(&mut open(&body), new, "One|Chapter two|");
+        assert!(done.kept.is_empty() && done.gone.is_empty() && done.floating.is_empty());
+    }
+    becomes(&mut open(&paged("")), "[page break]Hello", "Hello|");
+    // The setting goes where the new text has it.
+    let mut v = open(&body);
+    becomes(&mut v, "[page break]One\nChapter 2", "One|Chapter 2|");
+    let starts = |i: usize| matches!(&v.body()[i], Block::Paragraph(p) if v.starts_page(p));
+    assert_eq!([0, 1].map(starts), [true, false]);
+    assert_eq!(rewrite(&mut open(&body), 0, 0, "One[page break]"), Err(Refusal::Unknown("[page break]".into())));
+    assert_eq!(rewrite(&mut open(&body), 0, 0, "One [picture]"), Err(Refusal::Unknown("[picture]".into())));
+}
+
+#[test]
+fn a_refused_rewrite_leaves_the_change_before_it() {
+    let locked = r#"<w:sdt><w:sdtPr><w:id w:val="5"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>"#;
+    let mut v = open(&format!("{}{locked}{}", p(&r("One")), p(&r("End"))));
+    rewrite(&mut v, 0, 0, "Two").unwrap();
+    let (was, refused) = (shown(&mut v), v.refused());
+    rewrite(&mut v, 1, 1, "Filled").unwrap();
+    assert!(v.refused() > refused);
+    assert_eq!(shown(&mut v), was);
+    assert!(was.starts_with("Two|"));
+}
+
+#[test]
 fn marks_nobody_sees_stay() {
     let titled = p(&bookmark(1, &r("Results")));
     becomes(&mut open(&titled), "Final results", "(Final results)|");
     becomes(&mut open(&titled), "Results of May", "(Results of May)|");
+    // A new paragraph beside it isn't part of it.
+    becomes(&mut open(&titled), "Results\nNew one", "(Results)|New one|");
+    becomes(&mut open(&titled), "New one\nResults", "New one|(Results)|");
     let body = p(&[r("See "), bookmark(1, &r("the table")), r(" below")].concat());
     becomes(&mut open(&body), "See a chart below", "See (a chart) below|");
     becomes(&mut open(&body), "See the table now below", "See (the table) now below|");

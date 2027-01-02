@@ -27,6 +27,10 @@ const MAX_PAIRS: usize = 4_000_000;
 /// What keeping something that isn't text counts for, in words.
 const THING: u32 = 4096;
 
+/// What an agent reads for a break.
+const PAGE_BREAK: &str = "[page break]";
+const COLUMN_BREAK: &str = "[column break]";
+
 /// What to rewrite: paragraphs `from` to `to` of the list of blocks at `container`.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Rewrite {
@@ -57,6 +61,8 @@ pub struct Rewritten {
     pub end: u32,
     /// What the new text left out and that stays anyway.
     pub kept: Vec<String>,
+    /// The same for floating drawings, which never go with text.
+    pub floating: Vec<String>,
     /// What went with the text it was in.
     pub gone: Vec<String>,
 }
@@ -75,11 +81,11 @@ pub enum Refusal {
     Within(String),
     /// It can't go elsewhere, or be there twice.
     Moved(String),
-    /// A footnote that the paragraphs don't have.
+    /// A footnote, picture or break that the paragraphs don't have.
     Unknown(String),
     /// A form control that isn't filled in yet.
     Prompt(String),
-    /// A form control that takes only one line.
+    /// A form control in a line, which has no paragraphs in it.
     Line,
     Long,
 }
@@ -90,6 +96,7 @@ struct Thing {
     says: String,
     /// It has words, which are read as text: a field. Or else it's a picture, a note's number or a break.
     words: bool,
+    /// It stays whatever becomes of the text: a floating drawing, or a setting.
     floats: bool,
     /// Where it is, with its marks.
     at: Range<u32>,
@@ -138,6 +145,8 @@ struct Old {
     tokens: Vec<Token>,
     things: Vec<Thing>,
     holders: Vec<Holder>,
+    /// How text typed in each looks when it's empty.
+    marks: Vec<Option<Box<RunProps>>>,
     /// What an agent doesn't see, in order.
     hidden: Vec<(Range<u32>, Hidden)>,
     /// The text's runs.
@@ -234,26 +243,25 @@ impl WordView {
         }
 
         let list = |v: &WordView| pos::blocks_at(v.blocks(StoryId::Body), &draft.container).map_or(0, <[Block]>::len) as u32;
-        let (count, refused, mut made) = (list(self), self.refused, false);
+        let (count, refused) = (list(self), self.refused);
         self.history.seal();
         self.begin_group();
+        let steps = self.history.grouped();
         if old.tokens.is_empty() && old.starts.len() == 1 && old.runs.is_empty() {
             // Nothing to keep: as typed.
             self.sel = Selection::caret(old.pos(draft, old.end));
             self.insert_text(&draft.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n"));
-            made = true;
         } else {
             // From the end, so that what's before stays where it is.
             for c in plan.iter().rev() {
-                let before = self.refused;
                 self.make(draft, &old, c);
-                made |= self.refused == before;
             }
         }
+        let made = self.history.grouped() > steps;
         self.end_group();
         self.history.seal();
         if self.refused > refused {
-            // All of it or nothing.
+            // All of it or nothing. (With nothing made, undo would take back what was done before.)
             if made {
                 self.undo();
             }
@@ -304,6 +312,14 @@ impl WordView {
                 old.end += 1;
             }
             old.starts.push(old.end);
+            old.marks.push(p.mark.clone());
+            if self.starts_page(p) {
+                // That it starts a page is a setting, which reads like a break in its text.
+                let at = old.end..old.end;
+                stretches.push((read.len(), old.end, Some(old.things.len())));
+                read.push_str(PAGE_BREAK);
+                old.things.push(Thing { says: PAGE_BREAK.into(), words: false, floats: true, at });
+            }
             self.read_para(p, shown, &mut old, &mut read, &mut stretches)?;
         }
         old.tokenize(&read, &stretches);
@@ -378,8 +394,8 @@ impl WordView {
                     old.runs.push((at, r.clone()));
                     continue;
                 }
-                Inline::Break { kind: BreakKind::Page, .. } => ("[page break]", false),
-                Inline::Break { kind: BreakKind::Column, .. } => ("[column break]", false),
+                Inline::Break { kind: BreakKind::Page, .. } => (PAGE_BREAK, false),
+                Inline::Break { kind: BreakKind::Column, .. } => (COLUMN_BREAK, false),
                 Inline::Image(_) => (shown.next()?.as_str(), false),
                 Inline::Raw { xml } => {
                     let says = shown.next()?.as_str();
@@ -425,7 +441,9 @@ impl WordView {
         if let Some(r) = &mut self.replica {
             r.part();
         }
-        self.record(e.splices, Some(Selection::caret(caret)), None);
+        // (What went before it in the paragraph can have left that shorter.)
+        let caret = self.clamp(Selection::caret(caret));
+        self.record(e.splices, Some(caret), None);
     }
 
     /// Puts text in, where a line feed starts a new paragraph as Enter does. Answers where it ends.
@@ -513,23 +531,32 @@ impl Old {
             let (from, place, thing) = stretch(at - 1);
             thing.map_or(place + (at - from) as u32, |t| self.things[t].at.end)
         };
-        let mut edges: Vec<usize> = Vec::new();
-        for (k, s) in stretches.iter().enumerate() {
-            if s.2 != k.checked_sub(1).and_then(|k| stretches[k].2) {
-                edges.push(s.0);
-            }
-        }
-        let mut tokens: Vec<Token> = Vec::new();
+        // Where something starts or ends, or what's around the text does.
+        let around = |k: usize| {
+            let (_, place, thing) = stretches[k];
+            let held = |h: &Holder| h.at.start <= place && place < h.at.end;
+            (thing, self.holders.iter().map(held).collect::<Vec<_>>())
+        };
+        let edges: Vec<usize> = (1..stretches.len()).filter(|&k| around(k - 1) != around(k)).map(|k| stretches[k].0).collect();
         let mut cut: HashMap<String, Vec<usize>> = HashMap::new();
         let mut at = 0;
+        let mut found = Vec::new();
         for word in words(read) {
             let to = at + word.len();
-            let mut inside: Vec<usize> = edges.iter().copied().filter(|&e| at < e && e < to).collect();
+            let inside: Vec<usize> = edges.iter().filter(|&&e| at < e && e < to).map(|e| e - at).collect();
             if !inside.is_empty() {
-                cut.insert(word.to_string(), inside.iter().map(|e| e - at).collect());
+                cut.insert(word.to_string(), inside.clone());
             }
-            inside.push(to);
-            for to in inside {
+            found.push((word, inside));
+            at = to;
+        }
+        let mut tokens: Vec<Token> = Vec::new();
+        let mut from = 0;
+        for (word, inside) in found {
+            // (The same word elsewhere comes apart the same way, as it does in the new text.)
+            let inside = if inside.is_empty() { cut.get(word).cloned().unwrap_or_default() } else { inside };
+            let mut at = from;
+            for to in inside.into_iter().chain([word.len()]).map(|i| from + i) {
                 let thing = stretch(at).2;
                 match tokens.last_mut().filter(|last| thing.is_some() && last.thing == thing) {
                     Some(last) => last.text.push_str(&read[at..to]),
@@ -541,10 +568,22 @@ impl Old {
                 }
                 at = to;
             }
+            from += word.len();
         }
         self.cut = cut;
         let whole = self.sequences();
         self.tokens = merged(tokens, &whole);
+    }
+
+    /// Where a word of the new text comes apart: as in the old text, or like "Jones's" there, when only the name is a link.
+    fn cuts(&self, word: &str) -> Vec<usize> {
+        if let Some(cut) = self.cut.get(word) {
+            return cut.clone();
+        }
+        let tail = self.cut.iter().filter_map(|(w, at)| at.last().map(|&at| &w[at..])).find(|tail| {
+            tail.starts_with(['\'', '’']) && word.len() > tail.len() && word.ends_with(tail) && !self.tokens.iter().any(|t| t.text == word)
+        });
+        tail.map(|tail| word.len() - tail.len()).into_iter().collect()
     }
 
     /// What each thing says, in the pieces that other text comes apart in.
@@ -575,7 +614,7 @@ impl Old {
             }
         }
         for text in &coming {
-            for kind in ["[footnote ", "[endnote "] {
+            for kind in ["[footnote ", "[endnote ", "[picture]", "[picture, ", PAGE_BREAK, COLUMN_BREAK] {
                 if let Some(at) = text.find(kind) {
                     let to = text[at..].find(']').map_or(text.len(), |n| at + n + 1);
                     return Err(Refusal::Unknown(text[at..to].to_string()));
@@ -583,7 +622,7 @@ impl Old {
             }
         }
         // Leaving out only what isn't text takes it out.
-        let missing = |h: &Hunk| self.tokens[h.old.clone()].iter().any(|t| t.thing.is_some());
+        let missing = |h: &Hunk| self.tokens[h.old.clone()].iter().any(|t| t.thing.is_some_and(|t| !self.things[t].floats));
         let nothing_else = |t: &Token| t.thing.is_some() || t.text.trim().is_empty();
         let only =
             hunks.iter().any(missing) && hunks.iter().all(|h| h.new.is_empty() && self.tokens[h.old.clone()].iter().all(nothing_else));
@@ -642,17 +681,20 @@ impl Old {
                 } else {
                     return Err(Refusal::Place(thing.says.clone()));
                 };
-                // (A floating one never goes with text, whatever is said of it.)
-                if !thing.floats {
-                    (if stays[i] { &mut out.kept } else { &mut out.gone }).push(thing.says.clone());
-                }
+                let said = match stays[i] {
+                    _ if thing.at.is_empty() => continue,
+                    _ if thing.floats => &mut out.floating,
+                    true => &mut out.kept,
+                    false => &mut out.gone,
+                };
+                said.push(thing.says.clone());
             }
             // (The space beside what stays was there for it.)
             if deletes && !only && !has_text(old) && stays.iter().any(|s| *s) {
                 continue;
             }
             let pieces = self.pieces(h, &stays);
-            let (at, after) = self.place(h, &pieces, deletes);
+            let (at, after) = self.place(h, &pieces, &coming[k]);
             let links: Vec<_> = moved.iter().filter(|m| m.0 == k).map(|m| (m.1.clone(), m.2)).collect();
             changes.push(Change { text: self.looking(h, &coming[k], links), pieces, at, after });
         }
@@ -700,11 +742,11 @@ impl Old {
     }
 
     /// Where a hunk's new text goes, and after which of `pieces`.
-    fn place(&self, h: &Hunk, pieces: &[Range<u32>], deletes: bool) -> (u32, Option<usize>) {
+    fn place(&self, h: &Hunk, pieces: &[Range<u32>], text: &str) -> (u32, Option<usize>) {
         // (After what stays, when that's all there is.)
         let before = if pieces.is_empty() { h.old.end } else { h.old.start };
         let lo = before.checked_sub(1).map_or(0, |i| self.tokens[i].at.end);
-        if deletes {
+        if text.is_empty() {
             return (pieces.first().map_or(lo, |p| p.start), None);
         }
         if !pieces.is_empty() {
@@ -719,15 +761,17 @@ impl Old {
             let best = (0..pieces.len()).rev().max_by_key(|&i| (fits(&pieces[i]), marked(&pieces[i]), size(&pieces[i])));
             return (pieces[best.unwrap_or(0)].start, best);
         }
-        // Between two words: after the end of what the first is in, but in a bookmark that reaches the paragraph's.
+        // Between two words: after the end of what the first is in, but in a bookmark that reaches the paragraph's. (A new
+        // paragraph isn't in the one it had.)
+        let line = !text.contains('\n');
         let hi = self.tokens.get(h.old.end).map_or(self.end, |t| t.at.start);
         let (starts, ends) = (self.starts.contains(&lo), self.starts.contains(&(hi + 1)) || hi == self.end);
         let between = self.hidden.iter().filter(|(m, _)| holds(&(lo..hi), m));
         let mut at = lo;
         for (m, kind) in between {
             match kind {
-                Hidden::BookmarkStart if starts && m.start == at => at = m.end,
-                Hidden::BookmarkEnd if !ends => at = m.end,
+                Hidden::BookmarkStart if line && starts && m.start == at => at = m.end,
+                Hidden::BookmarkEnd if !line || !ends => at = m.end,
                 Hidden::Closes => at = m.end,
                 _ => {}
             }
@@ -787,6 +831,10 @@ impl Old {
         let lo = h.old.start.checked_sub(1).map_or(0, |i| self.tokens[i].at.end);
         let hi = self.tokens.get(h.old.end).map_or(self.end, |t| t.at.start);
         let line = self.line_of(&Token { text: String::new(), at: lo..lo, thing: None, soft: false });
+        if !self.runs.iter().any(|r| r.0.start >= line.start && r.0.end <= line.end) {
+            let mark = &self.marks[self.starts.partition_point(|&s| s <= lo).max(1) - 1];
+            return Run { props: mark.as_deref().cloned().unwrap_or_default(), ..Default::default() };
+        }
         // (A thing between says nothing of how text beside it looks.)
         let before = self.runs.iter().rev().find(|r| r.0.start < lo && r.0.end > line.start).map(|r| &r.1);
         let after = self.runs.iter().find(|r| r.0.end > hi && r.0.start < line.end).map(|r| &r.1);
@@ -885,7 +933,7 @@ fn compare(old: &Old, lines: &[Line]) -> Result<(Vec<Token>, Vec<Hunk>), Refusal
         let mut of_line = Vec::new();
         for word in words(&line.text) {
             let mut from = 0;
-            for &to in old.cut.get(word).into_iter().flatten().chain([&word.len()]) {
+            for to in old.cuts(word).into_iter().chain([word.len()]) {
                 of_line.push(token(&word[from..to]));
                 from = to;
             }
@@ -961,8 +1009,10 @@ fn common(a: &[Token], b: &[Token]) -> Vec<(usize, usize)> {
     let (prefix, suffix) = if things && a.len().saturating_mul(b.len()) <= MAX_PAIRS { (0, 0) } else { (prefix, suffix) };
     let (x, y) = (&a[prefix..a.len() - suffix], &b[prefix..b.len() - suffix]);
     let (n, m) = (x.len(), y.len());
+    // (A field's words can be somewhere else in the text as well. What's around them says which are meant.)
+    let marks = |t: &Token| t.thing.is_some() && t.text.starts_with('[');
     let weight = |t: &Token| match t {
-        t if t.thing.is_some() => THING,
+        t if marks(t) => THING,
         t if t.text == "\n" => 24,
         t => 1 + 2 * (letters(&t.text) as u32).min(64),
     };

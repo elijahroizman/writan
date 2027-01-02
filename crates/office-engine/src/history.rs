@@ -261,6 +261,11 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         }
     }
 
+    /// How many steps the open group has.
+    pub fn grouped(&self) -> usize {
+        self.group.as_ref().map_or(0, |g| g.steps.len())
+    }
+
     /// Where the caret is after the group's changes, when they took it somewhere else.
     pub fn group_goes_to(&mut self, after: Sel) {
         if let Some(g) = &mut self.group {

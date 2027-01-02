@@ -59,27 +59,32 @@ const TERMS = [
 ].join('')
 const NOTE = `<w:footnote w:type="separator" w:id="0"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type="continuationSeparator" w:id="1"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote><w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r>${t(' Working days.')}</w:p></w:footnote>`
 
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='
+// Word's own alt text has lines.
+const PICTURE = `<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="190500" cy="190500"/><wp:docPr id="1" name="Cat" descr="A cat&#10;&#10;Description automatically generated"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="1" name="Cat"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rPicture"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="190500" cy="190500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
+
 /** A Word file with the paragraph to rewrite. */
 async function contract() {
   const zip = new JSZip()
   const main = 'application/vnd.openxmlformats-officedocument.wordprocessingml'
-  zip.file('[Content_Types].xml', `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${main}.document.main+xml"/><Override PartName="/word/footnotes.xml" ContentType="${main}.footnotes+xml"/></Types>`)
+  zip.file('[Content_Types].xml', `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="${main}.document.main+xml"/><Override PartName="/word/footnotes.xml" ContentType="${main}.footnotes+xml"/></Types>`)
   zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="${OFFICE}/officeDocument" Target="word/document.xml"/></Relationships>`)
-  zip.file('word/_rels/document.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rNotes" Type="${OFFICE}/footnotes" Target="footnotes.xml"/><Relationship Id="rLink" Type="${OFFICE}/hyperlink" Target="https://example.com/sign" TargetMode="External"/></Relationships>`)
-  zip.file('word/document.xml', `<w:document ${W}><w:body><w:p>${t('Terms')}</w:p><w:p>${TERMS}</w:p><w:p>${t('The end.')}</w:p><w:sectPr/></w:body></w:document>`)
+  zip.file('word/_rels/document.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rNotes" Type="${OFFICE}/footnotes" Target="footnotes.xml"/><Relationship Id="rLink" Type="${OFFICE}/hyperlink" Target="https://example.com/sign" TargetMode="External"/><Relationship Id="rPicture" Type="${OFFICE}/image" Target="media/cat.png"/></Relationships>`)
+  zip.file('word/media/cat.png', PNG, { base64: true })
+  zip.file('word/document.xml', `<w:document ${W}><w:body><w:p>${t('Terms')}</w:p><w:p>${TERMS}</w:p><w:p>${t('The end ')}${PICTURE}${t(' is near.')}</w:p><w:sectPr/></w:body></w:document>`)
   zip.file('word/footnotes.xml', `<w:footnotes ${W}>${NOTE}</w:footnotes>`)
   return [...(await zip.generateAsync({ type: 'uint8array' }))]
 }
 
-/** The document as it would be saved: its second paragraph's markup. */
-async function saved() {
+/** The document as it would be saved: a paragraph's markup, the second by default. */
+async function saved(n = 1) {
   const bytes = await a.page.evaluate(async () => {
     const s = window.__workspace.useWorkspace.getState()
     return [...(await window.__workspace.getEditor(s.activeId).getBytes())]
   })
   const xml = await (await JSZip.loadAsync(Uint8Array.from(bytes))).file('word/document.xml').async('string')
   // (A change that came from another copy can say the namespace again.)
-  return xml.match(/<w:p[ >][\s\S]*?<\/w:p>/g)[1].replace(/ xmlns:w="[^"]*"/g, '')
+  return xml.match(/<w:p[ >][\s\S]*?<\/w:p>/g)[n].replace(/ xmlns:w="[^"]*"/g, '')
 }
 const KEPT = {
   'bold text': /<w:b\/>[^§]*?<w:t[^>]*>total cost<\/w:t>/,
@@ -127,10 +132,16 @@ try {
     const out = await agent.call('replace_paragraphs', { document, from: 2, text: bare.replace('signing,', 'signing it,') })
     check(`${name}: leaving out only that takes it out`, !out.error && out.text.includes('Took out [footnote 1].') && out.text.includes('45 days of signing it,'), out.text)
     for (let i = 0; i < 2; i++) await agent.call('undo', { document })
-    check(`${name}: and undo brings it back`, await settled(saved, (now) => now === xml), await saved())
+    check(`${name}: and undo brings it back`, await settled(() => saved(), (now) => now === xml), await saved())
+
+    const shownAs = /\[3[^\]]*\] The end (\[picture[^\]]*\]) is near\./.exec(read.text)?.[1]
+    check(`${name}: a picture with lines in its alt text reads as one line`, !!shownAs, read.text)
+    const near = await agent.call('replace_paragraphs', { document, from: 3, text: `The end ${shownAs} is here.` })
+    check(`${name}: and stays when words beside it change`, !near.error && near.text.startsWith('Replaced.\n') && /<w:drawing>/.test(await settled(() => saved(2), (now) => now.includes('here'))) && !(await saved(2)).includes('[picture'), near.text)
+    await agent.call('undo', { document })
 
     const undone = await agent.call('undo', { document })
-    check(`${name}: one undo takes it back`, !undone.error && (await settled(saved, (now) => now === before)), `${undone.text}\n${await saved()}\n${before}`)
+    check(`${name}: one undo takes it back`, !undone.error && (await settled(() => saved(), (now) => now === before)), `${undone.text}\n${await saved()}\n${before}`)
   }
 } catch (err) {
   check('the run finished', false, String(err?.stack ?? err))

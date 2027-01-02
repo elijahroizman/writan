@@ -390,7 +390,8 @@ const shown = (t: string) => t.replaceAll(MARK, '').replace(/￼/g, '[picture]')
 /** What an agent reads for each ￼ in a paragraph: a footnote's number, a field's words, or a picture with its alt text. */
 function objectsIn(e: WordEngine, p: Para): string[] {
   if (!p.text.includes('￼')) return []
-  return altTexts(e, p).map((alts) => shown(alts.map((alt) => (typeof alt === 'string' ? alt : altNow(alt ?? undefined) ? `[picture, ${altNow(alt!)}]` : '￼')).join('')))
+  // (Alt text can have lines, and a line is a paragraph here.)
+  return altTexts(e, p).map((alts) => shown(alts.map((alt) => (typeof alt === 'string' ? alt : altNow(alt ?? undefined) ? `[picture, ${altNow(alt!)}]` : '￼')).join('')).replace(/\s+/g, ' '))
 }
 
 /** A paragraph's text, with the alt text of what's in it. */
@@ -1472,6 +1473,7 @@ interface Rewritten {
   lines: ([first: number, last: number, added: boolean] | null)[]
   end: number
   kept: string[]
+  floating: string[]
   gone: string[]
 }
 
@@ -1497,9 +1499,9 @@ function refusal({ why, what = '' }: Refusal): string {
     words: `${said} is a field or something else that’s made for the document, and would become plain text. Keep ${said} in the new text. ${out}`,
     within: `${said} is a link or a form control, and the new text has none of its words, so Writan can’t tell where it goes. Keep some of them in the new text. ${out}`,
     moved: `${said} would be somewhere else or there twice, which Writan can’t do. Keep it where it is among the words, once.`,
-    unknown: `there’s no ${said} in what you’re replacing, and text can’t make one. Read it again for its notes.`,
+    unknown: `there’s no ${said} in what you’re replacing, and text can’t make one. Leave it out, or read it again for what it has.`,
     prompt: `${said} is where a form control is still to be filled in. Use edit_form_control.`,
-    line: 'a form control there takes only one line.',
+    line: 'a new paragraph can’t start in the form control there. Keep its text on one line.',
     long: 'that’s too much text to compare. Replace fewer paragraphs at once.',
   }[why]}`
 }
@@ -1603,8 +1605,6 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       }
       for (let i = fromN; i < toN; i++) if (!nextTo(paras[i - 1].path, paras[i].path)) throw new ToolError('Something that isn’t a paragraph is among them. Replace the paragraphs around it separately.')
       const lines = newParagraphs(e, args)
-      // That it starts a page is a setting, which reads like a break in its text.
-      if (from.startsPage) lines[0].text = lines[0].text.replace(/^\[page break\]/, '')
       history?.check(fromN, toN, args, 'replaced')
       const first = from.path[from.path.length - 1]
       const draft = {
@@ -1636,8 +1636,9 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       })
       const list = (all: string[]) => wordList(all.map(quoted))
       const kept = done.kept.length ? ` Kept ${list(done.kept)}, which the new text left out. ${takeOut(list(done.kept))}` : ''
+      const floating = done.floating.length ? ` ${list(done.floating)} stayed, as it floats beside the text. edit_picture can delete it.` : ''
       const gone = done.gone.length ? ` Took out ${list(done.gone)}.` : ''
-      return { text: `Replaced.${kept}${gone}`, after: afterParas(e, fromN, fromN + done.end - first, history) }
+      return { text: `Replaced.${kept}${floating}${gone}`, after: afterParas(e, fromN, fromN + done.end - first, history) }
     }
     case 'delete_paragraphs': {
       const fromN = need(at('from', true), 'from')
