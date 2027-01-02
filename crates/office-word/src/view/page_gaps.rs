@@ -98,11 +98,14 @@ struct Fix {
     shrink: Option<Path>,
 }
 
+/// A table, by its section and block there, and its rows.
+type Rows = ((usize, usize), Vec<Unit>);
+
 /// What's the same for every page a long table is on, kept while the pages are looked at.
 #[derive(Default)]
 struct Memo {
-    /// A table by its section and block there, and its rows.
-    rows: RefCell<Option<((usize, usize), Vec<Unit>)>>,
+    /// The last table looked at.
+    rows: RefCell<Option<Rows>>,
     /// Whether something floats from a table, by its block in the text.
     floats: RefCell<HashMap<u32, bool>>,
 }
@@ -459,10 +462,7 @@ impl WordView {
                 if on.len() == 1 {
                     return found(Why::AfterTable, first, 1, self.shrunk(i, s));
                 }
-                let shrunk = self.shrunk(i, s);
-                let fix = Fix { shrink: shrunk.shrink, ..self.without(s, &on[..on.len() - 1]) };
-                let fix = if fix.shrink.is_none() || fix.delete.is_empty() { Fix::default() } else { fix };
-                return found(Why::EmptyParagraphs, first, self.paragraphs(on), fix);
+                return found(Why::EmptyParagraphs, first, self.paragraphs(on), self.shrunk(i, s));
             }
         }
         let fix = if started == Started::Set && s.next().is_some() { self.without_start(s) } else { self.without(s, on) };
@@ -523,7 +523,8 @@ impl WordView {
         Fix { cut: break_at(p, q, u).map(|at| (p.path.clone(), at)).into_iter().collect(), ..Fix::default() }
     }
 
-    /// Makes the last empty paragraph on page `i`, `s`, small enough for the page before, if it has the room.
+    /// Makes the last empty paragraph on page `i`, `s`, small enough for the page before, if it has the room, and deletes the
+    /// others.
     fn shrunk(&self, i: usize, s: &Stretch) -> Fix {
         let (Some(page), Some(before)) = (i.checked_sub(1).map(|k| &self.pages[k]), s.before()) else { return Fix::default() };
         let Some(p) = s.on().last().and_then(|u| self.para_of(s.section, u)) else { return Fix::default() };
@@ -533,7 +534,12 @@ impl WordView {
         if !only || p.spec.grid.is_some() || room_end(page, &page.last_part()) - before.bottom - after < SHRUNK {
             return Fix::default();
         }
-        Fix { shrink: Some(p.path.clone()), ..Fix::default() }
+        let others = &s.on()[..s.on().len() - 1];
+        let fix = self.without(s, others);
+        if fix.nothing() && !others.is_empty() {
+            return Fix::default();
+        }
+        Fix { shrink: Some(p.path.clone()), ..fix }
     }
 
     // ---- gaps ----

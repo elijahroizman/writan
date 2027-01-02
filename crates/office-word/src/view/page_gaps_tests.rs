@@ -197,6 +197,10 @@ fn a_section_break_on_a_page_of_its_own() {
     assert_eq!(after.matches("<w:sectPr").count(), 2);
     let (v, _) = open(&format!("{}{}{}", table(&[300, 347]), section("nextPage"), text(3)));
     assert_eq!((only(&v).why, only(&v).fixable), (Why::SectionBreak, false));
+    // With an empty paragraph before it there, that goes too.
+    let (mut v, mut host, gap) = found(&format!("{}{EMPTY}{}{}", table(&[300, 340]), section("nextPage"), text(3)));
+    assert_eq!(gap, (1, true, Why::SectionBreak));
+    closes(&mut v, &mut host, 2);
     // Two in a row: a section with nothing in it.
     let (v, _) = open(&format!("{}{}{}{}", text(3), section("nextPage"), section("nextPage"), text(3)));
     assert_eq!((only(&v).blank, only(&v).why, only(&v).fixable), (true, Why::SectionBreak, false));
