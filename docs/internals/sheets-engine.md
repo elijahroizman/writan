@@ -25,7 +25,7 @@ The formula is in one cell, and the ones it fills hold only values, marked `Shee
 
 ## Protection is checked in the page
 
-The engine doesn't check what a protected sheet allows, since rows put in on one sheet have to move formulas in locked cells of another. `SheetsEngine.run` in `src/engine/sheets/engine.ts` asks before a command goes in, for people and agents alike.
+The engine doesn't check what a protected sheet allows, since rows put in on one sheet have to move formulas in locked cells of another. `SheetsEngine.run` in `src/engine/sheets/engine.ts` asks before a command goes in, for people and agents alike. A paste is the exception: `paste_stops` in `landing.rs` checks it, as only the engine knows which rows it lands on past the ones a filter hides.
 
 **A new command that changes a sheet needs a line in `GUARDED` or `protectionRefuses`.** One that goes to the code loaded on demand needs one in `protectionStops`. Without it, the command works on a protected sheet. `pivotRefuses` is the same for commands that would write over a PivotTable's cells.
 

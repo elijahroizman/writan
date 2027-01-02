@@ -465,14 +465,28 @@ pub(super) fn within(r: &Range, of: Range) -> Option<Range> {
 }
 
 pub(super) fn minus(area: &[Range], cut: &[Range]) -> Vec<Range> {
-    cut.iter().fold(area.to_vec(), |left, cut| {
-        let pieces = |r: Range| {
-            let mut out = subtract(r, *cut);
-            out.sort_by_key(|p| (p.start.row, p.start.col));
+    let pieces = |r: Range, cut: Range| {
+        let mut out = subtract(r, cut);
+        out.sort_by_key(|p| (p.start.row, p.start.col));
+        out
+    };
+    // The rows a filter shows can be thousands of cuts, each under the last. So only what's under one is left to cut.
+    if cut.len() > 1 && cut.windows(2).all(|c| c[0].end.row < c[1].start.row) {
+        let each = |r: &Range| {
+            let (mut out, mut left) = (Vec::new(), Some(*r));
+            let from = cut.partition_point(|c| c.end.row < r.start.row);
+            for c in cut[from..].iter().take_while(|c| c.start.row <= r.end.row) {
+                let Some(now) = left.filter(|now| within(now, *c).is_some()) else { continue };
+                let mut now = pieces(now, *c);
+                left = now.pop_if(|p| p.start.row > c.end.row);
+                out.append(&mut now);
+            }
+            out.extend(left);
             out
         };
-        left.into_iter().flat_map(pieces).collect()
-    })
+        return area.iter().flat_map(each).collect();
+    }
+    cut.iter().fold(area.to_vec(), |left, cut| left.into_iter().flat_map(|r| pieces(r, *cut)).collect())
 }
 
 impl SheetsView {

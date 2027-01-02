@@ -34,7 +34,7 @@ Rows that are hidden stay where they are.
 3. Tick the values to show, or pick a condition such as **Contains** or **Between** from **Show**.
 4. Click **Apply**.
 
-**Show all** clears the filters, and **Reapply** filters again after you change cells. While a filter is on, copying, formatting, filling, clearing and deleting leave the hidden rows alone.
+**Show all** clears the filters, and **Reapply** filters again after you change cells. While a filter is on, copying, pasting, formatting, filling, clearing and deleting leave the hidden rows alone. [Cut cells](excel.md#copy-and-paste) can't go over them.
 
 To filter a table with buttons on the sheet, add [slicers](excel-pivottables.md#filter-with-slicers-and-timelines).
 

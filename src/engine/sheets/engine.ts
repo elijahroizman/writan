@@ -860,6 +860,8 @@ export interface Protection {
   password: boolean
   allows: SheetPart[]
 }
+/** Why cut cells can’t go where a filter hides rows. */
+const FILTERED = 'A filter hides rows here, and cut cells can’t skip them. Show all rows first, or undo the cut and copy instead.'
 /** Why a protected sheet refuses something. */
 export const PROTECTED = 'This sheet is protected, and doesn’t allow that. You can unprotect it in the inspector, under Sheet.'
 /** The commands that a protected sheet has to allow, with the part each goes by. Without one it allows none. */
@@ -1611,17 +1613,8 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   }
 
   private pasteNow(data: SheetClipboard, values: boolean, { r0, c0, r1, c1 }: { r0: number; c0: number; r1: number; c1: number }, sheet: number) {
-    const guarded = !!this.protectionOf(sheet)
-    if (guarded || this.pivotIn(sheet, WHOLE)) {
-      // As many cells as were copied, or as the text has lines and tabs.
-      const copied = rangeOf(/"source":"([A-Z0-9:]+)"/.exec(data.spreadsheet ?? '')?.[1] ?? '')
-      const lines = data.text.replace(/\r?\n$/, '').split('\n')
-      const size = copied ? { rows: copied.r1 - copied.r0 + 1, cols: copied.c1 - copied.c0 + 1 } : { rows: lines.length, cols: lines.reduce((n, l) => Math.max(n, l.split('\t').length), 1) }
-      const over = { r0, c0, r1: Math.max(r1, r0 + size.rows - 1), c1: Math.max(c1, c0 + size.cols - 1) }
-      if (guarded && this.isLocked(sheet, over)) return this.onRefused?.(PROTECTED)
-      if (this.pivotIn(sheet, over)) return this.onRefused?.(IN_PIVOT)
-    }
-    const went = this.doc.pasteCells(sheet, r0, c0, r1, c1, data.text, data.spreadsheet ?? undefined, values)
+    const [went, stopped] = this.doc.pasteCells(sheet, r0, c0, r1, c1, data.text, data.spreadsheet ?? undefined, values) as [string?, ('filter' | 'locked' | 'pivot')?]
+    if (stopped) return this.onRefused?.({ filter: FILTERED, locked: PROTECTED, pivot: IN_PIVOT }[stopped])
     this.refresh()
     if (went) cutWent(went)
   }

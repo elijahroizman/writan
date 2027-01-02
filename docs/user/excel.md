@@ -47,6 +47,8 @@ Copied cells keep their formulas, formats, merged cells, links, comments, sparkl
 
 ⇧⌘V pastes only the values. When you cut cells and paste them, formulas, names and charts that use them follow.
 
+In a [filtered list](excel-data.md#filter), copied rows go on the rows that show, one after another. Cut cells can't skip hidden rows, so click **Show all** before you paste them there, or copy them instead.
+
 ## Comments and notes
 
 People can answer and resolve a comment. A note is plain text on a cell. A purple corner marks a comment and a red one a note. Rest the pointer on the cell to read it.
