@@ -38,7 +38,7 @@ const pause = () => page.waitForTimeout(4000)
 const isNamed = (title) => settled(last, (t) => t === title, 12000).then((t) => t === title)
 const read = (n) => settled(async () => loads.length, (k) => k >= n, 12000)
 
-const TITLE = 'Proposal: A Cargo Bike Scheme for Market Traders'
+const TITLE = 'Cargo Bikes: How Market Traders Could Share Them'
 const SECOND = 'How Six Cargo Bikes Would Help the Market Traders'
 const START = `${TITLE}\n\nWe ask the council for six electric cargo bikes that traders can borrow.`
 const MORE = ' Most stalls are restocked by van between six and eight in the morning, which blocks the street and is the biggest single cost that traders have after the rent. A bike carries as much as a small van, needs no parking space, and costs a few pence a day to run. We would keep the bikes at the market, and the traders would book them by phone.'
