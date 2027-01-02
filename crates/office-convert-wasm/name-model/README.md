@@ -71,6 +71,6 @@ Left out, and why:
 - **MeetingBank and CitiLink-Minutes**, sets of minutes, are marked as not for commercial use.
 - **arXiv and OpenAlex** have titles and abstracts, which are little like what people write in an editor. OpenAlex also doesn't say who owns each abstract.
 - **Résumés:** the large sets found have real people's in them. [A synthetic one](https://huggingface.co/datasets/sukhrobnurali/resume-parsing-vision) has no titles to learn from.
-- **Anything Claude writes,** see above.
+- **Anything Claude answers,** see above. The common headings in `prep.py`, such as “Introduction”, are the only words in there that Claude wrote, as part of the code.
 
 That leaves résumés, shopping lists, private notes and school essays without data of their own. It knows them only by what they share with the rest.
