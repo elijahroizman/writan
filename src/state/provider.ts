@@ -69,10 +69,18 @@ export function chosen(): Provider {
 /**
  * Asks the chosen provider's model a question and gives its answer. It gets only this, and can't reach
  * anything else on the computer: `system` says what to do, and `prompt` what with, which may be text
- * from a document.
+ * from a document. `signal` stops it, also while its command is still being found.
  */
-export async function askModel(system: string, prompt: string): Promise<string> {
+export async function askModel(system: string, prompt: string, signal: AbortSignal): Promise<string> {
   const agent = chosen()
   const { invoke } = await native()
-  return invoke<string>('agents_ask', { run: crypto.randomUUID(), agent, system, prompt })
+  signal.throwIfAborted()
+  const run = crypto.randomUUID()
+  const stop = () => void invoke('agents_stop', { run }).catch(() => {})
+  signal.addEventListener('abort', stop)
+  try {
+    return await invoke<string>('agents_ask', { run, agent, system, prompt })
+  } finally {
+    signal.removeEventListener('abort', stop)
+  }
 }

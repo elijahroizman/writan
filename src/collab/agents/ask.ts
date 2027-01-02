@@ -227,11 +227,14 @@ useWorkspace.subscribe((state, prev) => {
 })
 
 // Turning it off, or agents, stops what's running: an agent that only lost its way into the document
-// would go on.
+// would go on. A failed one's note goes too, with its Try again.
 useAi.subscribe((now, before) => {
   if ((now.ask && now.agents) || !(before.ask && before.agents)) return
   closeAsk({ refocus: false })
-  for (const a of Object.values(useAsk.getState().asks)) if (a.state === 'starting' || a.state === 'working') void stopAsk(a.id)
+  for (const a of Object.values(useAsk.getState().asks)) {
+    if (a.state === 'starting' || a.state === 'working') void stopAsk(a.id)
+    else if (a.state === 'failed') dismissAsk(a.id)
+  }
 })
 
 let listener: Promise<unknown> | null = null

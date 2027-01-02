@@ -8,11 +8,13 @@ const { browser, page, logs } = await launch({
   init: () => {
     localStorage.setItem('workspace.provider', 'claude')
     window.__asked = []
+    window.__stopped = []
     window.__answer = 'Team Offsite: Budget.'
     window.__askNative = {
       listen: async () => {},
       invoke: async (cmd, args) => {
         if (cmd === 'agents_installed') return { mcp: false, present: true }
+        if (cmd === 'agents_stop') return void window.__stopped.push(args.run)
         if (cmd !== 'agents_ask') throw new Error(`unexpected ${cmd}`)
         window.__asked.push(args)
         if (window.__answerDelay) await new Promise((r) => setTimeout(r, window.__answerDelay))
@@ -102,7 +104,10 @@ try {
   await paste(' more')
   await page.waitForFunction(() => window.__asked.length === 5, null, { timeout: 8000 })
   check('turning it on again asks again', true)
+  check('a question isn’t stopped while naming is on', (await page.evaluate(() => window.__stopped.length)) === 0)
   await naming(false)
+  const run = (await asked())[4].run
+  check('turning naming off stops the question under way', (await page.evaluate(() => window.__stopped.join())) === run)
   await page.waitForTimeout(2000)
   check('an answer after naming was turned off isn’t used', (await titles()).endsWith('Untitled Text'), await titles())
   await paste(` ${text(300)}`)

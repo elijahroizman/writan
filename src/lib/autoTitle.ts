@@ -39,6 +39,8 @@ interface Naming {
   asking: boolean
 }
 const namings = new Map<string, Naming>()
+/** Stops the questions under way when naming is turned off. */
+let off = new AbortController()
 
 /** The untitled name a new document has, such as “Untitled Document 2”. */
 const isUntitled = (tab: DocTab) => {
@@ -110,7 +112,7 @@ async function name(id: string, naming: Naming) {
     naming.asked++
     const [, second] = wordsFor(tab)
     naming.next = Math.max(words * 2, second)
-    const title = titleFrom(await askModel(SYSTEM, `<document>\n${text.slice(0, ENOUGH)}\n</document>`))
+    const title = titleFrom(await askModel(SYSTEM, `<document>\n${text.slice(0, ENOUGH)}\n</document>`, off.signal))
     const now = open(id)
     if (title && now) {
       // The second name is the last.
@@ -138,6 +140,11 @@ function edited(id: string) {
 export function startNaming(): () => void {
   if (!canUseProviders()) return () => {}
   const stopEdits = onEdited(edited)
+  const stopSwitch = useAi.subscribe((now, before) => {
+    if (now.naming || !before.naming) return
+    off.abort()
+    off = new AbortController()
+  })
   const stopTabs = useWorkspace.subscribe((now, before) => {
     if (now.tabs === before.tabs) return
     for (const [id, naming] of namings) {
@@ -149,6 +156,7 @@ export function startNaming(): () => void {
   })
   return () => {
     stopEdits()
+    stopSwitch()
     stopTabs()
     for (const { timer } of namings.values()) window.clearTimeout(timer)
     namings.clear()

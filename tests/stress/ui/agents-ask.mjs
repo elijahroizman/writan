@@ -260,6 +260,12 @@ try {
     await ai(what, true)
   }
   await page.waitForFunction(() => window.__ai.useAgentsStatus.getState().state === 'on')
+  await end((await shorten()).run, { code: 1, error: 'No login.' })
+  await page.getByRole('button', { name: 'Try again' }).waitFor()
+  await ai('ask', false)
+  check('a failed one’s Try again goes too', (await page.locator('.ask-note').count()) === 0)
+  await ai('ask', true)
+  await page.waitForFunction(() => window.__ai.useAgentsStatus.getState().state === 'on')
 
   // Closing the document stops its agent.
   const l4 = await shorten()
