@@ -6,7 +6,7 @@
 // Shares through a relay of its own with MCP on (startRelay in harness.mjs), built first with:
 //   cd src-tauri && cargo build -p collab-relay
 // SHOTS=dir saves screenshots.
-import { launch, start, check, done, giveName, startRelay, AGENTS } from './harness.mjs'
+import { launch, start, check, done, giveName, settled, startRelay, AGENTS } from './harness.mjs'
 
 const relay = await startRelay(AGENTS)
 const shots = process.env.SHOTS
@@ -114,7 +114,9 @@ try {
   for (let i = 0; i < 6; i++) await page.keyboard.press('Control+Shift+z')
   await has('Since.')
   check('redo brings it all back around the agent’s', /First line\.\s+From the agent\.\s+Bold line\. Since\./.test(await body()), await body())
-  check('the agent reads the same', /First line\.[^]*From the agent\.[^]*Bold line\. Since\./.test(await claude.call('read_document', { document: doc })))
+  const whole = /First line\.[^]*From the agent\.[^]*Bold line\. Since\./
+  const read = await settled(() => claude.call('read_document', { document: doc }), (t) => whole.test(t))
+  check('the agent reads the same', whole.test(read), read)
 
   // It leaves and comes back.
   await claude.call('leave_document', { document: doc })
@@ -152,8 +154,8 @@ try {
   const asking = await agentAt(url, 'claude-code')
   await asking.call('insert_paragraphs', { document: asked, after: 1, text: 'Asked for.' })
   const text = () => page.evaluate((id) => JSON.parse(window.__collab.tabEngines.get(id).doc.paragraphs()).map((p) => p.text), asked)
-  const settled = (want) => page.waitForFunction(([id, want]) => window.__collab.tabEngines.get(id).doc.paragraphs().includes(want), [asked, want])
-  await settled('Asked for.')
+  const arrived = (want) => page.waitForFunction(([id, want]) => window.__collab.tabEngines.get(id).doc.paragraphs().includes(want), [asked, want])
+  await arrived('Asked for.')
   await page.evaluate((run) => window.__ended({ run, code: 0, stopped: false, reply: 'Done.', error: '' }), runId)
   await all(asked, 'undo')
   check('asking at the caret keeps it too', !(await text()).join().includes('Typed before') && (await text()).join().includes('Asked for.'), JSON.stringify(await text()))
