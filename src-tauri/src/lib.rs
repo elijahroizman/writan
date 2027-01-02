@@ -23,10 +23,12 @@ mod identity;
 mod launch_services;
 #[cfg(target_os = "macos")]
 mod menu;
+mod message_box;
 pub mod ocr;
 mod omarchy;
 mod omarchy_icons;
 mod open_dialog;
+mod popup;
 #[cfg(test)]
 mod prop_tests;
 mod quit;
@@ -190,6 +192,22 @@ fn configure_webview2(window: &tauri::WebviewWindow) {
     });
 }
 
+/// A notification from the system, for what needs the person while another app is in front.
+#[tauri::command]
+fn notify<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    title: String,
+    body: String,
+) -> Result<(), String> {
+    use tauri_plugin_notification::NotificationExt;
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|e| e.to_string())
+}
+
 /// Dark or light for what Windows draws in the window: popup menus, dialogs and WebView2's own
 /// controls. `theme` is None when the app follows the system.
 #[tauri::command]
@@ -282,6 +300,7 @@ pub fn run() {
     };
     let builder = builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init());
     let perf_for_page_load = perf_startup_file.clone();
     let perf_for_setup = perf_startup_file.is_some();
@@ -387,6 +406,9 @@ pub fn run() {
                 frontend::back_to_own(app);
                 return;
             }
+            if popup::clicked(event.id().0.as_str()) {
+                return;
+            }
             let _ = app.emit("menu", event.id().0.as_str());
         })
         .invoke_handler(tauri::generate_handler![
@@ -429,6 +451,11 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             menu::set_menu_shortcuts,
             open_dialog::pick_paths,
+            notify,
+            popup::popup_menu,
+            popup::paste_here,
+            message_box::has_message_box,
+            message_box::message_box,
             spelling::spell_check,
             spelling::spell_suggest,
             spelling::spell_learn,

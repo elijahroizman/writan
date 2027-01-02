@@ -332,22 +332,13 @@ function Viewport({ className, children }: { className?: string; children: React
   )
 }
 
-function Content({ pictureItems }: { pictureItems?: () => MenuEntry[] }) {
-  const { engine, error, zoom, viewport, popups } = useCtx()
+function Content({ pictureItems, textItems }: { pictureItems?: () => MenuEntry[]; textItems?: () => MenuEntry[] }) {
+  const { engine, zoom, viewport, popups } = useCtx()
   const z = useSyncExternalStore(zoom.subscribe, zoom.get)
-  if (error !== null) {
-    return (
-      <div role="alert" style={{ position: 'absolute', inset: 0 }}>
-        <CenterState title="Couldn't open this document">
-          <p className="muted">{error || 'The file could not be read. Try opening another DOCX file.'}</p>
-        </CenterState>
-      </div>
-    )
-  }
   if (!engine) return <CenterState spinner />
   return (
     <>
-      <Pages engine={engine} zoom={z} scroller={() => viewport.current} pictureItems={pictureItems} />
+      <Pages engine={engine} zoom={z} scroller={() => viewport.current} pictureItems={pictureItems} textItems={textItems} />
       {popups.hyperlink?.()}
     </>
   )
@@ -423,6 +414,9 @@ function HyperLink({ onApply, onOpen }: { onApply: () => void; onOpen: (url: str
 export const DocxEditor = { Root, Viewport, Content, HyperLink }
 
 // ── Hooks
+
+/** Why the document couldn't be opened, or null. */
+export const useOpenError = () => useCtx().error
 
 export function useDocxEditor(): WordEngine | null {
   return useCtx().engine

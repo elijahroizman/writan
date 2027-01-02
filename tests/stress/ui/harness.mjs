@@ -507,7 +507,6 @@ export async function appPair(name) {
       await open(a.page, file)
       await ready(a.page)
       await a.page.getByRole('button', { name: 'Share', exact: true }).click()
-      await a.page.getByRole('dialog', { name: 'Share' }).getByRole('button', { name: /Share$/ }).last().click()
       await named(a.page, 'Ada')
       await live(a.page)
       await a.page.keyboard.press('Escape')
@@ -1111,7 +1110,6 @@ export async function appsTogether(name, count) {
       },
       shareIt: async (who) => {
         await page.getByRole('button', { name: 'Share', exact: true }).click()
-        await page.getByRole('dialog', { name: 'Share' }).getByRole('button', { name: 'Share', exact: true }).click()
         await people[i].named(who)
         const ok = await people[i].live()
         await page.keyboard.press('Escape')

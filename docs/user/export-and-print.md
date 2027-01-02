@@ -38,7 +38,7 @@ This takes Word, PowerPoint, Excel, CSV, Markdown, text, picture and PDF files. 
 
 ## Copy for an AI chat
 
-**Copy as Markdown (for LLMs)** in the command palette copies a document's text, with its headings, lists and tables, ready to paste into a chat. It works for every type except pictures and LaTeX.
+**Copy as Markdown** in the command palette copies a document's text, with its headings, lists and tables, ready to paste into a chat. It works for every type except pictures and LaTeX.
 
 ## Print
 

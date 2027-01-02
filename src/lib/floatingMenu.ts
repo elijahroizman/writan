@@ -7,6 +7,7 @@ import type { MenuEntry } from '../components/ui'
 export interface FloatingMenu {
   x: number
   y: number
+  align?: 'end'
   items: MenuEntry[]
 }
 

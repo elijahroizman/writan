@@ -16,7 +16,7 @@ Drag over text to select it. The selection follows reading order, down one colum
 
 **Find** (⌘F) searches the whole document. It also finds words on scanned pages, once Writan has [read them](text-recognition.md).
 
-**Copy as Markdown (for LLMs)** in the command palette (⌘K) copies the text of the whole PDF.
+**Copy as Markdown** in the command palette (⌘K) copies the text of the whole PDF.
 
 ## Mark up a page
 

@@ -751,7 +751,7 @@ async function verifyImageFind(page, real) {
     await waitCount(/^1 of 1$/)
     assert.equal(await recognitions(), before + 1, 'The picture is read once')
     await page.getByRole('button', { name: 'More' }).click()
-    await page.getByRole('button', { name: 'Show Recognized Text' }).click()
+    await page.getByRole('menuitem', { name: 'Show recognized text' }).click()
     await page.locator('.img-ocr-panel textarea').waitFor({ timeout: 60_000 })
     await page.locator('.img-ocr-panel').getByRole('button', { name: 'Close' }).click()
     await find.focus()

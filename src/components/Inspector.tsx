@@ -78,6 +78,7 @@ function BlocksMenu({ kind, offered, anchor, onClose }: { kind: SidebarKind; off
   )
   return (
     <PopoverMenu
+      stays
       anchor={anchor}
       onClose={onClose}
       items={[

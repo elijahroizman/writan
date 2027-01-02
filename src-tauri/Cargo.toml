@@ -20,8 +20,12 @@ tauri-build = { version = "2", features = [] }
 # server runs too.
 writan-server = { path = "server", features = ["zstd"] }
 tauri = { version = "2", features = ["image-png"] }
+# Popup menus (popup.rs): the version Tauri uses, whose own popups don't say when they're gone.
+muda = { version = "0.22", default-features = false, features = ["gtk3"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+# Says who asks to join a shared document while another app is in front (collab/mod.rs).
+tauri-plugin-notification = "2"
 # Native TLS like ureq above: the system trust store, and no ring/rustls to build.
 tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
 tauri-plugin-process = "2"
@@ -75,7 +79,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2 = "0.6"
 # NSSpellChecker: spelling in Word documents and presentations (spelling.rs). NSPasteboard: the
 # files Finder's Services hand over (services.rs). NSWorkspace: persistent bundle icon (icon.rs).
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSSpellChecker", "NSEvent", "NSPasteboard", "NSPasteboardItem", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAlert", "NSButton", "NSControl", "NSView", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSSpellChecker", "NSEvent", "NSPasteboard", "NSPasteboardItem", "NSWorkspace"] }
 # The window's picture (snapshot.rs): WKWebView's snapshot, the same versions wry uses.
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration"] }
 block2 = "0.6"
@@ -113,6 +117,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Console",
     "Win32_System_SystemServices",
     "Win32_System_Variant",
+    "Win32_UI_Controls",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",

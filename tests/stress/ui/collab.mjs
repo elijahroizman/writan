@@ -107,7 +107,7 @@ try {
   const stopped = b.page.locator('.collab-banner')
   await stopped.waitFor()
   check('the guest is told sharing stopped', /Sharing has stopped/.test(await stopped.innerText()), await stopped.innerText())
-  check('the bar offers to save a copy', (await stopped.getByRole('button', { name: 'Save a Copy…' }).count()) === 1)
+  check('the bar offers to save a copy', (await stopped.getByRole('button', { name: 'Save a copy…' }).count()) === 1)
   check('the guest keeps its copy', await b.page.locator('.docx-pages').isVisible() && (await b.page.locator('.dialog').count()) === 0)
 
   // ── PowerPoint

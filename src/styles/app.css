@@ -39,7 +39,7 @@
 
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --chrome: #000000;
+  --chrome: #0a0a0b;
   --panel: #111112;
   --canvas: #111112;
   --raised: #1c1c1f;
@@ -152,13 +152,16 @@ button {
   outline-offset: -2px;
 }
 
-/* Writan draws its own scrollbars (src/lib/scrollbars.ts). A box that sets scrollbar-width gets the web view's back. */
-* {
+/* Writan draws its own scrollbars (src/lib/scrollbars.ts) where the system's aren't thin ones over the
+   edge. A box that sets scrollbar-width gets the web view's back. */
+:root:not([data-scrollbars='system']) *,
+/* Rows of buttons that scroll sideways, which a bar would cover. */
+:is(.tabs-scroll, .img-toolbar, .vp-tabs) {
   scrollbar-width: none;
 }
 
 /* For WebKit before 18.2, which doesn't know scrollbar-width. */
-::-webkit-scrollbar {
+:root:not([data-scrollbars='system']) ::-webkit-scrollbar {
   display: none;
 }
 
@@ -1899,6 +1902,30 @@ button.section-title:hover {
   color: var(--fg-muted);
 }
 
+/* Pictures with their names under them, such as a slide's layouts. */
+.menu.grid.named {
+  gap: 2px;
+  max-height: calc(100vh - 16px);
+}
+
+.menu.grid.named .menu-item {
+  width: 124px;
+  height: auto;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 6px 6px;
+}
+
+.menu.grid.named .label {
+  max-width: 100%;
+  flex: none;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .menu-heading {
   grid-column: 1 / -1;
   padding: 7px 6px 3px;
@@ -2183,18 +2210,6 @@ button.section-title:hover {
   text-decoration: underline;
 }
 
-/* The PDF signature dialog still uses this. Message boxes go through Modal. */
-.dialog-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 300;
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  padding-top: 18vh;
-  background: rgba(0, 0, 0, 0.25);
-}
-
 .dialog {
   width: min(420px, calc(100% - 32px));
   padding: 18px 18px 14px;
@@ -2260,7 +2275,45 @@ button.section-title:hover {
   min-width: 76px;
 }
 
-/* “Don’t Save” stands apart from Cancel and Save. */
+/* What else a dialog can do is at the left. */
+.dialog-more {
+  display: flex;
+  gap: 8px;
+  margin-right: auto;
+}
+
+/* What a dialog asks scrolls in a low window, between its title and its buttons. */
+.style-dialog {
+  max-height: 100%;
+}
+
+.style-dialog.medium {
+  width: min(440px, calc(100% - 32px));
+}
+
+.style-dialog.wide {
+  width: min(560px, calc(100% - 32px));
+}
+
+.style-dialog.large {
+  width: min(640px, calc(100% - 32px));
+}
+
+.style-fields {
+  display: grid;
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.list-columns {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  gap: 16px;
+  min-height: 0;
+}
+
+/* “Don’t save” stands apart from Cancel and Save. */
 .dialog-actions .btn.danger:not(.primary):first-child:not(:nth-last-child(2)) {
   margin-right: auto;
 }

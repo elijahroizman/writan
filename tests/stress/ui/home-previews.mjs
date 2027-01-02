@@ -135,7 +135,7 @@ try {
   // Give the old edit-triggered capture time to run before discarding.
   await page.waitForTimeout(4000)
   await page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab())
-  await page.getByRole('button', { name: 'Don’t Save' }).click()
+  await page.getByRole('button', { name: 'Don’t save' }).click()
   await page.waitForFunction((path) => !window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === path), md)
   check('discarding edits keeps the saved thumbnail', (await stored())[md]?.at === saved.at)
   check('the unlocked PDF stays out of the preview cache', !(await stored())[encrypted])

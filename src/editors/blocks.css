@@ -442,39 +442,8 @@
   height: 25%;
 }
 
-/* A style's settings scroll in a low window, between its title and its buttons. */
-.style-dialog {
-  max-height: calc(100vh - 48px);
-}
-
-.style-dialog.wide {
-  width: min(560px, calc(100% - 32px));
-}
-
-.style-dialog.medium {
-  width: min(440px, calc(100% - 32px));
-}
-
-.list-columns {
-  display: grid;
-  grid-template-columns: 180px minmax(0, 1fr);
-  gap: 16px;
-  min-height: 0;
-}
-
-.style-fields {
-  display: grid;
-  gap: 8px;
-  min-height: 0;
-  overflow-y: auto;
-}
-
 .reference-items {
   height: 200px;
   overflow-y: auto;
   align-content: start;
-}
-
-.style-dialog.large {
-  width: min(640px, calc(100% - 32px));
 }

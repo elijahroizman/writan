@@ -117,7 +117,7 @@ try {
   await waitStored((d) => d.length === 1 && d[0].id === again.id, 'kept copy follows the second reload')
   const closing = ws((w, i) => w.closeTab(i), again.id)
   await dialog.waitFor({ state: 'visible' })
-  await answer('Don’t Save')
+  await answer('Don’t save')
   await closing
   await waitStored((d) => d.length === 0, 'Don’t Save drops the kept copy')
   restored = await reload(1)
@@ -136,7 +136,7 @@ try {
   const before = await remembered()
   await page.evaluate(() => window.__fake.emit('tauri://close-requested', null))
   await dialog.waitFor({ state: 'visible' })
-  await answer('Don’t Save')
+  await answer('Don’t save')
   await page.waitForFunction(() => window.__fake.destroyed)
   await waitStored((d) => d.length === 0, 'quitting after Don’t Save drops the kept copy')
   restored = await reload(0)

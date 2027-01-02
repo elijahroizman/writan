@@ -1,69 +1,5 @@
 import { replayLog } from '../../lib/replay'
-import {
-  AlignCenter,
-  AlignLeft,
-  AlignRight,
-  AlignVerticalJustifyCenter,
-  AlignVerticalJustifyEnd,
-  AlignVerticalJustifyStart,
-  ArrowDownAZ,
-  ArrowDownZA,
-  ArrowUpDown,
-  Baseline,
-  Funnel,
-  Grid2x2,
-  RotateCw,
-  Sheet,
-  Shrink,
-  Table2,
-  ListTree,
-  Snowflake,
-  ClipboardPaste,
-  Copy,
-  Crop,
-  Eye,
-  Image as ImageIcon,
-  Shapes as ShapesIcon,
-  Type,
-  EyeOff,
-  Scissors,
-  ArrowDownToLine,
-  ArrowLeftToLine,
-  ArrowRightToLine,
-  ArrowUpToLine,
-  Activity,
-  Bold,
-  ChartColumn,
-  ExternalLink,
-  Italic,
-  Link,
-  Lock,
-  LockOpen,
-  Merge,
-  MessageSquarePlus,
-  MessageSquareText,
-  Minus,
-  Pencil,
-  Plus,
-  StickyNote,
-  Strikethrough,
-  Subscript,
-  Superscript,
-  Tag,
-  Trash2,
-  Underline,
-  Unlink,
-  WrapText,
-  History,
-  RefreshCw,
-  TableProperties,
-  FunnelX,
-  Settings2,
-  ListPlus,
-  ListMinus,
-  Group as GroupIcon,
-  Ungroup,
-} from 'lucide-react'
+import { AlignCenter, AlignLeft, AlignRight, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd, AlignVerticalJustifyStart, ArrowDownAZ, ArrowDownZA, ArrowUpDown, Baseline, Funnel, Grid2x2, RotateCw, Sheet, Shrink, Table2, ListTree, Snowflake, Eye, Image as ImageIcon, Shapes as ShapesIcon, Type, EyeOff, ArrowDownToLine, ArrowLeftToLine, ArrowRightToLine, ArrowUpToLine, Activity, Bold, ChartColumn, Italic, Lock, LockOpen, Merge, MessageSquarePlus, Minus, Plus, Strikethrough, Subscript, Superscript, Tag, Trash2, Underline, WrapText, FunnelX } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
@@ -72,11 +8,13 @@ import { finishAltText } from '../AltText'
 import { loadImage } from '../pptx/loadImage'
 import { Act, ActGrid, BlockRow, ColorButton, Count, FormatPainter, InspectorBlocks, painterActions, Tools } from '../blocks'
 import { CheckSection } from '../../check/CheckSection'
+import { OpenFailed } from '../../components/OpenFailed'
 import type { MenuEntry } from '../../components/ui'
-import { Button, CenterState, Checkbox, ColorField, IconButton, NumberField, PopoverMenu, Section, SelectField, Switch, TextField, ThemeColorsButton } from '../../components/ui'
+import { Button, CenterState, Checkbox, ColorField, IconButton, inGroups, NumberField, PopoverMenu, Section, SelectField, Switch, TextField, ThemeColorsButton } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
 import type { CellComment, SelectionStats, SortPlan, TableView } from '../../engine/sheets/engine'
 import { forgetCopy, readClipboard } from '../../engine/sheets/clipboard'
+import { copyFrom } from '../../lib/systemMenu'
 import { cellFill, columnName, fillPatch, PROTECTED, SheetsEngine } from '../../engine/sheets/engine'
 import { formatCode } from '../../engine/sheets/formatCode'
 import type { FillLook } from '../../engine/looks'
@@ -97,7 +35,7 @@ import { useFieldSpelling } from '../../lib/fieldSpelling'
 import { usePinchZoom } from '../../lib/pinch'
 import { addressFor } from '../../lib/linkAddress'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
-import { confirmDialog, dirname, isMac, pickImages } from '../../lib/platform'
+import { CANT_LOAD, confirmDialog, dirname, isMac, pickImages } from '../../lib/platform'
 import type { PeekBox } from '../comments'
 import type { CommentActions, DraftComment } from './CommentsPanel'
 import { FONTS } from './fonts'
@@ -116,7 +54,7 @@ import { useTabbedSidebars } from '../../state/settings'
 import { useShared } from '../../collab/useShared'
 import { PeerDots } from '../../collab/cursors'
 import { keyLabel } from '../../lib/keys'
-import { pressedShortcut, shortcutLabel, withKeys } from '../../state/shortcuts'
+import { keysFor, pressedShortcut, withKeys } from '../../state/shortcuts'
 import { keepTyped, useCollab, usePlaces } from '../../collab/state'
 import type { SliceOf, SliceOp } from '../../engine/sheets/slicer'
 import type { SparkOp } from '../../engine/sheets/sparks'
@@ -288,9 +226,7 @@ export default function SheetEditor({ tab, active }: EditorProps) {
   }, [tab.loadId, tab.kind])
   if (error) {
     return (
-      <CenterState title="Couldn’t open this spreadsheet">
-        <p className="muted">{error}</p>
-      </CenterState>
+      <OpenFailed tabId={tab.id} what="workbook" why={error} />
     )
   }
   if (!engine) return <CenterState spinner />
@@ -634,12 +570,12 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             if (engine.disposed || engine.editRevision !== editRevision || draft.current !== pendingDraft) return
             const nextCheck = engine.validate(targetSheet, r, c, text, d?.inPlace, d?.runs)
             if (nextCheck && 'deferred' in nextCheck) {
-              void showDialog({ kind: 'error', title: 'Can’t check this value', message: 'Check your internet connection and try again.', buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+              void showDialog({ kind: 'error', title: 'Can’t check this value', message: CANT_LOAD, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
               return
             }
             commit(text, move)
           },
-          () => void showDialog({ kind: 'error', title: 'Can’t check this value', message: 'Check your internet connection and try again.', buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' }),
+          () => void showDialog({ kind: 'error', title: 'Can’t check this value', message: CANT_LOAD, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' }),
         )
       return
     }
@@ -681,7 +617,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     try {
       await engine.loadCommands()
     } catch {
-      say(title, 'Check your internet connection and try again.')
+      say(title, CANT_LOAD)
       return null
     }
     if (engine.disposed) return null
@@ -728,7 +664,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           const view = engine.pivotAt()
           setPivotDialog({ dialog, view, source: dialog.kind === 'create' ? engine.pivotSource(source) : source, place: `${at}${view?.range.split(':')[0] ?? a1([r0, c0], [r0, c0])}` })
         },
-        () => say('Can’t open that', 'Check your internet connection and try again.'),
+        () => say('Can’t open that', CANT_LOAD),
       )
     },
   }
@@ -799,13 +735,13 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     const picked = pivotPicked(view)
     const change = (...ops: PivotOp[]) => pivots.change(view, ...ops)
     const { focus: [row, col] } = engine.state
-    const items: MenuEntry[] = [{ label: 'Refresh PivotTable', icon: <RefreshCw size={14} />, disabled: !view.live, onSelect: () => change({ do: 'refresh' }) }]
-    if (kind === 'value') items.push({ label: 'Show details', icon: <TableProperties size={14} />, onSelect: () => pivotDetails(view.sheet, row, col) })
-    if (value !== undefined) items.push({ label: 'Value settings…', icon: <Settings2 size={14} />, onSelect: () => pivots.open({ kind: 'value', value }) })
-    if (f) items.push({ label: 'Field settings…', icon: <Settings2 size={14} />, onSelect: () => pivots.open({ kind: 'field', field: field! }) })
+    const items: MenuEntry[] = [{ label: 'Refresh PivotTable', disabled: !view.live, onSelect: () => change({ do: 'refresh' }) }]
+    if (kind === 'value') items.push({ label: 'Show details', onSelect: () => pivotDetails(view.sheet, row, col) })
+    if (value !== undefined) items.push({ label: 'Value settings…', onSelect: () => pivots.open({ kind: 'value', value }) })
+    if (f) items.push({ label: 'Field settings…', onSelect: () => pivots.open({ kind: 'field', field: field! }) })
     if (folded !== undefined) {
       items.push(
-        { label: folded ? 'Expand' : 'Collapse', icon: folded ? <ListPlus size={14} /> : <ListMinus size={14} />, onSelect: () => change({ do: 'fold', field, item, folded: !folded }) },
+        { label: folded ? 'Expand' : 'Collapse', onSelect: () => change({ do: 'fold', field, item, folded: !folded }) },
         { label: folded ? 'Expand all' : 'Collapse all', onSelect: () => change({ do: 'fold', field, item: null, folded: !folded }) },
       )
     }
@@ -819,9 +755,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         { label: across ? 'Move right' : 'Move down', disabled: at < 0 || !after, onSelect: () => change({ do: 'moveItem', field, item, to: after.item }) },
       )
     }
-    if (picked.length > 1) items.push({ label: 'Group these items', icon: <GroupIcon size={14} />, onSelect: () => change({ do: 'group', field, by: { of: 'items', items: picked } }) })
-    else if (f && kind === 'item' && (f.numeric || f.dates || (f.groups && f.groups.of !== 'items'))) items.push({ label: 'Group…', icon: <GroupIcon size={14} />, onSelect: () => pivots.open({ kind: 'group', field: field! }) })
-    if (f?.groups) items.push({ label: 'Ungroup', icon: <Ungroup size={14} />, onSelect: () => change({ do: 'ungroup', field, items: f.groups?.of === 'items' ? picked : null }) })
+    if (picked.length > 1) items.push({ label: 'Group these items', onSelect: () => change({ do: 'group', field, by: { of: 'items', items: picked } }) })
+    else if (f && kind === 'item' && (f.numeric || f.dates || (f.groups && f.groups.of !== 'items'))) items.push({ label: 'Group…', onSelect: () => pivots.open({ kind: 'group', field: field! }) })
+    if (f?.groups) items.push({ label: 'Ungroup', onSelect: () => change({ do: 'ungroup', field, items: f.groups?.of === 'items' ? picked : null }) })
     return items
   }
   useEffect(() => {
@@ -1019,21 +955,21 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           setChartSel(index)
         }
       },
-      () => say('Can’t make a chart', 'Check your internet connection and try again.'),
+      () => say('Can’t make a chart', CANT_LOAD),
     )
   }
   const chartTypeMenu = (x: number, y: number) => {
     preloadChartSvg()
     if (!engine.commandsHere) void engine.loadCommands().catch(() => {})
-    const items: MenuEntry[] = kindsFor(!!engine.pivotAt()).map((k) => ({ label: `${k.label} chart`, icon: k.icon, onSelect: () => insertChart(k.kind) }))
-    if (tabbed) items.push({ label: 'Sparklines…', icon: <Activity size={14} />, separatorBefore: true, onSelect: openSparks })
+    const items: MenuEntry[] = kindsFor(!!engine.pivotAt()).map((k) => ({ label: `${k.label} chart`, onSelect: () => insertChart(k.kind) }))
+    if (tabbed) items.push({ label: 'Sparklines…', separatorBefore: true, onSelect: openSparks })
     setMenu({ x, y, items })
   }
   const chartMenu = (index: number, x: number, y: number) =>
     setMenu({
       x,
       y,
-      items: [{ label: 'Delete chart', icon: <Trash2 size={14} />, danger: true, onSelect: () => (run({ cmd: 'deleteChart', sheet, index }), setChartSel(null), focusCells()) }],
+      items: [{ label: 'Delete chart', danger: true, onSelect: () => (run({ cmd: 'deleteChart', sheet, index }), setChartSel(null), focusCells()) }],
     })
 
   // ── Pictures and shapes
@@ -1054,7 +990,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     if (picked.length) void engine.loadCommands().then(() => setShapesReady(true), cantLoad)
   }, [engine, picked.length > 0])
   const shapes = picked.length ? engine.shapesView(picked) : null
-  const cantLoad = () => say('Can’t change shapes', 'Check your internet connection and try again.')
+  const cantLoad = () => say('Can’t change shapes', CANT_LOAD)
   const selectShapes = (ids: readonly number[]) => {
     flushDraft()
     setShapeSel(ids.length ? ids : NO_SHAPES)
@@ -1205,12 +1141,12 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       x,
       y,
       items: [
-        { label: 'Duplicate', icon: <Copy size={14} />, onSelect: () => duplicateShapes(ids) },
-        ...(ids.length > 1 ? [{ label: 'Group', icon: <GroupIcon size={14} />, onSelect: () => groupShapes('group', ids) }] : []),
-        ...(view?.shapes.some((s) => s.is === 'group') ? [{ label: 'Ungroup', icon: <Ungroup size={14} />, onSelect: () => groupShapes('ungroup', ids) }] : []),
+        { label: 'Duplicate', onSelect: () => duplicateShapes(ids) },
+        ...(ids.length > 1 ? [{ label: 'Group', onSelect: () => groupShapes('group', ids) }] : []),
+        ...(view?.shapes.some((s) => s.is === 'group') ? [{ label: 'Ungroup', onSelect: () => groupShapes('ungroup', ids) }] : []),
         ...LAYER_MENU.map(({ how, label }) => ({ label, disabled: !view?.restack.includes(how), separatorBefore: how === 'front', onSelect: () => void changeShapes({ shape: 'restack', ids: [...ids], how }) })),
-        ...(one?.media ? [{ label: 'Crop', icon: <Crop size={14} />, separatorBefore: true, onSelect: () => startCrop(one) }] : []),
-        { label: 'Delete', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => deleteShapes(ids) },
+        ...(one?.media ? [{ label: 'Crop', separatorBefore: true, onSelect: () => startCrop(one) }] : []),
+        { label: 'Delete', danger: true, separatorBefore: true, onSelect: () => deleteShapes(ids) },
       ],
     })
   }
@@ -1232,7 +1168,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     const [data, to] = one ? ['', name(r0, c0)] : [`${name(r0, c0)}:${name(r1, c1)}`, r0 === r1 ? name(r0, c1 + 1) : `${name(r0, c1 + 1)}:${name(r1, c1 + 1)}`]
     void engine.loadCommands().then(
       () => !engine.disposed && setSparkDialog({ data, to }),
-      () => say('Can’t open that', 'Check your internet connection and try again.'),
+      () => say('Can’t open that', CANT_LOAD),
     )
   }
 
@@ -1266,8 +1202,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         x,
         y,
         items: [
-          { label: 'Clear filter', icon: <FunnelX size={14} />, disabled: !view.filtered || !!view.locked, onSelect: () => changeSlicer(name, view.timeline ? { do: 'range', from: null, to: null } : { do: 'pick', keys: null }) },
-          { label: view.timeline ? 'Delete timeline' : 'Delete slicer', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => changeSlicer(name, { do: 'remove' }) },
+          { label: 'Clear filter', disabled: !view.filtered || !!view.locked, onSelect: () => changeSlicer(name, view.timeline ? { do: 'range', from: null, to: null } : { do: 'pick', keys: null }) },
+          { label: view.timeline ? 'Delete timeline' : 'Delete slicer', danger: true, separatorBefore: true, onSelect: () => changeSlicer(name, { do: 'remove' }) },
         ],
       })
     },
@@ -1280,7 +1216,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     if (!of) return
     void engine.loadCommands().then(
       () => !engine.disposed && setSlicerDialog({ of, name: pivot?.name ?? table!, fields: engine.sliceable(of) }),
-      () => say('Can’t open that', 'Check your internet connection and try again.'),
+      () => say('Can’t open that', CANT_LOAD),
     )
   }
 
@@ -1457,7 +1393,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
 
   /** An item to show each hidden sheet, but not those Excel doesn't offer to show either. */
   const hiddenSheets = (): MenuEntry[] =>
-    engine.sheets.flatMap((s, i) => (s.hidden && !s.veryHidden ? [{ label: `Show “${s.name}”`, icon: <Eye size={14} />, onSelect: () => run({ cmd: 'hideSheet', sheet: i, hide: false }) }] : []))
+    engine.sheets.flatMap((s, i) => (s.hidden && !s.veryHidden ? [{ label: `Show “${s.name}”`, onSelect: () => run({ cmd: 'hideSheet', sheet: i, hide: false }) }] : []))
   const hiddenMenu = (x: number, y: number) => setMenu({ x, y, items: hiddenSheets() })
 
   const sheetMenu = (index: number, x: number, y: number) =>
@@ -1468,9 +1404,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         { label: 'Rename…', onSelect: () => setRenamingSheet(index) },
         ...(index > 0 ? [{ label: 'Move up', onSelect: () => run({ cmd: 'moveSheet', from: index, to: index - 1 }) }] : []),
         ...(index < engine.sheets.length - 1 ? [{ label: 'Move down', onSelect: () => run({ cmd: 'moveSheet', from: index, to: index + 1 }) }] : []),
-        { label: 'Hide sheet', icon: <EyeOff size={14} />, separatorBefore: true, disabled: engine.sheets.filter((s) => !s.hidden).length <= 1, onSelect: () => run({ cmd: 'hideSheet', sheet: index, hide: true }) },
+        { label: 'Hide sheet', separatorBefore: true, disabled: engine.sheets.filter((s) => !s.hidden).length <= 1, onSelect: () => run({ cmd: 'hideSheet', sheet: index, hide: true }) },
         ...hiddenSheets(),
-        { label: 'Delete sheet', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, disabled: engine.sheets.filter((s) => !s.hidden).length <= 1, onSelect: () => run({ cmd: 'deleteSheet', sheet: index }) },
+        { label: 'Delete sheet', danger: true, separatorBefore: true, disabled: engine.sheets.filter((s) => !s.hidden).length <= 1, onSelect: () => run({ cmd: 'deleteSheet', sheet: index }) },
       ],
     })
 
@@ -1484,7 +1420,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         const out = run<{ error?: string } | null>(cmd)
         if (out?.error) void showDialog({ kind: 'info', title, message: out.error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
       },
-      () => say(title, 'Check your internet connection and try again.'),
+      () => say(title, CANT_LOAD),
     )
   }
   const focusCells = () => gridRef.current?.querySelector<HTMLElement>('.sg-input')?.focus({ preventScroll: true })
@@ -1511,7 +1447,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           if ('error' in plan) void showDialog({ kind: 'info', title: 'Can’t sort these cells', message: plan.error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
           else setSortPlan({ plan, col: anchorCol, sheet: targetSheet, range: targetRange })
         },
-        () => say('Can’t sort these cells', 'Check your internet connection and try again.'),
+        () => say('Can’t sort these cells', CANT_LOAD),
       )
     },
     toggleFilter: () => tell('Can’t filter these cells', { cmd: 'toggleFilter', sheet: engine.state.sheet, range: engine.range }),
@@ -1528,7 +1464,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       () => {
         if (engine.editRevision === editRevision && engine.state.sheet === targetSheet) setFilterMenu({ row, col, anchor })
       },
-      () => say('Can’t filter this column', 'Check your internet connection and try again.'),
+      () => say('Can’t filter this column', CANT_LOAD),
     )
   }
 
@@ -1560,7 +1496,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           const error = engine.comment(targetSheet, op)
           if (error) void showDialog({ kind: 'info', title: 'Can’t change the comment', message: error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
         },
-        () => say('Can’t change the comment', 'Check your internet connection and try again.'),
+        () => say('Can’t change the comment', CANT_LOAD),
       )
     },
     post: (text, author) => {
@@ -1576,7 +1512,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         () => {
           comments.cancel()
           keepTyped(tab.id, text)
-          say('Can’t add the comment', 'Check your internet connection and try again.')
+          say('Can’t add the comment', CANT_LOAD)
         },
       )
     },
@@ -1590,19 +1526,19 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     const on = commentAt(engine)
     if (!on) {
       return [
-        { label: 'Add comment', icon: <MessageSquarePlus size={14} />, shortcut: shortcutLabel('xlsx.comment'), separatorBefore: true, onSelect: () => comments.add(false) },
-        { label: 'Add note', icon: <StickyNote size={14} />, shortcut: shortcutLabel('xlsx.note'), onSelect: () => comments.add(true) },
+        { label: 'Add comment', shortcut: keysFor('xlsx.comment'), onSelect: () => comments.add(false) },
+        { label: 'Add note', shortcut: keysFor('xlsx.note'), onSelect: () => comments.add(true) },
       ]
     }
     return [
-      { label: on.note ? 'Edit note' : 'Show comment', icon: on.note ? <Pencil size={14} /> : <MessageSquareText size={14} />, separatorBefore: true, onSelect: () => comments.add(on.note) },
+      { label: on.note ? 'Edit note' : 'Show comment', onSelect: () => comments.add(on.note) },
       ...(on.look
         ? [
-            { label: on.look.shown ? 'Hide note' : 'Always show note', icon: on.look.shown ? <EyeOff size={14} /> : <Eye size={14} />, onSelect: () => comments.run({ do: 'show', on: on.id, shown: !on.look?.shown }) },
-            { label: 'Convert to comment', icon: <MessageSquareText size={14} />, onSelect: () => comments.run({ do: 'convert', on: on.id }) },
+            { label: on.look.shown ? 'Hide note' : 'Always show note', onSelect: () => comments.run({ do: 'show', on: on.id, shown: !on.look?.shown }) },
+            { label: 'Convert to comment', onSelect: () => comments.run({ do: 'convert', on: on.id }) },
           ]
         : []),
-      { label: on.note ? 'Delete note' : 'Delete comment', icon: <Trash2 size={14} />, onSelect: () => comments.run({ do: 'delete', on: on.id }) },
+      { label: on.note ? 'Delete note' : 'Delete comment', onSelect: () => comments.run({ do: 'delete', on: on.id }) },
     ]
   }
   const peek = useCellPeek(engine)
@@ -1635,15 +1571,15 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         if (error) void showDialog({ kind: 'info', title: 'Can’t link to that', message: error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
         else focusCells()
       },
-      () => say('Can’t link to that', 'Check your internet connection and try again.'),
+      () => say('Can’t link to that', CANT_LOAD),
     )
   }
   const linkItems = (): MenuEntry[] => {
     const link = engine.cell?.link
-    if (!link) return [{ label: 'Add link', icon: <Link size={14} />, separatorBefore: true, shortcut: shortcutLabel('xlsx.link'), onSelect: askLink }]
+    if (!link) return [{ label: 'Add link', shortcut: keysFor('xlsx.link'), onSelect: askLink }]
     return [
-      { label: 'Open link', icon: <ExternalLink size={14} />, separatorBefore: true, onSelect: () => openLink(link.address) },
-      ...(link.formula ? [] : [{ label: 'Edit link', icon: <Pencil size={14} />, shortcut: shortcutLabel('xlsx.link'), onSelect: askLink }, { label: 'Remove link', icon: <Unlink size={14} />, onSelect: () => setLink(null) }]),
+      { label: 'Open link', separatorBefore: true, onSelect: () => openLink(link.address) },
+      ...(link.formula ? [] : [{ label: 'Edit link', shortcut: keysFor('xlsx.link'), onSelect: askLink }, { label: 'Remove link', onSelect: () => setLink(null) }]),
     ]
   }
   /** Says where the link under the pointer goes, before anyone opens it. */
@@ -1727,7 +1663,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           ],
         })
       },
-      () => say('Can’t change page breaks', 'Check your internet connection and try again.'),
+      () => say('Can’t change page breaks', CANT_LOAD),
     )
   }
 
@@ -1736,12 +1672,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     flushDraft()
     const input = gridRef.current?.querySelector<HTMLTextAreaElement>('.sg-input')
     if (!input) return
-    input.focus({ preventScroll: true })
-    // The browser copies only with something selected in the field.
-    input.value = ' '
-    input.select()
-    document.execCommand(how)
-    input.value = ''
+    copyFrom(input, how)
   }
   const pasteCells = async (values: boolean) => {
     flushDraft()
@@ -1786,7 +1717,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     const inOne = (rows ? info.rowGroups : info.colGroups)?.some((x) => x.start <= to && x.end >= from)
     const every = from === 0 && to === (rows ? info.rows : info.cols) - 1
     return [
-      { label: `Group ${which}`, icon: <ListTree size={14} />, disabled: every, onSelect: () => tell(`Can’t group these ${what}`, { cmd: 'groupLines', sheet, rows, from, to, group: true }) },
+      { label: `Group ${which}`, disabled: every, onSelect: () => tell(`Can’t group these ${what}`, { cmd: 'groupLines', sheet, rows, from, to, group: true }) },
       { label: `Ungroup ${which}`, disabled: !inOne, onSelect: () => engine.afterCommands(() => run({ cmd: 'groupLines', sheet, rows, from, to, group: false })) },
     ]
   }
@@ -1820,49 +1751,68 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     const items = (rows: boolean, from: number, to: number): MenuEntry[] => {
       const what = rows ? 'rows' : 'columns'
       return [
-        { label: `Hide ${what}`, icon: <EyeOff size={14} />, disabled: rows ? allRows : allCols, onSelect: () => tell(`Can’t hide these ${what}`, { cmd: 'hideLines', sheet, rows, from, to, hide: true }) },
-        { label: `Show hidden ${what}`, icon: <Eye size={14} />, disabled: !g.hidesAny(rows, from, to), onSelect: () => tell(`Can’t show these ${what}`, { cmd: 'hideLines', sheet, rows, from, to, hide: false }) },
+        { label: `Hide ${what}`, disabled: rows ? allRows : allCols, onSelect: () => tell(`Can’t hide these ${what}`, { cmd: 'hideLines', sheet, rows, from, to, hide: true }) },
+        { label: `Show hidden ${what}`, disabled: !g.hidesAny(rows, from, to), onSelect: () => tell(`Can’t show these ${what}`, { cmd: 'hideLines', sheet, rows, from, to, hide: false }) },
         ...groupItems(rows, from, to),
       ]
     }
     return [...(allCols ? items(true, r0, r1) : []), ...(allRows ? items(false, c0, c1) : [])]
   }
 
+  /** What a right-click offers on cells, or on the headings of whole rows and columns. */
   const cellMenu = (x: number, y: number) => {
     if (!engine.commandsHere) void engine.loadCommands().catch(() => {})
     const range = engine.range
-    const sheet = engine.state.sheet
-    const cell = engine.cell
-    const pivot = pivotItems()
+    const { r0, c0, r1, c1 } = range
+    const { sheet, csv } = engine.state
+    const { info } = engine.geometryOf(sheet)
+    const wholeRows = c0 === 0 && c1 === info.cols - 1
+    const wholeCols = r0 === 0 && r1 === info.rows - 1
+    const [tall, wide] = [r1 - r0 + 1, c1 - c0 + 1]
+    // A row's own heading has nothing to do with columns, which would all be picked, and the other way around.
+    const rowItems: MenuEntry[] = wholeCols
+      ? []
+      : [
+          { label: tall > 1 ? `Insert ${tall} rows above` : 'Insert row above', onSelect: () => run({ cmd: 'shiftRows', sheet, at: r0, n: tall }) },
+          { label: tall > 1 ? 'Delete rows' : 'Delete row', onSelect: () => run({ cmd: 'deleteVisibleRows', sheet, from: r0, to: r1 }) },
+        ]
+    const colItems: MenuEntry[] = wholeRows
+      ? []
+      : [
+          { label: wide > 1 ? `Insert ${wide} columns left` : 'Insert column left', onSelect: () => run({ cmd: 'shiftCols', sheet, at: c0, n: wide }) },
+          { label: wide > 1 ? 'Delete columns' : 'Delete column', onSelect: () => run({ cmd: 'shiftCols', sheet, at: c0, n: -wide }) },
+        ]
+    const cells = !wholeRows && !wholeCols
     setMenu({
       x,
       y,
-      items: [
-        ...pivot,
-        { label: 'Cut', icon: <Scissors size={14} />, shortcut: keyLabel('Mod+X'), separatorBefore: pivot.length > 0, onSelect: () => copyCells('cut') },
-        { label: 'Copy', icon: <Copy size={14} />, shortcut: keyLabel('Mod+C'), onSelect: () => copyCells('copy') },
-        { label: 'Paste', icon: <ClipboardPaste size={14} />, shortcut: keyLabel('Mod+V'), onSelect: () => void pasteCells(false) },
-        { label: 'Paste values', icon: <ClipboardPaste size={14} />, shortcut: keyLabel('Mod+Shift+V'), onSelect: () => void pasteCells(true) },
-        { label: 'Insert row above', icon: <ArrowUpToLine size={14} />, separatorBefore: true, onSelect: () => run({ cmd: 'shiftRows', sheet, at: range.r0, n: 1 }) },
-        { label: 'Insert column left', icon: <ArrowLeftToLine size={14} />, onSelect: () => run({ cmd: 'shiftCols', sheet, at: range.c0, n: 1 }) },
-        { label: 'Delete rows', icon: <Minus size={14} />, separatorBefore: true, onSelect: () => run({ cmd: 'deleteVisibleRows', sheet, from: range.r0, to: range.r1 }) },
-        { label: 'Delete columns', icon: <Minus size={14} />, onSelect: () => run({ cmd: 'shiftCols', sheet, at: range.c0, n: -(range.c1 - range.c0 + 1) }) },
-        ...lineItems(),
-        { label: cell?.merged ? 'Unmerge' : 'Merge cells', icon: <Merge size={14} />, separatorBefore: true, onSelect: () => void mergeCells() },
-        ...(engine.state.csv ? [] : [isFrozen() ? { label: 'Unfreeze panes', icon: <Snowflake size={14} />, onSelect: () => freeze(0, 0) } : { ...freezeItem(), icon: <Snowflake size={14} /> }]),
-        ...(engine.state.csv ? [] : [{ label: 'Insert chart…', icon: <ChartColumn size={14} />, separatorBefore: true, onSelect: () => setTimeout(() => chartTypeMenu(x, y)) }]),
-        ...(engine.state.csv ? [] : [...commentItems(), ...linkItems()]),
-        {
-          label: 'History',
-          icon: <History size={14} />,
-          separatorBefore: true,
-          onSelect: () => {
-            const name = engine.sheets[sheet]?.name
-            if (name) showPartHistory(tab.id, { kind: 'range', sheet: name, ...range })
+      items: inGroups([
+        pivotItems(),
+        [
+          { label: 'Cut', shortcut: 'Mod+X', onSelect: () => copyCells('cut') },
+          { label: 'Copy', shortcut: 'Mod+C', onSelect: () => copyCells('copy') },
+          { label: 'Paste', shortcut: 'Mod+V', onSelect: () => void pasteCells(false) },
+          { label: 'Paste values', shortcut: 'Mod+Shift+V', onSelect: () => void pasteCells(true) },
+        ],
+        cells ? [rowItems[0], colItems[0], rowItems[1], colItems[1]] : [...rowItems, ...colItems],
+        lineItems(),
+        [
+          ...(cells ? [{ label: engine.cell?.merged ? 'Unmerge cells' : 'Merge cells', onSelect: () => void mergeCells() }] : []),
+          ...(csv ? [] : [isFrozen() ? { label: 'Unfreeze panes', onSelect: () => freeze(0, 0) } : freezeItem()]),
+          ...(csv || !cells ? [] : [{ label: 'Insert chart…', onSelect: () => setTimeout(() => chartTypeMenu(x, y)) }]),
+        ],
+        csv || !cells ? [] : [...commentItems(), ...linkItems()],
+        [
+          {
+            label: 'History',
+            onSelect: () => {
+              const name = engine.sheets[sheet]?.name
+              if (name) showPartHistory(tab.id, { kind: 'range', sheet: name, ...range })
+            },
           },
-        },
-        { label: 'Clear', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => run({ cmd: 'clear', sheet, range, visible: true }) },
-      ],
+          { label: 'Clear contents', danger: true, onSelect: () => run({ cmd: 'clear', sheet, range, visible: true }) },
+        ],
+      ]),
     })
   }
 
@@ -2040,7 +1990,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           () => {
             if (engine.editRevision === editRevision && engine.state.sheet === targetSheet) setHeaders(engine.pageSetup(targetSheet))
           },
-          () => say('Can’t open headers and footers', 'Check your internet connection and try again.'),
+          () => say('Can’t open headers and footers', CANT_LOAD),
         )
       },
       onMerge: () => void actionsRef.current.mergeCells(),
@@ -3092,7 +3042,7 @@ export const HideLinesActs = memo(function HideLinesActs({ engine, onRun }: { en
         const out = onRun({ cmd: 'hideLines', sheet: targetSheet, rows, from: rows ? r0 : c0, to: rows ? r1 : c1, hide }) as { error?: string } | null
         if (out?.error) void showDialog({ kind: 'info', title, message: out.error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
       },
-      () => void showDialog({ kind: 'info', title, message: 'Check your internet connection and try again.', buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' }),
+      () => void showDialog({ kind: 'info', title, message: CANT_LOAD, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' }),
     )
   }
   return (
@@ -3149,7 +3099,7 @@ export const SheetMetaSection = memo(function SheetMetaSection({
         </>
       )}
       <ActGrid columns={1}>
-        <Act icon={<Tag size={15} />} label="Names…" title="Manage named ranges and formulas" onClick={() => void engine.loadCommands().then(() => setNaming(true), () => void showDialog({ kind: 'info', title: 'Can’t open the names', message: 'Check your internet connection and try again.', buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' }))} />
+        <Act icon={<Tag size={15} />} label="Names…" title="Manage named ranges and formulas" onClick={() => void engine.loadCommands().then(() => setNaming(true), () => void showDialog({ kind: 'info', title: 'Can’t open the names', message: CANT_LOAD, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' }))} />
         <Act
           icon={isProtected ? <LockOpen size={15} /> : <Lock size={15} />}
           label={isProtected ? 'Unprotect sheet' : 'Protect sheet…'}
@@ -3163,7 +3113,7 @@ export const SheetMetaSection = memo(function SheetMetaSection({
                 if (isProtected && !password) onRun({ cmd: 'protect', sheet: targetSheet, draft: { on: false } })
                 else setProtecting(targetSheet)
               },
-              () => void showDialog({ kind: 'info', title: 'Can’t change protection', message: 'Check your internet connection and try again.', buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' }),
+              () => void showDialog({ kind: 'info', title: 'Can’t change protection', message: CANT_LOAD, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' }),
             )
           }}
         />
@@ -3338,7 +3288,7 @@ const TableSectionShell = memo(function TableSectionShell({ engine, onRun, onPiv
                 const out = onRun({ cmd: 'createTable', sheet: targetSheet, range: targetRange })
                 setNote(out && typeof out === 'object' && 'error' in out ? String((out as { error: unknown }).error) : null)
               },
-              () => setNote('Check your internet connection and try again.'),
+              () => setNote(CANT_LOAD),
             )
           }}
         />

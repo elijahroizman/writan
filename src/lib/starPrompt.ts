@@ -68,7 +68,7 @@ async function ask(): Promise<void> {
     message: 'Star it on GitHub to help other people find it.',
     buttons: [
       // Not the star button: a Space or Enter meant for the document mustn't star it.
-      { label: 'Not Now', value: 'no', focus: true },
+      { label: 'Not now', value: 'no', focus: true },
       { label: 'Star on GitHub', value: 'star', primary: true },
     ],
     cancelValue: 'no',

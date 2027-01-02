@@ -210,6 +210,22 @@ export class TextSelection {
     ]
   }
 
+  /** For a right-click: keeps the selection when it's on it, and otherwise picks the word there, if there's one. */
+  pickAt(clientX: number, clientY: number) {
+    const at = this.at(clientX, clientY)
+    const range = at && this.rangeOn(at.page)
+    if (at && range && at.glyph >= range[0] && at.glyph < range[1] && this.over(at, clientX, clientY)) return
+    if (at && this.over(at, clientX, clientY)) this.set(...this.unitAt(at, 'word'))
+    else this.clear()
+  }
+
+  /** Whether the nearest glyph to a point is under it. */
+  private over(at: NonNullable<ReturnType<TextSelection['at']>>, clientX: number, clientY: number): boolean {
+    const loc = this.host.locate(clientX, clientY)
+    const box = glyphBox(at.text, at.glyph)
+    return !!loc && !!box && loc.x >= box.x - 2 && loc.x <= box.x + box.w + 2 && loc.y >= box.y - 2 && loc.y <= box.y + box.h + 2
+  }
+
   mouseDown(e: MouseEvent) {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey) return
     e.preventDefault()

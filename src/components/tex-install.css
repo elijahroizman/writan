@@ -1,23 +1,6 @@
 /* ── Installing TeX, for LaTeX */
 
-.tex-install {
-  width: min(440px, calc(100% - 32px));
-  padding: 20px;
-  border-radius: 12px;
-  background: var(--raised);
-  box-shadow: var(--shadow-pop);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.tex-install h2 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 500;
-}
-
-.tex-install p {
+.tex-install p:not(.dialog-text p) {
   margin: 0;
   line-height: 1.45;
 }
@@ -64,12 +47,6 @@
   align-items: center;
   gap: 8px;
   font-variant-numeric: tabular-nums;
-}
-
-.tex-install-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
 }
 
 .tex-error {

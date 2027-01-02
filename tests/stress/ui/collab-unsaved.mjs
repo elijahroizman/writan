@@ -42,7 +42,6 @@ async function restart() {
 }
 async function shareIt() {
   await a.page.getByRole('button', { name: 'Share', exact: true }).click()
-  await a.page.getByRole('dialog', { name: 'Share' }).getByRole('button', { name: 'Share', exact: true }).click()
   await named(a.page, 'Mia')
   await live(a.page)
   await a.page.keyboard.press('Escape')
@@ -50,7 +49,7 @@ async function shareIt() {
 async function closeUnsaved() {
   void a.page.evaluate(() => window.__workspace.useWorkspace.getState().closeTab())
   const said = await a.page.locator('.dialog').innerText()
-  await a.page.getByRole('button', { name: 'Don’t Save' }).click()
+  await a.page.getByRole('button', { name: 'Don’t save' }).click()
   await settled(() => tabs(a.page), (t) => !t.length)
   return said
 }
@@ -96,7 +95,7 @@ try {
   await restart()
   await a.page.getByText(`Go on sharing “${title}”?`).waitFor()
   await pic(a.page, 'offer')
-  await a.page.getByRole('button', { name: 'Not Now' }).click()
+  await a.page.getByRole('button', { name: 'Not now' }).click()
   await restart()
   await a.page.getByText(`Go on sharing “${title}”?`).waitFor()
   await a.page.getByRole('button', { name: 'Open', exact: true }).click()

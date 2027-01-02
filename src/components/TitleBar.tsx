@@ -1,4 +1,4 @@
-import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FileWarning, FolderOpen, History, Menu, Minus, PanelLeft, PanelRight, Pencil, Plus, Save, SaveOff, Square, Users, X } from 'lucide-react'
+import { Check, CircleAlert, Copy, Menu, Minus, PanelLeft, PanelRight, Plus, Save, SaveOff, Square, Users, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { showDialog } from '../lib/dialogs'
 import { autosaveBlock, retryAutosave, useAutosaveStatus } from '../lib/autosave'
@@ -15,15 +15,15 @@ import type { DocKind } from '../lib/kinds'
 import { commandAvailable, pickSplit, runCommand } from '../App'
 import { keeperOf, useCollab } from '../collab/state'
 import { convertedFrom, newName } from '../lib/oldFormats'
-import { canExportMarkdown, canIncludeInPdfBundle, targetsForKind } from '../lib/convertMeta'
+import { targetsForKind } from '../lib/convertMeta'
 import { showSharePanel, showVersionHistory, useConvertDialog, useRenaming } from '../state/modals'
-import { useRenderReport } from '../state/renderReport'
 import { AgentUndoButton } from './AgentUndoButton'
 import { canShare, ShareButton, ShareFaces } from './ShareButton'
 import { UpdateButton } from './UpdateButton'
 import { warmEditor } from './editorLoader'
 import { usePanels } from './Workbench'
-import { IconButton, KindIcon, Logo, PopoverMenu } from './ui'
+import type { MenuEntry } from './ui'
+import { IconButton, inGroups, KindIcon, Logo, PopoverMenu } from './ui'
 
 interface TabItemProps {
   id: string
@@ -268,33 +268,33 @@ function commandItem(id: string, label: string, separatorBefore = false) {
   }
 }
 
-/** The common commands only, as in the Mac's menus (src-tauri/src/menu.rs): ⌘K has them all. */
+/** The common commands only, as in the Mac's menus (src-tauri/src/menu.rs), which have a Mac's capitals: ⌘K has them all. */
 function appMenuItems() {
   return {
     file: [
-      commandItem('new-tab', 'New Tab'),
+      commandItem('new-tab', 'New tab'),
       commandItem('new', 'New…'),
       commandItem('open', 'Open…'),
       commandItem('save', 'Save', true),
-      commandItem('save-as', 'Save As…'),
+      commandItem('save-as', 'Save as…'),
       commandItem('export-pdf', 'Export as PDF', true),
       commandItem('print', 'Print…'),
-      commandItem('close-tab', 'Close Tab', true),
-      commandItem('reopen-tab', 'Reopen Closed Tab'),
+      commandItem('close-tab', 'Close tab', true),
+      commandItem('reopen-tab', 'Reopen closed tab'),
       commandItem('settings', 'Settings…', true),
       commandItem('quit', 'Exit'),
     ],
     view: [
-      commandItem('command-palette', 'Command Palette…'),
-      commandItem('toggle-left', 'Toggle Sidebar', true),
-      commandItem('toggle-right', 'Toggle Inspector'),
-      commandItem('zoom-in', 'Zoom In', true),
-      commandItem('zoom-out', 'Zoom Out'),
-      commandItem('zoom-reset', 'Reset Zoom'),
-      commandItem('focus-mode', 'Focus Mode', true),
-      commandItem('toggle-fullscreen', 'Full Screen', true),
+      commandItem('command-palette', 'Command palette…'),
+      commandItem('toggle-left', 'Toggle sidebar', true),
+      commandItem('toggle-right', 'Toggle inspector'),
+      commandItem('zoom-in', 'Zoom in', true),
+      commandItem('zoom-out', 'Zoom out'),
+      commandItem('zoom-reset', 'Reset zoom'),
+      commandItem('focus-mode', 'Focus mode', true),
+      commandItem('toggle-fullscreen', 'Full screen', true),
     ],
-    help: [...(isDevCopy ? [] : [commandItem('check-updates', 'Check for Updates…')]), commandItem('join-shared', 'Join a Shared Document…')],
+    help: [...(isDevCopy ? [] : [commandItem('check-updates', 'Check for updates…')]), commandItem('join-shared', 'Join a shared document…')],
   }
 }
 
@@ -403,6 +403,38 @@ export function TitleBar() {
     el.addEventListener('pointerup', onUp)
     el.addEventListener('pointercancel', onUp)
   }, [activate, moveTab])
+
+  /** What a right-click on a tab offers. The command palette has the rest. */
+  const tabItems = (id: string): MenuEntry[] => {
+    const tab = tabs.find((t) => t.id === id)
+    if (!tab) return []
+    const shared = useCollab.getState()[id]
+    // A file on another computer has no folder here to show, and only a server keeps versions.
+    const here = isTauri && !!tab.path && !isRemotePath(tab.path)
+    return inGroups([
+      [
+        ...(canRename(tab) ? [{ label: 'Rename…', onSelect: () => renameTab(id) }] : []),
+        { label: 'Duplicate tab', shortcut: keysFor('duplicate-tab'), onSelect: () => void duplicateTab(id) },
+        ...(split?.includes(id)
+          ? [{ label: 'Close split view', onSelect: () => void splitWith(null) }]
+          : SPLIT_KINDS.has(tab.kind)
+            ? [{ label: 'Open to the side…', onSelect: () => void openBeside(id) }]
+            : []),
+      ],
+      [
+        ...(canShare(id) ? [{ label: shared && !shared.private ? 'Sharing…' : 'Share…', onSelect: () => showSharePanel(id) }] : []),
+        ...(targetsForKind(tab.kind).length ? [{ label: 'Convert file…', onSelect: () => useConvertDialog.getState().openConvert(id) }] : []),
+      ],
+      [
+        ...(here ? [{ label: revealLabel, onSelect: () => void revealInFinder(tab.path!) }] : []),
+        ...(here || isServerPath(tab.path) ? [{ label: 'Version history…', onSelect: () => showVersionHistory(id) }] : []),
+      ],
+      [
+        { label: 'Close tab', shortcut: keysFor('close-tab'), onSelect: () => void closeTab(id) },
+        { label: 'Close other tabs', onSelect: () => void closeOthers(id) },
+      ],
+    ])
+  }
 
   return (
     <header className={`titlebar ${isMac && isTauri ? 'mac' : ''} ${frameless ? 'frameless' : ''} ${frameless && isWindows ? 'windows' : ''} ${isOmarchy ? 'tiled' : ''} ${fullscreen ? 'fullscreen' : ''}`} {...dragRegion}>
@@ -521,7 +553,6 @@ export function TitleBar() {
           items={[
             {
               label: 'Export as PDF…',
-              icon: <FileDown size={14} />,
               onSelect: () => void import('../lib/imageSet').then((m) => m.exportImageSet(tabs.find((t) => t.id === tabMenu.id)!.group!)),
             },
             { label: 'Close tab', shortcut: keysFor('close-tab'), separatorBefore: true, onSelect: () => void closeEntry(tabMenu.id, tabs.find((t) => t.id === tabMenu.id)?.group) },
@@ -529,73 +560,7 @@ export function TitleBar() {
           ]}
         />
       )}
-      {tabMenu && !tabs.find((t) => t.id === tabMenu.id)?.group && (
-        <PopoverMenu
-          anchor={tabMenu}
-          onClose={() => setTabMenu(null)}
-          items={[
-            ...(tabs.some((t) => t.id === tabMenu.id && canRename(t)) ? [{ label: 'Rename…', icon: <Pencil size={14} />, onSelect: () => renameTab(tabMenu.id) }] : []),
-            { label: 'Duplicate tab', icon: <Copy size={14} />, shortcut: keysFor('duplicate-tab'), onSelect: () => void duplicateTab(tabMenu.id) },
-            { label: 'This document looks wrong…', icon: <FileWarning size={14} />, onSelect: () => {
-              useWorkspace.getState().activate(tabMenu.id)
-              useRenderReport.getState().open(tabMenu.id)
-            } },
-            ...(split?.includes(tabMenu.id)
-              ? [{ label: 'Close split view', icon: <Columns2 size={14} />, onSelect: () => void splitWith(null) }]
-              : SPLIT_KINDS.has(tabs.find((t) => t.id === tabMenu.id)?.kind as DocKind)
-                ? [{ label: 'Open to the side…', icon: <Columns2 size={14} />, onSelect: () => void openBeside(tabMenu.id) }]
-                : []),
-            ...(canShare(tabMenu.id)
-              ? [
-                  {
-                    label: useCollab.getState()[tabMenu.id] && !useCollab.getState()[tabMenu.id].private ? 'Sharing…' : isTauri ? 'Share…' : 'Share on your network…',
-                    icon: <Users size={14} />,
-                    onSelect: () => showSharePanel(tabMenu.id),
-                  },
-                ]
-              : []),
-            ...(() => {
-              const t = tabs.find((x) => x.id === tabMenu.id)
-              if (!t) return []
-              const out: { label: string; icon?: React.ReactNode; separatorBefore?: boolean; onSelect(): void }[] = []
-              if (targetsForKind(t.kind).length > 0) {
-                out.push({
-                  label: 'Convert file…',
-                  icon: <ArrowRightLeft size={14} />,
-                  separatorBefore: true,
-                  onSelect: () => useConvertDialog.getState().openConvert(t.id),
-                })
-              }
-              if (canExportMarkdown(t.kind)) {
-                out.push({
-                  label: 'Copy as Markdown (LLM)',
-                  icon: <ClipboardCopy size={14} />,
-                  onSelect: () => void import('../lib/convert').then((m) => m.copyTabAsMarkdown(t.id)),
-                })
-              }
-              if (tabs.some((x) => canIncludeInPdfBundle(x.kind))) {
-                out.push({
-                  label: 'Bundle open files to PDF…',
-                  icon: <FileStack size={14} />,
-                  onSelect: () => useConvertDialog.getState().openBundle(),
-                })
-              }
-              return out
-            })(),
-            // A file on another computer has no folder here to show, and only a server keeps versions.
-            ...(isTauri && tabs.find((t) => t.id === tabMenu.id)?.path && !isRemotePath(tabs.find((t) => t.id === tabMenu.id)?.path)
-              ? [
-                  { label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealInFinder(tabs.find((t) => t.id === tabMenu.id)!.path!) },
-                  { label: 'Version history…', icon: <History size={14} />, onSelect: () => showVersionHistory(tabMenu.id) },
-                ]
-              : isServerPath(tabs.find((t) => t.id === tabMenu.id)?.path)
-                ? [{ label: 'Version history…', icon: <History size={14} />, onSelect: () => showVersionHistory(tabMenu.id) }]
-                : []),
-            { label: 'Close tab', shortcut: keysFor('close-tab'), separatorBefore: true, onSelect: () => void closeTab(tabMenu.id) },
-            { label: 'Close other tabs', onSelect: () => void closeOthers(tabMenu.id) },
-          ]}
-        />
-      )}
+      {tabMenu && !tabs.find((t) => t.id === tabMenu.id)?.group && <PopoverMenu anchor={tabMenu} onClose={() => setTabMenu(null)} items={tabItems(tabMenu.id)} />}
       {menu && (
         <PopoverMenu
           anchor={menu}
@@ -603,8 +568,8 @@ export function TitleBar() {
           items={[
             ...kinds
               .filter((k) => k.create)
-              .map((k) => ({ label: k.create!.title, icon: <KindIcon kind={k.id} />, onIntent: () => warmEditor(k.id), onSelect: () => newDocument(k.id) })),
-            { label: 'Open…', icon: <FolderOpen size={14} />, shortcut: keysFor('open'), onSelect: () => void openDialog(), separatorBefore: true },
+              .map((k) => ({ label: k.create!.title, onIntent: () => warmEditor(k.id), onSelect: () => newDocument(k.id) })),
+            { label: 'Open…', shortcut: keysFor('open'), onSelect: () => void openDialog(), separatorBefore: true },
           ]}
         />
       )}

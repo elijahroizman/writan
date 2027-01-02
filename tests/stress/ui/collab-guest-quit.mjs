@@ -60,7 +60,7 @@ try {
       check(`${kind}: with everything they typed`, back.includes('one') && back.includes('two'), back)
       // Its copy goes with it.
       await ws(() => void window.__workspace.useWorkspace.getState().closeTab(window.__workspace.useWorkspace.getState().tabs[0].id))
-      await page.getByRole('button', { name: 'Don’t Save' }).click()
+      await page.getByRole('button', { name: 'Don’t save' }).click()
       check(`${kind}: and closing it is the end of it`, (await settled(tabs, (t) => !t.length)).length === 0)
       await page.waitForTimeout(200)
     }

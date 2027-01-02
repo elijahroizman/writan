@@ -142,12 +142,12 @@ export function VersionHistory() {
 
   const restore = async () => {
     if (!version) return
-    const bytes = await readVersion(path, version.id).catch((err) => platform.showError(String((err as Error)?.message ?? err)))
+    const bytes = await readVersion(path, version.id).catch((err) => platform.showError(String((err as Error)?.message ?? err), 'Couldn’t read this version'))
     if (!bytes) return
     if (await losesMacros(bytes, path)) {
       const copy = await platform.confirmDialog(`This version has macros, and a .${ext} file can’t hold them. You can open it as a new document and save that with its macros.`, {
         title: 'This version can’t be restored here',
-        okLabel: 'Open a Copy',
+        okLabel: 'Open a copy',
         kind: 'info',
       })
       if (copy) await openCopy(version)

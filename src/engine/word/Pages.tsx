@@ -4,18 +4,19 @@
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MenuEntry } from '../../components/ui'
-import { IconButton, PopoverMenu } from '../../components/ui'
+import { IconButton, inGroups, PopoverMenu } from '../../components/ui'
 import { shrinkPicture } from '../../lib/pictures'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
 import { usePictureDrops } from '../../lib/pictureDrops'
-import { isMac, openExternal, showError, showMessage } from '../../lib/platform'
+import { CANT_LOAD, isMac, openExternal, showError, showMessage } from '../../lib/platform'
 import { pastesPlain, putRich, RICH_CLIPBOARD, type RichPara } from '../../lib/richText'
 import { keyLabel } from '../../lib/keys'
 import { spellingMenu } from '../../lib/spelling'
+import { copyFrom, pasteHere } from '../../lib/systemMenu'
 import { dimming, useFocus } from '../../state/focus'
 import { PeerCaret, PeerSelection, together } from '../../collab/cursors'
 import { tabEngines, usePlaces } from '../../collab/state'
-import { ChevronDown, History } from 'lucide-react'
+import { ChevronDown } from 'lucide-react'
 import { describeChange, lastChange } from '../../lib/partHistory'
 import { showPartHistory } from '../../state/partHistory'
 import { useSettings } from '../../state/settings'
@@ -112,9 +113,11 @@ interface Props {
   scroller: () => HTMLElement | null
   /** What a right-click on the selected picture offers. */
   pictureItems?: () => MenuEntry[]
+  /** What one on the selection or the caret's text offers, besides the clipboard. */
+  textItems?: () => MenuEntry[]
 }
 
-export function Pages({ engine, zoom, scroller, pictureItems }: Props) {
+export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props) {
   const mountRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const caretRef = useRef<HTMLDivElement>(null)
@@ -589,21 +592,47 @@ export function Pages({ engine, zoom, scroller, pictureItems }: Props) {
     return pictureItems()
   }
 
-  // Right-click: what a picture offers, corrections for a misspelled word, and the history of the paragraph.
+  /** Whether a place on screen is on what's selected. */
+  const onSelection = (x: number, y: number) =>
+    [...(mountRef.current?.querySelectorAll('.wp-sel') ?? [])].some((el) => {
+      const r = el.getBoundingClientRect()
+      return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+    })
+
+  const clipboardItems = (): MenuEntry[] => {
+    const { hasSelection, image, drawing } = engine.state
+    const disabled = !hasSelection && !image && !drawing
+    return [
+      { label: 'Cut', shortcut: 'Mod+X', disabled, onSelect: () => inputRef.current && copyFrom(inputRef.current, 'cut') },
+      { label: 'Copy', shortcut: 'Mod+C', disabled, onSelect: () => inputRef.current && copyFrom(inputRef.current, 'copy') },
+      {
+        label: 'Paste',
+        shortcut: 'Mod+V',
+        onSelect: () => {
+          inputRef.current?.focus({ preventScroll: true })
+          void pasteHere((text) => engine.disposed || run({ cmd: 'paste', text, json: null }))
+        },
+      },
+    ]
+  }
+
+  // Right-click: corrections for a misspelled word, the clipboard, and what there is to do with what was clicked.
   const onContextMenu = (e: React.MouseEvent) => {
     const { clientX: x, clientY: y } = e
+    e.preventDefault()
+    const at = pagePoint(x, y)
     const picture = pictureAt(x, y)
     const mark = picture.length ? null : spellingAt(engine, x, y)
+    // As in other apps, it moves the caret there, unless it's on what's selected.
+    if (!picture.length && !mark && !engine.doc.overDrawing(at.page, at.x, at.y) && !onSelection(x, y)) run({ cmd: 'click', page: at.page, x: at.x, y: at.y, extend: false, count: 1 }, false)
+    // The word is selected, so the correction replaces it.
+    if (mark) run({ cmd: 'select', anchor: [mark.path, mark.start], focus: [mark.path, mark.end] }, false)
     const history = historyItem(engine, x, y)
-    const others = [...picture, ...contentsItems(engine, pagePoint(x, y)), ...(history ? [{ ...history, separatorBefore: picture.length > 0 }] : [])]
-    if (!mark && !others.length) return
-    e.preventDefault()
+    const groups = [clipboardItems(), picture, picture.length ? [] : (textItems?.() ?? []), contentsItems(engine, at), history ? [history] : []]
     if (!mark) {
-      setMenu({ x, y, items: others })
+      setMenu({ x, y, items: inGroups(groups) })
       return
     }
-    // The word is selected, as other apps do, so the correction replaces it.
-    run({ cmd: 'select', anchor: [mark.path, mark.start], focus: [mark.path, mark.end] }, false)
     const revision = engine.revision
     void spellingMenu(mark.word, (word) => {
       if (engine.revision !== revision) return
@@ -611,8 +640,7 @@ export function Pages({ engine, zoom, scroller, pictureItems }: Props) {
       run({ cmd: 'insertText', text: word })
     }).then((items) => {
       if (engine.revision !== revision || !mountRef.current) return
-      const all = [...items, ...others.map((item, i) => (i === 0 ? { ...item, separatorBefore: items.length > 0 } : item))]
-      if (all.length) setMenu({ x, y, items: all })
+      setMenu({ x, y, items: inGroups([items, ...groups]) })
     })
   }
 
@@ -1055,7 +1083,7 @@ function edgeWidths({ table, edge, widths, indent, by, alone }: EdgeDrag) {
   return { table, widths: now.map((w) => Math.round(w * TWIPS_PER_PX)), ...(edge === 0 ? { indent: Math.round((indent + by) * TWIPS_PER_PX) } : {}) }
 }
 
-const tableFailed = () => void showError('Check your internet connection and try again.', 'Writan couldn’t change the table')
+const tableFailed = () => void showError(CANT_LOAD, 'Writan couldn’t change the table')
 
 /** A drawing's frame while it's dragged (`grip` null), sized or turned: how it was, where the pointer went down,
  * and where the frame is now. */
@@ -1084,7 +1112,7 @@ function holds({ x, y, w, h, rot }: FrameBox, at: { x: number; y: number }, near
 const placeInside = (engine: WordEngine, { x, y, w, h }: FrameBox) =>
   void engine.loadCommands().then(
     () => engine.disposed || engine.run({ cmd: 'shape', draft: { do: 'place', x, y, w, h } }),
-    () => showError('Check your internet connection and try again.', 'Writan couldn’t move the shape'),
+    () => showError(CANT_LOAD, 'Writan couldn’t move the shape'),
   )
 
 const boxOf = ([, x, y, w, h, rot]: DrawingBox): FrameBox => ({ x, y, w, h, rot })
@@ -1103,7 +1131,6 @@ function paragraphAtPoint(engine: WordEngine, x: number, y: number) {
   return hit
 }
 
-/** "History" for the paragraph at a point, for the right-click menu. */
 /** What can be done with the table of contents under the pointer. */
 function contentsItems(engine: WordEngine, at: { page: number; x: number; y: number }): MenuEntry[] {
   const block = !engine.state.headerFooter && engine.state.note === null ? engine.doc.contentsAt(at.page, at.x, at.y) : undefined
@@ -1125,7 +1152,7 @@ function contentsItems(engine: WordEngine, at: { page: number; x: number; y: num
 const withTables = (engine: WordEngine, then: () => void) =>
   void engine.loadCommands().then(
     () => engine.disposed || then(),
-    () => showError('Check your internet connection and try again.', 'Writan couldn’t change the table'),
+    () => showError(CANT_LOAD, 'Writan couldn’t change the table'),
   )
 
 function removeContents(engine: WordEngine, block: number) {
@@ -1137,11 +1164,12 @@ function updateContents(engine: WordEngine, block: number, pagesOnly: boolean) {
   if (!tables && !indexes && !bibliographies) void showMessage('This table uses options Writan can’t follow, so it was left as it is. Update it in Word.', 'Update table').then(() => engine.focus())
 }
 
+/** "History" for the paragraph at a point, for the right-click menu. */
 function historyItem(engine: WordEngine, x: number, y: number): MenuEntry | null {
   const tabId = tabOf(engine)
   const hit = tabId ? paragraphAtPoint(engine, x, y) : null
   if (!tabId || !hit) return null
-  return { label: 'History', icon: <History size={14} />, onSelect: () => showPartHistory(tabId, { kind: 'paragraph', id: hit.id, text: '' }) }
+  return { label: 'History', onSelect: () => showPartHistory(tabId, { kind: 'paragraph', id: hit.id, text: '' }) }
 }
 
 const REST_MS = 900

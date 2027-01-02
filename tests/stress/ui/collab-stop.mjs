@@ -150,7 +150,7 @@ try {
   const ask = guest.locator('.dialog').filter({ hasText: 'haven’t reached Ada' })
   await ask.waitFor()
   const copy = guest.waitForEvent('download', { timeout: 5000 }).catch(() => null)
-  await ask.getByRole('button', { name: 'Save a Copy…' }).click()
+  await ask.getByRole('button', { name: 'Save a copy…' }).click()
   const saved = await copy
   check('it saves a copy', !!saved, saved?.suggestedFilename())
   check('and then the tab closes', (await settled(() => guest.evaluate(() => window.__closed), (c) => c !== null)) === true)

@@ -4,7 +4,7 @@
 
 import { useEffect } from 'react'
 import { create } from 'zustand'
-import { showError } from '../lib/platform'
+import { CANT_LOAD, showError } from '../lib/platform'
 import type { EngineKind } from './kind'
 import './painter.css'
 
@@ -49,7 +49,7 @@ function withCode(engine: Painted, act: () => boolean): boolean {
   const at = engine.selectionKey
   void engine.loadCommands().then(
     () => void (!engine.disposed && mine === asked && engine.selectionKey === at && act()),
-    () => showError('Check your internet connection and try again.', 'Writan couldn’t load the format painter'),
+    () => showError(CANT_LOAD, 'Writan couldn’t load the format painter'),
   )
   return true
 }

@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Button, Checkbox, IconButton, SelectField, TextField } from '../../components/ui'
-import { Dialog } from '../Dialog'
+import { Dialog } from '../../components/Dialog'
 import type { FilterColumn, FilterCondition, SheetsEngine, SortPlan } from '../../engine/sheets/engine'
 import { columnName } from '../../engine/sheets/engine'
 
