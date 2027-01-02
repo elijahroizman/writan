@@ -145,6 +145,10 @@ commands! {
         #[serde(default)]
         at: Option<u32>,
     },
+    /// Closes the blank page or large gap that `pageGaps` lists for a page.
+    CloseGap {
+        page: usize,
+    },
     /// Merges or splits a table's cells, or changes its columns' widths or header rows.
     TableCells {
         set: serde_json::Value,
@@ -787,6 +791,16 @@ impl WordDoc {
             .map(|s| serde_json::json!({ "path": s.path.0, "pages": s.pages, "fits": s.fits }))
             .collect();
         json(&out)
+    }
+
+    /// For the layout check: the blank pages and large gaps, and what causes each, as
+    /// `[{ page, blank, why, top, bottom, path, count, fixable }]`, or nothing when the code isn't here.
+    #[wasm_bindgen(js_name = pageGaps)]
+    pub fn page_gaps(&mut self) -> Option<String> {
+        self.complete_layout();
+        let mut m = JsMeasurer(&self.host);
+        self.view.layout(&mut m);
+        on_demand::page_gaps(&self.view)
     }
 
     /// For the layout check: each body paragraph's fonts and sizes set on its text, as
@@ -1451,6 +1465,7 @@ impl WordDoc {
             Cmd::ParaFormat { set } => out = serde_json::json!(on_demand::set_para_format(v, &set)),
             Cmd::SaveList { draft } => out = serde_json::json!(on_demand::save_list(v, &draft)),
             Cmd::RestartList { at } => out = serde_json::json!(on_demand::restart_list(v, at)),
+            Cmd::CloseGap { page } => out = serde_json::json!(on_demand::close_gap(v, &mut m, page)),
             Cmd::TableCells { set } => out = serde_json::json!(on_demand::change_cells(v, &mut m, &set)),
             Cmd::TableLook { style, part, on } => {
                 out = serde_json::json!(on_demand::set_table_look(v, style.as_deref(), part.as_deref().map(|p| (p, on))))

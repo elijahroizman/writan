@@ -12,6 +12,8 @@ import { CANT_LOAD, isMac, openExternal, showError, showMessage } from '../../li
 import { pastesPlain, putRich, RICH_CLIPBOARD, type RichPara } from '../../lib/richText'
 import { keyLabel } from '../../lib/keys'
 import { spellingMenu } from '../../lib/spelling'
+import { fixProblem, selectProblem } from '../../check'
+import { gapAt } from '../../check/word'
 import { copyFrom, pasteHere } from '../../lib/systemMenu'
 import { dimming, useFocus } from '../../state/focus'
 import { PeerCaret, PeerSelection, together } from '../../collab/cursors'
@@ -616,7 +618,8 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
     ]
   }
 
-  // Right-click: corrections for a misspelled word, the clipboard, and what there is to do with what was clicked.
+  // Right-click: why a page is blank or ends early, corrections for a misspelled word, the clipboard, and what there is to
+  // do with what was clicked.
   const onContextMenu = (e: React.MouseEvent) => {
     const { clientX: x, clientY: y } = e
     e.preventDefault()
@@ -633,7 +636,14 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
     const history = historyItem(engine, x, y)
     const groups = [clipboardItems(), picture, picture.length ? [] : (textItems?.() ?? []), contentsItems(engine, at), history ? [history] : []]
     if (!mark) {
-      setMenu({ x, y, items: inGroups(groups) })
+      const revision = engine.revision
+      const open = () => {
+        if (engine.revision !== revision || !mountRef.current) return
+        setMenu({ x, y, items: inGroups([picture.length ? [] : gapItems(engine, at), ...groups]) })
+      }
+      // What says why there's a gap loads the first time someone clicks beside the text. The menu doesn't wait long for it.
+      if (engine.commandsHere || picture.length || (e.target as HTMLElement).closest('.docx-page-content span')) open()
+      else void Promise.race([engine.loadCommands(), new Promise((done) => setTimeout(done, GAP_WAIT_MS))]).then(open, open)
       return
     }
     const revision = engine.revision
@@ -1134,6 +1144,34 @@ function paragraphAtPoint(engine: WordEngine, x: number, y: number) {
   return hit
 }
 
+/** Why there's a blank page or a large gap under the pointer, as the layout check says it, and its fix. */
+function gapItems(engine: WordEngine, at: { page: number; x: number; y: number }): MenuEntry[] {
+  const problem = !engine.state.headerFooter && engine.state.note === null ? gapAt(engine, at) : undefined
+  if (!problem) return []
+  const doc = { kind: 'docx', engine } as const
+  const items: MenuEntry[] = [
+    {
+      label: 'Go to it',
+      onSelect: () => {
+        engine.willReveal?.('near')
+        selectProblem(doc, problem)
+        engine.focus()
+      },
+    },
+  ]
+  if (problem.fix) {
+    items.unshift({
+      label: problem.fix,
+      onSelect: () => {
+        fixProblem(doc, problem.id, problem.text)
+        engine.focus()
+      },
+    })
+  }
+  items[0].heading = problem.text
+  return items
+}
+
 /** What can be done with the table of contents under the pointer. */
 function contentsItems(engine: WordEngine, at: { page: number; x: number; y: number }): MenuEntry[] {
   const block = !engine.state.headerFooter && engine.state.note === null ? engine.doc.contentsAt(at.page, at.x, at.y) : undefined
@@ -1176,6 +1214,9 @@ function historyItem(engine: WordEngine, x: number, y: number): MenuEntry | null
 }
 
 const REST_MS = 900
+
+/** How long a right-click waits for the code that explains gaps. */
+const GAP_WAIT_MS = 1000
 
 /**
  * Who last changed the paragraph under the pointer, shown once it rests there: from the file's

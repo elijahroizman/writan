@@ -5,8 +5,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Section } from '../components/ui'
 import { Count } from '../editors/blocks'
-import { checkDocument, fixProblem, selectProblem, type Checked, type Problem } from './index'
+import { checkDocument, checkReady, fixProblem, selectProblem, type Checked, type Problem } from './index'
 import './check.css'
+
+/** The rest of the check works without the code for blank pages. */
+const NO_GAPS = 'Blank pages weren’t checked. Check your internet connection.'
 
 /** How long the document has to stay unchanged before it's checked again. */
 const SETTLE_MS = 800
@@ -21,11 +24,17 @@ export function CheckSection({ doc }: { doc: Checked }) {
 
   const run = () => {
     try {
-      setProblems(checkDocument(docRef.current))
-      setError(null)
+      const d = docRef.current
+      setProblems(checkDocument(d))
+      setError(d.kind === 'docx' && !d.engine.commandsHere ? NO_GAPS : null)
     } catch (err) {
       setError(String((err as Error)?.message ?? err))
     }
+  }
+
+  const start = async () => {
+    await checkReady(doc).catch(() => {})
+    if (docRef.current.engine === engine && !engine.disposed) run()
   }
 
   // Once checked, check again when the document settles after a change. The engine is watched
@@ -71,7 +80,7 @@ export function CheckSection({ doc }: { doc: Checked }) {
   return (
     <Section title="Check" actions={<Count n={problems?.length} />}>
       {problems === null ? (
-        <Button block onClick={run}>
+        <Button block onClick={() => void start()}>
           Check layout
         </Button>
       ) : problems.length === 0 ? (

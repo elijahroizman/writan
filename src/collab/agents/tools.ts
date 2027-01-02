@@ -8,6 +8,7 @@
 import type { SheetsEngine } from '../../engine/sheets/engine'
 import type { SlidesEngine } from '../../engine/slides/engine'
 import type { WordEngine } from '../../engine/word/engine'
+import { type Checked, checkReady } from '../../check'
 import { stripExtension } from '../../lib/kinds'
 import { onMachine } from '../../lib/remote'
 import { useWorkspace } from '../../state/workspace'
@@ -565,8 +566,10 @@ async function runOn(session: AgentSession, copy: Copy, engine: Engine, name: st
       return { ...drawn, text: `${drawn.text}\nDrawn by Writan’s layout engine. When all of it is on screen in the desktop app, this is a screenshot.` }
     }
     case 'check_document':
+      await whileOpen(engine, checkReady({ kind: copy.kind, engine } as Checked).catch((err) => console.warn('[engine]', err)))
       return runCheckTool(name, copy.kind, engine, args)
     case 'fix_problem':
+      await whileOpen(engine, checkReady({ kind: copy.kind, engine } as Checked).catch((err) => console.warn('[engine]', err)))
       answer = runCheckTool(name, copy.kind, engine, args)
       break
     case 'wait_for_changes': {

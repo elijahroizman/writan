@@ -13,6 +13,8 @@ export type ProblemKind =
   | 'widow'
   | 'orphan'
   | 'empty-heading'
+  | 'blank-page'
+  | 'large-gap'
   | 'number-as-text'
   | 'broken-reference'
   | 'title-style'

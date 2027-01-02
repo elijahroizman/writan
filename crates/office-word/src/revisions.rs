@@ -919,7 +919,7 @@ fn resolve_blocks(
 
 /// Whether a paragraph's mark was inserted, and whether it was deleted (both, when one author
 /// deleted a mark another inserted).
-fn mark_changes(p: &Paragraph) -> (bool, bool) {
+pub(crate) fn mark_changes(p: &Paragraph) -> (bool, bool) {
     let Some(rpr) = p.origin.get().and_then(|o| o.child(ns::W, "pPr")).and_then(|ppr| ppr.child(ns::W, "rPr")) else {
         return (false, false);
     };

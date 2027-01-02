@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Builds the layout check's samples (tests/stress/samples/L1-layout-check.*): one of each
-problem the check finds, for tests/stress/ui/layout-check.mjs.
+"""Builds the layout check's samples (tests/stress/samples/L1-layout-check.* and L1-page-gaps.docx):
+one of each problem the check finds, for tests/stress/ui/layout-check.mjs and page-gaps.mjs.
 
 Needs python-pptx, python-docx and openpyxl:
   uv run --with python-pptx --with python-docx --with openpyxl tests/stress/gen/layout-check-samples.py
@@ -10,6 +10,7 @@ from pathlib import Path
 
 import openpyxl
 from docx import Document
+from docx.enum.table import WD_ROW_HEIGHT_RULE
 from docx.shared import Pt
 from pptx import Presentation
 from pptx.dml.color import RGBColor
@@ -79,6 +80,38 @@ def document() -> None:
     doc.save(OUT / "L1-layout-check.docx")
 
 
+def page_gaps() -> None:
+    """Pages that are blank or end early. Tables of an exact height fill them, so the fonts hardly matter."""
+    doc = Document()
+    section = doc.sections[0]
+    section.page_width, section.page_height = Pt(612), Pt(792)
+    section.top_margin = section.bottom_margin = section.left_margin = section.right_margin = Pt(72)
+    text = "This paragraph is running text that goes on over a few lines of the page, as most paragraphs in a report do. "
+
+    def rows(*heights: int) -> None:
+        table = doc.add_table(rows=len(heights), cols=2, style="Table Grid")
+        for row, height in zip(table.rows, heights):
+            row.height, row.height_rule = Pt(height), WD_ROW_HEIGHT_RULE.EXACTLY
+
+    # Page 1 ends early: the short paragraphs after the table stay with the next.
+    doc.add_heading("Report", level=1)
+    rows(170, 170)
+    for n in range(10):
+        doc.add_paragraph(f"Kept {n + 1}. {text}").paragraph_format.keep_with_next = True
+    doc.add_paragraph(text * 3)
+    # Page 3 has only a second break, and page 4 ends at one between running text.
+    doc.add_page_break()
+    doc.add_page_break()
+    doc.add_paragraph(text * 3)
+    doc.add_page_break()
+    doc.add_paragraph(text * 3)
+    doc.add_page_break()
+    # Page 6 is full, which leaves page 7 the empty paragraph after the table.
+    rows(320, 320)
+    doc.add_paragraph()
+    doc.save(OUT / "L1-page-gaps.docx")
+
+
 def workbook() -> None:
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -95,4 +128,5 @@ def workbook() -> None:
 if __name__ == "__main__":
     deck()
     document()
+    page_gaps()
     workbook()

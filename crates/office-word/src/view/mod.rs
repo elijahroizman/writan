@@ -26,6 +26,7 @@ mod list_make;
 pub mod math;
 pub(crate) mod notes;
 pub mod on_demand;
+mod page_gaps;
 mod paginate;
 mod painter;
 mod painter_cells;
@@ -3566,6 +3567,8 @@ mod index_tests;
 mod layout_tests;
 #[cfg(test)]
 mod list_tests;
+#[cfg(test)]
+mod page_gaps_tests;
 #[cfg(test)]
 mod painter_tests;
 #[cfg(test)]
