@@ -862,7 +862,12 @@ fn resolve_blocks(
                     // (A page break put in before a paragraph is in one of its own, which goes without a trace.)
                     if broken {
                         n.content.splice(0..0, p.content);
-                    } else if ins && !accept && !del && p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "rPr", "ins"])).is_some() {
+                    } else if ins
+                        && !accept
+                        && !del
+                        && !adds_nothing(&p, n)
+                        && p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "rPr", "ins"])).is_some()
+                    {
                         // An inserted paragraph mark rejected: the paragraph it was added
                         // to (a heading Enter was pressed after) keeps its properties, and
                         // takes the next one's mark changes, being its end now.
@@ -915,6 +920,19 @@ fn resolve_blocks(
         i += 1;
     }
     Ok(())
+}
+
+/// Whether `p`, which goes, is empty and has nothing of its own that the paragraph after it hasn't: one that was put in
+/// before that. Then the one after it stays as it is, rather than `p` with its text.
+fn adds_nothing(p: &Paragraph, next: &Paragraph) -> bool {
+    let of = |p: &Paragraph| -> Vec<Element> {
+        let all = p.origin.get().and_then(|o| o.child(ns::W, "pPr")).into_iter().flat_map(|pr| pr.elements());
+        all.filter(|e| !e.is(ns::W, "rPr") && !e.is(ns::W, "sectPr")).cloned().collect()
+    };
+    p.content.is_empty() && p.props == next.props && {
+        let there = of(next);
+        of(p).iter().all(|e| there.iter().any(|t| t.same_content(e)))
+    }
 }
 
 /// Whether a paragraph's mark was inserted, and whether it was deleted (both, when one author

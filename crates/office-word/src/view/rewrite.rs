@@ -188,6 +188,12 @@ struct Change {
     at: u32,
     after: Option<usize>,
     text: Vec<Run>,
+    /// It takes paragraphs out from the start of the first, so what's left is the one with this number.
+    leaves: Option<usize>,
+    /// It puts paragraphs in before one, which stays what it is.
+    before: bool,
+    /// They go in after what says that a page starts there, so now it's the first of them that starts it.
+    paged: bool,
 }
 
 /// Whether an agent doesn't see something in a paragraph's content: a mark, or what's deleted already.
@@ -232,7 +238,7 @@ impl WordView {
             return Err(Refusal::Prompt(old.tokens.iter().map(|t| t.text.as_str()).collect()));
         }
         let (new, hunks) = compare(&old, &draft.lines)?;
-        let ends = old.ends(&new, &hunks);
+        let (first_new, ends) = old.ends(&new, &hunks);
         let mut out = Rewritten::default();
         let plan = old.plan(&new, hunks, &mut out)?;
         for c in plan.iter().filter(|c| c.text.iter().any(|r| r.text.contains('\n'))) {
@@ -272,7 +278,7 @@ impl WordView {
         out.end = (draft.to + list(self)).saturating_sub(count).max(draft.from);
         let mut at = draft.from;
         let mut now = 0;
-        out.lines.push(Some((at, at, false)));
+        out.lines.push(Some((at, at, first_new)));
         for end in ends {
             match end {
                 End::Soft => out.lines.push(None),
@@ -420,6 +426,9 @@ impl WordView {
     fn make(&mut self, draft: &Rewrite, old: &Old, c: &Change) {
         let mut e = Edit::default();
         let mut caret = old.pos(draft, c.at);
+        let was = |v: &WordView, path: &Path| pos::para(v.blocks(StoryId::Body), path).cloned().unwrap_or_default();
+        let first = old.pos(draft, c.pieces.first().map_or(c.at, |p| p.start)).path;
+        let own = was(self, &c.leaves.map_or(first.clone(), |i| old.pos(draft, old.starts[i]).path));
         for (k, piece) in c.pieces.iter().enumerate().rev() {
             let sel = Selection { anchor: old.pos(draft, piece.start), focus: old.pos(draft, piece.end) };
             self.sel = Selection::caret(sel.anchor.clone());
@@ -435,6 +444,35 @@ impl WordView {
         }
         if e.splices.is_empty() {
             return;
+        }
+        // Joining and splitting leave a paragraph's own look with the text that's first.
+        let like = |to: &mut Paragraph, p: &Paragraph| (to.props, to.mark, to.origin) = (p.props.clone(), p.mark.clone(), p.origin.clone());
+        let tracking = self.tracking();
+        if c.leaves.is_some() && !tracking {
+            let s = edit::change_para(self.blocks_mut(StoryId::Body), &first, |p| like(p, &own));
+            fold(&mut e.splices, s.into_iter().collect());
+        } else if c.before && caret.path != first {
+            let new = was(self, &caret.path);
+            let root = self.blocks_mut(StoryId::Body);
+            let a = edit::change_para(root, &first, |p| {
+                let inserted = super::track::mark_changes(p).0;
+                // (With what starts a page it's the one that stays when this is rejected, so it has all of it.)
+                like(p, if tracking && c.paged { &own } else { &new });
+                if let Some(mut o) = p.origin.get().filter(|_| tracking && c.paged).cloned() {
+                    o.remove_attr(ns::W14, "paraId");
+                    p.origin = Origin::new(o);
+                }
+                super::section_edit::set_section_end(p, None);
+                if let Some(c) = &inserted {
+                    super::track::set_mark_change(p, Some(("ins", c)));
+                }
+                set_starts_page(p, starts_page(&own) && c.paged);
+            });
+            let b = edit::change_para(root, &caret.path, |p| {
+                like(p, &own);
+                set_starts_page(p, starts_page(&own) && !c.paged);
+            });
+            fold(&mut e.splices, a.into_iter().chain(b).collect());
         }
         // A step of its own: with the others it would be one from the first to the last.
         self.history.part();
@@ -477,6 +515,23 @@ impl WordView {
     }
 }
 
+fn starts_page(p: &Paragraph) -> bool {
+    p.origin.get().is_some_and(|o| o.path(ns::W, &["pPr", "pageBreakBefore"]).is_some_and(crate::on_off))
+}
+
+fn set_starts_page(p: &mut Paragraph, on: bool) {
+    if starts_page(p) == on {
+        return;
+    }
+    let mut o = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
+    let pr = o.child_or_insert(ns::W, "pPr");
+    pr.remove_children(ns::W, "pageBreakBefore");
+    if on {
+        pr.place(Element::new(ns::W, "pageBreakBefore"), office_core::formats::docx::PPR);
+    }
+    p.origin = Origin::new(o);
+}
+
 /// Adds splices to the ones of the same change, as one where they're in the same place.
 fn fold(splices: &mut Vec<Splice>, more: Vec<Splice>) {
     for s in more {
@@ -497,22 +552,54 @@ enum End {
 }
 
 impl Old {
-    /// The ends of the lines there are and were, in order.
-    fn ends(&self, new: &[Token], hunks: &[Hunk]) -> Vec<End> {
+    /// The ends of the lines there are and were, in order, and whether the first line is a new paragraph.
+    fn ends(&self, new: &[Token], hunks: &[Hunk]) -> (bool, Vec<End>) {
         let ends = |t: &[Token], what: End| {
             let all = t.iter().filter(|t| t.text == "\n" && !(what == End::Gone && t.soft));
             all.map(|t| if t.soft { End::Soft } else { what }).collect::<Vec<_>>()
         };
         let mut out = Vec::new();
+        let mut first_new = false;
         let mut at = 0;
         for h in hunks {
             out.extend(ends(&new[at..h.new.start], End::Kept));
             out.extend(ends(&self.tokens[h.old.clone()], End::Gone));
-            out.extend(ends(&new[h.new.clone()], End::New));
+            let mut come = ends(&new[h.new.clone()], End::New);
+            if self.goes_before(h, &new[h.new.clone()]) {
+                // The line these start in is the new one, and the one after them was there.
+                match out.iter_mut().rev().find(|e| matches!(e, End::Kept | End::New)) {
+                    Some(end) => *end = End::New,
+                    None => first_new = true,
+                }
+                come.last_mut().into_iter().for_each(|end| *end = End::Kept);
+            }
+            out.extend(come);
             at = h.new.end;
         }
         out.extend(ends(&new[at..], End::Kept));
-        out
+        (first_new, out)
+    }
+
+    /// Whether nothing an agent reads as text is before a token in its paragraph.
+    fn first_in_line(&self, token: usize) -> bool {
+        let before = self.tokens[..token].iter().rev().find(|t| !t.at.is_empty());
+        before.is_none_or(|t| t.text == "\n" && !t.soft)
+    }
+
+    /// Whether a hunk puts whole paragraphs in before one that stays.
+    fn goes_before(&self, h: &Hunk, new: &[Token]) -> bool {
+        let stays = self.tokens.get(h.old.end).is_some_and(|t| t.text != "\n");
+        h.old.is_empty() && stays && new.last().is_some_and(|t| t.text == "\n") && self.first_in_line(h.old.start)
+    }
+
+    /// For a hunk that takes whole paragraphs out, or all there is before some text in another: which one that leaves.
+    fn leaves(&self, h: &Hunk, stays: &[bool]) -> Option<usize> {
+        let old = &self.tokens[h.old.clone()];
+        let whole = old.last().is_some_and(|t| t.text == "\n" && !t.soft) || self.tokens.get(h.old.end).is_some_and(|t| t.text != "\n");
+        let all = h.new.is_empty() && old.iter().zip(stays).all(|(t, stays)| !stays || t.at.is_empty());
+        let end = self.starts.partition_point(|&s| s <= old.last().map_or(0, |t| t.at.end)) - 1;
+        let joins = old.iter().any(|t| t.text == "\n" && !t.soft);
+        (joins && whole && all && self.first_in_line(h.old.start)).then_some(end)
     }
 
     fn pos(&self, draft: &Rewrite, at: u32) -> Pos {
@@ -580,9 +667,20 @@ impl Old {
         if let Some(cut) = self.cut.get(word) {
             return cut.clone();
         }
-        let tail = self.cut.iter().filter_map(|(w, at)| at.last().map(|&at| &w[at..])).find(|tail| {
-            tail.starts_with(['\'', '’']) && word.len() > tail.len() && word.ends_with(tail) && !self.tokens.iter().any(|t| t.text == word)
-        });
+        if self.tokens.iter().any(|t| t.text == word) {
+            return Vec::new();
+        }
+        // (Or like "3.1", when only the 3 is a field.)
+        let alone = |rest: &str| rest.chars().next().is_some_and(|c| !c.is_alphanumeric());
+        let heads = self.cut.iter().filter_map(|(w, at)| at.first().map(|&at| &w[..at]));
+        if let Some(head) = heads.filter(|head| word.strip_prefix(head).is_some_and(alone)).max_by_key(|head| head.len()) {
+            return vec![head.len()];
+        }
+        let tail = self
+            .cut
+            .iter()
+            .filter_map(|(w, at)| at.last().map(|&at| &w[at..]))
+            .find(|tail| tail.starts_with(['\'', '’']) && word.len() > tail.len() && word.ends_with(tail));
         tail.map(|tail| word.len() - tail.len()).into_iter().collect()
     }
 
@@ -613,9 +711,11 @@ impl Old {
                 }
             }
         }
+        // (It can be there as text someone wrote.)
+        let written: String = self.tokens.iter().filter(|t| t.thing.is_none()).map(|t| t.text.as_str()).collect();
         for text in &coming {
             for kind in ["[footnote ", "[endnote ", "[picture]", "[picture, ", PAGE_BREAK, COLUMN_BREAK] {
-                if let Some(at) = text.find(kind) {
+                if let Some(at) = text.find(kind).filter(|_| !written.contains(kind)) {
                     let to = text[at..].find(']').map_or(text.len(), |n| at + n + 1);
                     return Err(Refusal::Unknown(text[at..to].to_string()));
                 }
@@ -690,15 +790,34 @@ impl Old {
                 said.push(thing.says.clone());
             }
             // (The space beside what stays was there for it.)
-            if deletes && !only && !has_text(old) && stays.iter().any(|s| *s) {
+            let space = |t: &Token| t.text.chars().all(|c| matches!(c, ' ' | '\u{A0}'));
+            let stay = |(t, stays): (&Token, &bool)| *stays && !t.at.is_empty();
+            let spaces = old.iter().all(|t| t.thing.is_some() || space(t));
+            if deletes && !only && spaces && old.iter().zip(&stays).any(stay) {
                 continue;
             }
             let pieces = self.pieces(h, &stays);
             let (at, after) = self.place(h, &pieces, &coming[k]);
             let links: Vec<_> = moved.iter().filter(|m| m.0 == k).map(|m| (m.1.clone(), m.2)).collect();
-            changes.push(Change { text: self.looking(h, &coming[k], links), pieces, at, after });
+            let (leaves, before) = (self.leaves(h, &stays), self.goes_before(h, &new[h.new.clone()]));
+            let paged = h.old.start.checked_sub(1).is_some_and(|i| self.tokens[i].at.is_empty());
+            let mut text = self.looking(h, &coming[k], links);
+            // New paragraphs after one that's all new aren't in a bookmark that's around it.
+            let rest = pieces.last().and_then(|p| self.past_bookmark(h, p.end)).map(|to| (to, cut_line(&mut text)));
+            changes.push(Change { leaves, before, paged, text, pieces, at, after });
+            if let Some((at, text)) = rest.filter(|(_, text)| !text.is_empty()) {
+                changes.push(Change { leaves: None, before: false, paged: false, text, pieces: Vec::new(), at, after: None });
+            }
         }
         Ok(changes)
+    }
+
+    /// Where the last bookmark ends that's between a place and the end of its paragraph, if a hunk reaches that.
+    fn past_bookmark(&self, h: &Hunk, from: u32) -> Option<u32> {
+        let ends = self.tokens.get(h.old.end).is_none_or(|t| t.text == "\n" && !t.soft);
+        let to = self.tokens.get(h.old.end).map_or(self.end, |t| t.at.start);
+        let marks = self.hidden.iter().rev().filter(|(m, kind)| *kind == Hidden::BookmarkEnd && holds(&(from..to), m));
+        marks.map(|(m, _)| m.end).next().filter(|_| ends)
     }
 
     /// The paragraph a token is in.
@@ -867,6 +986,18 @@ fn word_in(text: &str, words: &str) -> Option<usize> {
     let apart = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
     let found = text.match_indices(words).map(|(at, _)| at);
     found.into_iter().find(|&at| apart(text[..at].chars().next_back()) && apart(text[at + words.len()..].chars().next()))
+}
+
+/// Takes the text from the first line feed on out of some runs.
+fn cut_line(text: &mut Vec<Run>) -> Vec<Run> {
+    let Some((i, at)) = text.iter().enumerate().find_map(|(i, r)| Some((i, r.text.find('\n')?))) else { return Vec::new() };
+    let mut rest = text.split_off(i);
+    if at > 0 {
+        let line = Run { text: rest[0].text[..at].to_string(), ..rest[0].clone() };
+        rest[0].text.drain(..at);
+        text.push(line);
+    }
+    rest
 }
 
 /// How a run looks, with the markup of it that isn't read, but not that it's a change.
@@ -1097,7 +1228,12 @@ fn tidied(old: &Old, new: &[Token], kept: Vec<(usize, usize)>) -> Vec<Hunk> {
         let size = sum(between);
         let small = |h: &Hunk| size <= sum(&old.tokens[h.old.clone()]).max(sum(&new[h.new.clone()]));
         let share = share(last.old.end);
-        let few = share < 0.3 || share < 0.5 && small(last) && small(h) && !odd(last) && !odd(h);
+        // (Words in a link are told by what stays on both sides of them, so they don't go with others' changes.)
+        let apart = old.holders.iter().any(|c| {
+            let within = |h: &Hunk| !h.old.is_empty() && old.tokens[h.old.clone()].iter().all(|t| holds(&c.at, &t.at));
+            within(last) != within(h)
+        });
+        let few = share < 0.3 || share < 0.5 && small(last) && small(h) && !odd(last) && !odd(h) && !apart;
         let joins = !between.iter().any(stands_out) && (size == 0 || few);
         if joins {
             (last.old.end, last.new.end) = (h.old.end, h.new.end);

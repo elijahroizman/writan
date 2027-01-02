@@ -231,6 +231,17 @@ fn new_words_look_like_the_ones_around_them() {
         (p(&[b("Total cost"), r(" of it")].concat()), "Total yearly cost of it", "*Total yearly cost* of it|"),
         // Most of what's replaced wasn't bold.
         (p(&[r("It "), b("is"), r(" expected"), r(" soon")].concat()), "It comes soon", "It comes soon|"),
+        // Changes beside a link aren't part of its words, and its own are.
+        (
+            p(&[r("Send it to "), link("Bob Jones"), r(" by Friday.")].concat()),
+            "Send it to Ann Smith by Monday.",
+            "Send it to <Ann Smith> by Monday.|",
+        ),
+        (
+            p(&[r("Read "), link("the guide"), r(" before signing.")].concat()),
+            "Read our manual before you sign.",
+            "Read <our manual> before you sign.|",
+        ),
         // A link that's moved takes its address along.
         (
             p(&[link("The site"), r(" has more about all this.")].concat()),
@@ -303,6 +314,24 @@ fn what_the_new_text_leaves_out_stays_where_its_place_is_certain() {
 }
 
 #[test]
+fn what_goes_beside_something_that_stays_goes() {
+    for (body, new, says) in [
+        (vec![r("Costs rose"), note(1), r(", then fell.")], "Costs rose then fell.", "Costs rose^1 then fell.|"),
+        (vec![r("Cost ("), note(1), r(") rose")], "Cost rose", "Cost ^1rose|"),
+        (vec![r("Figure "), field("SEQ a", "3"), r(".1 shows it")], "Figure 3.2 shows it", "Figure {:3}.2 shows it|"),
+        (vec![r("Put [picture] here")], "Insert your own [picture] somewhere nice", "Insert your own [picture] somewhere nice|"),
+    ] {
+        becomes(&mut open(&p(&body.concat())), new, says);
+    }
+    let paged = "<w:p><w:pPr><w:pageBreakBefore/></w:pPr>";
+    becomes(&mut open(&format!("{paged}{}</w:p>", r("- Chapter"))), "Chapter", "Chapter|");
+    // So does the end of a paragraph, and the lines after it know where they are.
+    let body = [p(&[r("Costs rose"), note(1)].concat()), p(&r(" and fell")), p(&r("The end"))].concat();
+    let done = becomes(&mut open(&body), "Costs rose and dropped\nThe end", "Costs rose^1 and dropped|The end|");
+    assert_eq!(done.lines, [Some((0, 0, false)), Some((1, 1, false))]);
+}
+
+#[test]
 fn what_cant_be_kept_is_refused() {
     let sdt = |pr: &str, inside: &str| format!("<w:sdt><w:sdtPr>{pr}</w:sdtPr><w:sdtContent>{inside}</w:sdtContent></w:sdt>");
     let noted = p(&[r("The costs"), note(1), r(" rise now"), note(2), r(".")].concat());
@@ -368,8 +397,25 @@ fn a_page_setting_isnt_text() {
     // The setting goes where the new text has it.
     let mut v = open(&body);
     becomes(&mut v, "[page break]One\nChapter 2", "One|Chapter 2|");
-    let starts = |i: usize| matches!(&v.body()[i], Block::Paragraph(p) if v.starts_page(p));
-    assert_eq!([0, 1].map(starts), [true, false]);
+    let starts = |v: &WordView| v.body().iter().map(|b| matches!(b, Block::Paragraph(p) if v.starts_page(p))).collect::<Vec<_>>();
+    assert_eq!(starts(&v), [true, false]);
+    for tracking in [false, true] {
+        for (new, says) in [("[page break]Intro\nChapter 2", [false, true, false]), ("Intro\n[page break]Chapter 2", [false, false, true])]
+        {
+            let mut v = open(&body);
+            if tracking {
+                tracked(&mut v);
+            }
+            rewrite(&mut v, 1, 1, new).unwrap();
+            assert_eq!((read(&v).as_str(), starts(&v)), ("One\nIntro\nChapter 2", says.to_vec()), "{tracking} {new}");
+            if tracking {
+                v.resolve_revisions(false);
+            } else {
+                v.undo();
+            }
+            assert_eq!((read(&v).as_str(), starts(&v)), ("One\nChapter 2", vec![false, true]), "{tracking} {new}");
+        }
+    }
     assert_eq!(rewrite(&mut open(&body), 0, 0, "One[page break]"), Err(Refusal::Unknown("[page break]".into())));
     assert_eq!(rewrite(&mut open(&body), 0, 0, "One [picture]"), Err(Refusal::Unknown("[picture]".into())));
 }
@@ -394,6 +440,10 @@ fn marks_nobody_sees_stay() {
     // A new paragraph beside it isn't part of it.
     becomes(&mut open(&titled), "Results\nNew one", "(Results)|New one|");
     becomes(&mut open(&titled), "New one\nResults", "New one|(Results)|");
+    becomes(&mut open(&titled), "Findings\nA new paragraph", "(Findings)|A new paragraph|");
+    let mut v = open(&titled);
+    tracked(&mut v);
+    becomes(&mut v, "Findings\nA new paragraph", "([-Results][+Findings])[+|][+A new paragraph]|");
     let body = p(&[r("See "), bookmark(1, &r("the table")), r(" below")].concat());
     becomes(&mut open(&body), "See a chart below", "See (a chart) below|");
     becomes(&mut open(&body), "See the table now below", "See (the table) now below|");
@@ -450,6 +500,47 @@ fn paragraphs_keep_what_is_theirs() {
     tracked(&mut v);
     let done = becomes(&mut v, "Plan\nWe wait[footnote 1] now", "Plan[-|][-*Costs* went up]|We wait^1[+ now]|");
     assert_eq!(done.lines, [Some((0, 1, false)), Some((2, 2, false))]);
+
+    // Ones that stay don't take the look of the one before them that goes, or of one that comes.
+    let shaded = |style: &str, inside: &str| format!(r#"<w:p><w:pPr><w:pStyle w:val="{style}"/><w:keepNext/></w:pPr>{inside}</w:p>"#);
+    let looks = |v: &WordView| {
+        let of = |b: &Block| {
+            let Block::Paragraph(p) = b else { panic!() };
+            let keeps = p.origin.get().is_some_and(|o| o.path(ns::W, &["pPr", "keepNext"]).is_some());
+            format!("{}{}", p.props.style.clone().unwrap_or_default(), if keeps { "+" } else { "" })
+        };
+        v.body().iter().map(of).collect::<Vec<_>>()
+    };
+    let body = [styled("Quote", &r("Plan")), shaded("Heading1", &[b("Costs"), r(" went up")].concat()), p(&r("End"))].concat();
+    for tracking in [false, true] {
+        let mut v = open(&body);
+        if tracking {
+            tracked(&mut v);
+        }
+        let done = rewrite(&mut v, 0, 2, "Costs went up\nEnd").unwrap();
+        assert_eq!(done.lines[0], Some((0, u32::from(tracking), false)));
+        v.resolve_revisions(true);
+        assert_eq!((read(&v), looks(&v)), ("Costs went up\nEnd".into(), vec!["Heading1+".into(), String::new()]), "{tracking}");
+
+        let mut v = open(&body);
+        if tracking {
+            tracked(&mut v);
+        }
+        let (was, ids) = (shown(&mut v), v.paragraph_states());
+        let done = rewrite(&mut v, 1, 1, "A new one\nAnd more\nCosts went up").unwrap();
+        assert_eq!(done.lines.iter().map(|l| l.unwrap().2).collect::<Vec<_>>(), [true, true, false], "{tracking}");
+        assert_eq!(looks(&v), ["Quote", "Heading1", "Heading1", "Heading1+", ""], "{tracking}");
+        let now = v.paragraph_states();
+        assert_eq!((&now[3].0, now.len()), (&ids[1].0, 5), "its id stays with its text");
+        // Rejecting it leaves what there was.
+        if tracking {
+            v.resolve_revisions(false);
+            assert_eq!((read(&v), looks(&v)), ("Plan\nCosts went up\nEnd".into(), vec!["Quote".into(), "Heading1+".into(), String::new()]));
+        } else {
+            v.undo();
+            assert_eq!(shown(&mut v), was);
+        }
+    }
 
     // A line break in a paragraph stays one.
     let broken = p(&[r("One"), "<w:r><w:br/></w:r>".into(), r("two")].concat());
@@ -622,7 +713,8 @@ fn random_rewrites_say_what_was_asked_in_every_copy() {
                     _ => r(&word),
                 };
             }
-            body += &p(&format!("{inside}{}", note(k + 1)));
+            let setting = ["", "<w:pPr><w:pageBreakBefore/></w:pPr>", "<w:pPr><w:keepNext/></w:pPr>"][any(3)];
+            body += &p(&format!("{setting}{inside}{}", note(k + 1)));
         }
         let mut room = room(&body, 2);
         if any(2) == 0 {
