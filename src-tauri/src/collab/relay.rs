@@ -236,6 +236,8 @@ struct Session {
     /// It's in a file, so it can go on after a pause. `server.rs` says so.
     kept: bool,
     ways: Ways,
+    /// Whether whoever has it lets AI agents in, once their page said.
+    agents: Option<bool>,
     /// In the order they joined.
     members: Vec<Member>,
     /// Who was here and left, oldest first: a change in the log names only its client, so
@@ -303,6 +305,7 @@ impl Session {
             resumed: false,
             kept: false,
             ways: Ways::default(),
+            agents: None,
             members: Vec::new(),
             gone: VecDeque::new(),
             claimed_clients: HashMap::new(),
@@ -603,6 +606,9 @@ struct Hello {
     /// What it was let in with, where there's no `p2p.rs` to say so (`Policy::Open`).
     #[serde(default)]
     seat: Option<String>,
+    /// The host's: see `Session::agents`.
+    #[serde(default)]
+    agents: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -672,6 +678,12 @@ struct HoldIn {
     on: bool,
 }
 
+/// Whether the host lets AI agents in.
+#[derive(Deserialize)]
+struct AgentsIn {
+    on: bool,
+}
+
 /// The host stops sharing, maybe before the last of its own changes went out.
 #[derive(Deserialize)]
 struct EndIn {
@@ -715,6 +727,9 @@ struct Welcome<'a> {
     ops: &'a [Box<RawValue>],
     peers: Vec<Peer<'a>>,
     features: &'static [&'static str],
+    /// See `Session::agents`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agents: Option<bool>,
     /// Who was here and left, so the log's changes can be put to names.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     gone: Vec<GonePeer<'a>>,
@@ -1234,6 +1249,29 @@ impl Relay {
         out
     }
 
+    /// The host lets AI agents into the session or doesn't. Everyone hears it, since their own Writan can show
+    /// one the document too. Agents that are in it go.
+    fn let_agents_in(&mut self, session: &str, on: bool) -> Vec<Outgoing> {
+        let Some(s) = self.sessions.get_mut(session) else {
+            return Vec::new();
+        };
+        s.agents = Some(on);
+        let mut out = Vec::new();
+        let said = json(&serde_json::json!({ "t": "agents", "on": on }));
+        broadcast(s, None, &said, &mut out);
+        if on {
+            return out;
+        }
+        let end = json(&serde_json::json!({ "t": "end", "reason": "no-agents" }));
+        let agents = s.members.iter().filter(|m| m.agent.is_some());
+        for conn in agents.map(|m| m.conn).collect::<Vec<_>>() {
+            out.push(Outgoing::Send(conn, end.clone()));
+            out.extend(self.disconnect(conn));
+            out.push(Outgoing::Close(conn));
+        }
+        out
+    }
+
     /// One binary envelope frame from `conn` (`BINARY_MAGIC` + header len + JSON header + payload).
     pub fn handle_binary(&mut self, conn: ConnId, frame: &[u8]) -> Vec<Outgoing> {
         let Some(c) = self.conns.get(&conn) else {
@@ -1414,6 +1452,17 @@ impl Relay {
             "hold" => match serde_json::from_str::<HoldIn>(text) {
                 Ok(h) => self.hold(conn, h.on),
                 Err(e) => vec![error(conn, "bad-message", &format!("Bad hold: {e}"))],
+            },
+            "agents" => match serde_json::from_str::<AgentsIn>(text) {
+                Ok(a) => {
+                    let (session, host) = self.place(conn);
+                    if host {
+                        self.let_agents_in(&session, a.on)
+                    } else {
+                        vec![error(conn, "not-host", "Only the host lets agents in.")]
+                    }
+                }
+                Err(e) => vec![error(conn, "bad-message", &format!("Bad agents: {e}"))],
             },
             "bye" => {
                 let joined = self.conns.get_mut(&conn).and_then(|c| c.joined.as_mut());
@@ -1619,6 +1668,14 @@ impl Relay {
                 .host_key
                 .as_ref()
                 .is_some_and(|k| same(k, &session.host_key));
+        if hello.agent.is_some() && session.agents == Some(false) {
+            return refuse(
+                &mut self.conns,
+                conn,
+                "no-agents",
+                "The person sharing doesn't let agents into this document.",
+            );
+        }
         if session.snapshot.is_none() {
             match hello.snapshot {
                 // The host's first hello brings the document. A host coming back later can
@@ -1868,6 +1925,7 @@ impl Relay {
                 })
                 .collect(),
             features: &FEATURES,
+            agents: session.agents,
             gone: session
                 .gone
                 .iter()
@@ -1911,6 +1969,9 @@ impl Relay {
         });
         if was_asked {
             out.extend(self.asked_anew(&session_id));
+        }
+        if let Some(on) = hello.agents.filter(|_| host) {
+            out.extend(self.let_agents_in(&session_id, on));
         }
         out
     }
@@ -2645,6 +2706,63 @@ mod tests {
                     .any(|s| text.contains(s)));
             }
         }
+    }
+
+    #[test]
+    fn a_host_keeps_agents_out() {
+        for policy in [Policy::Registered, Policy::Open] {
+            let mut r = two_lees(policy);
+            let off = r#"{"t":"agents","on":false}"#;
+            // Only the host says so.
+            assert_eq!(to(&r.handle(4, off), 4)[0]["code"], "not-host");
+            assert!(r.is_connected(3));
+            let out = r.handle(1, off);
+            // The agent in it goes, and its person stays and hears why.
+            let end = json!({ "t": "end", "reason": "no-agents" });
+            assert!(to(&out, 3).contains(&end) && out.contains(&Outgoing::Close(3)));
+            assert!(!r.is_connected(3) && r.is_connected(2) && r.is_connected(4));
+            for conn in [2, 4] {
+                assert_eq!(to(&out, conn)[0], json!({ "t": "agents", "on": false }));
+            }
+            // None comes in, the host's own neither, and whoever joins hears it.
+            r.connect_guest(5, S, Some("s2".into()));
+            let out = r.handle(5, &hello_as("others", "Lee", Some("codex")));
+            assert_eq!(to(&out, 5)[0]["code"], "no-agents");
+            assert_eq!(out.last(), Some(&Outgoing::Close(5)));
+            let out = join(&mut r, 6, &hello_as("hosts", "Host", Some("claude")));
+            assert_eq!(to(&out, 6)[0]["code"], "no-agents");
+            r.let_in(S, "s3", "Dana");
+            r.connect_guest(7, S, Some("s3".into()));
+            let out = r.handle(7, &hello_as("dana", "Dana", None));
+            assert_eq!(to(&out, 7)[0]["agents"], false);
+            // Until they're let in again.
+            let out = r.handle(1, r#"{"t":"agents","on":true}"#);
+            assert_eq!(to(&out, 2)[0], json!({ "t": "agents", "on": true }));
+            r.connect_guest(8, S, Some("s2".into()));
+            let out = r.handle(8, &hello_as("again", "Lee", Some("codex")));
+            assert_eq!(to(&out, 8)[0]["t"], "welcome");
+        }
+    }
+
+    #[test]
+    fn a_host_says_in_its_hello_whether_agents_come_in() {
+        let mut r = Relay::new(Policy::Registered);
+        r.register(S, "tok", "hk");
+        let mut hello: Value = serde_json::from_str(&host_hello("host")).unwrap();
+        hello["agents"] = false.into();
+        join(&mut r, 1, &hello.to_string());
+        let out = join(&mut r, 2, &hello_as("hosts", "Host", Some("claude")));
+        assert_eq!(to(&out, 2)[0]["code"], "no-agents");
+        // A guest's says nothing.
+        r.let_in(S, "s1", "Lee");
+        r.connect_guest(3, S, Some("s1".into()));
+        let mut lee: Value = serde_json::from_str(&hello_as("lee", "Lee", None)).unwrap();
+        lee["agents"] = true.into();
+        let out = r.handle(3, &lee.to_string());
+        assert_eq!(to(&out, 3)[0]["agents"], false);
+        r.connect_guest(4, S, Some("s1".into()));
+        let out = r.handle(4, &hello_as("lees", "Lee", Some("claude")));
+        assert_eq!(to(&out, 4)[0]["code"], "no-agents");
     }
 
     fn remove(client: &str) -> String {

@@ -7,7 +7,8 @@ import { startAppIcon } from './lib/app-icon'
 import { startFrontendReload } from './lib/frontend'
 import { stopWebMenu } from './lib/webMenu'
 import { startAppearance } from './state/appearance'
-import { collabHooks, getEditor, useWorkspace } from './state/workspace'
+import { letAgentsIn } from './state/keptOut'
+import { collabHooks, getEditor, sessionOf, useWorkspace, type DocTab } from './state/workspace'
 import { tabEngines, useArrivals, useCollab } from './collab/state'
 import { useAi } from './state/ai'
 import { setProvider } from './state/provider'
@@ -63,7 +64,7 @@ if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
   const paths = new URLSearchParams(location.search).getAll('open')
   if (paths.length) setTimeout(() => void useWorkspace.getState().openPaths(paths), 300)
   Object.assign(window, {
-    __workspace: { useWorkspace, getEditor, collabHooks },
+    __workspace: { useWorkspace, getEditor, collabHooks, letAgentsIn: (tab: DocTab, on: boolean) => letAgentsIn(tab, on, useWorkspace.getState().tabs, sessionOf) },
     __collab: { useCollab, useArrivals, tabEngines },
     __ai: { useAi, useAgentsStatus },
     __ask: { settings: (open: boolean) => useSettings.getState().setOpen(open, 'ai'), choose: setProvider },
@@ -72,6 +73,7 @@ if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
     __writeRecovery: async () => (await import('./lib/recovery')).flushRecovery(),
     __loadFrontendAgentTestApi: () => import('./collab/agents/frontend'),
     __loadAgentCheckTestApi: () => import('./collab/agents/check'),
+    __loadAgentToolsTestApi: () => import('./collab/agents/tools'),
     __loadPdfOcrTestApi: async () => {
       const [pdfOcr, packs, toDocx, exporter, pdfClient, ocrClient, preprocess, catalog, convert, convertClient, pdfToDocx, pdfEngine, pdfText, pdfScans, pdfFonts, wordEngine, picture] =
         await Promise.all([

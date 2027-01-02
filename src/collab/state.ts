@@ -5,7 +5,8 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
 import { isTauri } from '../lib/platform'
-import { collabHooks } from '../state/workspace'
+import { followTabs } from '../state/keptOut'
+import { collabHooks, sessionOf, useWorkspace } from '../state/workspace'
 
 /** The biggest change the relay takes (`MAX_FRAME` in relay.rs), less what it adds to it. */
 export const MAX_CHANGE = (64 << 20) - (64 << 10)
@@ -153,12 +154,20 @@ export interface Share {
   unkept?: 'full' | 'slow' | 'big' | 'failed'
   /** Whose document it is, when this computer has it for them while they're away. */
   keeper?: string
+  /** What whoever shares it said about AI agents, if they did: `false` keeps everyone's out. */
+  agents?: boolean
   /** It's this person's own document, which someone else has for them and they're getting back. */
   own?: boolean
 }
 
 /** Shared tabs, by tab id. */
 export const useCollab = create<Record<string, Share>>(() => ({}))
+
+// A document without a file is found again by its session.
+useCollab.subscribe(() => {
+  const { tabs } = useWorkspace.getState()
+  followTabs(tabs, tabs, sessionOf)
+})
 
 /** Someone arriving in or leaving a shared tab, for the note in the corner (Arrivals.tsx). */
 export interface Arrival {

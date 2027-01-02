@@ -6,6 +6,9 @@ import { themeColor, type ThemeColors } from '../../lib/themeColors'
 
 export class ToolError extends Error {}
 
+/** For a document the person keeps agents out of (state/keptOut.ts). */
+export const KEPT_OUT = 'Your person doesn’t let agents into this document.'
+
 export type Args = Record<string, unknown>
 
 /** A picture in an answer, for MCP's image content. */

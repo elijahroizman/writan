@@ -1,0 +1,211 @@
+// “Let agents in” in a tab's menu, turned off for one document: agents' tools, Ask at the caret, names for
+// new documents and pictures of the window all leave it out, and it stays so when it's renamed, saved
+// somewhere else, copied or brought back after a crash. Sharing it is in agents-kept-out-shared.mjs.
+// SHOTS=dir saves screenshots.
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { launch, start, open, check, crash, done, settled, shot } from './harness.mjs'
+
+const sample = readFileSync(resolve(import.meta.dirname, '../samples/S2-docx-css-font-names.docx')).toString('base64')
+const SECRET = '/work/Secret.docx'
+const OPEN = '/work/Open.docx'
+
+const { browser, page, logs } = await launch({
+  viewport: { width: 1100, height: 760 },
+  init: () => {
+    localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false } }))
+    localStorage.getItem('workspace.provider') ?? localStorage.setItem('workspace.provider', 'claude')
+    window.__asked = []
+    window.__askNative = {
+      listen: async () => {},
+      invoke: async (cmd, args) => {
+        if (cmd === 'agents_installed') return { mcp: false, present: true }
+        if (cmd === 'agents_ask') window.__asked.push(args.prompt)
+        return 'NONE'
+      },
+    }
+    // What's in the window each time an agent gets a picture of it, and what the person does meanwhile.
+    window.__pictured = []
+    window.__meanwhile = null
+    const real = window.__TAURI_INTERNALS__.invoke
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+      if (cmd === 'window_snapshot') {
+        window.__pictured.push({
+          previews: [...document.querySelectorAll('.recent-thumb')].map((t) => !!t.querySelector('img')),
+          behind: [...document.querySelectorAll('.view[data-active="false"]')].map((v) => getComputedStyle(v).opacity),
+        })
+        await window.__meanwhile?.()
+      }
+      return real(cmd, args, opts)
+    }
+  },
+})
+
+/** What a tool answers an agent on this computer. */
+const tool = (name, args = {}) =>
+  page.evaluate(
+    async ([name, args]) => {
+      const { AgentSession, runTool } = await window.__loadAgentToolsTestApi()
+      window.__agent ??= new AgentSession({ id: 'claude', name: 'Claude' })
+      return runTool(window.__agent, name, args, true).then(
+        (a) => ({ text: a.text, pictures: a.pictures?.length ?? 0 }),
+        (e) => ({ error: e.message }),
+      )
+    },
+    [name, args],
+  )
+const ws = (f, arg) => page.evaluate(`(${f})(window.__workspace.useWorkspace.getState(), ${JSON.stringify(arg)})`)
+const activate = (id) => ws((s, id) => s.activate(id), id)
+const active = () => ws((s) => s.activeId)
+const idOf = (path) => ws((s, path) => s.tabs.find((t) => t.path === path)?.id, path)
+const item = page.getByRole('menuitemcheckbox', { name: 'Let agents in' })
+const menu = (name) => page.getByRole('tab', { name, exact: true }).click({ button: 'right' })
+const closeMenu = async () => {
+  await page.keyboard.press('Escape')
+  await page.getByRole('menu').waitFor({ state: 'hidden' })
+}
+const toggle = async (name) => {
+  await menu(name)
+  await item.click()
+  await closeMenu()
+}
+const REFUSED = 'Your person doesn’t let agents into this document.'
+
+try {
+  await start(page)
+  await page.evaluate(([b64, paths]) => {
+    for (const path of paths) window.__fake.files.set(path, Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))
+    window.__fake.links.set('/work/Link.docx', paths[0])
+  }, [sample, [SECRET, OPEN]])
+  await open(page, [OPEN])
+  await open(page, [SECRET])
+  await page.locator('.view[data-active="true"] .docx-pages').waitFor()
+  const [secret, other] = [await idOf(SECRET), await idOf(OPEN)]
+
+  // The menu
+  check('agents are let into every document at first', (await tool('list_documents')).text.includes('Secret.docx'))
+  await menu('Secret')
+  check('the tab’s menu says so', (await item.getAttribute('aria-checked')) === 'true')
+  if (process.env.SHOTS) await shot(page, `${process.env.SHOTS}/menu-on.png`)
+  await item.click()
+  check('a click keeps them out of this one', (await item.getAttribute('aria-checked')) === 'false')
+  if (process.env.SHOTS) {
+    await shot(page, `${process.env.SHOTS}/menu-off.png`)
+    await ws((s) => s.setThemeMode('dark'))
+    await shot(page, `${process.env.SHOTS}/menu-off-dark.png`)
+    await ws((s) => s.setThemeMode('light'))
+    await page.setViewportSize({ width: 560, height: 480 })
+    await shot(page, `${process.env.SHOTS}/menu-off-small.png`)
+    await page.setViewportSize({ width: 1100, height: 760 })
+  }
+  await closeMenu()
+  check('nothing is written to the file', await page.evaluate(() => window.__fake.writes.length === 0))
+
+  // Agents' tools
+  const list = (await tool('list_documents')).text
+  check('agents aren’t told of it, and are of the other', !list.includes('Secret') && list.includes('Open.docx'), list)
+  for (const [name, args] of [['read_document'], ['view_document'], ['find_text', { text: 'a' }], ['replace_text', { find: 'a', replace: 'b' }], ['wait_for_changes', { seconds: 0 }], ['save_document'], ['list_documents'], ['check_document']]) {
+    const r = await tool(name, { document: secret, ...args })
+    check(`${name} is refused`, r.error === REFUSED, JSON.stringify(r))
+  }
+  for (const path of [SECRET, '/work/Link.docx']) check(`open_document is refused for ${path}`, (await tool('open_document', { path })).error === REFUSED)
+
+  // Ask at the caret
+  await page.keyboard.press('Control+J')
+  await page.waitForTimeout(300)
+  check('⌘J does nothing in it', (await page.getByRole('dialog', { name: 'Ask an agent' }).count()) === 0)
+  await activate(other)
+  await page.keyboard.press('Control+J')
+  await page.getByRole('dialog', { name: 'Ask an agent' }).waitFor()
+  check('and works in the other', true)
+  // Kept out while the box is open, it closes.
+  await page.evaluate(async (id) => {
+    const tab = window.__workspace.useWorkspace.getState().tabs.find((t) => t.id === id)
+    window.__workspace.letAgentsIn(tab, false)
+  }, other)
+  await page.getByRole('dialog', { name: 'Ask an agent' }).waitFor({ state: 'hidden' })
+  await page.evaluate((id) => window.__workspace.letAgentsIn(window.__workspace.useWorkspace.getState().tabs.find((t) => t.id === id), true), other)
+
+  // Pictures of the window
+  const pictured = () => page.evaluate(() => window.__pictured.splice(0))
+  const view = await tool('view_app')
+  check('view_app shows the window while it’s behind, see-through', view.pictures === 1 && (await pictured())[0].behind.every((o) => o === '0'), JSON.stringify(view))
+  check('and only for the picture', await page.evaluate(() => [...document.querySelectorAll('.view')].every((v) => !v.style.opacity)))
+  await activate(secret)
+  check('view_app is refused while it’s in front', (await tool('view_app')).error?.includes('on screen') && !(await pictured()).length)
+  await activate(other)
+  await ws((s, id) => s.splitWith(id), secret)
+  await activate(other)
+  check('and while it’s beside another', (await tool('view_app')).error?.includes('on screen') && !(await pictured()).length)
+  await ws((s) => s.splitWith(null))
+  await activate(other)
+  await page.evaluate(([secret, other]) => {
+    window.__meanwhile = () => {
+      window.__workspace.useWorkspace.getState().activate(secret)
+      window.__workspace.useWorkspace.getState().activate(other)
+    }
+  }, [secret, other])
+  check('or came to the front for a moment meanwhile', (await tool('view_app')).error?.includes('on screen'))
+  await page.evaluate(() => (window.__meanwhile = null))
+  await pictured()
+  await activate('home')
+  await settled(() => page.locator('.recent-thumb img').count(), (n) => n === 2, 20_000)
+  const before = await page.locator('.recent-thumb img').count()
+  const home = await tool('view_app')
+  const [{ previews }] = await pictured()
+  check('Home’s picture of it isn’t shown to agents', before === 2 && home.pictures === 1 && previews.filter(Boolean).length === 1, JSON.stringify({ before, home, previews }))
+  check('and is back after', (await settled(() => page.locator('.recent-thumb img').count(), (n) => n === 2)) === 2)
+
+  // It follows the document
+  await ws((s, path) => s.rename({ path }, 'Hidden'), SECRET)
+  check('a renamed document stays out', (await tool('read_document', { document: secret })).error === REFUSED && (await tool('open_document', { path: '/work/Hidden.docx' })).error === REFUSED)
+  await activate(secret)
+  await page.evaluate(() => (window.__fake.savePath = '/other/Elsewhere.docx'))
+  await ws((s, id) => s.save(id, { saveAs: true }), secret)
+  check('so does one saved somewhere else, and where it was', (await idOf('/other/Elsewhere.docx')) === secret && (await tool('read_document', { document: secret })).error === REFUSED && (await tool('open_document', { path: '/work/Hidden.docx' })).error === REFUSED)
+  await ws((s, id) => s.duplicateTab(id), secret)
+  check('and a copy of its tab', (await tool('read_document', { document: await active() })).error === REFUSED)
+  await ws((s, id) => s.closeTab(id), await active())
+
+  // Names for new documents
+  const write = async (n) => {
+    await page.locator('.view[data-active="true"] .cm-content').click()
+    await page.keyboard.insertText(` ${Array.from({ length: n }, (_, i) => `word${i}`).join(' ')}`)
+  }
+  await ws((s) => s.newDocument('txt'))
+  const draft = await active()
+  await toggle('Untitled Text')
+  await write(90)
+  await page.waitForTimeout(3600)
+  check('a new document that agents are kept out of isn’t sent for a name', (await page.evaluate(() => window.__asked.length)) === 0)
+
+  // A crash
+  await crash(page)
+  await page.waitForFunction(() => window.__workspace?.useWorkspace.getState().tabs.length >= 3)
+  await settled(() => ws((s) => s.tabs.some((t) => t.recovered)), (ok) => ok)
+  const back = await ws((s) => s.tabs.find((t) => t.recovered)?.id)
+  check('it comes back after a crash with its choice', !!back && back !== draft && (await tool('read_document', { document: back })).error === REFUSED)
+  const again = await idOf('/other/Elsewhere.docx')
+  check('and so does one with a file', (await tool('read_document', { document: again })).error === REFUSED && (await tool('list_documents')).text.includes('Open.docx'))
+
+  // Letting them in again
+  await activate(back)
+  await toggle('Untitled Text')
+  await write(5)
+  await page.waitForFunction(() => window.__asked.length === 1, null, { timeout: 8000 })
+  check('let in again, it’s sent for a name', true)
+  await toggle('Elsewhere')
+  check('and agents are told of a document again', (await tool('list_documents')).text.includes('Elsewhere.docx'))
+
+  // With nothing to keep out there's no item.
+  await page.evaluate(() => {
+    window.__ai.useAi.setState({ agents: false })
+    window.__ask.choose(null)
+  })
+  await menu('Elsewhere')
+  check('without agents or a provider the menu doesn’t have it', (await page.getByRole('menuitem', { name: 'Duplicate tab' }).isVisible()) && (await item.count()) === 0)
+  await closeMenu()
+} catch (err) {
+  check('the run finished', false, String(err?.stack ?? err))
+}
+await done(browser, logs)

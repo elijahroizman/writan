@@ -1,0 +1,118 @@
+// The documents AI agents are kept out of (“Let agents in” in a tab's menu). Kept on this computer and
+// never in the file, which someone else can have too. What it has to close is in
+// docs/user/ai-agents.md: agents' tools, Ask at the caret, names for new documents, screenshots, and
+// the agents of everyone this person shares it with.
+//
+// A document is known by its file, or without one, by its tab (which crash recovery brings back under
+// its old id) and the session it's shared in. An open tab has all that it can be found by next time, so
+// the choice comes along when it's saved somewhere else, renamed or shared (`followTabs`).
+
+import { create } from 'zustand'
+import type { DocTab } from './workspace'
+
+const KEY = 'workspace.agentsKeptOut'
+
+/** Who keeps them out: this person, or whoever shares the document with them. */
+type Who = 'person' | 'host'
+type Kept = Record<string, Who>
+
+const fileKey = (path: string) => `file:${path}`
+const tabKey = (id: string) => `tab:${id}`
+const sessionKey = (id: string) => `session:${id}`
+
+function load(): Kept {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(KEY) || '{}')
+    return v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([, who]) => who === 'person' || who === 'host')) : {}
+  } catch {
+    return {}
+  }
+}
+
+export const useKeptOut = create<{ kept: Kept }>(() => ({ kept: load() }))
+
+/** While an agent is shown the window: Home then leaves out the pictures of these documents. */
+export const usePictured = create<{ on: boolean }>(() => ({ on: false }))
+
+function change(edit: (kept: Kept) => void) {
+  const before = useKeptOut.getState().kept
+  const kept = { ...before }
+  edit(kept)
+  const keys = Object.keys(kept)
+  if (keys.length === Object.keys(before).length && keys.every((k) => kept[k] === before[k])) return
+  try {
+    localStorage.setItem(KEY, JSON.stringify(kept))
+  } catch {
+    // Kept until Writan closes.
+  }
+  useKeptOut.setState({ kept })
+}
+
+type Tab = Pick<DocTab, 'id' | 'path' | 'near' | 'embeddedIn'>
+
+export const isFileKeptOut = (path: string | null | undefined) => !!path && !!useKeptOut.getState().kept[fileKey(path)]
+export const isSessionKeptOut = (id: string | null | undefined) => !!id && !!useKeptOut.getState().kept[sessionKey(id)]
+export const isKeptOut = (tab: Tab) => !!useKeptOut.getState().kept[tabKey(tab.id)] || isFileKeptOut(tab.path)
+
+/** The files agents are kept out of. */
+export const filesKeptOut = () => Object.keys(useKeptOut.getState().kept).flatMap((k) => (k.startsWith('file:') ? k.slice(5) : []))
+
+/** What a tab's document is found by. `sessionOf` gives the session it's shared in. */
+const keysOf = (tab: Tab, sessionOf: (tabId: string) => string | undefined) => {
+  const session = sessionOf(tab.id)
+  return [tabKey(tab.id), ...(tab.path ? [fileKey(tab.path)] : []), ...(session ? [sessionKey(session)] : [])]
+}
+
+/** Lets agents into a tab's document, or doesn't, with the other tabs of its file and the pictures opened out of it.
+ * A `host` who lets them in again doesn't change what this person chose. */
+export function letAgentsIn(tab: Tab, on: boolean, tabs: Tab[], sessionOf: (tabId: string) => string | undefined, who: Who = 'person') {
+  const same = tabs.filter((t) => t.id === tab.id || (tab.path && t.path === tab.path))
+  const all = [tab, ...same, ...tabs.filter((t) => same.some((s) => s.id === t.embeddedIn))]
+  change((kept) => {
+    for (const key of all.flatMap((t) => keysOf(t, sessionOf))) {
+      if (on && (who === 'person' || kept[key] === 'host')) delete kept[key]
+      else if (!on && kept[key] !== 'person') kept[key] = who
+    }
+  })
+}
+
+/** The open tabs changed, or what they're shared in did. A tab made from a document agents are kept out of, such as
+ * an older version or a picture in it, starts out the same. */
+export function followTabs(tabs: Tab[], before: Tab[], sessionOf: (tabId: string) => string | undefined) {
+  if (!Object.keys(useKeptOut.getState().kept).length) return
+  const known = new Set(before.map((t) => t.id))
+  change((kept) => {
+    for (const tab of tabs) {
+      const keys = keysOf(tab, sessionOf)
+      const from = known.has(tab.id) ? [] : [...(tab.near ? [fileKey(tab.near)] : []), ...(tab.embeddedIn ? [tabKey(tab.embeddedIn)] : [])]
+      const whose = [...keys, ...from].map((k) => kept[k])
+      const who = whose.includes('person') ? 'person' : whose.find(Boolean)
+      if (who) for (const key of keys) kept[key] = who
+    }
+  })
+}
+
+/** `to` is a copy of the document in tab `from.tab` or file `from.file`, or was made from it: the same goes for it. */
+export function copyKeptOut(from: { tab?: string; file?: string | null }, to: { tab: string } | { file: string }) {
+  change((kept) => {
+    const who = (from.tab && kept[tabKey(from.tab)]) || (from.file && kept[fileKey(from.file)])
+    if (who) kept['tab' in to ? tabKey(to.tab) : fileKey(to.file)] ??= who
+  })
+}
+
+/** The file at `path` is at `to` now. */
+export function moveKeptOut(path: string, to: string) {
+  change((kept) => {
+    const who = kept[fileKey(path)]
+    delete kept[fileKey(path)]
+    if (who) kept[fileKey(to)] = who
+  })
+}
+
+/** Forgets tabs that nothing can bring back: `left` are open, or in crash recovery. */
+export function pruneKeptOut(left: string[]) {
+  const ids = new Set(left.map(tabKey))
+  change((kept) => {
+    for (const key of Object.keys(kept)) if (key.startsWith('tab:') && !ids.has(key)) delete kept[key]
+  })
+}

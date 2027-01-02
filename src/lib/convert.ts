@@ -16,6 +16,7 @@ import { pickPdfPath, writeAndOpenPdf } from './savePdf'
 import { track } from '../state/analytics'
 import { kindOf } from './analytics/events'
 import { useSettings } from '../state/settings'
+import { copyKeptOut } from '../state/keptOut'
 
 export { canExportMarkdown, canIncludeInPdfBundle, targetsForKind, usesOcr, type ConvertFormat, type ConvertTarget, type PictureFormat }
 
@@ -94,13 +95,14 @@ export async function recognizeImage(bytes: Uint8Array, name: string, signal?: A
 }
 
 /** An OCR export picks a fresh destination, so it cannot replace its source. */
-export async function saveOcrCopy(name: string, bytes: Uint8Array, near: string | null, signal?: AbortSignal): Promise<boolean> {
+export async function saveOcrCopy(name: string, bytes: Uint8Array, near: string | null, signal?: AbortSignal, from?: string): Promise<boolean> {
   signal?.throwIfAborted()
   if (!platform.isTauri) return platform.saveBytesAs(name, bytes)
   const path = await platform.pickSavePath(name, name.split('.').pop()!, near)
   if (!path) return false
   if (await platform.pathExists(path)) throw new Error('Choose a new file name for the OCR copy.')
   signal?.throwIfAborted()
+  copyKeptOut({ tab: from, file: near }, { file: path })
   await platform.writeFile(path, bytes, { noClobber: true })
   return true
 }
@@ -224,13 +226,13 @@ export async function convertAndDeliver(tabId: string | undefined, target: Conve
     options?.signal?.throwIfAborted()
     const exported = (delivery: 'open' | 'save') => track('document_exported', { from_kind: kindOf(tab.kind), to_format: target, delivery })
     const near = saveNear(tab)
-    const opened = mode === 'open' && ws.openUnsaved(bytes, name, { near })
+    const opened = mode === 'open' && ws.openUnsaved(bytes, name, { near, from: tab.id })
     if (opened) {
       options?.onOpened?.()
       exported('open')
       return true
     }
-    const saved = usesOcr(tab.kind, target) ? await saveOcrCopy(name, bytes, near, options?.signal) : await platform.saveBytesAs(name, bytes, near)
+    const saved = usesOcr(tab.kind, target) ? await saveOcrCopy(name, bytes, near, options?.signal, tab.id) : await platform.saveBytesAs(name, bytes, near, undefined, tab.id)
     if (saved) exported('save')
     return saved
   } catch (err) {
@@ -250,6 +252,7 @@ export async function exportPdf(tabId?: string): Promise<boolean> {
     const { bytes, name } = await convertTab(tab, 'pdf')
     const path = await pickPdfPath(name, saveNear(tab))
     if (!path) return false
+    copyKeptOut({ tab: tab.id }, { file: path })
     await writeAndOpenPdf(path, bytes)
     track('document_exported', { from_kind: kindOf(tab.kind), to_format: 'pdf', delivery: 'save' })
     return true

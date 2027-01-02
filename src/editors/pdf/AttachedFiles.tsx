@@ -35,7 +35,7 @@ async function saveBytes(file: AttachedFile, bytes: Uint8Array, tab: DocTab) {
 export async function openAttached(store: DocStore, file: AttachedFile, tab: DocTab) {
   try {
     const bytes = new Uint8Array(await store.engine.call('attachment', [file], { priority: Priority.action }))
-    if (opensHere(file) && useWorkspace.getState().openUnsaved(bytes, fileName(file), { near: saveNear(tab) })) return
+    if (opensHere(file) && useWorkspace.getState().openUnsaved(bytes, fileName(file), { near: saveNear(tab), from: tab.id })) return
     await saveBytes(file, bytes, tab)
   } catch (err) {
     await platform.showError(err instanceof Error ? err.message : String(err), 'Couldn’t open the attached file')

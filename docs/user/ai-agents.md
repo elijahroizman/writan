@@ -12,7 +12,7 @@ Agents are let in unless you turn that off. Read [who can reach your documents](
 
 For any other agent, click **Copy address** and add it as a remote MCP server. Pi needs version 0.99 or later.
 
-**Remove** takes Writan back out of an agent. To let none in, turn off **Let agents into your documents**.
+**Remove** takes Writan back out of an agent. To let none in, turn off **Let agents into your documents**. To keep them out of one document only, see [below](#keep-agents-out-of-one-document).
 
 ## What an agent can do
 
@@ -22,11 +22,31 @@ For any other agent, click **Copy address** and add it as a remote MCP server. P
 - **Files:** open a document, make a new one and save it. It can't save over another file that already exists.
 - **Writan itself:** change the [theme](appearance.md). An agent can also build you a [changed interface](custom-interface.md), which Writan asks you about before it loads.
 
+## Keep agents out of one document
+
+Right-click the document's tab and click **Let agents in** to take the check mark away. From then on:
+
+- Agents can't read, change, open or save it through Writan. One that's working in it leaves.
+- Pictures agents take of Writan's window leave it out.
+- [Ask at the caret](#ask-at-the-caret) doesn't work in it, and it isn't [named](#names-for-new-documents) by your provider.
+- If you share it, nobody else's agents can join it either, and the others can't let them in.
+
+Writan remembers this on your computer, not in the file. It stays when you close the document, rename it in Writan or save it somewhere else. Copies and conversions you make from it in Writan start out the same way. Click **Let agents in** again to undo it.
+
+It only covers what goes through Writan:
+
+- **An agent that can read your files can still read this one from the disk.** Don't give the agent access to its folder, or [set a password](file-types.md#passwords).
+- What an agent has already read, it keeps.
+- If you move or rename the file outside Writan, or open it on another computer, choose it again there.
+- Agents can still see the document's name in the window.
+- People you share it with have a copy of their own, which they can give to an agent in another app. If their Writan is from before this was added, their agents can't join, but can still get what they select for [Ask at the caret](#ask-at-the-caret) and pictures of their window.
+- A [changed interface](custom-interface.md) that an agent built can do anything Writan can, this included.
+
 ## Work beside an agent
 
 You can keep typing while an agent works. Agents are told to stay out of where others are working, but nothing stops them from editing there. The faces in the title bar show who's in the document.
 
-If you [share the document](sharing.md), everyone sees your agent as yours, such as "Ada's Claude". When a guest's agent wants to join, the person sharing is asked to let it in.
+If you [share the document](sharing.md), everyone sees your agent as yours, such as "Ada's Claude". When a guest's agent wants to join, the person sharing is asked to let it in, unless they [keep agents out](#keep-agents-out-of-one-document).
 
 ## Undo an agent's edits
 
@@ -75,12 +95,12 @@ For an agent on a server whose files you open in Writan, see [files on a server]
 
 **The address has no secret in it.** Writan doesn't ask you before an agent connects, and can't tell an agent from any other program.
 
-Any program on this computer, including one run by another user account, can:
+Any program on this computer, including one run by another user account, can do this, except with documents you [keep agents out of](#keep-agents-out-of-one-document):
 
 - read and change every Word document, presentation and workbook you have open, shared or not
 - open other ones by their path, if your account can, and save them
 - put a picture from your disk or a web address in a document
-- take a picture of Writan's window, whatever is open in it
+- take a picture of Writan's window
 - change Writan's theme
 
 After **Share on Tailscale**, any device that can reach this computer on your tailnet can read and change the documents you have open, and make new ones. It can't open or save files, use pictures from your disk or the web, see the window or change the theme.

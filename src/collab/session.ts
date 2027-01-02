@@ -15,8 +15,9 @@ import { stripExtension } from '../lib/kinds'
 import { base64ToBytes, bytesToBase64 } from '../lib/base64'
 import { convertedFrom } from '../lib/oldFormats'
 import { confirmDialog, isTauri, isWeb, readFile, showMessage } from '../lib/platform'
+import { isFileKeptOut, isKeptOut, isSessionKeptOut, letAgentsIn, useKeptOut } from '../state/keptOut'
 import { personName, useName } from '../state/name'
-import { changingPassword, collabHooks, digest, diskDigest, getEditor, isLocked, recoveryHooks, useWorkspace, wakeTab } from '../state/workspace'
+import { changingPassword, collabHooks, digest, diskDigest, getEditor, isLocked, recoveryHooks, sessionOf as sessionFor, useWorkspace, wakeTab } from '../state/workspace'
 import { MAX_CHANGE,
   colorFor,
   collabRuntime,
@@ -189,6 +190,8 @@ interface Link {
   agent?: string
   owner?: string
   follows?: string
+  /** For whoever has the session: whether its relay lets agents in, as it was told last. */
+  agents?: boolean
   /** For a guest through iroh: what this app's agents join the same document with. */
   seat?: string
   /** For a guest: the document's id in Shared with me (shared.ts). */
@@ -299,11 +302,44 @@ function update(tabId: string, patch: Partial<Share>) {
 /** Whether this copy's computer can have the session when its host leaves: the app keeps all of it. */
 const canHost = (link: Link) => isTauri && link.role === 'guest' && !link.agent && !!link.shared && !link.unkept
 
+/** Whether whoever has the session lets agents into it, for its relay to tell the others. The document's owner
+ * says it. Someone who has it for them passes on what they said, if that's known. */
+function letsAgentsIn(link: Link): boolean | undefined {
+  if (link.role !== 'host' && !link.owns) return useCollab.getState()[link.tabId]?.agents
+  const tab = useWorkspace.getState().tabs.find((t) => t.id === link.tabId)
+  // Sharing that goes on says hello before its tab is there.
+  return !(tab ? isKeptOut(tab) : isFileKeptOut(link.path) || isSessionKeptOut(link.session))
+}
+
+// What the person chose for a document they share goes for everyone's agents in it.
+useKeptOut.subscribe(() => {
+  for (const link of links.values()) {
+    if (link.role !== 'host' || link.agents === undefined || link.closed) continue
+    const on = letsAgentsIn(link)
+    if (on === link.agents) continue
+    link.agents = on
+    link.transport?.send(JSON.stringify({ t: 'agents', on }))
+    if (!on) for (const r of useCollab.getState()[link.tabId]?.waiting ?? []) if (r.agent) void letIn(link.tabId, r.request, false)
+  }
+})
+
+/** Whoever shares the document a guest's tab follows lets agents into it, or doesn't. */
+function heardAgents(link: Link, on: unknown) {
+  if (link.role !== 'guest' || link.agent || typeof on !== 'boolean') return
+  update(link.tabId, { agents: on })
+  // Its owner's own choice is on this computer.
+  if (link.owns) return
+  const { tabs } = useWorkspace.getState()
+  const tab = tabs.find((t) => t.id === link.tabId)
+  if (tab) letAgentsIn(tab, on, tabs, sessionFor, 'host')
+}
+
 function hello(link: Link, token: string, extra: Record<string, unknown> = {}) {
   // The color asked for, from the name so a person tends to keep theirs from one document to
   // the next; the relay gives another if someone has it. An agent asks for its own.
   const color = link.agent ? (extra.color as string) : colorFor(link.name || link.client)
-  link.transport?.send(JSON.stringify({ t: 'hello', v: 1, binary: true, token, client: link.client, clientKey: link.clientKey, name: link.name, ...extra, color, ...(link.turn ? { turn: link.turn } : {}), ...(link.agent ? { agent: link.agent, owner: link.owner } : {}), ...(canHost(link) ? { canHost: true } : {}) }))
+  if (extra.hostKey) link.agents = letsAgentsIn(link)
+  link.transport?.send(JSON.stringify({ t: 'hello', v: 1, binary: true, token, client: link.client, clientKey: link.clientKey, name: link.name, ...extra, color, ...(link.turn ? { turn: link.turn } : {}), ...(link.agent ? { agent: link.agent, owner: link.owner } : {}), ...(canHost(link) ? { canHost: true } : {}), ...(extra.hostKey ? { agents: link.agents } : {}) }))
 }
 
 /** A string's units are at most three bytes each, so most changes needn't be measured. */
@@ -688,6 +724,7 @@ const ERRORS: Record<string, string> = {
   'resync-required': 'The person sharing no longer has everything that’s in this copy.',
   paused: 'The person sharing doesn’t have this document open right now.',
   version: 'The person sharing has a different version of Writan.',
+  'no-agents': 'The person sharing doesn’t let agents into this document.',
 }
 
 function onMessage(link: Link, data: string, opened?: (snapshot: { bytes: Uint8Array; name: string; kind: string }) => string | null) {
@@ -748,6 +785,7 @@ function handleMessage(
         if (went && !(link.along && Date.now() < link.along.until)) comeAlong(link, (p) => p.host && !peers.some((now) => now.client === p.client))
         update(link.tabId, { peers, you })
       }
+      heardAgents(link, msg.agents)
       raw.forEach((p, i) => p.presence != null && place(link.tabId, peers[i], p.presence))
       // Who left before this copy came, for the changes they made (Writan after 0.15.3).
       if (Array.isArray(msg.gone)) for (const g of msg.gone as Record<string, unknown>[]) if (typeof g.client === 'string' && typeof g.name === 'string') link.gone.set(g.client, peerOf({ ...g, color: '' }))
@@ -868,6 +906,9 @@ function handleMessage(
       setAway(link, (away) => away.filter((p) => !clients.has(p.client)))
       return
     }
+    case 'agents':
+      heardAgents(link, msg.on)
+      return
     case 'noted':
       link.noting.get(msg.id as number)?.()
       return
@@ -1020,6 +1061,7 @@ onHostEvents({
     const tabId = hostTab(req.session)
     const now = tabId ? useCollab.getState()[tabId] : null
     if (!tabId || !now) return
+    if (req.agent && req.waiting && links.get(tabId)?.agents === false) return void letIn(tabId, req.request, false)
     const others = (now.waiting ?? []).filter((r) => r.request !== req.request)
     update(tabId, { waiting: req.waiting ? [...others, req] : others })
   },
@@ -1226,6 +1268,7 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
     if (isTauri) {
       // Desktop hosts always connect to their own built-in local relay, which speaks binary envelopes.
       const color = colorFor(link.name || link.client)
+      link.agents = letsAgentsIn(link)
       transport.send(
         encodeBinaryEnvelope(
           {
@@ -1238,6 +1281,7 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
             name: link.name,
             color,
             hostKey: hosting.hostKey,
+            agents: link.agents,
             snapshot: { name: title, kind: tab.kind, file: { ...file, ...BUILD } },
           },
           bytes,
@@ -2180,6 +2224,11 @@ export async function followAsAgent(tabId: string, who: { name: string; color: s
   const invite = inviteOf(tabId)
   const owner = links.get(tabId)
   if (!invite || !owner) throw new Error('This document isn’t open to agents.')
+  // Since it was opened to them.
+  if (useWorkspace.getState().tabs.some((t) => t.id === tabId && isKeptOut(t))) {
+    closeIfNoAgents(tabId)
+    throw new Error('Agents aren’t let into it any more.')
+  }
   const link = newLink(who.name)
   link.agent = who.agent
   link.owner = owner.name

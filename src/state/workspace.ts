@@ -10,6 +10,7 @@ import { markQuit, lastQuit } from '../lib/quitMark'
 import { closeFolderOnQuit, openFolderOf, useFolder } from './folder'
 import { kindEnabled, turnOnLatex } from './latex'
 import { useSettings } from './settings'
+import { copyKeptOut, followTabs, moveKeptOut, pruneKeptOut } from './keptOut'
 import { track } from './analytics'
 import { recordSave } from '../lib/starPrompt'
 import { showHidden } from './tileFit'
@@ -816,10 +817,10 @@ interface WorkspaceState {
    * Open bytes that aren't a file yet (a compiled PDF) as an unsaved tab of the kind
    * `name`'s extension says. Passing the id this returned last time reopens that tab instead
    * (from the top, under a new id), if it's still open and unchanged. `near`: the file the bytes
-   * came from. `password`: what that file has, for a copy of it. Returns the tab's id, or null if
+   * came from, and `from` the tab, when it was made from that. `password`: what that file has, for a copy of it. Returns the tab's id, or null if
    * Writan doesn't open the kind.
    */
-  openUnsaved(bytes: Uint8Array, name: string, opts?: { replace?: string | null; near?: string | null; password?: string }): string | null
+  openUnsaved(bytes: Uint8Array, name: string, opts?: { replace?: string | null; near?: string | null; from?: string; password?: string }): string | null
   /**
    * Replace the bytes of a tab openUnsaved made, without switching to it. Returns false once the
    * tab is gone, or saved or edited (it's the user's now, so a rebuild must not overwrite it).
@@ -1291,10 +1292,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         // Opening it again starts at the top, so it gets a new id: a viewer finds its old place by
         // tab id (refreshUnsaved keeps the id, so a rebuild stays where you were).
         const id = newId()
+        copyKeptOut({ tab: opts?.from }, { tab: id })
         set({ tabs: get().tabs.map((t) => (t.id === existing.id ? { ...t, id, bytes, loadId: t.loadId + 1, near: opts?.near, password: opts?.password } : t)), activeId: id })
         return id
       }
       const id = newId()
+      copyKeptOut({ tab: opts?.from }, { tab: id })
       addTab({ id, kind, title: stripExtension(name), path: null, bytes, loadId: 0, dirty: false, near: opts?.near, password: opts?.password })
       return id
     },
@@ -1383,7 +1386,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             editor.prepareSave?.()
             const editsBefore = edits.get(tab.id) ?? 0
             const bytes = await editor.getBytes()
-            if (opts?.saveAs) return await platform.saveBytesAs(`${tab.title}.${sniffPicture(bytes) === 'jpeg' ? 'jpg' : 'png'}`, bytes, saveNear(tab))
+            if (opts?.saveAs) return await platform.saveBytesAs(`${tab.title}.${sniffPicture(bytes) === 'jpeg' ? 'jpg' : 'png'}`, bytes, saveNear(tab), undefined, tab.id)
             // Closed while the picture was encoded.
             if (pictureWriters.get(tab.id) !== write) return false
             if (!write(bytes)) {
@@ -1423,7 +1426,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         editor.prepareSave?.()
         try {
           const copy = await ownCopy(await editor.getBytes(), KINDS[first.kind].extensions[0])
-          const saved = await platform.saveBytesAs(`${first.title}.${copy.ext}`, copy.bytes, saveNear(first))
+          const saved = await platform.saveBytesAs(`${first.title}.${copy.ext}`, copy.bytes, saveNear(first), undefined, first.id)
           if (saved) await sayLeftOut(first.id)
           return saved
         } catch (err) {
@@ -1589,6 +1592,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         // Another tab of the same file is called “Report (2)”.
         const title = (was: string) => (was.startsWith(old) && /^( \(\d+\))?$/.test(was.slice(old.length)) ? stem + was.slice(old.length) : stem)
         const recents = get().recents.map((r) => (r.path === path ? { ...r, path: to } : r))
+        moveKeptOut(path, to)
         set({
           tabs: get().tabs.map((t) => (t.path === path ? { ...t, path: to, title: title(t.title) } : t.near === path ? { ...t, near: to } : t)),
           // One that was there before, and is gone.
@@ -1769,6 +1773,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         // A copy read fresh starts from what's on disk now; one with unsaved edits, from what the original last read.
         if (!fromEditor && bytes) await remember(id, bytes, false)
         else if (disk.has(tab.id)) disk.set(id, disk.get(tab.id)!)
+        copyKeptOut({ tab: tab.id }, { tab: id })
         // A copy of a picture in a group is a tab of its own.
         addTab({
           ...tab,
@@ -1878,6 +1883,12 @@ function persistPanels() {
   const { leftOpen, rightOpen } = useWorkspace.getState()
   localStorage.setItem(STORAGE.panels, JSON.stringify({ left: leftOpen, right: rightOpen }))
 }
+
+/** The session a tab's document is shared in, for finding it again. */
+export const sessionOf = (tabId: string) => collabHooks.session(tabId)?.id
+
+// Before anything else hears of a tab, so that no agent gets in first.
+useWorkspace.subscribe((s, prev) => s.tabs !== prev.tabs && followTabs(s.tabs, prev.tabs, sessionOf))
 
 interface Session {
   /** Tells sessions apart, so a quit can say which one it closed (lib/quitMark.ts). */
@@ -2019,7 +2030,9 @@ async function reopen(session: Session) {
  * so it can be saved somewhere else).
  */
 async function recover(session: Session): Promise<Map<string, string>> {
-  const docs = await goOnSharing(await recoveryHooks.load(), session.activeTab)
+  const stored = await recoveryHooks.load()
+  pruneKeptOut([...stored, ...useWorkspace.getState().tabs].map((t) => t.id))
+  const docs = await goOnSharing(stored, session.activeTab)
   if (!docs.length) return new Map()
   const tabs = [...useWorkspace.getState().tabs]
   let activeId = useWorkspace.getState().activeId
@@ -2063,6 +2076,7 @@ async function recover(session: Session): Promise<Map<string, string>> {
     // A save then checks the file against what these changes started from, not what it is now.
     if (tab.path && doc.base) disk.set(tab.id, { digest: doc.base })
     else if (!tab.path) disk.delete(tab.id)
+    copyKeptOut({ tab: doc.id }, { tab: tab.id })
     pairs.push([doc.id, tab.id])
     if (session.activeTab === doc.id) activeId = tab.id
   }
@@ -2101,6 +2115,7 @@ async function goOnSharing(docs: RecoveredDoc[], wasActive: string | undefined):
       left.push(doc)
       continue
     }
+    copyKeptOut({ tab: doc.id }, { tab: tabId })
     if (doc.id === wasActive) activeId = tabId
     if (!doc.path) opened.push(tabId)
     if (!doc.entry) recoveryHooks.drop(doc.id)

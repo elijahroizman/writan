@@ -10,10 +10,11 @@ import type { SlidesEngine } from '../../engine/slides/engine'
 import type { WordEngine } from '../../engine/word/engine'
 import { stripExtension } from '../../lib/kinds'
 import { onMachine } from '../../lib/remote'
+import { isKeptOut, useKeptOut } from '../../state/keptOut'
 import { useWorkspace } from '../../state/workspace'
 import { lostDetail } from '../state'
 import { appliedSeq, attach, clientOf, comings, followAsAgent, inviteOf, keeperOf, leaveAsAgent, nameOf, onApplied, onComing, onOthersChange, openToAgents, SHAREABLE, useCollab, usePresence, type Lost, type Opened, type Peer } from '../session'
-import { ALT, type Answer, type Args, BOX, bool, doc, findTool, HIGHLIGHTS, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
+import { ALT, type Answer, type Args, BOX, bool, doc, findTool, HIGHLIGHTS, KEPT_OUT, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { CHECK_TOOLS, runCheckTool } from './check'
 import { viewOnScreen } from './screen'
 import { FILE_TOOLS, openDocument, saveDocument } from './files'
@@ -235,6 +236,7 @@ const tidy = () => {
 }
 useCollab.subscribe(tidy)
 useWorkspace.subscribe((state, prev) => state.tabs !== prev.tabs && tidy())
+useKeptOut.subscribe(tidy)
 
 async function openEngine(doc: Opened): Promise<Engine> {
   if (doc.kind === 'docx') return (await import('../../engine/word/engine')).WordEngine.open(doc.bytes)
@@ -259,13 +261,13 @@ async function live(id: string) {
  * app, whether it's shared from here (`sharing`), someone else's joined from here (`joined`), or
  * not shared (`open`, which joining opens to this computer's agents, loading its editor if nobody
  * has looked at the tab yet). A document joined from a host that can't let agents in has no way
- * in.
+ * in, and neither has one they're kept out of.
  */
 export function documents(): { document: string; title: string; kind: 'docx' | 'pptx' | 'xlsx'; role: 'sharing' | 'joined' | 'open' }[] {
   const tabs = useWorkspace.getState().tabs
   const shared = useCollab.getState()
   return tabs.flatMap((t) => {
-    if (t.kind !== 'docx' && t.kind !== 'pptx' && t.kind !== 'xlsx') return []
+    if ((t.kind !== 'docx' && t.kind !== 'pptx' && t.kind !== 'xlsx') || isKeptOut(t)) return []
     const s = shared[t.id]
     const on = s && (s.status === 'live' || s.status === 'connecting')
     let role: 'sharing' | 'joined' | 'open'
@@ -483,8 +485,22 @@ const BATCHABLE = new Set([...WORD_TOOLS, ...SLIDES_TOOLS, ...SHEETS_TOOLS].map(
 // ── Doing them
 
 /** Runs a tool for an agent. `local` says whether the agent is on the computer it connected to:
- * this one, or `session.machine`. */
+ * this one, or `session.machine`. Agents can be kept out of the document while it runs, and then it says
+ * nothing more about that, errors included. */
 export async function runTool(session: AgentSession, name: string, args: Args, local = false): Promise<Answer> {
+  const tab = str(args, 'document')
+  const still = () => {
+    if (useWorkspace.getState().tabs.some((t) => t.id === tab && isKeptOut(t))) throw new ToolError(KEPT_OUT)
+  }
+  still()
+  try {
+    return await run(session, name, args, local)
+  } finally {
+    still()
+  }
+}
+
+async function run(session: AgentSession, name: string, args: Args, local: boolean): Promise<Answer> {
   // Paths an agent on another computer names are on that computer, so it never reaches this one's.
   const here = local && !session.machine
   // Waiting counts from here, so joining first (which can wait for the host to let the agent in)

@@ -32,7 +32,7 @@ export default function ImageEditor({ tab, active }: EditorProps) {
       active,
       onChange: () => useWorkspace.getState().markDirty(tab.id, true),
       onOpenCopy: ({ bytes, name }) => {
-        opened = useWorkspace.getState().openUnsaved(bytes, name, { replace: opened, near: near() })
+        opened = useWorkspace.getState().openUnsaved(bytes, name, { replace: opened, near: near(), from: tab.id })
       },
       onSearchChanged: (result) => setFound(result),
       onShown: () => previewHooks.redraw(tab.id),

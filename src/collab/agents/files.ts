@@ -5,10 +5,11 @@
 
 import { KINDS, kindFromPath } from '../../lib/kinds'
 import { savedAs } from '../../lib/oldFormats'
-import { pathExists } from '../../lib/platform'
+import { pathExists, sameFile } from '../../lib/platform'
 import { machineName, onMachine, parseRemotePath, remotePath } from '../../lib/remote'
+import { filesKeptOut, isFileKeptOut } from '../../state/keptOut'
 import { getEditor, tabOpenedFrom, useWorkspace, wakeTab } from '../../state/workspace'
-import { type Args, doc, str, type Tool, ToolError } from './common'
+import { type Args, doc, KEPT_OUT, str, type Tool, ToolError } from './common'
 
 const KIND_NAMES = { docx: 'Word document', pptx: 'presentation', xlsx: 'workbook' } as const
 type Kind = keyof typeof KIND_NAMES
@@ -73,6 +74,7 @@ export async function openDocument(
   const k = kindFromPath(path)
   if (k !== 'docx' && k !== 'pptx' && k !== 'xlsx') throw new ToolError('Agents work on Word documents, presentations and workbooks (.docx, .pptx, .xlsx).')
   if (!(await pathExists(path))) throw new ToolError(`There’s no file at ${asked}.`)
+  if (await leadsToKeptOut(path)) throw new ToolError(KEPT_OUT)
   await workspace.openPaths([path])
   const tab = tabOpenedFrom(path)
   if (!tab) throw new ToolError(`Writan couldn’t open ${asked}.`)
@@ -80,6 +82,12 @@ export async function openDocument(
   const listed = documents().some((d) => d.document === tab.id)
   const fresh = tab.path ? '' : ' It’s a new document made from that template, with no file yet; save_document with a path saves it.'
   return listed ? `Opened “${tab.title}” as document: "${tab.id}".${fresh}` : `Opened “${tab.title}”, but you can’t work on it while it follows someone else’s shared document.`
+}
+
+/** Whether a path is of a file agents are kept out of, also written another way or through a link. */
+async function leadsToKeptOut(path: string): Promise<boolean> {
+  if (isFileKeptOut(path)) return true
+  return (await Promise.all(filesKeptOut().map((kept) => sameFile(path, kept).catch(() => false)))).includes(true)
 }
 
 /** save_document, once the agent's changes have reached the tab. `machine` is the other computer

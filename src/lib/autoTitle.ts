@@ -8,6 +8,7 @@
 // which is mostly right, and another once there's a page to go by. Slides and sheets say what they are
 // in fewer words.
 
+import { isKeptOut } from '../state/keptOut'
 import { askModel, canUseProviders, useProvider } from '../state/provider'
 import { canRename, changingPassword, getEditor, notBack, onEdited, useWorkspace, type DocTab } from '../state/workspace'
 import { KINDS } from './kinds'
@@ -49,7 +50,7 @@ const isUntitled = (tab: DocTab) => {
 function open(id: string): DocTab | null {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === id)
   // Nor one that's getting a password, before it's saved with it.
-  const ours = tab && tab.password === undefined && !changingPassword.has(id) && !tab.path && !tab.near && canRename(tab) && !notBack(tab) && (isUntitled(tab) || tab.title === namings.get(id)?.given)
+  const ours = tab && !isKeptOut(tab) && tab.password === undefined && !changingPassword.has(id) && !tab.path && !tab.near && canRename(tab) && !notBack(tab) && (isUntitled(tab) || tab.title === namings.get(id)?.given)
   return ours && useProvider.getState().provider ? tab : null
 }
 

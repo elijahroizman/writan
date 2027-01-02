@@ -159,7 +159,7 @@ export default function LatexEditor({ tab, active }: EditorProps) {
         sidebar,
         previewDelay: () => useSettings.getState().previewDelay,
         openDocument: ({ bytes, name }) => {
-          opened = useWorkspace.getState().openUnsaved(bytes, name, { replace: opened, near: currentPath(tab.id) })
+          opened = useWorkspace.getState().openUnsaved(bytes, name, { replace: opened, near: currentPath(tab.id), from: tab.id })
         },
         updateDocument: ({ bytes }) => !!opened && useWorkspace.getState().refreshUnsaved(opened, bytes),
         saveFile: ({ bytes, name }) =>
