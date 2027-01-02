@@ -3,6 +3,7 @@
 use office_engine::collab::TestRoom;
 use office_engine::measure::FixedMeasurer;
 
+use super::drawing_tests::{anchored, at, doc, OVER, PICTURE};
 use super::layout_tests::{laid_out, markup, para, saved_document, LETTER};
 use super::page_gaps::{PageGap, Why};
 use super::*;
@@ -240,6 +241,19 @@ fn a_picture_and_a_row_that_dont_fit() {
 }
 
 #[test]
+fn a_picture_stays_with_its_caption() {
+    let gaps: Vec<PageGap> = (220..320)
+        .step_by(5)
+        .flat_map(|points| {
+            let kept = picture(points).replacen("<w:p>", "<w:p><w:pPr><w:keepNext/></w:pPr>", 1);
+            open(&format!("{}{kept}{}", text(28), text(3))).0.find_page_gaps()
+        })
+        .collect();
+    assert!(gaps.iter().any(|g| g.why == Why::KeptPicture && g.path == [1]), "{gaps:?}");
+    assert!(gaps.iter().all(|g| !g.fixable && matches!(g.why, Why::KeptPicture | Why::Picture)), "{gaps:?}");
+}
+
+#[test]
 fn a_page_someone_ended_between_running_text() {
     let ended = [
         (BREAK.to_string(), Why::PageBreak),
@@ -306,6 +320,16 @@ fn what_floats_there_isnt_guessed_at() {
 fn a_page_with_only_a_list_number_or_a_note_isnt_blank() {
     let lined = r#"<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="8" w:space="1" w:color="auto"/></w:pBdr></w:pPr></w:p>"#;
     quiet(&format!("{}{lined}", table(&[300, 340])), 2);
+}
+
+#[test]
+fn a_page_with_artwork_in_its_header_is_there_for_that() {
+    let body = format!("{BREAK}{}", para("Next"));
+    for (size, blank) in [((700, 900), false), ((100, 50), true)] {
+        let art = anchored(OVER, &at(("page", 0), ("page", 0)), size, PICTURE);
+        let (v, _) = laid_out(&doc(&body, &art));
+        assert_eq!((v.page_count(), v.find_page_gaps().iter().any(|g| g.blank)), (2, blank));
+    }
 }
 
 // ---- who may, and with whom ----

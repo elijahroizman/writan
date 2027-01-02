@@ -8,7 +8,8 @@
 use std::collections::HashMap;
 
 use office_core::model::{Inline, Paragraph};
-use office_core::xml::ns;
+use office_core::units::Emu;
+use office_core::xml::{ns, Element};
 use office_engine::flow::{BlockBox, ParaBox};
 use office_engine::measure::Measurer;
 use office_engine::para::FragKind;
@@ -19,12 +20,16 @@ use serde::Serialize;
 use super::drawings::floating_runs;
 use super::paginate::{doc_blocks, notes_height};
 use super::para_make::ParaFormat;
+use super::resolve::emu_px;
 use super::section_edit::ends_section;
 use super::units::{keep_back, push_block_units, Unit};
 use super::{Page, PagePart, ParaIndents, StoryId, WordView};
+use crate::word;
 
 /// How much of the room for text has to be empty for it to be a large gap.
 const LARGE: f64 = 0.25;
+/// How much of a page artwork in its header or footer covers when the page is there for that.
+const ARTWORK: f64 = 0.25;
 /// The least room an empty paragraph can be shrunk into, in pixels.
 const SHRUNK: f64 = 4.0;
 /// How many blocks before a page are looked at for the empty paragraphs that lead to it.
@@ -48,6 +53,8 @@ pub enum Why {
     KeepNext,
     KeepLines,
     Picture,
+    /// One that has to stay with the text after it, such as its caption.
+    KeptPicture,
     TableRow,
 }
 
@@ -156,7 +163,7 @@ impl WordView {
         let s = self.stretch(&last);
         let shows = |s: &Stretch| s.on().iter().any(|u| !self.is_empty(s.section, u));
         if !shows(&s) && parts[..parts.len() - 1].iter().all(|p| !shows(&self.stretch(p))) {
-            let alone = parts.len() == 1 && page.footnotes.is_empty() && page.endnotes.is_empty();
+            let alone = parts.len() == 1 && page.footnotes.is_empty() && page.endnotes.is_empty() && !self.has_artwork(page);
             return if alone && self.pages.len() > 1 { self.blank_page(i, &s) } else { None };
         }
         if self.sections[s.section].section.column_boxes().len() > 1 || !shows(&s) {
@@ -250,6 +257,20 @@ impl WordView {
         !found.is_empty()
     }
 
+    /// Whether a page's header or footer has something large, such as a cover's picture.
+    fn has_artwork(&self, page: &Page) -> bool {
+        let Some(w) = word(&self.doc) else { return false };
+        let stories = [page.header, page.footer].into_iter().flatten().filter_map(|s| w.headers.get(s));
+        let mut found = Vec::new();
+        stories.for_each(|s| floating_runs(&s.blocks, &mut found));
+        let area = |run: &Element| {
+            let extent = run.descendant(ns::WP, "extent")?;
+            let side = |name: &str| Some(emu_px(Emu(extent.attr(name)?.parse().ok()?)));
+            Some(side("cx")? * side("cy")?)
+        };
+        found.iter().filter_map(area).any(|a| a >= ARTWORK * page.width * page.height)
+    }
+
     /// The first paragraph in a block of the text, to go to.
     fn first_path(&self, block: u32) -> Option<Vec<u32>> {
         let blocks = doc_blocks(&self.doc);
@@ -273,8 +294,13 @@ impl WordView {
         p.layout.lines.iter().filter(|l| !l.frags.is_empty()).count() > 1 && !p.keep.with_next && !self.heads(p)
     }
 
+    /// A heading or a caption, by what its style is called: a file's own are often "Chart Heading" and the like.
     fn heads(&self, p: &ParaBox) -> bool {
-        pos::para(doc_blocks(&self.doc), &p.path).is_some_and(|q| self.is_heading(q))
+        let style = || pos::para(doc_blocks(&self.doc), &p.path)?.props.style.as_ref().and_then(|id| word(&self.doc)?.styles.get(id));
+        style().is_some_and(|s| {
+            let name = s.name.to_ascii_lowercase();
+            ["heading", "title", "caption"].iter().any(|n| name.contains(n))
+        })
     }
 
     // ---- blank pages ----
@@ -480,11 +506,17 @@ impl WordView {
         let tall = |units: &[Unit]| units.first().zip(units.last()).map_or(0.0, |(a, b)| b.bottom - a.top);
         let (held, lines) = (tall(chain), if whole.is_some() { tall(&s.units[own..over]) } else { 0.0 });
         let half = room / 2.0;
+        // (Without what keeps it there, a picture would be on another page than its caption.)
+        let object = |u: &&Unit| self.para_of(si, u).is_some_and(|p| has_object(p, u.text.0));
+        if let Some(u) = chain.iter().filter(object).max_by(|a, b| (a.bottom - a.top).total_cmp(&(b.bottom - b.top))) {
+            let p = self.para_of(si, u).filter(|p| held >= half && self.has_picture(p, u.text.0))?;
+            return found(Why::KeptPicture, p.path.0.clone(), 1, Vec::new());
+        }
         if let Some(p) = kept.first().filter(|_| held >= half) {
             let paths: Vec<Path> = kept.iter().map(|p| p.path.clone()).collect();
             return found(Why::KeepNext, p.path.0.clone(), paths.len(), paths);
         }
-        if let Some(p) = whole.filter(|_| lines >= half) {
+        if let Some(p) = whole.filter(|p| lines >= half && !(own..over).any(|k| has_object(p, s.units[k].text.0))) {
             return found(Why::KeepLines, p.path.0.clone(), 1, vec![p.path.clone()]);
         }
         if u.bottom - u.spare - u.top < half {
@@ -588,6 +620,11 @@ impl Fix {
 /// All of page `i` as a gap.
 fn blank(i: usize, page: &Page, why: Why, path: Vec<u32>, count: usize, fix: Fix) -> PageGap {
     PageGap { page: i, blank: true, why, top: 0.0, bottom: page.height, path, count, fixable: false, fix }
+}
+
+/// Whether line `k` of a paragraph has something in it that isn't text.
+fn has_object(p: &ParaBox, k: usize) -> bool {
+    p.layout.lines[k].frags.iter().any(|f| matches!(f.kind, FragKind::Object { .. }))
 }
 
 /// Where a page's room for text ends, above its footnotes, in the flow.

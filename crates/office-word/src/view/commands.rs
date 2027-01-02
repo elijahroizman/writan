@@ -1676,7 +1676,7 @@ impl WordView {
         self.look_beside_default(&look)
     }
 
-    pub(super) fn is_heading(&self, p: &Paragraph) -> bool {
+    fn is_heading(&self, p: &Paragraph) -> bool {
         let style = p.props.style.as_ref().and_then(|id| word(&self.doc)?.styles.get(id));
         style.is_some_and(|s| {
             let name = s.name.to_ascii_lowercase();

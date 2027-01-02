@@ -85,6 +85,22 @@ try {
 
   const view = await agent.call('view_document', { document: deck, slide: 1 })
   check('view_document shows the slide as a picture', view.images.length === 1 && /Slide 1/.test(view.text), view.text)
+
+  // A Word document with a blank page, which the person has open too.
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('docx'))
+  await page.waitForFunction(() => window.__docxEditor && !window.__docxEditor.progressive)
+  await page.evaluate(() => {
+    const e = window.__docxEditor
+    e.run({ cmd: 'insertText', text: 'Before' })
+    for (const cmd of ['pageBreak', 'pageBreak']) e.run({ cmd })
+    e.run({ cmd: 'insertText', text: 'After' })
+  })
+  const word = await settled(async () => [...(await agent.call('list_documents')).text.matchAll(/document: "([^"]+)"/g)].map((m) => m[1]).find((d) => d !== deck), (d) => !!d)
+  const blank = await agent.call('check_document', { document: word })
+  check('check_document says why a page is blank', /blank-page:2 \(Page 2\): Page 2 is blank because of an extra page break\. Fix: Remove the page break\./.test(blank.text), blank.text)
+  const closed = await agent.call('fix_problem', { document: word, problem: 'blank-page:2' })
+  const pages = () => page.evaluate(() => window.__docxEditor.sizes.length)
+  check('fix_problem takes the page away for everyone', !closed.error && (await settled(pages, (n) => n === 2)) === 2, closed.text)
 } finally {
   await done(browser, logs)
 }

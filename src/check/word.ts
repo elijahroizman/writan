@@ -45,7 +45,7 @@ interface PageGap {
   /** From 0. */
   page: number
   blank: boolean
-  why: 'oddPage' | 'evenPage' | 'emptyParagraphs' | 'afterTable' | 'pageBreak' | 'pushedBreak' | 'sectionBreak' | 'startsPage' | 'keepNext' | 'keepLines' | 'picture' | 'tableRow'
+  why: 'oddPage' | 'evenPage' | 'emptyParagraphs' | 'afterTable' | 'pageBreak' | 'pushedBreak' | 'sectionBreak' | 'startsPage' | 'keepNext' | 'keepLines' | 'picture' | 'keptPicture' | 'tableRow'
   /** Where it is on the page, from its top. */
   top: number
   bottom: number
@@ -91,6 +91,8 @@ function gapSays(g: PageGap): [string, string] {
       return [`${early} the next paragraph is set to “Keep lines together”.`, 'Turn it off']
     case 'picture':
       return [`${early} the next picture doesn’t fit on it.`, '']
+    case 'keptPicture':
+      return [`${early} the next picture doesn’t fit on it with the text it stays with.`, '']
     case 'tableRow':
       return [`${early} the next table row doesn’t fit on it.`, '']
     default:
