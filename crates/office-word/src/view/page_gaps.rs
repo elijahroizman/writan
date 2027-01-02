@@ -5,9 +5,10 @@
 //!
 //! Nothing here runs while pages are filled, only when it's asked for.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
-use office_core::model::{Inline, Paragraph};
+use office_core::model::{Block, Inline, Paragraph};
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::flow::{BlockBox, ParaBox};
@@ -17,7 +18,9 @@ use office_engine::pos::{self, Path, Pos, Selection};
 use office_engine::text;
 use serde::Serialize;
 
+use super::controls::{has_marks, keys};
 use super::drawings::floating_runs;
+use super::fields::whole_fields;
 use super::paginate::{doc_blocks, notes_height};
 use super::para_make::ParaFormat;
 use super::resolve::emu_px;
@@ -48,6 +51,8 @@ pub enum Why {
     /// A page break that didn't fit on the page before, which is full.
     PushedBreak,
     SectionBreak,
+    /// A section with nothing in it but what the document has to end with.
+    NewSection,
     /// The next paragraph is set to start a page.
     StartsPage,
     KeepNext,
@@ -83,14 +88,23 @@ pub struct PageGap {
 struct Fix {
     /// Top-level paragraphs to delete, in order.
     delete: Vec<u32>,
-    /// Breaks to take out of a paragraph with text in it: from and to.
-    cut: Vec<(Path, u32, u32)>,
+    /// Page breaks to take out of a paragraph that stays, each by where it is.
+    cut: Vec<(Path, u32)>,
     /// A paragraph that starts a page from now on, in place of the break before it.
     starts_page: Option<Path>,
     /// Paragraphs that needn't stay with the next one, or in one piece, any more.
     loosen: Vec<Path>,
     /// An empty paragraph to make as small as it goes.
     shrink: Option<Path>,
+}
+
+/// What's the same for every page a long table is on, kept while the pages are looked at.
+#[derive(Default)]
+struct Memo {
+    /// A table by its section and block there, and its rows.
+    rows: RefCell<Option<((usize, usize), Vec<Unit>)>>,
+    /// Whether something floats from a table, by its block in the text.
+    floats: RefCell<HashMap<u32, bool>>,
 }
 
 /// The lines and rows around one stretch of a section: those on it are `units[first..end]`.
@@ -130,17 +144,47 @@ enum Started {
 impl WordView {
     /// The blank pages and large gaps, in order, at most one a page.
     pub(super) fn find_page_gaps(&self) -> Vec<PageGap> {
-        let mut out: Vec<PageGap> = (0..self.pages.len()).filter_map(|i| self.page_gap(i)).collect();
+        let memo = Memo::default();
+        let mut out: Vec<PageGap> = (0..self.pages.len()).filter_map(|i| self.page_gap(i, &memo)).collect();
         let closed = self.closed();
         for gap in &mut out {
             // (Deleting here isn't tracked, so it's left to the person who tracks changes.)
             let untracked = self.tracking() && !(gap.fix.delete.is_empty() && gap.fix.cut.is_empty());
-            gap.fixable = gap.fix != Fix::default() && !closed && !untracked;
+            gap.fixable = gap.fix != Fix::default() && !closed && !untracked && self.is_safe(&gap.fix);
         }
         out
     }
 
-    fn page_gap(&self, i: usize) -> Option<PageGap> {
+    /// Whether a fix takes nothing along, and can be made whole.
+    fn is_safe(&self, fix: &Fix) -> bool {
+        let blocks = doc_blocks(&self.doc);
+        // A control can be locked, and goes with the last paragraph in it.
+        let free = |path: &Path| {
+            let block = blocks.get(path.0.first().map_or(usize::MAX, |&b| b as usize));
+            path.0.len() == 1 && block.is_some_and(|b| keys(b).is_empty() && !matches!(b, Block::Paragraph(p) if has_marks(p)))
+        };
+        let changed = fix.cut.iter().map(|c| &c.0).chain(&fix.starts_page).chain(&fix.loosen).chain(&fix.shrink);
+        // A break can be all a field shows, which goes with it.
+        let alone = |(path, at): &(Path, u32)| {
+            pos::para(blocks, path).is_some_and(|p| {
+                text::flat(p).text.as_bytes().get(*at as usize) == Some(&(text::PAGE_BREAK as u8))
+                    && whole_fields(p, *at, at + 1) == (*at, at + 1)
+            })
+        };
+        // Two tables with nothing between them are one, and the text can't end with one.
+        let table = |k: Option<u32>| k.and_then(|k| blocks.get(k as usize)).is_some_and(|b| matches!(b, Block::Table(_)));
+        let apart = |run: &[u32]| {
+            let (before, after) = (run[0].checked_sub(1), run[run.len() - 1] + 1);
+            !table(before) || (after as usize) < blocks.len() && !table(Some(after))
+        };
+        fix.delete.len() < blocks.len()
+            && changed.into_iter().all(free)
+            && fix.delete.iter().all(|&b| free(&Path::top(b)))
+            && fix.cut.iter().all(alone)
+            && fix.delete.chunk_by(|a, b| a + 1 == *b).all(apart)
+    }
+
+    fn page_gap(&self, i: usize, memo: &Memo) -> Option<PageGap> {
         let page = &self.pages[i];
         if page.blank {
             let next = self.pages.get(i + 1)?;
@@ -154,27 +198,27 @@ impl WordView {
         }
         let parts: Vec<PagePart> = page.parts().collect();
         // (Looked at last, as it goes through all of a table that's on many pages.)
-        self.gap_on(i, &parts).filter(|_| !parts.iter().any(|p| self.floats_on(p)))
+        self.gap_on(i, &parts, memo).filter(|_| !parts.iter().any(|p| self.floats_on(p, memo)))
     }
 
-    fn gap_on(&self, i: usize, parts: &[PagePart]) -> Option<PageGap> {
+    fn gap_on(&self, i: usize, parts: &[PagePart], memo: &Memo) -> Option<PageGap> {
         let page = &self.pages[i];
         let last = *parts.last()?;
-        let s = self.stretch(&last);
+        let s = self.stretch(&last, memo);
         let shows = |s: &Stretch| s.on().iter().any(|u| !self.is_empty(s.section, u));
-        if !shows(&s) && parts[..parts.len() - 1].iter().all(|p| !shows(&self.stretch(p))) {
+        if !shows(&s) && parts[..parts.len() - 1].iter().all(|p| !shows(&self.stretch(p, memo))) {
             let alone = parts.len() == 1 && page.footnotes.is_empty() && page.endnotes.is_empty() && !self.has_artwork(page);
             return if alone && self.pages.len() > 1 { self.blank_page(i, &s) } else { None };
         }
         if self.sections[s.section].section.column_boxes().len() > 1 || !shows(&s) {
             return None;
         }
-        self.early_end(i, &last, &s).or_else(|| self.empty_middle(i, &last, &s))
+        self.early_end(i, &last, &s, memo).or_else(|| self.empty_middle(i, &last, &s))
     }
 
     // ---- what's on a page ----
 
-    fn stretch(&self, part: &PagePart) -> Stretch {
+    fn stretch(&self, part: &PagePart, memo: &Memo) -> Stretch {
         let blocks = &self.sections[part.section].flow.blocks;
         let (story, ids) = (doc_blocks(&self.doc), HashMap::new());
         let mut from = blocks.partition_point(|b| b.bottom_y() <= part.top + 0.01);
@@ -189,7 +233,21 @@ impl WordView {
         let mut units: Vec<Unit> = Vec::new();
         let limit = part.bottom + part.notes_bottom;
         for (k, b) in blocks.iter().enumerate().skip(from) {
-            push_block_units(b, k, &mut 0, 0.0, story, &ids, &mut units);
+            if matches!(b, BlockBox::Table(_)) {
+                // (Only those near the page.)
+                let mut kept = memo.rows.borrow_mut();
+                if kept.as_ref().is_none_or(|m| m.0 != (part.section, k)) {
+                    let mut rows = Vec::new();
+                    push_block_units(b, k, &mut 0, 0.0, story, &ids, &mut rows);
+                    *kept = Some(((part.section, k), rows));
+                }
+                let rows = kept.as_ref().map_or(&[][..], |m| &m.1);
+                let near = rows.partition_point(|u| u.top < part.top - 0.01).saturating_sub(1);
+                let past = rows.partition_point(|u| u.top <= limit);
+                units.extend_from_slice(&rows[near.min(past)..(past + 1).min(rows.len())]);
+            } else {
+                push_block_units(b, k, &mut 0, 0.0, story, &ids, &mut units);
+            }
             if units.last().is_some_and(|u| u.top > limit) {
                 break;
             }
@@ -234,15 +292,15 @@ impl WordView {
     }
 
     /// Whether anything floats from some text on a page.
-    fn floats_on(&self, part: &PagePart) -> bool {
+    fn floats_on(&self, part: &PagePart, memo: &Memo) -> bool {
         let sf = &self.sections[part.section];
         let blocks = &sf.flow.blocks;
         let from = blocks.partition_point(|b| b.bottom_y() <= part.top + 0.01);
         let on = blocks[from..].iter().take_while(|b| b.top_y() < part.bottom + 0.01);
-        on.into_iter().any(|b| self.floats_from(b))
+        on.into_iter().any(|b| self.floats_from(b, memo))
     }
 
-    fn floats_from(&self, b: &BlockBox) -> bool {
+    fn floats_from(&self, b: &BlockBox, memo: &Memo) -> bool {
         match b {
             BlockBox::Table(t) if t.float().is_some() => return true,
             BlockBox::Para(p) if p.around.is_some() || p.spec.floats || !p.spec.drawings.is_empty() || !p.spec.on_paper.is_empty() => {
@@ -251,10 +309,12 @@ impl WordView {
             _ => {}
         }
         // (One that text doesn't go around isn't in the layout.)
-        let Some(block) = b.path().0.first().and_then(|&k| doc_blocks(&self.doc).get(k as usize)) else { return false };
-        let mut found = Vec::new();
-        floating_runs(std::slice::from_ref(block), &mut found);
-        !found.is_empty()
+        let Some(&k) = b.path().0.first() else { return false };
+        *memo.floats.borrow_mut().entry(k).or_insert_with(|| {
+            let mut found = Vec::new();
+            floating_runs(doc_blocks(&self.doc).get(k as usize).map_or(&[], std::slice::from_ref), &mut found);
+            !found.is_empty()
+        })
     }
 
     /// Whether a page's header or footer has something large, such as a cover's picture.
@@ -315,6 +375,9 @@ impl WordView {
         let same = before.is_some_and(|p| !p.blank && p.last_part().section == si);
         let broke = s.before().filter(|u| same && u.break_after);
         let on = s.on();
+        if same && s.before().is_some_and(|u| u.col_break) || on.iter().any(|u| u.col_break) {
+            return None;
+        }
         let Some((first, last)) = on.first().zip(on.last()) else {
             // Nothing but the end of the text after a break.
             let u = broke?;
@@ -326,9 +389,35 @@ impl WordView {
             None if first.line == 0 && first.keep.page_break_before => Started::Set,
             None => Started::Full,
         };
-        // The empty paragraphs at the foot of the page before.
-        let run = s.units[..s.first].iter().rev().take_while(|u| same && !u.break_after && self.is_empty(si, u)).count();
+        // The empty paragraphs at the foot of the page before, and only there.
+        let top = before.map_or(f64::MAX, |p| p.last_part().top - 0.01);
+        let empty = |u: &&Unit| same && u.top >= top && !u.break_after && !u.col_break && self.is_empty(si, u);
+        let run = s.units[..s.first].iter().rev().take_while(empty).count();
         let run = &s.units[s.first - run..s.first];
+        // Whether the last line here has room on the page before once what's from `y` down to it is gone.
+        let fits = |y: f64, units: &[Unit]| {
+            let room = before.map_or(f64::MIN, |p| room_end(p, &p.last_part()) - y);
+            units.first().is_some_and(|u| last.bottom - last.spare - u.top <= room + 0.01)
+        };
+        // The same without the break before the page, which can have a line of its own.
+        // (A paragraph here that's set to start a page would do so still.)
+        let unbroken = |u: &Unit| {
+            let fix = self.without_break(si, u);
+            let starts = on.iter().any(|u| u.line == 0 && u.keep.page_break_before);
+            if !starts && fits(if fix.delete.is_empty() { u.bottom } else { u.top }, on) {
+                fix
+            } else {
+                Fix::default()
+            }
+        };
+        let unrun = || {
+            let from = &s.units[s.first - run.len()];
+            if fits(from.top, &on[on.len() - 1..]) {
+                self.without(s, &s.units[s.first - run.len()..s.end - 1])
+            } else {
+                Fix::default()
+            }
+        };
         let ends = self.ends_section(si, last);
         let more = i + 1 < self.pages.len();
 
@@ -338,22 +427,19 @@ impl WordView {
                 return found(Why::PageBreak, last, 1, self.without(s, on));
             }
             if started == Started::Full && !run.is_empty() {
-                return found(Why::PushedBreak, last, 1, self.without(s, &s.units[s.first - run.len()..s.end - 1]));
+                return found(Why::PushedBreak, last, 1, unrun());
             }
             // What comes after goes on starting a page.
-            let next = s.next().filter(|u| u.sub == 0 || u.block == last.block);
-            let next = next.and_then(|u| self.para_of(si, u)).filter(|p| p.path.0.len() == 1).map(|p| p.path.clone());
-            let fix = next.map(|path| Fix { starts_page: Some(path), ..self.without(s, on) }).filter(|f| !f.nothing());
             let why = if started == Started::Set { Why::PageBreak } else { Why::PushedBreak };
-            return found(why, last, 1, fix.unwrap_or_default());
+            return found(why, last, 1, self.without_start(s));
         }
         if s.next().is_none() && (more || ends) {
             // The page has the end of its section.
             let fix = match (&started, broke) {
                 (Started::AfterBreak, Some(u)) => {
-                    return found(Why::PageBreak, u, 1, self.without_break(si, u));
+                    return found(Why::PageBreak, u, 1, unbroken(u));
                 }
-                (Started::Full, _) if !run.is_empty() => self.without(s, &s.units[s.first - run.len()..s.end - 1]),
+                (Started::Full, _) if !run.is_empty() => unrun(),
                 (Started::Full, _) => self.shrunk(i, s),
                 _ => Fix::default(),
             };
@@ -362,20 +448,38 @@ impl WordView {
         if s.next().is_none() {
             // The document ends here.
             if let Some(u) = broke {
-                return found(Why::PageBreak, u, 1, self.without_break(si, u));
+                return found(Why::PageBreak, u, 1, unbroken(u));
             }
             if started == Started::Anyway {
-                return found(Why::SectionBreak, first, 1, Fix::default());
+                let path = self.first_path(self.sections[si].first.checked_sub(1)?)?;
+                return Some(blank(i, page, Why::NewSection, path, 1, Fix::default()));
             }
             if started == Started::Full && s.before().is_some_and(|u| u.row.is_some()) {
                 // It has to end with a paragraph.
                 if on.len() == 1 {
                     return found(Why::AfterTable, first, 1, self.shrunk(i, s));
                 }
-                return found(Why::EmptyParagraphs, first, self.paragraphs(on), self.without(s, &on[..on.len() - 1]));
+                let shrunk = self.shrunk(i, s);
+                let fix = Fix { shrink: shrunk.shrink, ..self.without(s, &on[..on.len() - 1]) };
+                let fix = if fix.shrink.is_none() || fix.delete.is_empty() { Fix::default() } else { fix };
+                return found(Why::EmptyParagraphs, first, self.paragraphs(on), fix);
             }
         }
-        found(Why::EmptyParagraphs, first, self.paragraphs(on), self.without(s, on))
+        let fix = if started == Started::Set && s.next().is_some() { self.without_start(s) } else { self.without(s, on) };
+        found(Why::EmptyParagraphs, first, self.paragraphs(on), fix)
+    }
+
+    /// Deletes all of a blank page that the text after it has to go on starting a page below.
+    fn without_start(&self, s: &Stretch) -> Fix {
+        let (fix, next) = (self.without(s, s.on()), s.next().and_then(|u| Some((u, self.para_of(s.section, u)?))));
+        let (Some((u, p)), false) = (next, fix.nothing()) else { return Fix::default() };
+        // (A paragraph with some of it on the page before would take that along.)
+        let all = u.sub == 0 || s.on().first().is_some_and(|f| f.block == u.block && f.line == 0);
+        if all {
+            Fix { starts_page: Some(p.path.clone()), ..fix }
+        } else {
+            Fix::default()
+        }
     }
 
     fn ends_section(&self, si: usize, u: &Unit) -> bool {
@@ -387,8 +491,8 @@ impl WordView {
         units.chunk_by(|a, b| a.block == b.block).count()
     }
 
-    /// Deletes what's in `units`, a part of `s` with nothing that shows: whole paragraphs, and the breaks in one that
-    /// goes on around them. Nothing, if there's more to one than that.
+    /// Deletes what's in `units`, a part of `s` with nothing that shows: whole paragraphs, and only the page breaks in one
+    /// that goes on around them. Nothing, if that wouldn't be all of it.
     fn without(&self, s: &Stretch, units: &[Unit]) -> Fix {
         let mut fix = Fix::default();
         for of in units.chunk_by(|a, b| a.block == b.block) {
@@ -400,8 +504,10 @@ impl WordView {
                 }
                 fix.delete.push(p.path.block());
             } else {
-                let (from, to) = (p.layout.lines[of[0].text.0].start, p.layout.lines[of[of.len() - 1].text.0].end);
-                fix.cut.push((p.path.clone(), from, to));
+                for u in of {
+                    let Some(at) = break_at(p, q, u) else { return Fix::default() };
+                    fix.cut.push((p.path.clone(), at));
+                }
             }
         }
         fix
@@ -411,36 +517,36 @@ impl WordView {
     fn without_break(&self, si: usize, u: &Unit) -> Fix {
         let Some(p) = self.para_of(si, u).filter(|p| p.path.0.len() == 1) else { return Fix::default() };
         let Some(q) = pos::para(doc_blocks(&self.doc), &p.path) else { return Fix::default() };
-        let line = &p.layout.lines[u.text.0];
         if p.layout.lines.len() == 1 && says_nothing(q, true) && !self.ends_section(si, u) {
             return Fix { delete: vec![p.path.block()], ..Fix::default() };
         }
-        Fix { cut: vec![(p.path.clone(), line.text_end, line.end)], ..Fix::default() }
+        Fix { cut: break_at(p, q, u).map(|at| (p.path.clone(), at)).into_iter().collect(), ..Fix::default() }
     }
 
-    /// Makes the one empty paragraph on page `i`, `s`, small enough for the page before, if it has the room.
+    /// Makes the last empty paragraph on page `i`, `s`, small enough for the page before, if it has the room.
     fn shrunk(&self, i: usize, s: &Stretch) -> Fix {
         let (Some(page), Some(before)) = (i.checked_sub(1).map(|k| &self.pages[k]), s.before()) else { return Fix::default() };
-        let path = s.on().first().and_then(|u| self.para_of(s.section, u)).map(|p| p.path.clone());
-        let only = s.on().len() == 1 && path.as_ref().and_then(|p| pos::para(doc_blocks(&self.doc), p)).is_some_and(|p| text::len(p) == 0);
-        let part = page.last_part();
-        if !only || room_end(page, &part) - before.bottom < SHRUNK {
+        let Some(p) = s.on().last().and_then(|u| self.para_of(s.section, u)) else { return Fix::default() };
+        let only = p.layout.lines.len() == 1 && pos::para(doc_blocks(&self.doc), &p.path).is_some_and(|p| text::len(p) == 0);
+        // (On a grid, a line is never less than one step of it.)
+        let after = self.para_of(s.section, before).map_or(0.0, |p| p.spec.space_after);
+        if !only || p.spec.grid.is_some() || room_end(page, &page.last_part()) - before.bottom - after < SHRUNK {
             return Fix::default();
         }
-        Fix { shrink: path, ..Fix::default() }
+        Fix { shrink: Some(p.path.clone()), ..Fix::default() }
     }
 
     // ---- gaps ----
 
     /// Why page `i` ends well above its foot, if it does.
-    fn early_end(&self, i: usize, part: &PagePart, s: &Stretch) -> Option<PageGap> {
+    fn early_end(&self, i: usize, part: &PagePart, s: &Stretch, memo: &Memo) -> Option<PageGap> {
         let (si, page) = (s.section, &self.pages[i]);
         let next = self.pages.get(i + 1).filter(|p| !p.blank)?;
         let end = room_end(page, part);
         let shown = s.first + s.on().iter().rposition(|u| !self.is_empty(si, u))?;
         let (u, last) = (&s.units[shown], &s.units[s.end - 1]);
         let bottom = u.bottom - u.spare;
-        if end - bottom < LARGE * (page.notes_bottom - page.body_y) || self.floats_on(&next.part()) {
+        if end - bottom < LARGE * (page.notes_bottom - page.body_y) || self.floats_on(&next.part(), memo) {
             return None;
         }
         let y = |at: f64| part.body_y + at - part.top;
@@ -450,7 +556,7 @@ impl WordView {
         };
         // What someone chose is only said, as they may want it so.
         if next.section != si {
-            let after = self.stretch(&next.part());
+            let after = self.stretch(&next.part(), memo);
             let (this, other) = (&self.sections[si].section, &self.sections[next.section].section);
             let paper = (this.page_width, this.page_height) == (other.page_width, other.page_height);
             let chosen = paper && matches!(other.start.as_str(), "nextPage" | "oddPage" | "evenPage");
@@ -598,16 +704,17 @@ impl WordView {
             self.pending = None;
         }
         self.sel = was;
-        for (path, from, to) in fix.cut.iter().rev() {
-            self.sel = Selection { anchor: Pos::new(path.clone(), *from), focus: Pos::new(path.clone(), *to) };
+        for (path, at) in fix.cut.iter().rev() {
+            self.sel = Selection { anchor: Pos::new(path.clone(), *at), focus: Pos::new(path.clone(), at + 1) };
             self.delete_forward(false);
         }
+        let mut done = true;
         // From the last one on, so the others stay where they are.
         for run in fix.delete.chunk_by(|a, b| a + 1 == *b).rev() {
-            let _ = self.delete_blocks(&[], run[0], run[run.len() - 1]);
+            done &= self.delete_blocks(&[], run[0], run[run.len() - 1]).is_ok();
         }
         self.end_group();
-        self.refused() == refused
+        done && self.refused() == refused
     }
 }
 
@@ -620,6 +727,13 @@ impl Fix {
 /// All of page `i` as a gap.
 fn blank(i: usize, page: &Page, why: Why, path: Vec<u32>, count: usize, fix: Fix) -> PageGap {
     PageGap { page: i, blank: true, why, top: 0.0, bottom: page.height, path, count, fixable: false, fix }
+}
+
+/// Where the page break that ends a line is in its paragraph.
+fn break_at(p: &ParaBox, q: &Paragraph, u: &Unit) -> Option<u32> {
+    let line = p.layout.lines.get(u.text.0).filter(|_| u.break_after)?;
+    let at = text::flat(q).text.get(line.text_end as usize..line.end as usize)?.find(text::PAGE_BREAK)?;
+    Some(line.text_end + at as u32)
 }
 
 /// Whether line `k` of a paragraph has something in it that isn't text.

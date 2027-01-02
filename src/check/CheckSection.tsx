@@ -8,6 +8,9 @@ import { Count } from '../editors/blocks'
 import { checkDocument, checkReady, fixProblem, selectProblem, type Checked, type Problem } from './index'
 import './check.css'
 
+/** The rest of the check works without the code for blank pages. */
+const NO_GAPS = 'Blank pages weren’t checked. Check your internet connection.'
+
 /** How long the document has to stay unchanged before it's checked again. */
 const SETTLE_MS = 800
 
@@ -29,13 +32,10 @@ export function CheckSection({ doc }: { doc: Checked }) {
   }
 
   const start = async () => {
-    try {
-      await checkReady(doc)
-    } catch {
-      if (docRef.current.engine === engine && !engine.disposed) setError('Check your internet connection and try again.')
-      return
-    }
-    if (docRef.current.engine === engine && !engine.disposed) run()
+    const ready = await checkReady(doc).then(() => true, () => false)
+    if (docRef.current.engine !== engine || engine.disposed) return
+    run()
+    if (!ready) setError(NO_GAPS)
   }
 
   // Once checked, check again when the document settles after a change. The engine is watched

@@ -45,7 +45,7 @@ interface PageGap {
   /** From 0. */
   page: number
   blank: boolean
-  why: 'oddPage' | 'evenPage' | 'emptyParagraphs' | 'afterTable' | 'pageBreak' | 'pushedBreak' | 'sectionBreak' | 'startsPage' | 'keepNext' | 'keepLines' | 'picture' | 'keptPicture' | 'tableRow'
+  why: 'oddPage' | 'evenPage' | 'emptyParagraphs' | 'afterTable' | 'pageBreak' | 'pushedBreak' | 'sectionBreak' | 'newSection' | 'startsPage' | 'keepNext' | 'keepLines' | 'picture' | 'keptPicture' | 'tableRow'
   /** Where it is on the page, from its top. */
   top: number
   bottom: number
@@ -73,6 +73,8 @@ function gapSays(g: PageGap): [string, string] {
         return [`${blank} page ${page - 1} is full, so the page break after it landed here.`, 'Remove the blank page']
       case 'sectionBreak':
         return [`${blank} it has only a section break.`, 'Remove the blank page']
+      case 'newSection':
+        return [`${blank} the section break before it starts a new page.`, '']
       default:
         return [`${blank} it has only ${empty}.`, g.count === 1 ? 'Delete it' : 'Delete them']
     }

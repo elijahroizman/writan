@@ -51,5 +51,5 @@ If Writan can close it without changing anything else, the menu has a button for
 
 - The check uses this computer's fonts. Another computer can have other fonts, and other problems.
 - A gap is only explained when Writan is sure of the cause, so not in columns or beside pictures that text goes around. The end of a chapter isn't listed.
-- While changes are tracked, Writan doesn't offer to delete what makes a page blank.
+- There's no button while changes are tracked if the fix would delete something, or when something else would go too, such as a form control.
 - In a workbook, hidden sheets aren't checked, and pictures over cells aren't reported.

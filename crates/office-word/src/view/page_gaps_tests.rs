@@ -377,3 +377,189 @@ fn it_closes_while_others_type() {
         assert_eq!(saved, saved_document(&mut room.views[1]));
     }
 }
+
+// ---- what a fix mustn't take along ----
+
+const PB: &str = r#"<w:r><w:br w:type="page"/></w:r>"#;
+
+fn run(text: &str) -> String {
+    format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#)
+}
+
+/// How often each kind of thing that someone would miss is in a saved document.
+fn kept(saved: &str) -> Vec<usize> {
+    let marks = ["bookmarkStart", "bookmarkEnd", "commentRangeStart", "commentRangeEnd", "commentReference", "fldCharType", "<w:sdt>"];
+    let more = ["<w:tbl>", "<w:sectPr", r#"w:type="column""#, "<w:vanish/>"];
+    marks.iter().chain(&more).map(|m| saved.matches(m).count()).chain([saved.split("</w:tbl><w:tbl>").count()]).collect()
+}
+
+/// What a saved document says, in order.
+fn said(saved: &str) -> Vec<String> {
+    let texts = saved.split("<w:t").skip(1).filter_map(|t| t.split_once('>').filter(|t| t.0.is_empty() || t.0.starts_with(' ')));
+    texts.filter_map(|t| t.1.split_once("</w:t>")).map(|t| t.0.to_string()).collect()
+}
+
+/// A page break with something around it that nothing shows.
+fn marked() -> [String; 6] {
+    let field = |k: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{k}"/></w:r>"#);
+    let code = r#"<w:r><w:instrText xml:space="preserve"> REF here \h </w:instrText></w:r>"#;
+    let (begin, middle, end) = (field("begin"), field("separate"), field("end"));
+    let comment = r#"<w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>"#;
+    let p = |inside: String| format!("<w:p>{inside}</w:p>");
+    let mark = |inside: String| format!(r#"<w:bookmarkStart w:id="7" w:name="here"/>{inside}<w:bookmarkEnd w:id="7"/>"#);
+    [
+        p(format!(r#"<w:commentRangeStart w:id="1"/>{}{PB}{comment}"#, run("Said"))),
+        p(mark(format!("{}{PB}", run("Said")))),
+        p(mark(format!("{PB}{PB}"))),
+        p(format!("{begin}{code}{middle}{}{PB}{end}", run("Said"))),
+        p(format!("{begin}{code}{middle}{}", run("One"))) + &p(format!("{}{PB}{end}", run("Said"))),
+        p(format!("{}{PB}<w:r><w:rPr><w:vanish/></w:rPr><w:t>Secret</w:t></w:r>", run("Said"))),
+    ]
+}
+
+#[test]
+fn only_the_break_goes_from_a_paragraph_with_more_in_it() {
+    for (n, marked) in marked().iter().enumerate() {
+        for after in [String::new(), para("Next")] {
+            let (mut v, mut host) = open(&format!("{}{marked}{after}", text(3)));
+            let before = saved_document(&mut v);
+            for gap in v.find_page_gaps().into_iter().filter(|g| g.fixable) {
+                assert!(v.close_gap(&mut host, gap.page), "{n}");
+                v.layout(&mut host);
+                let after = saved_document(&mut v);
+                assert_eq!((kept(&after), said(&after)), (kept(&before), said(&before)), "{n}");
+                assert!(v.undo());
+                v.layout(&mut host);
+            }
+        }
+    }
+    // One of them is a button that works.
+    let (mut v, mut host) = open(&format!("{}{}", text(3), marked()[1]));
+    closes(&mut v, &mut host, 1);
+}
+
+#[test]
+fn tables_stay_apart() {
+    let (v, _) = open(&format!("{}{EMPTY}{}{EMPTY}", table(&[300, 340]), table(&[640])));
+    let gaps = v.find_page_gaps();
+    assert!(gaps.iter().any(|g| g.page == 1 && g.blank && g.why == Why::EmptyParagraphs && !g.fixable), "{gaps:?}");
+}
+
+#[test]
+fn what_follows_goes_on_starting_a_page() {
+    let starts = r#"<w:p><w:pPr><w:pageBreakBefore/></w:pPr></w:p>"#;
+    let (mut v, mut host) = open(&format!("{}{starts}{}{}", text(3), EMPTY.repeat(60), para("Next")));
+    assert_eq!(v.page_count(), 3);
+    assert!(only(&v).fixable && v.close_gap(&mut host, 1));
+    v.layout(&mut host);
+    assert_eq!(v.page_count(), 2);
+}
+
+#[test]
+fn a_fix_that_cant_be_made_isnt_offered() {
+    let control = r#"<w:sdt><w:sdtPr><w:alias w:val="Name"/><w:tag w:val="name"/></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>"#;
+    let column = r#"<w:p><w:r><w:br w:type="column"/></w:r></w:p>"#;
+    let bodies = [
+        // All there is, a control with nothing typed in it, and column breaks.
+        BREAK.to_string(),
+        format!("{}{}{control}{EMPTY}", text(3), EMPTY.repeat(60)),
+        format!("{}{column}{EMPTY}", text(3)),
+        format!("{}{column}{BREAK}{}", text(3), para("Next")),
+    ];
+    for body in bodies {
+        let (v, _) = open(&body);
+        assert!(v.page_count() > 1 && v.find_page_gaps().iter().all(|g| !g.fixable), "{body}");
+    }
+    // A line on a grid can't be made small, nor can one go where the space after the text before it is.
+    let grid = LETTER.replace("</w:sectPr>", r#"<w:docGrid w:type="lines" w:linePitch="360"/></w:sectPr>"#);
+    let (v, _) = laid_out(&markup(&format!("{}{EMPTY}", table(&[300, 340])), Some(&grid)));
+    assert_eq!((only(&v).why, only(&v).fixable), (Why::AfterTable, false));
+}
+
+#[test]
+fn a_last_section_with_nothing_in_it() {
+    let (v, _) = open(&format!("{}{}{EMPTY}", text(3), section("nextPage")));
+    let gap = only(&v);
+    assert_eq!((gap.page, gap.blank, gap.why, gap.fixable, gap.path), (1, true, Why::NewSection, false, vec![1]));
+}
+
+#[test]
+fn a_long_table_is_looked_at_once() {
+    let (v, _) = open(&format!("{}{}", table(&[20; 2000]), text(3)));
+    assert!(v.page_count() > 50);
+    assert_eq!(v.find_page_gaps(), []);
+}
+
+/// The page each numbered paragraph starts on.
+fn places(v: &WordView) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    for (i, page) in v.pages.iter().enumerate() {
+        for part in page.parts() {
+            for b in &v.sections[part.section].flow.blocks {
+                let BlockBox::Para(p) = b else { continue };
+                let Some(at) = p.spec.text.find('#') else { continue };
+                // (By the line its number is on, as a break can come before that.)
+                let y = p.y + p.layout.lines[p.layout.line_of(at as u32, false)].top;
+                if y >= part.top - 0.01 && y < part.bottom - 0.01 {
+                    out.push((p.spec.text[at..].chars().take_while(|c| !c.is_whitespace()).collect(), i));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Every button, in documents made up of what causes gaps and what can be lost: the page goes, all else stays where it
+/// was, and one undo takes it back.
+#[test]
+fn random_documents_lose_only_the_gap() {
+    let fixed = std::sync::atomic::AtomicUsize::new(0);
+    super::layout_tests::on_seeds((1..=400).map(|s| (s, false)).collect(), |seed, _| {
+        let mut next = super::layout_tests::random(seed);
+        let (mut body, mut n) = (String::new(), 0);
+        for _ in 0..4 + next(9) {
+            n += 1;
+            let lines = 1 + next(50) as usize;
+            let number = |p: String| p.replacen("abcdefghij", &format!("#{n}"), 1);
+            body += &match next(18) {
+                0 | 1 => number(text(lines)),
+                2 => number(styled("<w:keepNext/>", 1 + lines / 4)),
+                3 => number(styled("<w:keepLines/>", lines)),
+                4 => number(styled("<w:pageBreakBefore/>", 2)),
+                5 | 6 => BREAK.to_string(),
+                7 => EMPTY.to_string(),
+                8 => EMPTY.repeat(lines * 2),
+                9 => table(&[300, 300 + lines as u32]),
+                10 => table(&[200 + lines as u32]) + EMPTY,
+                11 => section("nextPage"),
+                12 => r#"<w:p><w:pPr><w:pageBreakBefore/></w:pPr></w:p>"#.to_string(),
+                13 => format!("<w:p>{}{PB}{}</w:p>", run(&format!("#{n}")), run("more")),
+                14 => format!("<w:p>{PB}{}</w:p>", run(&format!("#{n}"))),
+                15 => format!("<w:p>{}{}</w:p>", run(&format!("#{n}")), r#"<w:r><w:br/></w:r>"#.repeat(next(4) as usize) + PB),
+                16 => r#"<w:sdt><w:sdtPr><w:tag w:val="name"/></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>"#.to_string(),
+                _ => marked()[next(6) as usize].clone(),
+            };
+        }
+        let (mut v, mut host) = open(&(body.clone() + EMPTY));
+        let (before, pages, was) = (saved_document(&mut v), v.page_count(), places(&v));
+        for gap in v.find_page_gaps().into_iter().filter(|g| g.fixable) {
+            assert!(v.close_gap(&mut host, gap.page), "{gap:?}\n{body}");
+            v.layout(&mut host);
+            let (after, now) = (saved_document(&mut v), places(&v));
+            assert_eq!((kept(&after), said(&after)), (kept(&before), said(&before)), "{gap:?}\n{body}");
+            if gap.blank {
+                let want: Vec<_> = was.iter().map(|(t, p)| (t.clone(), p - usize::from(*p > gap.page))).collect();
+                assert_eq!((v.page_count(), now), (pages - 1, want), "{gap:?}\n{body}");
+            } else {
+                let same = v.find_page_gaps().into_iter().any(|g| (g.page, g.why, &g.path) == (gap.page, gap.why, &gap.path));
+                assert!(!same, "{gap:?}\n{body}");
+            }
+            assert!(v.undo());
+            v.layout(&mut host);
+            assert_eq!((saved_document(&mut v), v.page_count()), (before.clone(), pages), "{gap:?}\n{body}");
+            fixed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    // (Enough of them have a button for this to say something.)
+    assert!(fixed.into_inner() > 100);
+}

@@ -566,10 +566,10 @@ async function runOn(session: AgentSession, copy: Copy, engine: Engine, name: st
       return { ...drawn, text: `${drawn.text}\nDrawn by Writan’s layout engine. When all of it is on screen in the desktop app, this is a screenshot.` }
     }
     case 'check_document':
-      await whileOpen(engine, checkReady({ kind: copy.kind, engine } as Checked))
+      await whileOpen(engine, checkReady({ kind: copy.kind, engine } as Checked).catch((err) => console.warn('[engine]', err)))
       return runCheckTool(name, copy.kind, engine, args)
     case 'fix_problem':
-      await whileOpen(engine, checkReady({ kind: copy.kind, engine } as Checked))
+      await whileOpen(engine, checkReady({ kind: copy.kind, engine } as Checked).catch((err) => console.warn('[engine]', err)))
       answer = runCheckTool(name, copy.kind, engine, args)
       break
     case 'wait_for_changes': {

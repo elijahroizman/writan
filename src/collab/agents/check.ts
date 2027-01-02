@@ -49,7 +49,9 @@ function listing(problems: Problem[]): string {
 
 export function runCheckTool(name: string, kind: 'docx' | 'pptx' | 'xlsx', engine: Engine, args: Args): Answer {
   const d = checked(kind, engine)
-  if (name === 'check_document') return { text: listing(checkDocument(d)) }
+  // (The code for it didn't load.)
+  const unread = d.kind === 'docx' && !d.engine.commandsHere ? '\nBlank pages and large gaps weren’t checked: part of Writan couldn’t be downloaded.' : ''
+  if (name === 'check_document') return { text: `${listing(checkDocument(d))}${unread}` }
   const id = need(str(args, 'problem'), 'problem, an id from check_document or "all"').trim()
   const done: string[] = []
   /**
