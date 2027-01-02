@@ -814,9 +814,10 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
         const text = ev.data ?? ev.dataTransfer?.getData('text/plain') ?? ''
         ev.preventDefault()
         // The system says or has selected what it replaces, such as the letter that gets an accent.
-        const picked = followSelection(ev.getTargetRanges()[0])
+        const replaces = ev.inputType === 'insertReplacementText'
+        const picked = followSelection(ev.getTargetRanges()[0], replaces)
         if (text) run({ cmd: 'insertText', text })
-        else if (picked) run({ cmd: 'backspace', word: false })
+        else if (picked || (replaces && engine.state.hasSelection)) run({ cmd: 'backspace', word: false })
         break
       }
       case 'historyUndo':
@@ -850,8 +851,8 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
   }, [])
 
   /** Takes the selection to where a screen reader, a braille display or a menu put it in the field. */
-  const followSelection = (target?: StaticRange): boolean => {
-    if (composing.current || settling.current || readingRef.current?.changing || document.activeElement !== inputRef.current) return false
+  const followSelection = (target?: StaticRange, replaces = false): boolean => {
+    if (composing.current || (settling.current && !replaces) || readingRef.current?.changing || document.activeElement !== inputRef.current) return false
     const to = readingRef.current?.moved(target)
     if (to) run(to === 'all' ? { cmd: 'selectAll' } : { cmd: 'select', ...to }, to !== 'all')
     return !!to
@@ -874,14 +875,14 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
   const composedLength = useRef(0)
   /** Puts what the browser wrote in the field in the document instead. */
   const takeTyped = (data: string | null) => {
-    const { text, over } = readingRef.current?.typed(data) ?? { text: data ?? inputRef.current!.textContent ?? '' }
+    const { text, over, gone } = readingRef.current?.typed(data) ?? { text: data ?? inputRef.current!.textContent ?? '' }
     readingRef.current?.reset()
     const box = inputRef.current!.parentElement!
     box.classList.remove('composing')
     box.style.width = inputRef.current!.style.left = inputRef.current!.style.top = ''
     if (over) run({ cmd: 'select', ...over })
     if (text) run({ cmd: 'insertText', text })
-    else if (over) run({ cmd: 'backspace', word: false })
+    else if (over || gone) run({ cmd: 'backspace', word: false })
     readAgain()
   }
   const onCompositionEnd = (e: React.CompositionEvent<HTMLDivElement>) => {

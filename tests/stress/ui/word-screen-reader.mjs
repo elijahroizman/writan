@@ -168,6 +168,20 @@ try {
   await replace(3, 7, '')
   check('one without text takes it out', (await text()).at(-1) === 'see', (await text()).at(-1))
 
+  await press('Shift+ArrowLeft')
+  await replace(2, 3, '')
+  check('also when it’s selected already', (await text()).at(-1) === 'se', (await text()).at(-1))
+  // In the frame after the field gets the keyboard, when the browser can have moved its selection.
+  await page.evaluate(() => {
+    document.activeElement.blur()
+    window.__docxEditor.focus()
+    const node = getSelection().focusNode
+    const event = new InputEvent('beforeinput', { inputType: 'insertReplacementText', data: 'S', bubbles: true, cancelable: true })
+    event.getTargetRanges = () => [new StaticRange({ startContainer: node, startOffset: 0, endContainer: node, endOffset: 1 })]
+    document.activeElement.dispatchEvent(event)
+  })
+  check('and right after the field gets the keyboard', (await text()).at(-1) === 'Se', (await text()).at(-1))
+
   // Two emoji that start with the same unit.
   await last('😀😃')
   await press('ArrowLeft', 'Backspace')
@@ -185,6 +199,14 @@ try {
   await press('End')
   await write(8, 9, '')
   check('text that’s only taken out is taken out', (await text()).at(-1) === '😁😃 can', (await text()).at(-1))
+
+  await press('Shift+ArrowLeft', 'Shift+ArrowLeft')
+  await write(6, 8, '')
+  check('so is what’s selected', (await text()).at(-1) === '😁😃 c', (await text()).at(-1))
+  await press('Shift+Home', 'Control+b')
+  await write(0, 0, '')
+  await press('Control+z')
+  check('and nothing is written when nothing changed', (await text()).at(-1) === '😁😃 c' && !(await page.evaluate(() => window.__docxEditor.state.bold)), (await text()).at(-1))
 
   // The end of a line break, and of a paragraph that ends with a picture.
   await last('one')

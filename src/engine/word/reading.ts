@@ -329,15 +329,17 @@ export class ReadingField {
 
   /**
    * What the browser put in the field by itself, as input methods do, and what it took the place of where that isn't
-   * the selection. `data` is the text, if the event said so.
+   * the selection. `data` is the text, if the event said so. `gone` if it only took the selection out.
    */
-  typed(data: string | null): { text: string; over?: Ends } {
+  typed(data: string | null): { text: string; over?: Ends; gone?: boolean } {
     const was = textOf(this.places)
     const now = this.field.textContent ?? ''
     if (!this.reading) return { text: data ?? now }
+    if (data === null && now === was) return { text: '' }
     const [from, to] = [this.textOffset(this.reading.anchor), this.textOffset(this.reading.focus)].sort((a, b) => a - b)
     const text = data ?? now.slice(from, now.length - (was.length - to))
-    if (now === was.slice(0, from) + text + was.slice(to)) return { text }
+    // (An input method that says it wrote nothing was cancelled.)
+    if (now === was.slice(0, from) + text + was.slice(to)) return { text, gone: data === null && !text }
     // Writing that goes on from a word, or corrects it.
     const done = change(was, now)
     const [anchor, focus] = [this.atText(done.from, true), this.atText(done.to, false)]
