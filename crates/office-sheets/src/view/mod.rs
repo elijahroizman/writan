@@ -73,6 +73,7 @@ use crate::{format_of, CellFormat, Sheets};
 pub use charts::{ChartPatch, ChartView, PictureView, SeriesPatch, SeriesView};
 pub(crate) use commands::parse_typed_date;
 pub use commands::{ClipboardRange, FormatPatch, PasteKind};
+pub use landing::PasteStop;
 pub use comments::{CommentOp, CommentView, PostView};
 pub use date_axis::DatePlaces;
 use fills::CellFill;

@@ -6,9 +6,20 @@ use std::collections::HashSet;
 
 use office_core::model::{CellRef, Range};
 
-use super::commands::{existing_cells, overlaps, PendingCut};
+use super::commands::{existing_cells, overlaps, ClipboardRange, PasteKind};
 use super::follow::minus;
 use super::SheetsView;
+
+/// Why a paste can't go where it would.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasteStop {
+    /// It hides rows there, and cut cells go in one piece.
+    Filter,
+    /// Some of the cells are locked, on a protected sheet.
+    Locked,
+    /// Some are a pivot table's.
+    Pivot,
+}
 
 /// The rows a filter hides from the first a paste goes to on.
 #[derive(Default)]
@@ -74,39 +85,91 @@ impl SheetsView {
         Landing { hidden, counts }
     }
 
-    /// The last of the `rows` rows that a block pasted from `row` on goes to.
-    pub fn paste_end(&self, sheet: usize, row: u32, rows: u32) -> u32 {
-        self.landing(sheet, row).row(row.saturating_add(rows.saturating_sub(1)))
+    /// How the clipboard's cells land from `to` on, or `None` when a filter is in the way.
+    ///
+    /// Cut cells can have rows that a filter hid, which would take the places of the ones that show. And as they move, a
+    /// formula about all of them has to stay about only them. So those go in one piece.
+    pub(super) fn clipboard_landing(&self, sheet: usize, to: CellRef, clipboard: &ClipboardRange, kind: PasteKind) -> Option<Landing> {
+        let moving = self.moving(clipboard, kind);
+        if moving.is_none() && (!clipboard.cut || clipboard.hidden.is_empty()) {
+            return Some(self.landing(sheet, to.row));
+        }
+        let from = moving.map(|cut| cut.sheet.as_str());
+        (!self.filter_stops(sheet, to, clipboard, from, kind)).then(Landing::default)
     }
 
-    /// Whether a filter is in the way of the cells cut as `id` at `at`, so that pasting them does nothing.
-    pub fn cut_meets_filter(&self, sheet: usize, at: Range, id: &str) -> bool {
-        let cut = self.pending_cut.as_ref().filter(|cut| cut.id == id);
-        cut.is_some_and(|cut| self.filter_stops(sheet, self.over_merged(sheet, at).start, cut))
-    }
-
-    /// Cut cells move in one piece, as a formula about all of them has to stay about only them. So they can't go past
-    /// hidden rows, and would end up out of sight or over what is. Moved sideways in a filtered list, the cells in its
-    /// hidden rows stay in those, which is fine where nothing else is there.
-    pub(super) fn filter_stops(&self, sheet: usize, to: CellRef, cut: &PendingCut) -> bool {
+    /// Whether cells in one piece would end up out of sight, or over what is. They go where the same of their rows are
+    /// hidden, such as sideways in their list, if there's nothing in those.
+    fn filter_stops(&self, sheet: usize, to: CellRef, clipboard: &ClipboardRange, from: Option<&str>, kind: PasteKind) -> bool {
         let Some(s) = self.sheets().get(sheet) else { return false };
-        let source = cut.source;
+        let source = clipboard.source;
         let end = CellRef::new(to.row.saturating_add(source.rows() - 1), to.col.saturating_add(source.cols() - 1));
         let hidden = self.filtered_out(sheet, to.row..=end.row);
         if hidden.is_empty() {
             return false;
         }
-        if s.name != cut.sheet || to.row != source.start.row {
+        let there = |row: &u32| row.checked_sub(source.start.row).is_some_and(|by| hidden.contains(&to.row.saturating_add(by)));
+        if clipboard.hidden.len() != hidden.len() || !clipboard.hidden.iter().all(there) {
+            return true;
+        }
+        let on = Range { start: to, end };
+        let cells = existing_cells(Some(s), on).into_iter().filter(|at| hidden.contains(&at.row));
+        let mut cells = cells.filter_map(|at| Some((at, s.cell(at)?)));
+        // Where they were cut, what's left is their own.
+        let own = |at: CellRef| from.is_none_or(|name| name == s.name) && source.contains(at);
+        let values = kind == PasteKind::Values;
+        if cells.any(|(at, c)| !c.value.is_empty() || crate::cell_has_formula(c) || !values && !own(at) && c.style.unwrap_or(0) != 0) {
             return true;
         }
         let shown: HashSet<u32> = (to.row..=end.row).filter(|row| !hidden.contains(row)).collect();
-        let holds =
-            |at: &CellRef| s.cell(*at).is_some_and(|c| !c.value.is_empty() || crate::cell_has_formula(c) || c.style.unwrap_or(0) != 0);
-        minus(&[Range { start: to, end }], &[source]).into_iter().any(|r| {
-            existing_cells(Some(s), r).iter().any(|at| hidden.contains(&at.row) && holds(at))
-                || s.merges.iter().any(|m| overlaps(m, &r) && (m.start.row..=m.end.row).any(|row| hidden.contains(&row)))
-                || !self.carried(sheet, r, &shown, &|row| row).is_empty()
-        })
+        let others = if own(source.start) { minus(&[on], &[source]) } else { vec![on] };
+        !values
+            && others.into_iter().any(|r| {
+                s.merges.iter().any(|m| overlaps(m, &r) && (m.start.row..=m.end.row).any(|row| hidden.contains(&row)))
+                    || !self.carried(sheet, r, &shown, &|row| row).is_empty()
+            })
+    }
+
+    /// Why a paste can't go there, if it can't. It goes by the cells that would change, not by hidden ones between them.
+    pub fn paste_stops(
+        &mut self,
+        sheet: usize,
+        at: Range,
+        text: &str,
+        clipboard: Option<&ClipboardRange>,
+        kind: PasteKind,
+    ) -> Option<PasteStop> {
+        let guarded = self.protection(sheet).is_some();
+        let whole = Range { start: CellRef::new(0, 0), end: CellRef::new(crate::MAX_ROWS - 1, crate::MAX_COLS - 1) };
+        let pivots = self.pivot_in(sheet, whole) > 0;
+        if !guarded && !pivots && !clipboard.is_some_and(|c| c.cut) {
+            return None;
+        }
+        let mut at = self.in_use(sheet, at);
+        if kind == PasteKind::All && !guarded && clipboard.is_some() {
+            at = self.over_merged(sheet, at);
+        }
+        let (landing, rows, cols) = match clipboard {
+            Some(c) => match self.clipboard_landing(sheet, at.start, c, kind) {
+                Some(landing) => (landing, c.source.rows(), c.source.cols()),
+                None => return Some(PasteStop::Filter),
+            },
+            None => {
+                let lines = text.trim_end_matches(['\n', '\r']).split('\n');
+                let (rows, cols) = lines.fold((0, 1), |(rows, cols), l| (rows + 1, cols.max(l.split('\t').count() as u32)));
+                (self.landing(sheet, at.start.row), rows, cols)
+            }
+        };
+        let last_row = landing.counted(at.end.row + 1).saturating_sub(1).max(at.start.row.saturating_add(rows - 1));
+        let last_col = at.end.col.max(at.start.col.saturating_add(cols - 1));
+        let end = CellRef::new(last_row.min(landing.last()), last_col.min(crate::MAX_COLS - 1));
+        let parts = landing.parts(Range { start: at.start, end });
+        let (Some(first), Some(last)) = (parts.first(), parts.last()) else { return None };
+        let all = Range { start: first.start, end: last.end };
+        if guarded && self.locked_in(sheet, all) && parts.iter().any(|r| self.locked_in(sheet, *r)) {
+            return Some(PasteStop::Locked);
+        }
+        (pivots && parts.iter().any(|r| self.pivot_in(sheet, *r) > 0)).then_some(PasteStop::Pivot)
     }
 }
 

@@ -68,10 +68,13 @@ pub struct FormatPatch {
 /// The spreadsheet-only clipboard format, alongside the plain-text values for other apps.
 #[derive(Deserialize, Serialize)]
 pub struct ClipboardRange {
-    source: Range,
-    cut: bool,
+    pub(super) source: Range,
+    pub(super) cut: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     move_id: Option<String>,
+    /// The rows a filter hid when they were cut, in order. Copied ones leave those out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) hidden: Vec<u32>,
     #[serde(default)]
     date_1904: bool,
     /// The cells that hold something or have a format, by row and then column. A big copy goes
@@ -1768,10 +1771,15 @@ impl SheetsView {
     /// the rows a filter hides, as in Excel. A cut takes every row, since it moves the range whole.
     pub fn copy(&self, sheet: usize, range: Range, move_id: Option<&str>) -> (String, Option<ClipboardRange>) {
         let range = clipboard_bounds(self.over_merged(sheet, range));
-        let out = if move_id.is_none() { self.filtered_out(sheet, range.start.row..=range.end.row) } else { HashSet::new() };
-        // Where each row goes once the rows left out are closed up.
+        let mut out = self.filtered_out(sheet, range.start.row..=range.end.row);
         let mut left_out: Vec<u32> = out.iter().copied().collect();
         left_out.sort_unstable();
+        let mut hidden = Vec::new();
+        if move_id.is_some() {
+            out.clear();
+            hidden = std::mem::take(&mut left_out);
+        }
+        // Where each row goes once the rows left out are closed up.
         let closed = |row: u32| row - left_out.partition_point(|&r| r < row) as u32;
         // A CSV file's fields go as they're written, so pasting one keeps `4,250.00`.
         let csv = self.kind == office_core::model::Kind::Csv;
@@ -1863,6 +1871,7 @@ impl SheetsView {
             source: Range { end: CellRef::new(range.start.row + shown - 1, range.end.col), ..range },
             cut: move_id.is_some(),
             move_id: move_id.map(str::to_string),
+            hidden,
             date_1904: date_system == DateSystem::From1904,
             rows: copied,
             formats,
@@ -1930,6 +1939,12 @@ impl SheetsView {
         None
     }
 
+    /// The cut that a paste of its cells moves to where it goes.
+    pub(super) fn moving(&self, clipboard: &ClipboardRange, kind: PasteKind) -> Option<&PendingCut> {
+        let cut = self.pending_cut.as_ref().filter(|_| kind != PasteKind::Values && clipboard.cut)?;
+        (clipboard.move_id.as_deref() == Some(cut.id.as_str()) && clipboard.source == cut.source).then_some(cut)
+    }
+
     fn paste_clipboard(&mut self, sheet: usize, at: Range, mut clipboard: ClipboardRange, kind: PasteKind) -> Option<String> {
         let source = clipboard.source;
         // A protected sheet keeps its formats, and with them which cells are locked.
@@ -1955,18 +1970,12 @@ impl SheetsView {
         }
         carried.retain(|(_, on, _)| on.iter().all(|r| within(r, source) == Some(*r)));
         let held = (clipboard.rows.iter().map(|r| r.1.len()).sum::<usize>() + carried.len()).max(1);
-        let local_cut = self
-            .pending_cut
-            .as_ref()
-            .filter(|cut| !values && clipboard.cut && clipboard.move_id.as_deref() == Some(cut.id.as_str()) && source == cut.source);
+        let local_cut = self.moving(&clipboard, kind);
         if local_cut.is_some() && (end.row > 1_048_575 || end.col > 16_383 || sheet >= self.sheets().len()) {
             return None;
         }
-        if local_cut.is_some_and(|cut| self.filter_stops(sheet, at.start, cut)) {
-            return None;
-        }
         // From here to where the cells are, rows count as if a filter hid none.
-        let landing = if local_cut.is_some() { Landing::default() } else { self.landing(sheet, at.start.row) };
+        let landing = self.clipboard_landing(sheet, at.start, &clipboard, kind)?;
         let shown = (landing.counted(at.end.row + 1) - at.start.row).max(1);
         // How many times the block goes down and across: once, unless the selection is a whole
         // number of blocks.

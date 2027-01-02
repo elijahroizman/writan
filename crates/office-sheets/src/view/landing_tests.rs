@@ -5,8 +5,10 @@ use office_engine::collab::TestRoom;
 use super::super::carried_sparks::all_sparks;
 use super::super::comments::CommentOp;
 use super::super::follow::{Place, PLACES};
+use super::super::protect::ProtectionDraft;
 use super::super::{ClipboardRange, FormatPatch, PasteKind};
 use super::*;
+use crate::rules::subtract;
 
 fn at(cell: &str) -> CellRef {
     CellRef::parse(cell).unwrap()
@@ -262,19 +264,25 @@ fn cut(v: &mut SheetsView, from: &str) -> impl Fn() -> (String, Option<Clipboard
     move || (text.clone(), Some(serde_json::from_str(&cells).unwrap()))
 }
 
+/// What stops a cut from being pasted.
+fn stops(v: &mut SheetsView, to: &str, clipboard: &impl Fn() -> (String, Option<ClipboardRange>)) -> Option<PasteStop> {
+    let (text, cells) = clipboard();
+    v.paste_stops(0, range(to), &text, cells.as_ref(), PasteKind::All)
+}
+
 #[test]
 fn cut_cells_dont_go_where_a_filter_hides_rows() {
     let mut v = list();
     v.set_input(0, at("I1"), "=SUM(G11:G13)");
     let clipboard = cut(&mut v, "F11:G13");
     let was = all(&v);
-    assert!(v.cut_meets_filter(0, range("B2"), "cut") && !v.cut_meets_filter(0, range("B2"), "another"));
+    assert_eq!(stops(&mut v, "B2", &clipboard), Some(PasteStop::Filter));
     let (text, cells) = clipboard();
     v.paste(0, range("B2"), &text, cells);
     assert_eq!(all(&v), was);
     // They still move elsewhere with what refers to them, and there once the rows show.
+    assert_eq!(stops(&mut v, "B7", &clipboard), None);
     let (text, cells) = clipboard();
-    assert!(!v.cut_meets_filter(0, range("B7"), "cut"));
     v.paste(0, range("B7"), &text, cells);
     assert_eq!((column(&v, "B"), v.cell_info(0, at("I1")).input), ("1,2,3,4,5,a,b,c".into(), "=SUM(C7:C9)".into()));
     assert!(v.undo());
@@ -289,8 +297,9 @@ fn cut_cells_dont_go_where_a_filter_hides_rows() {
 #[test]
 fn cut_columns_of_a_filtered_list_move_sideways() {
     let mut v = list();
-    let (text, cells) = cut(&mut v, "B2:C8")();
-    assert!(!v.cut_meets_filter(0, range("C2"), "cut"));
+    let clipboard = cut(&mut v, "B2:C8");
+    assert_eq!(stops(&mut v, "C2", &clipboard), None);
+    let (text, cells) = clipboard();
     v.paste(0, range("C2"), &text, cells);
     assert_eq!((column(&v, "B"), column(&v, "D")), (",,,,,,,".into(), "10,20,30,40,50,60,70,".into()));
     // But not over anything in a hidden row, whatever it is.
@@ -302,9 +311,10 @@ fn cut_columns_of_a_filtered_list_move_sideways() {
             "link" => v.set_link(0, range("J4"), Some("https://a.example")).unwrap(),
             _ => v.toggle_merge(0, range("J4:K4")),
         }
-        let (text, cells) = cut(&mut v, "B2:B8")();
+        let clipboard = cut(&mut v, "B2:B8");
         let was = all(&v);
-        assert!(v.cut_meets_filter(0, range("J2"), "cut"), "{what}");
+        assert_eq!(stops(&mut v, "J2", &clipboard), Some(PasteStop::Filter), "{what}");
+        let (text, cells) = clipboard();
         v.paste(0, range("J2"), &text, cells);
         assert_eq!(all(&v), was, "{what}");
     }
@@ -356,5 +366,107 @@ fn a_block_stops_at_the_sheets_last_row() {
     copy(&mut v, "F11:G13", &format!("B{over}"), PasteKind::All);
     assert_eq!(v.cell_info(0, at(&format!("B{last}"))).input, "b");
     assert_eq!(v.sheets()[0].rows.last().unwrap().index, last - 1);
-    assert_eq!(v.paste_end(0, 1, 3), 6);
+}
+
+/// A cut takes its hidden rows too, which would push the ones that show off their own.
+#[test]
+fn cut_rows_that_were_hidden_stay_with_the_others() {
+    // The second as when someone else's change came in since, or it was pasted before.
+    for (way, kind) in [("values", PasteKind::Values), ("the cut is forgotten", PasteKind::All)] {
+        let mut v = list();
+        v.format(0, range("B2:B8"), &FormatPatch { bold: Some(true), ..Default::default() });
+        let clipboard = cut(&mut v, "B2:B8");
+        if kind == PasteKind::All {
+            v.pending_cut = None;
+        }
+        let was = all(&v);
+        let mut paste = |to: &str| {
+            let (text, cells) = clipboard();
+            let stop = v.paste_stops(0, range(to), &text, cells.as_ref(), kind);
+            v.paste_as(0, range(to), &text, cells, kind);
+            let now = (stop, all(&v) == was, column(&v, &to[..1]));
+            if all(&v) != was {
+                v.undo();
+            }
+            now
+        };
+        // Over other values, and where other rows are hidden.
+        assert_eq!(paste("C2"), (Some(PasteStop::Filter), true, "10,20,30,40,50,60,70,".into()), "{way}");
+        assert_eq!(paste("J3").0, Some(PasteStop::Filter), "{way}");
+        for to in ["J2", "B2"] {
+            assert_eq!(paste(to), (None, false, "1,2,3,4,5,6,7,".into()), "{way} {to}");
+        }
+    }
+}
+
+#[test]
+fn a_block_from_a_hidden_row_on_starts_at_the_next_that_shows() {
+    let mut v = list();
+    copy(&mut v, "F11:F12", "B3:B4", PasteKind::All);
+    assert_eq!(column(&v, "B"), "1,2,3,a,5,b,7,");
+}
+
+#[test]
+fn a_tables_own_filter_keeps_its_hidden_rows() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    v.paste(0, range("A1"), "K\tN\nx\t1\ny\t2\nx\t3", None);
+    v.paste(0, range("F11"), "7\n8", None);
+    v.create_table(0, range("A1:B4")).unwrap();
+    v.set_filter(0, at("A1"), &["y".into()], None).unwrap();
+    copy(&mut v, "F11:F12", "B2", PasteKind::All);
+    assert_eq!(column(&v, "B"), "7,2,8,,,,,");
+}
+
+#[test]
+fn only_cells_that_would_change_can_stop_a_paste() {
+    let protected = |unlocked: &[&str]| {
+        let mut v = list();
+        for cells in unlocked {
+            v.format(0, range(cells), &FormatPatch { locked: Some(false), ..Default::default() });
+        }
+        v.protect(0, &ProtectionDraft { on: true, ..Default::default() }).unwrap();
+        v
+    };
+    // The hidden rows are locked, and so is what's under the list.
+    let mut v = protected(&["A2:J2", "A5:J5", "A7:J8"]);
+    let (text, cells) = v.copy(0, range("F11:F13"), None);
+    for cells in [cells, None] {
+        let mut stop = |to: &str| v.paste_stops(0, range(to), &text, cells.as_ref(), PasteKind::All);
+        assert_eq!((stop("B2"), stop("B7"), stop("B3")), (None, Some(PasteStop::Locked), None));
+    }
+    // A cut goes on the hidden rows too, in one piece. So it ends with the list.
+    let mut v = protected(&["A2:J8"]);
+    let clipboard = cut(&mut v, "B2:B8");
+    assert_eq!(stops(&mut v, "J2", &clipboard), None);
+    let mut v = protected(&["A2:J2", "A5:J5", "A7:J8"]);
+    let clipboard = cut(&mut v, "B2:B8");
+    assert_eq!(stops(&mut v, "J2", &clipboard), Some(PasteStop::Locked));
+}
+
+#[test]
+fn what_many_cuts_leave_is_what_each_leaves_of_the_last() {
+    let rows = |a: u32, b: u32, c: u32, d: u32| Range { start: CellRef::new(a, c), end: CellRef::new(b, d) };
+    let areas = [rows(0, 40, 0, 5), rows(3, 3, 2, 2), rows(7, 20, 4, 9), rows(50, 60, 0, 1)];
+    let mut seed = 7u32;
+    let mut next = |n: u32| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 16) % n
+    };
+    for _ in 0..500 {
+        let (mut cuts, mut row) = (Vec::new(), next(6));
+        while row < 60 {
+            let (end, col) = (row + next(4), next(8));
+            cuts.push(rows(row, end, col, col + next(4)));
+            row = end + 1 + next(5);
+        }
+        let mut left = areas.to_vec();
+        for c in &cuts {
+            left = left.into_iter().flat_map(|r| subtract(r, *c)).collect();
+        }
+        let sorted = |mut all: Vec<Range>| {
+            all.sort_by_key(|r| (r.start.row, r.start.col, r.end.row, r.end.col));
+            all
+        };
+        assert_eq!(sorted(minus(&areas, &cuts)), sorted(left), "{cuts:?}");
+    }
 }

@@ -1612,6 +1612,18 @@ try {
       const pasted = JSON.parse(e.doc.cell(0, 4999, 11)).input
       if (!pasted.startsWith('Customer')) throw Error(`The paste left ${pasted}`)
       const rows = e.geometryOf(0).info.rows
+      // The same over some of the list, with most of its rows hidden and a rule on all of a column.
+      ok(e.run({ cmd: 'setValidation', sheet: 0, range: { r0: 1, c0: 7, r1: 5000, c1: 7 }, rule: { kind: 'whole', operator: 'between', value1: '1', value2: '9', allowBlank: true, dropdown: true, promptTitle: '', prompt: '', showError: false, errorStyle: 'stop', errorTitle: '', error: '' } }))
+      const block = e.copy?.(0, { r0: 1, c0: 7, r1: 1000, c1: 8 })
+      ok(e.run({ cmd: 'toggleFilter', sheet: 0, range: at }))
+      ok(e.run({ cmd: 'setFilter', sheet: 0, row: 0, col: 1, off: ['North', 'South', 'East'] }))
+      const hidden = Array.from({ length: 5000 }, (_, r) => r + 1).find((r) => !e.geometryOf(0).rowsShown(r, r + 1).length)
+      const first = e.geometryOf(0).rowsShown(1, 5001)[0]
+      const kept = JSON.parse(e.doc.cell(0, hidden, 7)).input
+      const filteredPaste = await probe.measure(() => block && e.paste(block, false, { r0: first, c0: 7, r1: first, c1: 7 }, 0))
+      // Builds before pasting past hidden rows wrote over them.
+      const skips = block && JSON.parse(e.doc.cell(0, hidden, 7)).input === kept
+      for (let i = 0; i < 4; i++) e.run({ cmd: 'undo' })
       const format = await probe.measure(() => e.run({ cmd: 'format', sheet: 0, range: { r0: 0, c0: 4, r1: rows - 1, c1: 4 }, patch: { bold: true } }))
       return {
         sortMs: sort.ms,
@@ -1619,6 +1631,7 @@ try {
         selectMs: select.ms,
         copyMs: copy.ms,
         pasteMs: paste.ms,
+        filteredPasteMs: skips ? filteredPaste.ms : null,
         columnFormatMs: format.ms,
         phases: { sort: sort.mainThread, filter: filter.mainThread, copy: copy.mainThread, paste: paste.mainThread },
       }

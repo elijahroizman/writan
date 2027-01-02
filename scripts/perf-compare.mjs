@@ -151,6 +151,8 @@ const noComments = (main) => main.comments === null
 const noAnimations = (main) => main.animations === null
 const noCopiedSlides = (main) => main.copies === null
 const noCopies = (main) => main.copyMs === null
+// Or paste past the rows a filter hides.
+const noSkipping = (main) => main.filteredPasteMs === null
 // Or print a workbook.
 const noSheetPrint = (main) => main.prints === null
 
@@ -221,7 +223,7 @@ const ALL_SCENARIOS = [
   { name: 'filtered workbook', type: 'xlsx', file: 'filtered-sheet.xlsx', seconds: [10, 11], metrics: [ms('firstPaintMs', 18), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: "others' rows in a shared, filtered workbook", type: 'xlsx-receive', seconds: [20, 18], metrics: [ms('rowMedianMs', 4), ms('shownRowsMs', 20), ...mt, ...mem] },
   { name: 'undo and redo a 20,000-row paste', type: 'xlsx-undo', seconds: [8, 10], metrics: [ms('pasteMs', 8), ms('undoMs', 5), ms('redoMs', 5), ...mt, ...mem] },
-  { name: 'sort, filter, copy and paste a 5,000-row list', type: 'xlsx-list', seconds: [14, 12], metrics: [ms('sortMs', 10), ms('filterMs', 4), ms('selectMs', 2), ms('copyMs', 10), ms('pasteMs', 10), ms('columnFormatMs', 5), ...mt, ...mem] },
+  { name: 'sort, filter, copy and paste a 5,000-row list', type: 'xlsx-list', seconds: [14, 12], metrics: [ms('sortMs', 10), ms('filterMs', 4), ms('selectMs', 2), ms('copyMs', 10), ms('pasteMs', 10), { ...ms('filteredPasteMs', 10), mainCannot: noSkipping }, ms('columnFormatMs', 5), ...mt, ...mem] },
   { name: 'hide and fold a 5,000-row list', type: 'xlsx-outline', seconds: [11, 11], metrics: [ms('hideMs', 10), ms('foldMs', 10), ...mt, ...mem] },
   { name: 'type beside charts of a 5,000-row list', type: 'xlsx-charts', seconds: [25, 21], metrics: [ms('editMs', 3), ms('filteredEditMs', 3), ...mt, ...mem] },
   { name: 'type beside a combo chart with a trendline, a radar, a surface and bubbles', type: 'xlsx-chart-kinds', seconds: [9, 9], metrics: [ms('kindsMs', 6), ...mt, ...mem].map((m) => ({ ...m, mainCannot: noChartKinds })) },

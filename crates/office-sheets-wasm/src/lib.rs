@@ -7,7 +7,7 @@ mod command;
 use office_core::model::ChartKind;
 use office_core::model::{CellRef, Kind, Range};
 use office_sheets::eval::DateOrder;
-use office_sheets::view::{on_demand, FormatPatch, Found, PasteKind, SheetsView, TextRun};
+use office_sheets::view::{on_demand, ClipboardRange, FormatPatch, Found, PasteKind, PasteStop, SheetsView, TextRun};
 use serde::Deserialize;
 use serde_json::Value;
 use wasm_bindgen::prelude::*;
@@ -887,7 +887,7 @@ impl SheetsDoc {
     }
 
     /// Pastes what [`Self::copy_cells`] gave, or text from elsewhere. Gives the id of a cut from another workbook
-    /// that took its links and comments along.
+    /// that took its links and comments along, and what's in the way when it did nothing.
     #[wasm_bindgen(js_name = pasteCells)]
     #[allow(clippy::too_many_arguments)]
     pub fn paste_cells(
@@ -900,25 +900,20 @@ impl SheetsDoc {
         text: &str,
         clipboard: Option<String>,
         values: bool,
-    ) -> Option<String> {
-        let clipboard = clipboard.as_deref().and_then(|data| serde_json::from_str(data).ok());
+    ) -> js_sys::Array {
+        let clipboard: Option<ClipboardRange> = clipboard.as_deref().and_then(|data| serde_json::from_str(data).ok());
         if clipboard.is_none() && text.is_empty() {
-            return None;
+            return js_sys::Array::new();
         }
         let kind = if values { PasteKind::Values } else { PasteKind::All };
-        self.view.paste_as(sheet, cells(r0, c0, r1, c1), text, clipboard, kind)
-    }
-
-    /// The last of the `rows` rows that a block pasted from `row` on goes to.
-    #[wasm_bindgen(js_name = pasteEnd)]
-    pub fn paste_end(&self, sheet: usize, row: u32, rows: u32) -> u32 {
-        self.view.paste_end(sheet, row, rows)
-    }
-
-    /// Whether a filter is in the way of the cells cut as `move_id` there.
-    #[wasm_bindgen(js_name = cutMeetsFilter)]
-    pub fn cut_meets_filter(&self, sheet: usize, r0: u32, c0: u32, r1: u32, c1: u32, move_id: &str) -> bool {
-        self.view.cut_meets_filter(sheet, cells(r0, c0, r1, c1), move_id)
+        let at = cells(r0, c0, r1, c1);
+        let stop = self.view.paste_stops(sheet, at, text, clipboard.as_ref(), kind).map(|stop| match stop {
+            PasteStop::Filter => "filter",
+            PasteStop::Locked => "locked",
+            PasteStop::Pivot => "pivot",
+        });
+        let went = if stop.is_none() { self.view.paste_as(sheet, at, text, clipboard, kind) } else { None };
+        js_sys::Array::of2(&went.into(), &stop.into())
     }
 
     /// What links find each of a sheet's charts by.

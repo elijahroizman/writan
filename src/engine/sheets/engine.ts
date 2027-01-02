@@ -1613,19 +1613,8 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   }
 
   private pasteNow(data: SheetClipboard, values: boolean, { r0, c0, r1, c1 }: { r0: number; c0: number; r1: number; c1: number }, sheet: number) {
-    const cut = values ? null : /^\{"source":"[^"]*","cut":true,"move_id":"([^"]*)"/.exec(data.spreadsheet ?? '')
-    if (cut && this.doc.cutMeetsFilter(sheet, r0, c0, r1, c1, cut[1])) return this.onRefused?.(FILTERED)
-    const guarded = !!this.protectionOf(sheet)
-    if (guarded || this.pivotIn(sheet, WHOLE)) {
-      // As many cells as were copied, or as the text has lines and tabs.
-      const copied = rangeOf(/"source":"([A-Z0-9:]+)"/.exec(data.spreadsheet ?? '')?.[1] ?? '')
-      const lines = data.text.replace(/\r?\n$/, '').split('\n')
-      const size = copied ? { rows: copied.r1 - copied.r0 + 1, cols: copied.c1 - copied.c0 + 1 } : { rows: lines.length, cols: lines.reduce((n, l) => Math.max(n, l.split('\t').length), 1) }
-      const over = { r0, c0, r1: Math.max(r1, this.doc.pasteEnd(sheet, r0, size.rows)), c1: Math.max(c1, c0 + size.cols - 1) }
-      if (guarded && this.isLocked(sheet, over)) return this.onRefused?.(PROTECTED)
-      if (this.pivotIn(sheet, over)) return this.onRefused?.(IN_PIVOT)
-    }
-    const went = this.doc.pasteCells(sheet, r0, c0, r1, c1, data.text, data.spreadsheet ?? undefined, values)
+    const [went, stopped] = this.doc.pasteCells(sheet, r0, c0, r1, c1, data.text, data.spreadsheet ?? undefined, values) as [string?, ('filter' | 'locked' | 'pivot')?]
+    if (stopped) return this.onRefused?.({ filter: FILTERED, locked: PROTECTED, pivot: IN_PIVOT }[stopped])
     this.refresh()
     if (went) cutWent(went)
   }
