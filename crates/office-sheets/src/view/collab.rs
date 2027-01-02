@@ -4383,8 +4383,21 @@ impl Shared for SheetsView {
         };
         let Some(live) = self.sheets().get(*sheet) else { return Back::Stays };
         let (mut out, mut stays) = (Vec::new(), false);
+        // What was typed in a cell that could be changed doesn't go in one that's locked now, as where a table lost its row:
+        // nobody could take it out again.
+        let locks = self.protection(*sheet).is_some().then(|| self.locks(*sheet));
+        let styles = crate::excel(&self.doc).map(|x| &x.styles);
+        let shut = |at: CellRef, now: Option<&SheetCell>, to: Option<&SheetCell>| {
+            let blank = |c: Option<&SheetCell>| super::agents::same_content(c, None);
+            let open = || styles.is_some_and(|x| to.is_some_and(|c| !x.locks(c.style.unwrap_or(0))));
+            locks.as_ref().is_some_and(|locked| blank(now) && !blank(to) && open() && locked(at))
+        };
         for (at, was, to) in cells {
             let now = live.cell(*at);
+            if shut(*at, now, to.as_ref()) {
+                stays = true;
+                continue;
+            }
             match super::agents::cell_back(was.as_ref(), now, to.as_ref()) {
                 Some(cell) if super::agents::same_cell(cell.as_ref(), now) => {}
                 Some(cell) => out.push((*at, now.cloned(), cell)),
@@ -4394,6 +4407,7 @@ impl Shared for SheetsView {
         if out.is_empty() {
             return if stays { Back::Stays } else { Back::Gone };
         }
+        drop(locks);
         let done = CStep::Cells { sheet: *sheet, cells: out };
         self.apply(&done, false);
         self.changed(None);
@@ -9313,6 +9327,28 @@ mod tests {
     }
 
     #[test]
+    fn typing_isnt_redone_in_a_row_a_protected_table_lost() {
+        let mut room = protected(2);
+        assert!(room.views[0].add_table_row(0, at("D4")));
+        room.sync();
+        for gone in [false, true] {
+            set(&mut room, 1, "B5", "6");
+            assert!(room.views[1].undo());
+            room.sync();
+            if gone {
+                assert!(room.views[0].undo());
+                room.sync();
+            }
+            assert_eq!(room.views[1].redo(), !gone);
+            room.sync();
+            let says = if gone { ("B2:D4", "", false) } else { ("B2:D5", "6", true) };
+            assert_eq!((range_of(&room).as_str(), shows(&room.views[0], "B5").as_str(), open_cells(&room.views[0], "B5")[0]), says);
+            assert!(gone || room.views[1].undo());
+            room.sync();
+        }
+    }
+
+    #[test]
     fn what_is_typed_after_an_undo_that_is_refused_can_be_put_back() {
         let mut room = protected(2);
         assert!(room.views[0].add_table_row(0, at("D4")));
@@ -9375,9 +9411,11 @@ mod tests {
                             v.set_input(0, cell, &text);
                         }
                     }
-                    5 if round % 2 == 0 => v.shift_rows(0, next(range.end.row + 2), 1),
-                    5 => v.toggle_merge(0, Range { start: CellRef::new(range.end.row + 1, 2), end: CellRef::new(range.end.row + 1, 3) }),
-                    6 => _ = v.undo(),
+                    5 if round % 3 == 0 => v.shift_rows(0, next(range.end.row + 2), 1),
+                    5 if round % 3 == 1 => {
+                        v.toggle_merge(0, Range { start: CellRef::new(range.end.row + 1, 2), end: CellRef::new(range.end.row + 1, 3) })
+                    }
+                    5 | 6 => _ = v.undo(),
                     _ => _ = v.redo(),
                 }
                 room.views[who].collab_stage();
@@ -9396,10 +9434,10 @@ mod tests {
                 assert!(room.views.iter().all(|v| v.locked_in(0, Range { start: at, end: at })), "round {round}: {at}");
             }
             // Nor anything to fill in that can't be, or that someone typed under the table. (Rows put in over the first have
-            // the headers' format.)
+            // the headers' format, and merged cells, which the page allows only once it's unprotected, take a row's place.)
             let (v, table) = (&room.views[0], Range::parse(&range_of(&room)).unwrap());
             let typed = (2..30).flat_map(|row| [1, 2].map(|col| CellRef::new(row, col)));
-            for at in typed.filter(|at| round % 2 == 1 && (table.contains(*at) || !v.sheets()[0].value(*at).is_empty())) {
+            for at in typed.filter(|at| round % 3 == 2 && (table.contains(*at) || !v.sheets()[0].value(*at).is_empty())) {
                 assert!(!v.locked_in(0, Range { start: at, end: at }), "round {round}: {at} in {table}");
             }
         });
