@@ -299,6 +299,11 @@ pub(crate) enum Cmd {
         sheet: usize,
         range: R,
     },
+    AddTableRow {
+        sheet: usize,
+        row: u32,
+        col: u32,
+    },
     RenameTable {
         name: String,
         to: String,
@@ -1177,6 +1182,7 @@ fn run_feature_cmd(v: &mut SheetsView, cmd: Cmd) -> Result<serde_json::Value, St
             Ok(name) => serde_json::json!({ "name": name }),
             Err(e) => serde_json::json!({ "error": e }),
         },
+        Cmd::AddTableRow { sheet, row, col } => serde_json::json!(v.add_table_row(sheet, CellRef::new(row, col))),
         Cmd::SetLink { sheet, range, address } => refused(v.set_link(sheet, range.range(), address.as_deref())),
         Cmd::LinkTip { sheet, row, col, tip } => {
             v.set_link_tip(sheet, CellRef::new(row, col), &tip);

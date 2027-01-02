@@ -21,6 +21,8 @@ To keep what you typed but not in the table, undo once. The table goes back to i
 
 To add a row in the middle, right-click a cell and pick **Insert row above**.
 
+On a [protected sheet](excel.md#protect-a-sheet) that allows **Insert rows**, press Tab in the table's last cell to add a row. Its formulas are filled in, and it's locked where the row above is.
+
 ## Sort
 
 Click a cell in the column to sort by, then **Sort A to Z** or **Sort Z to A** under **Sort and filter**. Whole rows of the list move together. **Sort by…** sorts by several columns, and lets you say whether the first row is a header.
@@ -70,7 +72,7 @@ The section lists the rules on the selected cells, with buttons to edit and dele
 
 ## Limits
 
-- A table doesn't grow while it has a total row, a filter hides some of its rows, the sheet is protected, or something else is in the new row or column. Turn off **Total row** to add rows, or insert them inside the table.
+- A table doesn't grow while it has a total row, a filter hides some of its rows, or something else is in the new row or column. On a protected sheet, only Tab in the last cell adds a row. Turn off **Total row** to add rows, or insert them inside the table.
 - Formulas that say a table's cells by address, such as `=SUM(B2:B9)`, and charts of them don't grow with the table. Use the column's name in formulas, such as `=SUM(Sales[Amount])`.
 - A table can't be turned back into plain cells.
 - A sheet can have one filter besides those of its tables.

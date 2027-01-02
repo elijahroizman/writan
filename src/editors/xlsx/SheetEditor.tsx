@@ -546,7 +546,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       const g = engine.geometryOf(targetSheet)
       const next: [number, number] =
         move === 'down' ? [g.shownRow(r + 1, 1) ?? r, c] : move === 'up' ? [g.shownRow(r - 1, -1) ?? r, c] : move === 'right' ? [r, g.shownCol(c + 1, 1) ?? c] : move === 'left' ? [r, g.shownCol(c - 1, -1) ?? c] : [r, c]
-      engine.run({ cmd: 'select', sheet: targetSheet, anchor: next, focus: next })
+      if (move !== 'right' || !engine.addTableRow(targetSheet, r, c)) engine.run({ cmd: 'select', sheet: targetSheet, anchor: next, focus: next })
       return
     }
     if (d && keepIfGone({ ...d, text })) {
@@ -588,6 +588,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       move === 'down' ? [g.shownRow(r + 1, 1) ?? r, c] : move === 'up' ? [g.shownRow(r - 1, -1) ?? r, c] : move === 'right' ? [r, g.shownCol(c + 1, 1) ?? c] : move === 'left' ? [r, g.shownCol(c - 1, -1) ?? c] : [r, c]
     const put = () => {
       engine.type(targetSheet, r, c, text, d?.inPlace, d?.runs)
+      if (move === 'right' && engine.addTableRow(targetSheet, r, c)) return
       // Back on the cell's sheet, if a reference took the view to another.
       engine.run({ cmd: 'select', sheet: targetSheet, anchor: next, focus: next })
     }
