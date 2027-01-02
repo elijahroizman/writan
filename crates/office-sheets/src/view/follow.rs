@@ -53,12 +53,38 @@ pub(super) const PLACES: [Place; 6] =
 pub struct RuleMove {
     pub(super) sheet: usize,
     pub(super) place: Place,
-    /// How many of its kind came before it. At the end when that's not known, as for one from elsewhere.
-    pub(super) at: Option<usize>,
+    /// Where it was. At the end when that's not known, as for one from elsewhere.
+    pub(super) at: Option<At>,
     pub(super) from: Vec<Element>,
     pub(super) to: Vec<Element>,
     /// Someone linked these cells or took their link off, and no cells took it along.
     pub(super) set: bool,
+}
+
+/// Where rules or links are among the others of their kind: how many come before.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum At {
+    One(usize),
+    /// Each of several rules that one took the place of. They aren't always side by side, and taking that back has
+    /// to leave them where they were: copies that never made the change have them there.
+    From {
+        from: Vec<usize>,
+    },
+    /// The same, for a change that puts them back.
+    To {
+        to: Vec<usize>,
+    },
+}
+
+impl At {
+    fn inverse(&self) -> At {
+        match self.clone() {
+            At::One(at) => At::One(at),
+            At::From { from } => At::To { to: from },
+            At::To { to } => At::From { from: to },
+        }
+    }
 }
 
 /// The markup and names a change to them was made on, and what it made of them. Taking it back while nothing else
@@ -118,7 +144,7 @@ pub(super) fn keeps_order(root: &Element, place: Place, from: &[Element], to: &[
 
 impl RuleMove {
     pub(super) fn inverse(&self) -> RuleMove {
-        RuleMove { from: self.to.clone(), to: self.from.clone(), ..*self }
+        RuleMove { from: self.to.clone(), to: self.from.clone(), at: self.at.as_ref().map(At::inverse), ..*self }
     }
 
     pub(super) fn is_comment(&self) -> bool {
@@ -289,12 +315,21 @@ impl Pieces {
     }
 
     /// Puts `to` in place of `from`, if that's all there still, or after `at` of its kind when there's no
-    /// `from`. Gives after how many it did.
-    fn swap(&mut self, at: Option<usize>, from: &[Element], to: &[Element]) -> Option<usize> {
+    /// `from`. Gives where it did.
+    fn swap(&mut self, at: Option<&At>, from: &[Element], to: &[Element]) -> Option<At> {
         let from: Vec<String> = from.iter().map(|e| self.key(e)).collect();
         if from.is_empty() && to.is_empty() {
             return None;
         }
+        let before: Vec<usize> = self
+            .slots
+            .iter()
+            .scan(0, |n, s| {
+                let before = *n;
+                *n += s.len();
+                Some(before)
+            })
+            .collect();
         let mut taken = Vec::new();
         for text in &from {
             let Some((slot, i)) = self.find(text) else {
@@ -304,9 +339,28 @@ impl Pieces {
             };
             taken.push((slot, i, self.slots[slot].remove(i)));
         }
+        if let Some(At::To { to: each }) = at.filter(|at| matches!(at, At::To { to: each } if each.len() == to.len())) {
+            self.put_back(each, to);
+            return Some(At::To { to: each.clone() });
+        }
         let place = taken.iter().map(|(slot, i, _)| (*slot, *i)).min();
+        // Only a rule takes the place of several that are apart.
+        let several = matches!(self.place, Place::Format | Place::ExtFormat) && taken.len() > 1;
+        let each = several.then(|| {
+            let mut gone: HashMap<usize, Vec<usize>> = HashMap::new();
+            let was = |(slot, i, _): &(usize, usize, _)| {
+                let gone = gone.entry(*slot).or_default();
+                let i = gone.iter().fold(*i, |i, was| i + usize::from(*was <= i));
+                gone.insert(gone.partition_point(|was| *was < i), i);
+                before[*slot] + i
+            };
+            At::From { from: taken.iter().map(was).collect() }
+        });
         let (slot, i) = place.unwrap_or_else(|| {
-            let mut left = at.unwrap_or(usize::MAX);
+            let mut left = match at {
+                Some(At::One(at)) => *at,
+                _ => usize::MAX,
+            };
             let there = self.slots.iter().position(|s| {
                 let here = left < s.len();
                 left -= if here { 0 } else { s.len() };
@@ -318,7 +372,25 @@ impl Pieces {
             })
         });
         self.fill(slot, i, to);
-        Some(self.slots[..slot].iter().map(Vec::len).sum::<usize>() + i)
+        Some(each.unwrap_or_else(|| At::One(self.slots[..slot].iter().map(Vec::len).sum::<usize>() + i)))
+    }
+
+    /// Puts each of `these` after as many others as `each` says, from the first.
+    fn put_back(&mut self, each: &[usize], these: &[Element]) {
+        let mut all: Vec<(usize, &Element)> = each.iter().copied().zip(these).collect();
+        all.sort_by_key(|(at, _)| *at);
+        let (mut slot, mut before) = (0, 0);
+        for (at, e) in all {
+            while self.slots.get(slot).is_some_and(|s| before + s.len() <= at) {
+                before += self.slots[slot].len();
+                slot += 1;
+            }
+            if slot == self.slots.len() {
+                self.slots.push(Vec::new());
+            }
+            let here = self.slots[slot].len().min(at.saturating_sub(before));
+            self.fill(slot, here, std::slice::from_ref(e));
+        }
     }
 
     /// A change to which cells a rule is on, as it is for the rule there now, when someone else has changed that
@@ -768,9 +840,10 @@ impl SheetsView {
             if root.is_some_and(|root| !keeps_order(root, r.place, from, to)) {
                 continue;
             }
-            if let Some(at) = lists[i].1.swap(r.at, from, to) {
+            let at = r.at.as_ref().map(|at| if undo { at.inverse() } else { at.clone() });
+            if let Some(at) = lists[i].1.swap(at.as_ref(), from, to) {
                 lists[i].2 = true;
-                let (from, to) = if undo { (to, from) } else { (from, to) };
+                let (from, to, at) = if undo { (to, from, at.inverse()) } else { (from, to, at) };
                 done.1.push(RuleMove { at: Some(at), from: from.to_vec(), to: to.to_vec(), ..*r });
             }
         }
@@ -812,13 +885,24 @@ pub(super) fn to_their_sheets(rules: &mut [RuleMove], others: &[RuleMove]) {
 pub(super) fn through(moves: &mut Vec<RuleMove>, change: impl Fn(usize, Sheet) -> Sheet) {
     moves.retain_mut(|m| {
         let had = !m.from.is_empty();
-        for side in [&mut m.from, &mut m.to] {
-            if side.is_empty() {
-                continue;
-            }
-            let now = change(m.sheet, Sheet { origin: m.place.alone(side), ..Default::default() });
-            *side = now.origin.get().map_or(Vec::new(), |root| m.place.all(root).into_iter().cloned().collect());
+        let changed = |these: &[Element]| -> Vec<Element> {
+            let now = change(m.sheet, Sheet { origin: m.place.alone(these), ..Default::default() });
+            now.origin.get().map_or(Vec::new(), |root| m.place.all(root).into_iter().cloned().collect())
+        };
+        let now = [&m.from, &m.to].map(|side| if side.is_empty() { Vec::new() } else { changed(side) });
+        // The places of those that are left, without the ones that went with their cells.
+        let (side, left, places) = match &mut m.at {
+            Some(At::From { from }) => (&m.from, &now[0], Some(from)),
+            Some(At::To { to }) => (&m.to, &now[1], Some(to)),
+            _ => (&m.to, &now[1], None),
+        };
+        if let Some(places) = places.filter(|p| p.len() == side.len() && left.len() < side.len()) {
+            let went: Vec<bool> = side.iter().map(|e| changed(std::slice::from_ref(e)).is_empty()).collect();
+            let gone: Vec<usize> = places.iter().zip(&went).filter(|(_, went)| **went).map(|(at, _)| *at).collect();
+            let here = places.iter().zip(&went).filter(|(_, went)| !**went).map(|(at, _)| *at);
+            *places = here.map(|at| at - gone.iter().filter(|g| **g < at).count()).collect();
         }
+        [m.from, m.to] = now;
         !(had && m.from.is_empty() || m.from.is_empty() && m.to.is_empty())
     });
 }

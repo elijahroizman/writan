@@ -16,7 +16,6 @@ function onCells(range: string) {
 }
 
 /** Needs the code that loads on demand (`loadCommands`). Without it, what that code finds isn't listed. */
-
 export function checkSheets(e: SheetsEngine): Problem[] {
   const problems: Problem[] = []
   e.sheets.forEach((sheet, s) => {

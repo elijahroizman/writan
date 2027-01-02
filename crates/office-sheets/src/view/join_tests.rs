@@ -1,5 +1,5 @@
 use office_core::model::{Kind, Origin};
-use office_core::xml::parse_element;
+use office_core::xml::{ns, parse_element};
 use office_engine::collab::TestRoom;
 
 use super::super::on_demand;
@@ -73,6 +73,18 @@ fn rules(v: &SheetsView) -> Vec<String> {
     }
     out.sort();
     out.into_iter().map(|r| r.1).collect()
+}
+
+/// [`rules`] in the order of the file, which every copy has to have too: what a change is checked against is the
+/// sheet's markup.
+fn in_order(v: &SheetsView) -> Vec<String> {
+    let lists = v.sheets()[0].origin.get().map_or(Vec::new(), |root| Place::Format.all(root));
+    let one = |list: &Element| {
+        let mut said = Vec::new();
+        formulas(list, &mut said);
+        format!("{} {:?} {}", sqref(&Place::Format.area(list)), ranks(list).flatten().collect::<Vec<_>>(), said.join(" "))
+    };
+    lists.into_iter().map(one).collect()
 }
 
 fn found(v: &SheetsView) -> Vec<(usize, String)> {
@@ -226,6 +238,10 @@ fn a_joined_rule_keeps_its_place_among_the_others() {
             assert!(rules(&v).contains(&format!("A1:B12 {rank} 3")), "{:?}", rules(&v));
         }
     }
+    // The last piece has no room, which doesn't keep the others apart.
+    let mut v = book(&(pieces(1, 3) + &above("C1:C12", 9, 0, 3) + &above("B1:C2", 5, 1, 1)));
+    let looked = looks(&v);
+    assert_eq!((found(&v), join_all(&mut v), looks(&v)), (vec![(2, "A1:B12".into())], 1, looked));
     let ext = |on: &str, rank: i64, n: u32, formula: &str| {
         format!(
             r#"<x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="expression" priority="{rank}" id="{{0000000{n}-0000-4000-8000-000000000000}}"><xm:f>{formula}</xm:f><x14:dxf><font><b/></font></x14:dxf></x14:cfRule><xm:sqref>{on}</xm:sqref></x14:conditionalFormatting>"#
@@ -252,7 +268,8 @@ fn a_joined_rule_keeps_its_place_among_the_others() {
     assert_eq!((join_all(&mut v), rules(&v), looks(&v)), (1, vec!["A1:B12 1 Sheet1!A1>1".into()], looked));
     let back = SheetsView::open(&v.save().unwrap(), "Book.xlsx").unwrap();
     assert_eq!(rules(&back), rules(&v));
-    assert_eq!(v.sheets()[0].origin.get().unwrap().to_xml_string().matches("{00000001-").count(), 1);
+    let xml = v.sheets()[0].origin.get().unwrap().to_xml_string();
+    assert!(xml.matches("{00000001-").count() == 1 && xml.contains("</x14:cfRule><xm:sqref>"), "{xml}");
 }
 
 #[test]
@@ -330,28 +347,134 @@ fn random_joins_change_no_cells_look() {
     assert!(joins > rounds as usize / 4, "only {joins} joins");
 }
 
-/// Two copies of a rule in three pieces, of which the first joins them while the second does something.
+/// A rule in three pieces, and another between them in the file.
+fn in_three() -> Vec<u8> {
+    let last = when("A6:D9", 4, 0, "A6>$B6");
+    book(&(when("A1:D4", 1, 0, "A1>$B1") + &when("A5:D5", 2, 2, "A5>$B5") + &above("F1:F12", 3, 1, 3) + &last)).save().unwrap()
+}
+
+fn room(bytes: &[u8], copies: usize) -> TestRoom<SheetsView> {
+    TestRoom::from_views((0..copies).map(|_| SheetsView::open(bytes, "Book.xlsx").unwrap()).collect())
+}
+
+fn agree(room: &TestRoom<SheetsView>, when: &str) {
+    for v in &room.views[1..] {
+        assert_eq!(in_order(&room.views[0]), in_order(v), "{when}");
+        assert_eq!(looks(&room.views[0]), looks(v), "{when}");
+    }
+}
+
+/// Two copies of that, of which the first joins the pieces while the second does something.
 fn both(meanwhile: impl Fn(&mut SheetsView), check: impl Fn(&[SheetsView], usize)) {
-    let bytes = book(
-        &(when("A1:D4", 1, 0, "A1>$B1") + &when("A5:D5", 2, 2, "A5>$B5") + &when("A6:D9", 4, 0, "A6>$B6") + &above("F1:F12", 3, 1, 3)),
-    )
-    .save()
-    .unwrap();
+    let bytes = in_three();
     for first in [0, 1] {
-        let mut room = TestRoom::from_views((0..2).map(|_| SheetsView::open(&bytes, "Book.xlsx").unwrap()).collect());
+        let mut room = room(&bytes, 2);
         assert_eq!(join_all(&mut room.views[0]), 1);
         meanwhile(&mut room.views[1]);
         room.send(first);
         room.send(1 - first);
         room.sync();
-        assert_eq!(rules(&room.views[0]), rules(&room.views[1]), "{first} first");
-        assert_eq!(looks(&room.views[0]), looks(&room.views[1]), "{first} first");
+        agree(&room, &format!("{first} first"));
         check(&room.views, first);
         // Taking it back does for everyone.
         room.views[0].undo();
         room.sync();
-        assert_eq!(rules(&room.views[0]), rules(&room.views[1]), "{first} first, undone");
+        agree(&room, &format!("{first} first, undone"));
     }
+}
+
+#[test]
+fn taking_a_join_back_leaves_each_piece_where_it_was() {
+    let bytes = in_three();
+    let was = in_order(&SheetsView::open(&bytes, "Book.xlsx").unwrap());
+    let mut two = room(&bytes, 2);
+    join_all(&mut two.views[0]);
+    two.send(0);
+    two.sync();
+    two.views[1].set_input(0, at("A3"), "99");
+    two.send(1);
+    two.sync();
+    for _ in 0..2 {
+        assert!(two.views[0].undo());
+        two.sync();
+        agree(&two, "undone");
+        assert_eq!(in_order(&two.views[0]), was);
+        assert!(two.views[0].redo());
+        two.sync();
+        agree(&two, "done again");
+        assert_eq!(rules(&two.views[0]).len(), 2);
+    }
+    // What's waiting to be sent goes back under what arrives, here with one of the pieces deleted.
+    let mut two = room(&bytes, 2);
+    join_all(&mut two.views[0]);
+    two.views[0].set_conditional(0, None, &bold("B4:B5")).unwrap();
+    two.views[0].undo();
+    two.views[1].shift_rows(0, 4, -1);
+    two.send(1);
+    two.sync();
+    agree(&two, "a row deleted");
+}
+
+fn bold(range: &str) -> crate::rules::RuleSpec {
+    crate::rules::RuleSpec {
+        range: range.into(),
+        kind: "cellIs".into(),
+        operator: "greaterThan".into(),
+        value1: "2".into(),
+        bold: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn random_changes_with_joins_leave_every_copy_the_same() {
+    let rounds = std::env::var("ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(150);
+    let bytes = in_three();
+    let mut joins = 0;
+    for seed in 0..rounds {
+        let mut dice = Dice(seed + 1_000_000);
+        let mut all = room(&bytes, 3);
+        for _ in 0..4 + dice.roll(14) {
+            let who = dice.roll(3) as usize;
+            let (row, col) = (dice.roll(10) as u32, dice.roll(5) as u32);
+            let here = Range { start: CellRef::new(row, col), end: CellRef::new(row + dice.roll(2) as u32, col + dice.roll(3) as u32) };
+            let there = Range { start: CellRef::new(dice.roll(12) as u32, dice.roll(6) as u32), ..here };
+            let there = Range { start: there.start, end: there.start };
+            let v = &mut all.views[who];
+            match dice.roll(11) {
+                0..=2 => joins += join_all(v),
+                3 => v.shift_rows(0, row, if dice.roll(2) == 0 { 1 } else { -1 }),
+                4 => {
+                    let (text, cells) = v.copy(0, here, None);
+                    v.paste(0, there, &text, cells);
+                }
+                5 => {
+                    let (text, cells) = v.copy(0, here, Some("cut"));
+                    v.cut(0, here, "cut".into());
+                    v.paste(0, there, &text, cells);
+                }
+                6 => v.set_conditional(0, None, &bold(&here.to_string())).unwrap(),
+                7 => {
+                    if let Some(rule) = v.conditional_rules(0).first() {
+                        v.delete_conditional(0, &rule.id).unwrap();
+                    }
+                }
+                8 => _ = v.undo(),
+                9 => _ = v.redo(),
+                _ => v.set_input(0, here.start, "7"),
+            }
+            if dice.roll(3) == 0 {
+                all.send(who);
+            }
+            if dice.roll(4) == 0 {
+                all.deliver();
+            }
+        }
+        (0..3).for_each(|i| all.send(i));
+        all.sync();
+        agree(&all, &format!("seed {seed}"));
+    }
+    assert!(joins > rounds as usize / 2, "only {joins} joins");
 }
 
 #[test]
@@ -385,23 +508,15 @@ fn a_join_gives_way_to_what_someone_did_to_the_rules() {
         },
         |all, first| assert!(!rules(&all[0]).iter().any(|r| r.contains("A1:D9")), "{first} {:?}", rules(&all[0])),
     );
-    let new = |range: &str| crate::rules::RuleSpec {
-        range: range.into(),
-        kind: "cellIs".into(),
-        operator: "greaterThan".into(),
-        value1: "2".into(),
-        bold: true,
-        ..Default::default()
-    };
     both(
-        |v| v.set_conditional(0, None, &new("A1:D9")).unwrap(),
+        |v| v.set_conditional(0, None, &bold("A1:D9")).unwrap(),
         |all, first| assert!(rules(&all[0])[0].starts_with("A1:D9 1 2"), "{first} {:?}", rules(&all[0])),
     );
     // One between them in the order, put on cells of a piece it would go past.
     both(
         |v| {
             let id = v.conditional_rules(0).into_iter().find(|r| r.spec.range == "F1:F12").unwrap().id;
-            v.set_conditional(0, Some(&id), &new("A6:F12")).unwrap();
+            v.set_conditional(0, Some(&id), &bold("A6:F12")).unwrap();
         },
         |all, first| {
             if first == 1 {
@@ -440,6 +555,18 @@ fn nothing_is_found_in_a_csv_or_a_sheet_without_rules() {
 #[test]
 #[ignore = "prints how long thousands of pieces take"]
 fn many_pieces_are_quick() {
+    // Two rules over and over on the same cells, which can't be joined, in lists of their own and in one.
+    let stacked =
+        |n: u32| (1..=n).map(|i| when("A1:D12", i64::from(i), (i % 2) as usize, &format!("$B1>{}", i % 2 + 3))).collect::<String>();
+    for n in [1_000u32, 4_000] {
+        let one = stacked(n).replace(r#"</conditionalFormatting><conditionalFormatting sqref="A1:D12">"#, "");
+        for (what, rules) in [("lists", stacked(n)), ("one list", one)] {
+            let v = book(&rules);
+            let t = std::time::Instant::now();
+            assert_eq!(found(&v), []);
+            println!("{n} stacked in {what}: {:?}", t.elapsed());
+        }
+    }
     for n in [1_000u32, 10_000] {
         let pieces: String = (0..n).map(|i| when(&format!("A{0}:D{0}", i + 1), i64::from(i) + 2, 0, &format!("$B{}>5", i + 1))).collect();
         let mut v = book(&(pieces + &when("F1:F1048576", 1, 1, "F1>3")));

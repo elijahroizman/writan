@@ -8,9 +8,10 @@
 //!   all. So both have to be the same cell, in the pieces and in what they become.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::rc::Rc;
 
 use office_core::model::{CellRef, Range};
-use office_core::xml::{ns, Element, Node};
+use office_core::xml::{Element, Node};
 use serde::Serialize;
 
 use super::carried::on_cells;
@@ -54,10 +55,11 @@ struct Piece<'a> {
     list: usize,
     nth: usize,
     el: &'a Element,
-    area: Vec<Range>,
+    rule: &'a Element,
+    area: Rc<Vec<Range>>,
     rank: i64,
-    /// What it does, whatever cells it's on. `None` for one that can't be joined.
-    says: Option<String>,
+    /// What it does, whatever cells it's on: the same number for the same. `None` for one that can't be joined.
+    says: Option<usize>,
 }
 
 /// Ranges by row, to find those near others.
@@ -165,6 +167,13 @@ fn with_rules(list: &Element, keep: impl Fn(usize) -> bool) -> Element {
     list
 }
 
+/// `bare`, a list without rules, with one. In the 2010 extension that goes before its cells.
+fn with_rule(bare: &Element, rule: &Element) -> Element {
+    let mut list = bare.clone();
+    list.children.insert(0, Node::Element(rule.clone()));
+    list
+}
+
 impl SheetsView {
     /// The rules of a sheet that are in pieces, at most `limit`.
     pub fn split_rules(&self, sheet: usize, limit: usize) -> Vec<SplitRule> {
@@ -194,10 +203,10 @@ impl SheetsView {
     fn joins(&self, sheet: usize, limit: usize, id: Option<&str>) -> Vec<(SplitRule, RuleMove)> {
         let Some(root) = self.sheets().get(sheet).and_then(|s| s.origin.get()) else { return Vec::new() };
         let Some(all) = self.pieces(root) else { return Vec::new() };
-        let mut same: HashMap<(bool, &str), Vec<usize>> = HashMap::new();
+        let mut same: HashMap<usize, Vec<usize>> = HashMap::new();
         for (i, p) in all.iter().enumerate() {
-            if let Some(says) = &p.says {
-                same.entry((p.place == Place::Format, says)).or_default().push(i);
+            if let Some(says) = p.says {
+                same.entry(says).or_default().push(i);
             }
         }
         let mut same: Vec<Vec<usize>> = same.into_values().filter(|s| s.len() > 1).collect();
@@ -209,7 +218,7 @@ impl SheetsView {
         // Between which of the other rules on its cells each is.
         let between = |i: usize| {
             let p = &all[i];
-            let others = p.area.iter().flat_map(|r| rules.on(*r)).filter(|&o| all[o].place != p.place || all[o].says != p.says);
+            let others = p.area.iter().flat_map(|r| rules.on(*r)).filter(|&o| all[o].says.is_none() || all[o].says != p.says);
             others.fold((i64::MIN, i64::MAX), |(above, below), o| match all[o].rank {
                 rank if rank < p.rank => (above.max(rank), below),
                 rank => (above, below.min(rank)),
@@ -218,18 +227,20 @@ impl SheetsView {
         let mut out = Vec::new();
         for same in same {
             let near = ByRow::new(same.iter().map(|&i| (i, all[i].area.as_slice())));
+            // Each is asked about once for every rule it's beside.
+            let room: HashMap<usize, (i64, i64)> = same.iter().map(|&i| (i, between(i))).collect();
             let mut left: BTreeSet<usize> = same.iter().copied().collect();
             while let Some(first) = left.pop_first() {
                 // One after another, those that touch what there is and have room for it in the order.
                 let (mut joined, mut next) = (vec![first], VecDeque::from([first]));
-                let (mut above, mut below) = between(first);
+                let (mut above, mut below) = room[&first];
                 let mut places = BTreeSet::from([all[first].rank]);
                 while let Some(i) = next.pop_front() {
                     for o in all[i].area.iter().flat_map(|r| beside(*r)).flat_map(|r| near.on(r)) {
                         if !left.contains(&o) {
                             continue;
                         }
-                        let (a, b) = between(o);
+                        let (a, b) = room[&o];
                         let (a, b) = (a.max(above), b.min(below));
                         let rank = all[o].rank;
                         if !places.iter().chain([&rank]).any(|&r| a < r && r < b) {
@@ -260,38 +271,44 @@ impl SheetsView {
         for place in [Place::Format, Place::ExtFormat] {
             let (kind, before) = (if place == Place::Format { 'm' } else { 'x' }, all.len());
             for (list, el) in place.all(root).into_iter().enumerate() {
-                let area = place.area(el);
-                for (nth, rank) in ranks(el).enumerate() {
+                let area = Rc::new(place.area(el));
+                for (nth, (rule, rank)) in el.elements().filter(|e| e.local == "cfRule").zip(ranks(el)).enumerate() {
                     if area.is_empty() {
                         return None;
                     }
                     let id = format!("{kind}{}", all.len() - before);
-                    all.push(Piece { id, place, list, nth, el, area: area.clone(), rank: rank.unwrap_or(i64::MAX), says: None });
+                    all.push(Piece { id, place, list, nth, el, rule, area: area.clone(), rank: rank.unwrap_or(i64::MAX), says: None });
                 }
             }
         }
         // Of two with one number, other apps can take either first.
         let mut times: HashMap<i64, usize> = HashMap::from([(i64::MAX, 2)]);
         all.iter().for_each(|p| *times.entry(p.rank).or_default() += 1);
-        for p in &mut all {
-            if ranks(p.el).all(|r| r.is_some_and(|r| times[&r] == 1)) {
-                p.says = self.piece_says(p);
+        let mut said: HashMap<(bool, String), usize> = HashMap::new();
+        for list in all.chunk_by_mut(|a, b| (a.place, a.list) == (b.place, b.list)) {
+            let (place, el) = (list[0].place, list[0].el);
+            let known = el.attr("pivot").is_none() && el.elements().all(|e| matches!(e.local.as_str(), "cfRule" | "sqref"));
+            if !known || list.iter().any(|p| times[&p.rank] > 1) {
+                continue;
+            }
+            let bare = with_rules(el, |_| false);
+            for p in list {
+                let next = said.len();
+                p.says = self.piece_says(p, &bare).map(|says| *said.entry((place == Place::Format, says)).or_insert(next));
             }
         }
         Some(all)
     }
 
-    /// What a rule does, if that's for each cell on its own and everything about it is known.
-    fn piece_says(&self, p: &Piece) -> Option<String> {
-        let rule = p.el.elements().filter(|e| e.local == "cfRule").nth(p.nth)?;
-        let known = p.el.attr("pivot").is_none()
-            && p.el.elements().all(|e| matches!(e.local.as_str(), "cfRule" | "sqref"))
-            && rule.attr("type").is_some_and(|t| EACH_CELL.contains(&t))
-            && rule.elements().all(|e| matches!(e.local.as_str(), "formula" | "f" | "dxf"));
-        if !known || !clear(rule, &p.area) {
+    /// What a rule does, if that's for each cell on its own and everything about it is known. `bare` is its list
+    /// without rules.
+    fn piece_says(&self, p: &Piece, bare: &Element) -> Option<String> {
+        let known = p.rule.attr("type").is_some_and(|t| EACH_CELL.contains(&t))
+            && p.rule.elements().all(|e| matches!(e.local.as_str(), "formula" | "f" | "dxf"));
+        if !known || !clear(p.rule, &p.area) {
             return None;
         }
-        Some(self.one_says(p.place, &with_rules(p.el, |n| n == p.nth)))
+        Some(self.one_says(p.place, &with_rule(bare, p.rule)))
     }
 
     /// [`Self::rule_says`] for a list with one rule, whichever id that has.
@@ -307,12 +324,13 @@ impl SheetsView {
         let area = united(&ranges);
         let at = area[0].start;
         let like = *pieces.iter().find(|p| p.area[0].start == at).unwrap_or(&pieces[0]);
-        let mut one = on_cells(like.place, &with_rules(like.el, |n| n == like.nth), &area);
+        let alone = with_rule(&with_rules(like.el, |_| false), like.rule);
+        let mut one = on_cells(like.place, &alone, &area);
         // A list that keeps another rule keeps this too.
         one.attrs.retain(|a| a.local != "uid");
         let rule = one.elements_mut().find(|e| e.local == "cfRule")?;
         rule.set_attr("", "priority", rank.to_string());
-        if area.len() > ranges.len() || !clear(rule, &area) || Some(self.one_says(like.place, &one)) != like.says {
+        if area.len() > ranges.len() || !clear(rule, &area) || self.one_says(like.place, &one) != self.one_says(like.place, &alone) {
             return None;
         }
         let mut lists: Vec<(usize, &Element, Vec<usize>)> = Vec::new();
@@ -322,12 +340,13 @@ impl SheetsView {
                 None => lists.push((p.list, p.el, vec![p.nth])),
             }
         }
-        let others = lists.iter().map(|(_, el, gone)| with_rules(el, |n| !gone.contains(&n)));
+        let others = lists.iter().map(|(_, el, gone)| with_rules(el, |n| gone.binary_search(&n).is_err()));
         let others = others.filter(|list| list.elements().any(|e| e.local == "cfRule"));
         let to: Vec<Element> = std::iter::once(one).chain(others).collect();
         let from: Vec<Element> = lists.iter().map(|l| l.1.clone()).collect();
         let split = SplitRule { id: like.id.clone(), pieces: pieces.len(), range: sqref(&area), row: at.row, col: at.col };
-        keeps_order(root, like.place, &from, &to).then(|| (split, RuleMove { sheet, place: like.place, at: None, from, to, set: false }))
+        let step = RuleMove { sheet, place: like.place, at: None, from, to, set: false };
+        keeps_order(root, step.place, &step.from, &step.to).then_some((split, step))
     }
 }
 

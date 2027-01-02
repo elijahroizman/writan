@@ -1841,6 +1841,49 @@ try {
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }, null, 2))
+  } else if (type === 'xlsx-split-rules') {
+    // The layout check looking for conditional formatting in pieces, and joining it. Two rules on 1,000 rows are in 100
+    // pieces each, and two others are on the same cells over and over, which can't be joined.
+    await open(page, target ?? `${root}generated/normal-sheet.xlsx`)
+    await page.waitForFunction(() => window.__sheets)
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      await e.loadCommands?.()
+      const probe = window.__perfProbe
+      const at = e.sheets.length
+      e.run({ cmd: 'addSheet' })
+      const rows = Array.from({ length: 1000 }, (_, r) => `Item ${r}\t${(r * 7) % 90}\t${r % 40}`)
+      e.run({ cmd: 'paste', sheet: at, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, text: rows.join('\n') })
+      const rule = (range, value1, look) => e.run({ cmd: 'setConditional', sheet: at, id: null, rule: { range, kind: 'expression', operator: '', value1, value2: '', text: '', rank: 0, percent: false, bottom: false, below: false, fill: null, color: null, bold: false, colors: [], icons: null, ...look } })
+      for (let r = 1; r <= 1000; r += 10) {
+        rule(`A${r}:C${r + 9}`, `=$B${r}>50`, { bold: true })
+        rule(`A${r}:C${r + 9}`, `=$B${r}<$C${r}`, { fill: 'FFC7CE' })
+        rule('F1:G20', r % 20 === 1 ? '=$F1>5' : '=$F1>3', r % 20 === 1 ? { bold: true } : { fill: 'FFC7CE' })
+      }
+      const count = e.rulesOf(at).length
+      // A build from before the check looked for them.
+      if (!e.doc.splitRules) return { findMs: null, joinMs: null, phases: {} }
+      const frame = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done)))
+      const times = { find: [], join: [] }
+      const phases = {}
+      const time = async (name, run) => {
+        let took = 0
+        const t = await probe.measure(async () => { const from = performance.now(); run(); took = performance.now() - from; await frame() })
+        phases[`${name}${times[name].length}`] = t.mainThread
+        times[name].push(took)
+      }
+      let found = []
+      for (let i = 0; i < 15; i++) {
+        await time('find', () => { found = JSON.parse(e.doc.splitRules(at, 50)) })
+        await time('join', () => e.run({ cmd: 'joinRule', sheet: at, id: found[0].id }))
+        if (found.length !== 2 || e.rulesOf(at).length !== count - 99) throw Error(`Found ${found.length} split rules, and joining one left ${e.rulesOf(at).length} of ${count}`)
+        e.run({ cmd: 'undo' })
+      }
+      const middle = (t) => t.sort((a, b) => a - b)[Math.floor(t.length / 2)]
+      return { findMs: middle(times.find), joinMs: middle(times.join), phases }
+    })
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }, null, 2))
   } else if (type === 'xlsx-slicers') {
     // Typing beside the slicers of a 5,000-row table, which are drawn again after each edit, and filtering it.
     await open(page, target ?? `${root}generated/slicers-sheet.xlsx`)
