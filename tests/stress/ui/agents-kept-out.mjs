@@ -12,7 +12,11 @@ const OPEN = '/work/Open.docx'
 
 const { browser, page, logs } = await launch({
   viewport: { width: 1100, height: 760 },
-  init: () => {
+  initArg: [sample, [SECRET, OPEN, '/other/Elsewhere.docx']],
+  init: ([b64, paths]) => {
+    // On disk, also after a reload.
+    for (const path of paths) window.__fake.files.set(path, Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))
+    window.__fake.links.set('/work/Link.docx', paths[0])
     localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false } }))
     localStorage.getItem('workspace.provider') ?? localStorage.setItem('workspace.provider', 'claude')
     window.__asked = []
@@ -59,7 +63,7 @@ const activate = (id) => ws((s, id) => s.activate(id), id)
 const active = () => ws((s) => s.activeId)
 const idOf = (path) => ws((s, path) => s.tabs.find((t) => t.path === path)?.id, path)
 const item = page.getByRole('menuitemcheckbox', { name: 'Let agents in' })
-const menu = (name) => page.getByRole('tab', { name, exact: true }).click({ button: 'right' })
+const menu = (name) => page.locator('.tab', { has: page.getByText(name, { exact: true }) }).click({ button: 'right' })
 const closeMenu = async () => {
   await page.keyboard.press('Escape')
   await page.getByRole('menu').waitFor({ state: 'hidden' })
@@ -69,14 +73,11 @@ const toggle = async (name) => {
   await item.click()
   await closeMenu()
 }
+page.setDefaultTimeout(8000)
 const REFUSED = 'Your person doesn’t let agents into this document.'
 
 try {
   await start(page)
-  await page.evaluate(([b64, paths]) => {
-    for (const path of paths) window.__fake.files.set(path, Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))
-    window.__fake.links.set('/work/Link.docx', paths[0])
-  }, [sample, [SECRET, OPEN]])
   await open(page, [OPEN])
   await open(page, [SECRET])
   await page.locator('.view[data-active="true"] .docx-pages').waitFor()
@@ -86,15 +87,17 @@ try {
   check('agents are let into every document at first', (await tool('list_documents')).text.includes('Secret.docx'))
   await menu('Secret')
   check('the tab’s menu says so', (await item.getAttribute('aria-checked')) === 'true')
-  if (process.env.SHOTS) await shot(page, `${process.env.SHOTS}/menu-on.png`)
+  if (process.env.SHOTS) await shot(page, `${process.env.SHOTS}/menu-on.png`, page.getByRole('menu'))
   await item.click()
   check('a click keeps them out of this one', (await item.getAttribute('aria-checked')) === 'false')
   if (process.env.SHOTS) {
-    await shot(page, `${process.env.SHOTS}/menu-off.png`)
+    await shot(page, `${process.env.SHOTS}/menu-off.png`, page.getByRole('menu'))
     await ws((s) => s.setThemeMode('dark'))
-    await shot(page, `${process.env.SHOTS}/menu-off-dark.png`)
+    await shot(page, `${process.env.SHOTS}/menu-off-dark.png`, page.getByRole('menu'))
     await ws((s) => s.setThemeMode('light'))
+    await closeMenu()
     await page.setViewportSize({ width: 560, height: 480 })
+    await menu('Secret')
     await shot(page, `${process.env.SHOTS}/menu-off-small.png`)
     await page.setViewportSize({ width: 1100, height: 760 })
   }
@@ -210,6 +213,7 @@ try {
   })
   await menu('Elsewhere')
   check('without agents or a provider the menu doesn’t have it', (await page.getByRole('menuitem', { name: 'Duplicate tab' }).isVisible()) && (await item.count()) === 0)
+  if (process.env.SHOTS) await shot(page, `${process.env.SHOTS}/menu-without.png`, page.getByRole('menu'))
   await closeMenu()
 } catch (err) {
   check('the run finished', false, String(err?.stack ?? err))
