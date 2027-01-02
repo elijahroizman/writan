@@ -249,7 +249,8 @@ impl Reopened<'_> {
                 });
                 // A new sheet's own part, made for its table to go with, is the sheet's since it was saved.
                 if name.starts_with("xl/worksheets/") && !name.ends_with(".rels") && was != now {
-                    (from.clone_from(now), to.clone_from(now));
+                    from.clone_from(now);
+                    to.clone_from(now);
                     return Some(());
                 }
                 let (there, back) = (part_now(was, now, from), part_now(was, now, to));
