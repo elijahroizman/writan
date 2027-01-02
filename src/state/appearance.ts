@@ -6,7 +6,7 @@
 // themes folder has a file in it, and the CSS checker (lib/themeCss.ts) when a theme has CSS.
 
 import { create } from 'zustand'
-import { isOmarchy, isTauri, isWindows, joinPath, listen } from '../lib/platform'
+import { isOmarchy, isTauri, joinPath, listen } from '../lib/platform'
 import type { Appearance, RoleColors, ThemeDef } from '../lib/themeRuntime'
 import { DEFAULT_THEME_ID, isColor, isHex, isThemeId, OMARCHY_THEME_ID, PRESET_THEMES, RETIRED_THEME_IDS, ROLE_KEYS, THEME_CSS_MAX_LENGTH, themeVars } from '../lib/themeRuntime'
 import type { OmarchyPalette } from '../lib/omarchy'
@@ -328,7 +328,7 @@ function apply() {
   applyCss([useAppearance.getState().corners, theme.css].filter(Boolean).join('\n'))
   void applyBackground(theme)
   applyPageColors()
-  if (isTauri && isWindows) void syncWindowTheme()
+  if (isTauri) void syncWindowTheme()
   syncOmarchyIcon()
 }
 
@@ -366,9 +366,15 @@ function applyPageColors() {
   setPageColors({ page: style.getPropertyValue('--page').trim(), ink: style.getPropertyValue('--page-ink').trim() })
 }
 
-/** Popup menus, dialogs and WebView2's own controls on Windows follow the app's light or dark. */
+/** Whether the system's parts were given a light or dark of their own. */
+let themed = false
+
+/** The system's menus, message boxes and controls in the app follow its light or dark. */
 async function syncWindowTheme() {
   const { themeMode } = useWorkspace.getState()
+  // Until one is chosen they follow the system by themselves.
+  if (themeMode === 'system' && !themed) return
+  themed = true
   const { invoke } = await import('@tauri-apps/api/core')
   await invoke('set_window_theme', { theme: themeMode === 'system' ? null : themeMode }).catch((err) => console.warn('Window theme', err))
 }

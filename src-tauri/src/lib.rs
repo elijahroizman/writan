@@ -209,8 +209,8 @@ fn notify<R: tauri::Runtime>(
         .map_err(|e| e.to_string())
 }
 
-/// Dark or light for what Windows draws in the window: popup menus, dialogs and WebView2's own
-/// controls. `theme` is None when the app follows the system.
+/// Dark or light for what the system draws in the app: popup menus, message boxes and the web
+/// view's own controls. `theme` is None when the app follows the system.
 #[tauri::command]
 fn set_window_theme<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
