@@ -1,0 +1,205 @@
+@@ letter-council docx en
+Dear Councillor Hayes,
+
+I live on Mill Lane and I am writing about the speed of traffic past the primary school. Since the roadworks on the bypass started in August, lorries have been using our street as a short cut, and last Thursday a boy was nearly hit on the crossing.
+
+Could the council put in a 20 mph limit and a raised crossing before the winter? Forty-one parents have signed the attached petition.
+
+I would be glad to show you the crossing at school time.
+
+Yours sincerely,
+Deborah Finch
+@@ letter-reference docx en
+To whom it may concern,
+
+Reference for Oliver Grant
+
+Oliver worked for me as a kitchen assistant from May 2024 until last month. He was on time every day, learned the fryers and the cold section quickly, and was the person the others asked when something broke.
+
+I would hire him again. Please ring me on 01632 960 118 if you would like to know more.
+
+Maria Santos
+Head chef, The Copper Pan
+@@ letter-thanks docx en
+Dear Mr and Mrs Lowell,
+
+Thank you both for having us at the cottage last weekend. The children haven't stopped talking about the rock pools, and Sam has asked for a crab for his birthday.
+
+We found one of your blue towels in our bag and will post it back tomorrow. I hope the gutter has held up in the rain.
+
+With love,
+Nina, Paul and the boys
+@@ notes-standup txt en
+Mon standup
+- Lena: login bug fixed, waiting for review
+- Omar: still on the export to CSV, blocked by the date format question
+- Ruth out until Wed
+- demo for the client moved to Friday 2pm
+- need someone to check the backup alerts from the weekend, nobody looked
+- Omar + Lena to pair on dates this afternoon
+@@ notes-book md en
+# Notes on The Old Ways by Robert Macfarlane
+
+Walking as a way of thinking. He keeps coming back to paths as something many people have made together without planning it.
+
+- the Broomway chapter is the best: a path across the sea that vanishes twice a day
+- lots about Edward Thomas, who walked to get away from himself
+- words for paths: holloway, drove, bostal, sarn
+- question for the group: does he ever get lost on purpose?
+@@ notes-packing txt en
+Camping Brecon 18-20 July
+
+tent + the long pegs
+2 sleeping bags, Mia's is at Dad's
+stove, gas x2, matches
+head torches (check batteries)
+raincoats!!
+bacon, rolls, tea, milk, marshmallows
+plasters and antihistamine
+map OL12
+@@ essay-science docx en
+Plastic waste is one of the largest problems facing the sea today. Every year about eleven million tonnes of plastic enter the ocean, most of it from rivers, and much of it breaks into pieces too small to collect. In this essay I will look at where the waste comes from and compare three ways to reduce it: banning single-use items, charging deposits on bottles, and catching waste in rivers.
+
+Deposits have worked best so far. In Norway, 97 per cent of plastic bottles are returned because people get their money back.
+@@ essay-titled docx en
+**Was Macbeth a Victim or a Villain?**
+
+At the start of the play Macbeth is a loyal soldier, praised by the king as a "worthy gentleman". By the end he has murdered his friend, a family and his king. This essay argues that the witches and his wife only speed up something that was in him from the beginning.
+
+When he first hears the prophecy, Banquo laughs, but Macbeth "starts" and seems to fear. He has thought of it before.
+@@ report-site docx en
+# Summary
+
+The roof of the sports hall at Linden Road School was inspected on 9 October after water was found on the court. Two of the eleven skylights have failed seals, and the felt along the north gutter has lifted over about six metres.
+
+We recommend that the seals are replaced this term and the gutter is relaid at Easter. The cost is likely to be between £7,500 and £9,000. Until then the two courts nearest the north wall should stay closed in wet weather.
+@@ resume-plain docx en
+Priya Raman
+Data analyst
+
+Leeds | priya.raman@example.com
+
+Experience
+Analyst, Northern Rail Users' Council, 2022 to now
+Built the monthly punctuality report that goes to 14 councils
+Junior analyst, Beck & Hale, 2020 to 2022
+
+Skills
+SQL, Python, Excel, Power BI
+
+Education
+BSc Statistics, University of York, 2020
+@@ minutes-board docx en
+# Board Meeting Minutes, 14 May 2026
+
+Harbour Street Theatre Trust
+
+Present: A. Lindqvist (chair), B. Mensah, C. Doyle, R. Patel
+
+The accounts for the spring season were approved. Ticket income was 8% above plan, mostly because of the school matinees. The bar made a loss again, and CD will bring three offers from caterers to the June meeting. The board agreed to close for two weeks in August to replace the stage lift.
+@@ invoice-design docx en
+INVOICE
+
+Fern & Fold Studio
+12 Quay Street, Falmouth
+
+Invoice number: 0318
+Date: 2 February 2026
+Bill to: Polperro Sea Salt Ltd
+
+Logo design, three rounds: £900
+Label artwork for four jars: £640
+Print checks: £120
+
+Total: £1,660
+Please pay within 30 days.
+@@ sheet-stock xlsx en
+| Bike parts stock count | In stock | On order | Reorder at |
+| --- | --- | --- | --- |
+| Inner tube 700c | 42 | 0 | 20 |
+| Brake pads, disc | 11 | 30 | 15 |
+| Chain 11-speed | 6 | 10 | 8 |
+| Bar tape, black | 19 | 0 | 10 |
+| Bottle cage | 3 | 12 | 5 |
+@@ sheet-rota xlsx en
+| Name | Mon | Tue | Wed | Thu | Fri |
+| --- | --- | --- | --- | --- | --- |
+| Ines | early | early | off | late | late |
+| Jakob | late | off | early | early | late |
+| Wen | off | late | late | early | early |
+| Tariq | early | late | early | off | late |
+| Sofia | late | early | late | late | off |
+@@ slides-review pptx en
+## Slide 1: Third Quarter Sales Review
+
+Southern region, October 2026
+
+## Slide 2: Where we are
+
+- Sales up 6% on last year
+- Two large renewals slipped into November
+
+## Slide 3: What held us back
+
+- The price change confused resellers
+- Three open jobs in the Lisbon office
+@@ slides-lesson pptx en
+## Slide 1
+
+How volcanoes form
+
+## Slide 2
+
+- Plates move apart, together or past each other
+- Magma rises where the crust is thin
+
+## Slide 3
+
+- Shield volcanoes are wide and gentle
+- Stratovolcanoes are steep and explosive
+@@ guide-wifi docx en
+If the office printer doesn't show up on your laptop, first check that you're on the staff network and not the guest one, because the guest network can't see the printers. Then open the printer settings, choose Add printer and wait about a minute. It's called Canon-2F.
+
+If it's still missing, restart the print spooler or ring the help desk on 4410. Colour printing needs a code, which Joanne gives out. Don't pull paper out from the back of the machine; open the side door instead.
+@@ policy-leave docx en
+# Parental Leave Policy
+
+This policy applies to everyone who has worked for the company for at least six months. Parents can take up to 26 weeks at full pay after a birth or adoption, in one block or two. Tell your manager at least 15 weeks before you want to start, in writing. Your job, pension and holiday carry on as if you were at work.
+@@ recipe-bread txt en
+Overnight rye bread
+
+500 g rye flour
+400 g warm water
+100 g sourdough starter
+10 g salt
+1 tbsp caraway seeds
+
+Mix everything until no dry flour is left, cover it and leave it on the counter until morning. Scrape it into a greased tin, smooth the top with a wet spoon and wait until it has risen by half. Bake at 230 °C for 15 minutes and then at 200 °C for 45. Don't cut it before the next day.
+@@ press-release docx en
+FOR IMMEDIATE RELEASE
+
+Kestrel Energy opens its first community battery in Dundee
+
+Dundee, 6 March 2026. Kestrel Energy has switched on a battery that stores solar power for 800 homes in the Lochee district. Residents who join pay nothing and save about £110 a year, the company says. A second battery is planned for Perth in the autumn.
+@@ de-bericht docx de
+Praktikumsbericht
+
+Vom 4. bis 22. März habe ich ein Praktikum in der Tischlerei Brandt in Kassel gemacht. In der ersten Woche durfte ich vor allem zuschauen und die Werkstatt aufräumen. Ab der zweiten Woche habe ich beim Bau einer Eckbank geholfen: Bretter hobeln, Kanten schleifen und die Teile verleimen.
+
+Am besten hat mir gefallen, dass man am Abend sieht, was man gemacht hat. Weniger gut war das frühe Aufstehen.
+@@ fr-compte-rendu docx fr
+# Compte rendu de la réunion des copropriétaires du 18 juin
+
+Présents : 14 copropriétaires sur 22. La séance est ouverte à 18 h 30 par Mme Lacroix.
+
+Le ravalement de la façade est voté par 11 voix contre 3. Trois devis seront demandés avant septembre. La gardienne part à la retraite en décembre, et le conseil syndical propose de la remplacer par une société de nettoyage. Ce point sera discuté à la prochaine réunion.
+@@ es-trabajo docx es
+La Guerra Civil española empezó en julio de 1936 y terminó en abril de 1939. En este trabajo explico las causas del conflicto, los dos bandos y la ayuda que recibieron de otros países.
+
+Entre las causas están la pobreza en el campo, la división entre la izquierda y la derecha y el miedo de una parte del ejército a las reformas de la República. Las elecciones de febrero de 1936 aumentaron la tensión en las calles.
+@@ ja-memo docx ja
+# 新入社員研修の日程
+
+四月六日から十日まで、本社の三階会議室で新入社員研修を行います。初日は会社の説明と書類の提出、二日目から四日目は各部署の見学、最終日は発表会です。
+
+毎日九時に集合してください。昼食は会社が用意します。持ち物は筆記用具と身分証明書です。

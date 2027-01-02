@@ -13,7 +13,7 @@ mod fonts;
 mod grid;
 mod look;
 mod math;
-mod net;
+pub(crate) mod net;
 mod segmented;
 
 use std::collections::HashMap;

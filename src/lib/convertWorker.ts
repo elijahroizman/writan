@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-import initWasm, { convertDocument, notesToDocx, ocrToDocx, pdfToDocx, toMarkdown } from '../engine/wasm/office_convert_wasm'
+import initWasm, { convertDocument, nameDocument, notesToDocx, ocrToDocx, pdfToDocx, toMarkdown } from '../engine/wasm/office_convert_wasm'
 import { oldFormatOf } from '../engine/import/format'
 import { toCurrentFormat } from '../engine/import/load'
 import { engineKindOf } from '../engine/kind'
@@ -9,6 +9,8 @@ import wasmUrl from '../engine/wasm/office_convert_wasm_bg.wasm?url'
 
 export type ConvertWorkerRequest =
   | { id: number; kind: 'toMarkdown'; bytes: Uint8Array; name: string }
+  /** `text`: a new document as Markdown; `model`: the network that finds its name. */
+  | { id: number; kind: 'nameDocument'; text: string; model: Uint8Array }
   | { id: number; kind: 'convertDocument'; bytes: Uint8Array; name: string; target: string }
   /** A Markdown or text note as Word. `json`: the pictures it shows, their bytes in `media` at the offsets it gives. */
   | { id: number; kind: 'notesToDocx'; bytes: Uint8Array; name: string; json: string; media: Uint8Array }
@@ -20,6 +22,7 @@ export type ConvertWorkerRequest =
 export type ConvertWorkerResponse =
   | { id: number; kind: 'text'; text: string }
   | { id: number; kind: 'bytes'; bytes: Uint8Array }
+  | { id: number; kind: 'name'; name: string | null }
   | { id: number; kind: 'error'; message: string }
 
 let ready: Promise<unknown> | null = null
@@ -44,6 +47,10 @@ self.onmessage = async (event: MessageEvent<ConvertWorkerRequest>) => {
   const msg = event.data
   try {
     await ensureReady()
+    if (msg.kind === 'nameDocument') {
+      const reply: ConvertWorkerResponse = { id: msg.id, kind: 'name', name: nameDocument(msg.text, msg.model) ?? null }
+      return self.postMessage(reply)
+    }
     if (msg.kind === 'ocrToDocx') return replyBytes(msg.id, ocrToDocx(msg.json))
     if (msg.kind === 'pdfToDocx') return replyBytes(msg.id, pdfToDocx(msg.json, msg.media, msg.model, msg.math))
     if (msg.kind === 'notesToDocx') return replyBytes(msg.id, notesToDocx(msg.bytes, msg.name, msg.json, msg.media))

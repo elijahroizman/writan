@@ -1,5 +1,5 @@
 // Settings › AI agents › Features: what Writan does with AI by itself (state/ai.ts), and whose model
-// does it (state/provider.ts).
+// does what Writan has none of its own for (state/provider.ts).
 
 import { ChevronDown } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -69,7 +69,7 @@ export function ProviderSettings() {
       <SettingsRow label="Ask at the caret" hint={agents ? 'Select something and say what to do with it.' : 'Let agents into your documents first.'}>
         <Switch label="Ask at the caret" checked={ask && agents} disabled={!agents} onChange={(on) => setFeature('ask', on)} />
       </SettingsRow>
-      <SettingsRow label="Name new documents" hint={naming && !provider ? 'Choose a provider first.' : 'Sends the start of their text to the provider.'}>
+      <SettingsRow label="Name new documents" hint="After their text. Nothing leaves this computer.">
         <Switch label="Name new documents" checked={naming} onChange={(on) => setFeature('naming', on)} />
       </SettingsRow>
       {menu && (
