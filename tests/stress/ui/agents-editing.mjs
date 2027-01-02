@@ -585,6 +585,22 @@ try {
   await shareActive(a.page, 'Ada')
   const book = /\.xlsx {2}document: "([^"]+)"/.exec((await codex.call('list_documents')).text)?.[1]
   await codex.call('write_cells', { document: book, cells: { A1: 'Dish', B1: 'Price', A2: 'Pad thai', B2: '12', A3: 'Curry', B3: '14', B4: '=SUM(B2:B3)' } })
+  {
+    // B4 has the sum. Nothing of a call that would type over it is done until the agent confirms.
+    const write = (cells, confirm) => codex.call('write_cells', { document: book, cells, ...(confirm === undefined ? {} : { confirm }) })
+    const shows = async () => /^[AB]4: .*/m.exec((await codex.call('read_document', { document: book, range: 'A4:B4' })).text)?.[0]
+    const refused = await write({ A4: 'Total', B4: '26' })
+    const stayed = await shows()
+    check('write_cells doesn’t type over a formula, and names it', refused.error && /Nothing was written\..*: B4 =SUM\(B2:B3\)\. .*confirm: true/.test(refused.text) && stayed === 'B4: =SUM(B2:B3) → 26', `${refused.text}\n${stayed}`)
+    const unsure = await write({ B4: '26' }, false)
+    const another = await write({ B2: '12', B4: '=B2+B3' })
+    check('…but writes another formula there, and over values', unsure.error && !another.error && /B4: =B2\+B3 → 26/.test(another.text), `${unsure.text}\n${another.text}`)
+    const sure = await write({ A4: 'Total', B4: '26' }, true)
+    check('…and the value once it’s confirmed', !sure.error && /Wrote 2 cells\..*\nNow: A4: Total \| B4: 26$/.test(sure.text), sure.text)
+    const emptied = await write({ A4: '', B4: '=SUM(B2:B3)' })
+    const batched = await codex.call('batch', { document: book, calls: [{ tool: 'write_cells', arguments: { cells: { B4: '0' } } }] })
+    check('…and a batch is no way around it', !emptied.error && /B4 =SUM\(B2:B3\)/.test(batched.text) && (await shows()) === 'B4: =SUM(B2:B3) → 26', batched.text)
+  }
   const head = await codex.call('format_cells', { document: book, range: 'A1:B1', bold: true, fill: '#DDEBF7', borders: 'bottom' })
   check('format_cells formats', !head.error, head.text)
   const isBold = (cell) => JSON.stringify(cell).includes('true')

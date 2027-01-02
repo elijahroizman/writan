@@ -32,6 +32,7 @@ After the first check, the list updates as you edit.
 
 - numbers stored as text, which sums and sorting skip
 - formulas that refer to a deleted cell (`#REF!`)
+- a number typed in where the cells on both sides have matching formulas
 - charts on top of filled cells
 
 A problem has no button when Writan can't know the right fix, such as which cell a broken formula should use.
@@ -44,3 +45,4 @@ A problem has no button when Writan can't know the right fix, such as which cell
 
 - The check uses this computer's fonts. Another computer can have other fonts, and other problems.
 - In a workbook, hidden sheets aren't checked, and pictures over cells aren't reported.
+- A typed number isn't reported when it looks meant, such as a row of inputs, or when too few formulas around it match.

@@ -28,6 +28,16 @@ try {
   await page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 2, 1)).input === '1350')
   const sum = await page.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 3, 1)).display)
   check('Excel: making it a number puts it in the sum', sum === '2550', sum)
+
+  // The list follows edits: a total typed over its formula shows up, and goes once it has one again.
+  const type = (cells) => page.evaluate((cells) => { for (const [row, col, text] of cells) window.__sheets.run({ cmd: 'input', sheet: 0, row, col, text }) }, cells)
+  await type([1, 2, 3, 4, 5].flatMap((row) => [[row, 3, `${row * 10}`], [row, 4, row === 3 ? '45' : `=D${row + 1}*1.5`]]))
+  const typed = items().filter({ hasText: 'E4' })
+  await typed.waitFor()
+  check('Excel: a number typed among matching formulas is listed, without a fix', /45 is typed in among matching formulas, so it won’t update\. Theirs would be =D4\*1\.5 here\./.test(await typed.innerText()) && !(await typed.getByRole('button', { name: /Make|Move/ }).count()), await typed.innerText())
+  if (process.env.SHOTS) await block().screenshot({ path: `${process.env.SHOTS}/layout-check-typed.png` })
+  await type([[3, 4, '=D4*1.5']])
+  await typed.waitFor({ state: 'detached' })
 } finally {
   await done(browser, logs)
 }

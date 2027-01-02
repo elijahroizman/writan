@@ -1115,10 +1115,11 @@ impl SheetsView {
 
     /// For the layout check: on sheet `sheet`, text that reads as a number (`numbers`) and
     /// formulas that refer to a cell that's gone (`broken`), each as `(row, col, what it holds)`,
-    /// at most `limit` of each.
+    /// and numbers typed in among matching formulas (`typed`), at most `limit` of each.
     pub fn check_cells(&self, sheet: usize, limit: usize) -> CheckedCells {
         let mut out = CheckedCells::default();
         let Some(s) = self.sheets().get(sheet) else { return out };
+        out.typed = self.typed_over(sheet, limit);
         for row in &s.rows {
             for cell in &row.cells {
                 let at = CellRef::new(row.index, cell.col);
@@ -1145,6 +1146,36 @@ impl SheetsView {
             }
         }
         out
+    }
+
+    fn typed_over(&self, sheet: usize, limit: usize) -> Vec<(u32, u32, String, String)> {
+        if !self.has_formulas {
+            return Vec::new();
+        }
+        let built;
+        let calc = match &self.calc {
+            Some(calc) => calc,
+            None => {
+                built = crate::calc::CalcEngine::build(&self.doc).0;
+                &built
+            }
+        };
+        let parsed = |at: CellRef| calc.parsed.get(&(sheet, at.row, at.col)).map(|e| &**e);
+        let filled = |at: CellRef| calc.arrays.children.contains_key(&(sheet, at.row, at.col));
+        crate::check::typed_over(&self.sheets()[sheet], parsed, filled)
+            .into_iter()
+            .filter_map(|(at, near)| {
+                // A hidden formula stays hidden, so there's nothing to say about it.
+                let theirs = self.cell_info(sheet, near).input;
+                let (rows, cols) = (i64::from(at.row) - i64::from(near.row), i64::from(at.col) - i64::from(near.col));
+                let here = crate::formula::shift(theirs.strip_prefix('=')?, rows, cols).ok()?;
+                // A format can show a number without its digits, like a dash for 0.
+                let shown = crate::display(&self.doc, sheet, at);
+                let shown = if shown.contains(|c: char| c.is_ascii_digit()) { shown } else { self.cell_info(sheet, at).input };
+                Some((at.row, at.col, shown, format!("={here}")))
+            })
+            .take(limit)
+            .collect()
     }
 
     /// The formulas in a circular reference (sheet index and cell), in sheet order.

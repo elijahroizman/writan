@@ -693,9 +693,9 @@ impl SheetsDoc {
         json(&self.view.cell_info(sheet, CellRef::new(row, col)))
     }
 
-    /// For the layout check: `{ numbers, broken }` on a sheet, each `[[row, col, text], …]`:
-    /// text that reads as a number, and formulas that refer to a cell that's gone. At most
-    /// `limit` of each.
+    /// For the layout check: `{ numbers, broken, typed }` on a sheet, each `[[row, col, text], …]`:
+    /// text that reads as a number, formulas that refer to a cell that's gone, and numbers typed in
+    /// among matching formulas, which also have the formula that would be there. At most `limit` of each.
     #[wasm_bindgen(js_name = checkCells)]
     pub fn check_cells(&self, sheet: usize, limit: usize) -> String {
         json(&self.view.check_cells(sheet, limit))

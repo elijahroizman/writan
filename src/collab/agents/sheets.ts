@@ -14,7 +14,7 @@ import { changePage, printedSetup } from '../../engine/sheets/setPage'
 import type { PaintItem, PaintStyle } from '../../engine/paint'
 import { columnName } from '../../lib/columnName'
 import { addressFor } from '../../lib/linkAddress'
-import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, doc, found, foundAnswer, grouped, hexColor, int, need, num, pickedColor, plural, str, type Tool, ToolError, whileOpen } from './common'
+import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, pickedColor, plural, str, type Tool, ToolError, whileOpen } from './common'
 import { CELL_FILL_ARG, cellFillOf } from './looks'
 import { draw, drawOver, mark } from './picture'
 import { describePivots, editPivot, PIVOT_TOOL } from './pivots'
@@ -45,7 +45,7 @@ const BORDER_STYLES = ['thin', 'medium', 'thick', 'dashed', 'dotted', 'double']
 export const SHEETS_TOOLS: Tool[] = [
   {
     name: 'write_cells',
-    description: 'Excel: writes cells as a person types them: text, numbers, dates or formulas. "" empties a cell, and `clear` empties a range. A table grows to take in what goes right under or beside it, and a formula in an empty column of a table fills the column. Returns what the cells show.',
+    description: 'Excel: writes cells as a person types them: text, numbers, dates or formulas. "" empties a cell, and `clear` empties a range. A table grows to take in what goes right under or beside it, and a formula in an empty column of a table fills the column. Typing a value over a formula needs `confirm`. Returns what the cells show.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -53,6 +53,7 @@ export const SHEETS_TOOLS: Tool[] = [
         sheet,
         cells: { type: 'object', additionalProperties: { type: 'string' }, description: 'Like { "A1": "Total", "B1": "=SUM(B2:B9)" }.' },
         clear: { type: 'string', description: 'A range to empty, like A1:F40.' },
+        confirm: { type: 'boolean', description: 'Once you’re sure the formulas should go.' },
       },
       required: ['document'],
     },
@@ -658,6 +659,22 @@ const afterCells = (e: SheetsEngine, s: number, refs: [number, number][]) => () 
   return `\nNow: ${shown.join(' | ')}${refs.length > 40 ? ` (and ${refs.length - 40} more)` : ''}`
 }
 
+/** Refuses to type a value over a formula, which would stop the cell from updating. */
+function keepFormulas(e: SheetsEngine, s: number, entries: (readonly [[number, number], string])[]) {
+  const over = entries.flatMap(([[r, c], text]) => {
+    const typed = text.trim()
+    // Another formula takes its place, and an empty cell doesn't pass for a result.
+    if (!typed || (typed.startsWith('=') && typed !== '=')) return []
+    const { input, formulaHidden } = cellOf(e, s, r, c)
+    if (formulaHidden) return [`${refName(r, c)} (hidden)`]
+    // Text can start with = too.
+    return input.startsWith('=') && e.cellText(s, r, c).text === undefined ? [`${refName(r, c)} ${clip(input)}`] : []
+  })
+  if (!over.length) return
+  const list = `${over.slice(0, 40).join(' | ')}${over.length > 40 ? ` (and ${over.length - 40} more)` : ''}`
+  throw new ToolError(`Nothing was written. Typed values would replace these formulas, and the cells would stop updating: ${list}. Write a formula instead, or change the cells it reads. If the values are meant to replace them, call again with confirm: true.`)
+}
+
 const PAPERS: Record<string, number> = { letter: 1, legal: 5, tabloid: 3, a3: 8, a4: 9, a5: 11 }
 
 /** What page_setup was asked to change. */
@@ -812,6 +829,7 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
         .map(([ref, v]) => [cellRef(ref), String(v ?? '')] as const)
         .sort(([[r, c]], [[r2, c2]]) => r - r2 || c - c2)
       if (!entries.length) return { text: 'Nothing to write.' }
+      if (bool(args, 'confirm') !== true) keepFormulas(e, s, entries)
       // Each cell is its own change (workbooks have no grouping), so undo takes back the last one.
       const tables = () => JSON.parse(e.doc.tables(s)) as TableView[]
       const before = new Map(tables().map((t) => [t.name, t.range]))
