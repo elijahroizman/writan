@@ -71,7 +71,7 @@ pub struct ClipboardRange {
     pub(super) source: Range,
     pub(super) cut: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    move_id: Option<String>,
+    pub(super) move_id: Option<String>,
     /// The rows a filter hid when they were cut, in order. Copied ones leave those out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) hidden: Vec<u32>,
