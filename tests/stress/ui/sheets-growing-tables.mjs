@@ -89,6 +89,14 @@ try {
   check('so does Tab without typing', (await settled(table, (r) => r === 'A1:D7')) === 'A1:D7' && (await focus()) === '6,0', `${await table()} ${await focus()}`)
   await page.keyboard.press('ControlOrMeta+z')
   check('undo takes that row back whole', (await settled(table, (r) => r === 'A1:D6')) === 'A1:D6' && (await cell(6, 0)).locked && (await cell(6, 2)).input === '', await table())
+  await page.setViewportSize({ width: 760, height: 900 })
+  await select(5, 3)
+  const left = () => page.evaluate(() => Math.round(document.querySelector('.view[data-active="true"] .sg-scroller').scrollLeft))
+  await page.evaluate(() => document.querySelector('.view[data-active="true"] .sg-scroller').scrollTo(150, 0))
+  const away = await settled(left, (x) => x === 150)
+  await grid.focus()
+  await page.keyboard.press('Tab')
+  check('a new row comes into view', (await settled(left, (x) => x === 0)) === 0 && away === 150 && (await focus()) === '6,0', `${away} ${await left()} ${await focus()}`)
 } finally {
   await done(browser, logs)
 }

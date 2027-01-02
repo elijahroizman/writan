@@ -2422,7 +2422,8 @@ impl SheetsView {
         let CStep::Follow { names, rules, .. } = past_all(&self.moves(since), following(names, rules)) else { return None };
         let done = self.followed_as(&names, &rules, back);
         let nothing = matches!(&done, CStep::Follow { rules, .. } if rules.is_empty());
-        if back && nothing && names.is_empty() && rules.iter().all(|r| r.place == Place::Spark) {
+        // (One that never had any goes along with a table that grew.)
+        if back && nothing && names.is_empty() && !rules.is_empty() && rules.iter().all(|r| r.place == Place::Spark) {
             return None;
         }
         // Unless someone did the same.
@@ -2501,6 +2502,12 @@ impl SheetsView {
             crate::excel_mut(&mut self.doc).styles.know_number_format(id, &code);
         }
         Some(CStep::Part { name, before, after })
+    }
+
+    /// Whether the sheet of the table in the part `name` lets people put in rows, as it has to for Tab to add one again.
+    fn takes_rows(&self, name: &str) -> bool {
+        let protection = self.table_sheet(name).map(|sheet| self.protection(sheet));
+        protection.is_some_and(|p| p.is_none_or(|p| p.allows.contains(&"insertRows")))
     }
 
     /// Whether a table can still have the rows and columns that redoing gives it back.
@@ -4215,7 +4222,11 @@ impl Shared for SheetsView {
         let renames = if matches!(step["k"].as_str(), Some("cells" | "names")) { self.renames(all) } else { Vec::new() };
         let s = match step["k"].as_str()? {
             _ if companions.is_some() => companions.and_then(|c| self.take_companion(step, c)),
-            "part" if grows && alone => Some(step).filter(|s| self.still_grows(s)).and_then(|s| self.take_part(s, all, after)),
+            "part" if grows && alone => {
+                let adds = matches!(&growing, Some(Growing::Part(growth)) if !growth.locks.is_empty());
+                let takes = self.still_grows(step) && (!adds || self.takes_rows(step["name"].as_str()?));
+                Some(step).filter(|_| takes).and_then(|s| self.take_part(s, all, after))
+            }
             _ if grows && !alone => growing.and_then(|g| self.take_grown(g, step, all)),
             "grow" => {
                 let growth = Growth::deserialize(&step["growth"]).ok().filter(|growth| alone || !self.row_in_use(growth, true))?;
@@ -8953,15 +8964,18 @@ mod tests {
 
     #[test]
     fn a_table_that_grows_again_goes_past_what_others_did_meanwhile() {
-        // It has no rules to go on to its new row.
+        // It has a formula and no rules to go on to its new row.
         let mut room = with_table(2);
+        room.views[0].clear(0, Range::parse("E4:E8").unwrap());
+        room.views[0].set_input(0, at("E4"), "=[@head1]&1");
+        room.sync();
         room.views[0].set_input(0, at("C9"), "Ann");
         room.sync();
         room.views[0].undo();
         room.sync();
         room.views[0].redo();
         set(&mut room, 1, "G1", "x");
-        assert_eq!((range_of(&room).as_str(), shows(&room.views[1], "C9").as_str()), ("C3:E9", "Ann"));
+        assert_eq!((range_of(&room).as_str(), shows(&room.views[1], "E9").as_str()), ("C3:E9", "1"));
     }
 
     /// Copies of a protected sheet with a table of bags and prices to type in B2:D4 and a locked total of both.
@@ -9087,6 +9101,69 @@ mod tests {
         assert_eq!(beside_a_row(|v| v.set_input(0, at("D5"), "theirs")), twice(typed.clone(), typed));
         let lower = says("B2:D6", ["4", "5", "20"]);
         assert_eq!(beside_a_row(|v| v.shift_rows(0, 3, 1)), twice(lower.clone(), lower));
+    }
+
+    #[test]
+    fn a_crash_loses_nothing_typed_after_a_table_grew() {
+        // Neither table has rules that go on to its new row.
+        let protected = super::super::grow::tests::form(&["selectLockedCells", "selectUnlockedCells", "insertRows"]).save().unwrap();
+        let mut open = SheetsView::open(&protected, "Book.xlsx").unwrap();
+        open.protect(0, &Default::default()).unwrap();
+        type Grow = fn(&mut SheetsView);
+        let cases: [(Vec<u8>, Grow); 2] =
+            [(protected, |v| assert!(v.add_table_row(0, at("D4")))), (open.save().unwrap(), |v| v.set_input(0, at("B5"), "1"))];
+        for (bytes, grow) in cases {
+            let (mut v, mut crashed) = (SheetsView::open(&bytes, "Book.xlsx").unwrap(), SheetsView::open(&bytes, "Book.xlsx").unwrap());
+            // As the page does for both.
+            v.recovery_start();
+            crashed.recovery_start();
+            let mut again = |v: &mut SheetsView, what: &str| {
+                let collab::JournalTake::Delta(log) = v.recovery_take() else { panic!("a log") };
+                assert!(crashed.recovery_apply(&log), "{what}");
+                let says = |v: &SheetsView| (v.tables(0)[0].range.clone(), ["B5", "C5", "D5"].map(|c| (shows(v, c), open_cells(v, c))));
+                assert_eq!(says(&crashed), says(v), "{what}");
+            };
+            grow(&mut v);
+            again(&mut v, "grown");
+            v.undo();
+            again(&mut v, "undone");
+            v.redo();
+            again(&mut v, "redone");
+            v.set_input(0, at("C5"), "7");
+            again(&mut v, "typed");
+        }
+    }
+
+    #[test]
+    fn a_protected_table_gets_its_row_again_only_while_the_sheet_allows_rows() {
+        for allowed in [false, true] {
+            let mut room = protected(2);
+            assert!(room.views[0].add_table_row(0, at("D4")));
+            room.views[0].undo();
+            room.sync();
+            let allows: &[&str] = if allowed { &["selectUnlockedCells", "insertRows"] } else { &["selectUnlockedCells"] };
+            super::super::grow::tests::protect(&mut room.views[1], allows);
+            room.sync();
+            assert_eq!(room.views[0].redo(), allowed);
+            room.sync();
+            assert_eq!(range_of(&room), if allowed { "B2:D5" } else { "B2:D4" });
+            assert_eq!(open_cells(&room.views[1], "B5 C5 D5"), [allowed, allowed, false]);
+        }
+    }
+
+    #[test]
+    fn what_someone_put_under_a_protected_table_stays_locked() {
+        for first in [0, 1] {
+            let mut room = protected(2);
+            room.views[1].set_input(0, at("B5"), "theirs");
+            room.views[1].collab_stage();
+            assert!(room.views[0].add_table_row(0, at("D4")));
+            room.send(first);
+            room.sync();
+            assert_eq!((range_of(&room).as_str(), shows(&room.views[0], "B5").as_str()), ("B2:D5", "theirs"));
+            // It was there first, or came when its cell was one to fill in.
+            assert_eq!(open_cells(&room.views[0], "B5 C5 D5"), [first == 0, true, false]);
+        }
     }
 
     #[test]

@@ -403,7 +403,7 @@ impl SheetsView {
             }
             if let Some(row) = put.like.get(&at.col) {
                 // What someone put there stays locked as it is.
-                let lock = put.locks.get(&at.col).copied().filter(|_| blank);
+                let lock = put.locks.get(&at.col).map(|lock| if blank { *lock } else { v.lock_of(sheet, at) });
                 v.look_like(sheet, CellRef::new(*row, at.col), at, lock, &mut looks);
             }
         });
@@ -508,6 +508,12 @@ impl SheetsView {
         }
         list.set_attr("", "count", all.len().to_string());
         true
+    }
+
+    /// How a cell's format has it locked.
+    fn lock_of(&self, sheet: usize, at: CellRef) -> Lock {
+        let style = super::lines::style_at(&self.sheets()[sheet], at);
+        crate::excel(&self.doc).map_or((true, false), |x| (x.styles.locks(style), x.styles.hides(style)))
     }
 
     /// Gives a cell the format of another, unless it has one of its own. A number that came with a format keeps that where
