@@ -58,6 +58,7 @@ const all = [
   ['tests/stress/ui/render-report.mjs', 7],
   ['tests/stress/ui/bundle-loading.mjs', 6],
   ['tests/stress/ui/person-name.mjs', 6],
+  ['tests/stress/ui/system-menus.mjs', 6],
   ['tests/stress/ui/folder-sidebar.mjs', 5],
   ['tests/stress/ui/home-recent.mjs', 5],
   ['tests/stress/ui/rename.mjs', 5],

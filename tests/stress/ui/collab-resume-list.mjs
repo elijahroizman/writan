@@ -112,7 +112,7 @@ try {
   await p.ready(b.page)
   check('and a crash right then doesn’t lose it', await p.has(b.page, 'Not yet.'))
   await p.close(b.page)
-  await b.page.getByRole('button', { name: 'Don’t Save' }).click()
+  await b.page.getByRole('button', { name: 'Don’t save' }).click()
 
   // ── Two weeks with nothing unsent
   await p.begin('docx', 'Agenda')

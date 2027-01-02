@@ -206,40 +206,6 @@
   height: 28px;
 }
 
-.img-menu {
-  position: absolute;
-  top: 54px;
-  transform: translateX(-100%);
-  display: flex;
-  flex-direction: column;
-  min-width: 200px;
-  padding: 4px;
-  border-radius: 10px;
-  background: var(--raised);
-  box-shadow: var(--shadow-pop);
-  /* Over Writan's find bar (25). */
-  z-index: 30;
-}
-
-.img-menu[hidden] {
-  display: none;
-}
-
-.img-menu-item {
-  padding: 6px 10px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: var(--fg);
-  font: inherit;
-  font-size: 13px;
-  text-align: left;
-}
-
-.img-menu-item:hover {
-  background: var(--hover);
-}
-
 .img-status,
 .img-editor > .converted-note {
   position: absolute;

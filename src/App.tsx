@@ -306,7 +306,7 @@ function SharingEnded() {
   return (
     <div className="collab-banner" role="status">
       <span>{share.message}</span>
-      <Button onClick={() => void useWorkspace.getState().save(activeId, { saveAs: true })}>Save a Copy…</Button>
+      <Button onClick={() => void useWorkspace.getState().save(activeId, { saveAs: true })}>Save a copy…</Button>
     </div>
   )
 }
@@ -723,7 +723,7 @@ async function keepForRestart(): Promise<boolean> {
     ws().activate(tab.id)
     const host = collabHooks.keeper(tab.id) ?? 'the person sharing it'
     // They may be asleep for hours, which mustn't hold up the update.
-    const anyway = await platform.confirmDialog(`Some of your changes to “${tab.title}” haven’t reached ${host} yet, and restarting now would lose them. To keep them, cancel and save a copy first, or try again once ${host} can be reached.`, { okLabel: 'Restart Anyway', danger: true })
+    const anyway = await platform.confirmDialog(`Some of your changes to “${tab.title}” haven’t reached ${host} yet, and restarting now would lose them. To keep them, cancel and save a copy first, or try again once ${host} can be reached.`, { okLabel: 'Restart anyway', danger: true })
     if (!anyway) return false
   }
   if (lost) {

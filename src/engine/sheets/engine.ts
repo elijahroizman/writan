@@ -1,6 +1,7 @@
 // A workbook (or CSV file) open in the engine: its sheets, each sheet's grid geometry, the
 // selection, and drawing blocks of cells.
 
+import { CANT_LOAD } from '../../lib/platform'
 import { host, preloadFonts } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
 import { inCurrentFormat } from '../import/client'
@@ -1227,7 +1228,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
 
   private pivotDo<T>(ask: { ask: string; [key: string]: unknown }): T | PivotRefusal | null {
     if (this.readOnly) return null
-    if (!this.module.hasOnDemand()) return { error: 'Check your connection and try again.' }
+    if (!this.module.hasOnDemand()) return { error: CANT_LOAD }
     if (this.protectionStops(ask)) return { error: PROTECTED }
     const out = this.askPivots<T | PivotRefusal>(ask)
     this.refresh()
@@ -1527,7 +1528,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     const drawn = this.picturesOf(sheet).some((p) => !p.media)
     if (drawn || (!this.module.hasOnDemand() && this.pivotIn(sheet, WHOLE))) {
       await loadOnDemand('sheets', this.module).catch((err: unknown) => {
-        if (drawn && !anyway) throw new Error('Something in this workbook couldn’t be drawn. Check your connection and try again.', { cause: err })
+        if (drawn && !anyway) throw new Error(`Something in this workbook couldn’t be drawn. ${CANT_LOAD}`, { cause: err })
       })
       // Its cells can have been drawn before the style of the PivotTables in it was here.
       if (!this.disposed) this.doc.drawAgain()

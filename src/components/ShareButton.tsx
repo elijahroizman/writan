@@ -39,6 +39,11 @@ export function ShareButton() {
   const openFor = useSharePanel((s) => s.tabId)
   const button = useRef<HTMLButtonElement>(null)
   const on = state?.status === 'live' || state?.status === 'connecting'
+  // It starts sharing as it opens, so it opens only for a click, not for coming back to the tab.
+  useEffect(() => {
+    const { tabId } = useSharePanel.getState()
+    if (tabId && tabId !== activeId) useSharePanel.setState({ tabId: null })
+  }, [activeId])
   // Pre-warm PeerAvatar as soon as sharing starts so joining peers render with zero flicker/race.
   useEffect(() => {
     if (on && !loadedAvatar) void loadAvatar().catch(() => {})

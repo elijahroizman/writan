@@ -42,6 +42,8 @@ Footnotes, tables of contents and citations are under **References**. See [refer
 - [Share the document](sharing.md) and edit it at the same time.
 - Right-click a paragraph and pick **History** to see how it was before.
 
+A right-click also has links, comments and, in a table, its rows and columns.
+
 ## Write right to left
 
 Type Hebrew or Arabic into an empty paragraph and it runs right to left by itself. The two paragraph buttons after the alignment ones switch a paragraph's direction. Indents, tabs, list numbers and table columns follow it.

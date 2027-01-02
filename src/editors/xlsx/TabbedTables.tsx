@@ -1,5 +1,6 @@
 // A table’s controls for TabbedInspector.tsx.
 
+import { CANT_LOAD } from '../../lib/platform'
 import { memo, useState } from 'react'
 import { Checkbox, Section, TextField } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
@@ -32,7 +33,7 @@ function useTable(engine: SheetsEngine) {
     if (!table) return
     void engine.loadCommands().then(
       () => setNote(engine.disposed ? null : engine.changeTable(sheet, table.name, patch)),
-      () => setNote('Check your internet connection and try again.'),
+      () => setNote(CANT_LOAD),
     )
   }
   return { table, note, setNote, change }
@@ -75,7 +76,7 @@ export const TableOptions = memo(function TableOptions({ engine, onRun }: { engi
         if (why) input.value = name
       },
       () => {
-        setNote('Check your internet connection and try again.')
+        setNote(CANT_LOAD)
         input.value = name
       },
     )

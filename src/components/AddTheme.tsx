@@ -103,7 +103,7 @@ export function AddTheme({ onClose }: { onClose: () => void }) {
 
   // Over Settings, not inside its scrolling page.
   return createPortal(
-    <Modal onClose={onClose} closeOnEscape layer="picker">
+    <Modal placement="top" dim="light" onClose={onClose} closeOnEscape layer="picker">
       <div className="add-theme" role="dialog" aria-modal="true" aria-labelledby="add-theme-title">
         <header className="add-theme-head">
           <h2 id="add-theme-title">Add a theme</h2>

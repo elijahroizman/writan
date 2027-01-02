@@ -1,6 +1,7 @@
 // A presentation open in the engine: the WebAssembly document, its slides and their drawings
 // (kept per slide until the slide changes), the selection, and what the inspector reads.
 
+import { CANT_LOAD } from '../../lib/platform'
 import { DESIGNS } from './designs'
 import type { AltText } from '../alt'
 import type { FillLook, LineLook, Looks } from '../looks'
@@ -697,7 +698,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
           if (!this.disposed) this.doc.onDemandReady()
         }
       } catch (err) {
-        throw new Error('Something in this presentation couldn’t be drawn. Check your connection and try again.', { cause: err })
+        throw new Error(`Something in this presentation couldn’t be drawn. ${CANT_LOAD}`, { cause: err })
       }
       if (this.disposed) throw new Error('The document closed.')
       this.onDemandArrived()
@@ -706,7 +707,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
       result = await this.withFonts(capture)
     }
     if (incomplete || needMathFont) {
-      throw new Error('Something in this presentation couldn’t be drawn. Check your connection and try again.')
+      throw new Error(`Something in this presentation couldn’t be drawn. ${CANT_LOAD}`)
     }
     return result
   }
@@ -742,6 +743,10 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   }
 
   /** Pastes shapes from `copyFrames`, or says why they can't be. */
+  /** What was last copied as shapes, with the text that the clipboard got for it. For a browser, which
+   * gives a menu's Paste nothing but the text. */
+  copied: { frames: string; text: string } | null = null
+
   async pasteFrames(json: string) {
     if (!this.commandsHere && /"charts":\{|"animations":\[.|"clips":\[./.test(json)) {
       await this.loadCommands()
@@ -759,7 +764,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
         await this.loadCommands()
       } catch {
         const { showError } = await import('../../lib/platform')
-        await showError('Check your connection and try once more.', 'Couldn’t paste the slides')
+        await showError(CANT_LOAD, 'Couldn’t paste the slides')
         return 0
       }
       if (this.disposed) return 0

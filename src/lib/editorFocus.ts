@@ -1,6 +1,8 @@
 // Guard for automatic editor focus on mount, tab activation, or async document load.
 // Stops loading editors from stealing focus away from open modals or focused panels.
 
+import { useDialogs } from './dialogs'
+
 const MODALS = '[aria-modal="true"], .modal-backdrop'
 const OVERLAYS = '[role="dialog"], [role="alertdialog"], [role="menu"]'
 
@@ -13,9 +15,10 @@ export function isShown(el: Element): boolean {
   return getComputedStyle(el).visibility !== 'hidden'
 }
 
-/** Whether a visible modal dialog is currently open. */
+/** Whether a visible modal dialog is currently open, one of the system's included. */
 export function hasOpenModal(): boolean {
   if (typeof document === 'undefined') return false
+  if (useDialogs.getState().queue.length) return true
   for (const el of document.querySelectorAll(MODALS)) {
     if (isShown(el)) return true
   }

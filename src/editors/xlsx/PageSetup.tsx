@@ -3,7 +3,7 @@ import { memo, useEffect, useRef, useState } from 'react'
 import type React from 'react'
 import { Act, ActGrid, BlockRow, ColorButton } from '../blocks'
 import { Button, Checkbox, IconButton, NumberField, Section, Segmented, SelectField, Switch, TextField } from '../../components/ui'
-import { Dialog } from '../Dialog'
+import { Dialog } from '../../components/Dialog'
 import { useEngineSelector } from '../../engine/selector'
 import type { SheetsEngine } from '../../engine/sheets/engine'
 import { HEADER_FIELDS, joinSections, sectionsOf, sectionText, type Sections } from '../../engine/sheets/headerCodes'
@@ -12,7 +12,7 @@ import { lineText, type CommentsAs, type ErrorsAs, type HeaderPicture, type Page
 import { pageEnds, paperKnown, printedSetup } from '../../engine/sheets/setPage'
 import { toPngOrJpeg } from '../../lib/images/decode'
 import { shrinkPicture } from '../../lib/pictures'
-import { pickImages } from '../../lib/platform'
+import { CANT_LOAD, pickImages } from '../../lib/platform'
 import { HeaderText } from './HeaderText'
 import type { RichTextHandle } from '../../engine/sheets/RichText'
 import { useTabbedSidebars } from '../../state/settings'
@@ -139,7 +139,7 @@ export function PageFields({ engine, setPage, onBreaksMenu, onHeaders }: { engin
   if (loadError) {
     return (
       <>
-        <p className="ed-empty">Couldn’t load page setup. Check your connection and try again.</p>
+        <p className="ed-empty">Couldn’t load page setup. {CANT_LOAD}</p>
         <Button onClick={() => setAttempt((n) => n + 1)}>Retry</Button>
       </>
     )

@@ -57,7 +57,9 @@ import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
 import { CanvasBar, FindBar, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
-import { Button, IconButton, NumberField, PopoverMenu, Section, SelectField, TableSizePicker, ThemeColorsButton } from '../../components/ui'
+import { OpenFailed } from '../../components/OpenFailed'
+import type { MenuEntry } from '../../components/ui'
+import { Button, IconButton, inGroups, NumberField, PopoverMenu, Section, SelectField, TableSizePicker, ThemeColorsButton } from '../../components/ui'
 import { plainColor } from '../../lib/themeColors'
 import { Act, ActGrid, ColorDots, FormatPainter, InspectorBlocks, painterActions, TEXT_COLORS, Tools } from '../blocks'
 import { AltTextSection, finishAltText } from '../AltText'
@@ -91,6 +93,7 @@ import {
   useDocumentOutline,
   useDocumentSearch,
   useDocxEditor,
+  useOpenError,
   useEditorCommand,
   useEditorEvent,
   useEditorState,
@@ -110,9 +113,9 @@ import { editPicture } from '../../lib/editPicture'
 import { pictureItems } from '../../lib/pictureMenu'
 import { isMac, openExternal, showMessage } from '../../lib/platform'
 import { keyLabel } from '../../lib/keys'
-import { withKeys } from '../../state/shortcuts'
+import { keysFor, withKeys } from '../../state/shortcuts'
 import { useTabbedSidebars } from '../../state/settings'
-import { registerEditor, useWorkspace } from '../../state/workspace'
+import { getEditor, registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { useShared } from '../../collab/useShared'
 import { noteLeft, useCollab } from '../../collab/state'
@@ -543,6 +546,35 @@ function DocxWorkbench({
     const { left, top, right, bottom } = image.crop
     return pictureItems({ bytes: () => bytes, name: image.media, crop: [left / 100, top / 100, right / 100, bottom / 100] }, linkTag ? null : editImage)
   }
+  /** Links, comments and the table the caret is in, for a right-click on text. */
+  const textItems = (): MenuEntry[] => {
+    const editor = editorRef.current
+    if (!editor) return []
+    const { hasSelection, link, table, headerFooter, note, drawing } = editor.state
+    const act = (id: string) => () => void getEditor(tab.id)?.actions?.[id]?.()
+    const inTable = (label: string, op: string, more?: Partial<MenuEntry>): MenuEntry => ({
+      label,
+      onSelect: () => void withCommands(editor, 'Writan couldn’t change the table', () => (editor.run({ cmd: 'table', op, color: null }), editor.focus())),
+      ...more,
+    })
+    return inGroups([
+      [
+        ...(link ? [{ label: 'Open link', onSelect: () => void openExternal(link) }, { label: 'Edit link', onSelect: () => openLinkRef.current() }] : [{ label: 'Add link', shortcut: keysFor('docx.link'), disabled: !hasSelection, onSelect: act('docx.link') }]),
+        ...(headerFooter || note !== null ? [] : [{ label: 'Add comment', shortcut: keysFor('docx.comment'), disabled: !hasSelection, onSelect: act('docx.comment') }]),
+      ],
+      table && !drawing
+        ? [
+            inTable('Insert row above', 'insertRowAbove'),
+            inTable('Insert row below', 'insertRowBelow'),
+            inTable('Insert column left', 'insertColumnLeft'),
+            inTable('Insert column right', 'insertColumnRight'),
+            inTable('Delete row', 'deleteRow', { separatorBefore: true }),
+            inTable('Delete column', 'deleteColumn'),
+            inTable('Delete table', 'delete'),
+          ]
+        : [],
+    ])
+  }
   const endCrop = (frame?: Rect, image?: Rect) => {
     const ed = editorRef.current
     setCrop(null)
@@ -590,6 +622,7 @@ function DocxWorkbench({
   const words = useWordCount(editor)
   const footer = [totalPages > 0 && (totalPages === 1 ? '1 page' : `${totalPages} pages`), words != null && (words === 1 ? '1 word' : `${words.toLocaleString()} words`)].filter((f): f is string => !!f)
 
+  const openError = useOpenError()
   const inspecting = {
     tab,
     comments,
@@ -606,6 +639,8 @@ function DocxWorkbench({
     onEditMathModal: () => openMathModal(true),
   }
 
+  // Without the sidebars, whose controls have nothing to change.
+  if (openError !== null) return <OpenFailed tabId={tab.id} what="document" why={openError} />
   return (
     <Workbench
       tab={tab}
@@ -633,14 +668,14 @@ function DocxWorkbench({
         }}
       >
         <DocxEditor.Viewport className="docx-viewport">
-          <DocxEditor.Content pictureItems={imageItems} />
+          <DocxEditor.Content pictureItems={imageItems} textItems={textItems} />
         </DocxEditor.Viewport>
       </div>
       {peek && <CommentPeek store={comments} id={peek.id} at={peek.at} />}
       {crop && <CropOverlay src={crop.src} frame={crop.frame} image={crop.image} onDone={endCrop} onCancel={() => endCrop()} />}
       {excelModalOpen && (
         <Suspense fallback={null}>
-          <LinkExcelModal open={excelModalOpen} onClose={() => setExcelModalOpen(false)} controller={excelLinks} targetLabel="Word" />
+          <LinkExcelModal open={excelModalOpen} onClose={() => setExcelModalOpen(false)} controller={excelLinks} />
         </Suspense>
       )}
       {choices && editor && (

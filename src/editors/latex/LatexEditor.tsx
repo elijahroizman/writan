@@ -164,7 +164,7 @@ export default function LatexEditor({ tab, active }: EditorProps) {
         updateDocument: ({ bytes }) => !!opened && useWorkspace.getState().refreshUnsaved(opened, bytes),
         saveFile: ({ bytes, name }) =>
           saveBytesAs(name, bytes, currentPath(tab.id), undefined, tab.id).catch(async (err) => {
-            await showError(err instanceof Error ? err.message : String(err))
+            await showError(err instanceof Error ? err.message : String(err), 'Couldn’t save the PDF')
             return false
           }),
         createPdfView: preview.current ? preview.current.createPdfView : lazyPdfView,

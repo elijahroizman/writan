@@ -18,7 +18,7 @@ import { Button, Spinner } from './ui'
 const onLatest = (phase: UpdatePhase, version: string | null) => phase === 'current' && !(version && newer(version, __APP_VERSION__))
 
 function heading(phase: UpdatePhase, version: string | null): string {
-  if (phase === 'error' && !version) return "Couldn't check for updates"
+  if (phase === 'error' && !version) return 'Couldn’t check for updates'
   if (phase === 'checking' && !version) return 'Checking for updates'
   if (onLatest(phase, version)) return `Writan ${displayVersion(__APP_VERSION__)}`
   return version ? `Writan ${displayVersion(version)}` : 'Updates'
@@ -27,7 +27,7 @@ function heading(phase: UpdatePhase, version: string | null): string {
 function detail(phase: UpdatePhase, error: string | null, publishedAt: string | null, version: string | null, linux: LinuxPackage | null, channel: UpdateChannel): string {
   const manager = packageManager(linux?.format ?? null)
   const date = formatDate(publishedAt)
-  if (phase === 'error') return error ?? "Couldn't check for updates."
+  if (phase === 'error') return error ?? 'Couldn’t check for updates.'
   if (phase === 'checking') return 'Looking at the latest GitHub release'
   if (phase === 'downloading') return 'Downloading the update'
   if (phase === 'installing') return isMac ? 'Writan will quit and reopen' : isLinux ? `Installing with ${manager}, then Writan reopens` : 'The installer will restart Writan'
@@ -200,7 +200,7 @@ export default function UpdatePanel({ anchor }: { anchor: RefObject<HTMLButtonEl
           {detail(phase, error, publishedAt, version, linux, channel)}
         </p>
       </header>
-      {!latest && (
+      {!latest && !(phase === 'error' && !html && !sections) && (
         <div
           className="update-notes"
           onClick={(e) => {

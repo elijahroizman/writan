@@ -51,7 +51,6 @@ try {
   await a.page.getByRole('button', { name: /New document/ }).first().click()
   await a.page.waitForFunction(() => window.__docxEditor)
   await a.page.getByRole('button', { name: 'Share on your network' }).click()
-  await a.page.getByRole('dialog', { name: 'Share on your network' }).getByRole('button', { name: /Share$/ }).click()
   await giveName(a.page, 'Mia')
   const invite = await settled(() => a.page.evaluate(() => Object.values(window.__collab.useCollab.getState())[0]?.invite), Boolean)
   await a.page.keyboard.press('Escape')

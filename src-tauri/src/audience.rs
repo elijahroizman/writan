@@ -76,7 +76,8 @@ fn build<R: Runtime>(
     screen: &Monitor,
 ) -> tauri::Result<WebviewWindow<R>> {
     let address = ADDRESS.parse().map_err(|_| tauri::Error::WindowNotFound)?;
-    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(address))
+    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(address));
+    let window = crate::window_state::system_scrollbars(window)
         .window_features(features)
         .title(format!("{} Slideshow", crate::identity::APP))
         .decorations(false)

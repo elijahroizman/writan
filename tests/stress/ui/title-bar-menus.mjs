@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { launch, start, open, check, done, settled } from './harness.mjs'
 
 const { browser, page, logs } = await launch()
-const menu = () => page.locator('.menu .menu-item .label').allTextContents().then((t) => t.join())
+const menu = () => settled(() => page.locator('.menu .menu-item .label').allTextContents().then((t) => t.join()), (t) => t !== '', 2000)
 /** The menu button or the menu item that has the focus, or `document`. */
 const focused = () =>
   page.evaluate(() => {
@@ -24,7 +24,7 @@ try {
   await page.keyboard.press('Alt')
   await focusIs('Alt moves to File', 'file')
   await page.keyboard.press('Enter')
-  await focusIs('Enter opens it on its first command', 'New Tab')
+  await focusIs('Enter opens it on its first command', 'New tab')
   await page.keyboard.press('ArrowDown')
   await focusIs('and the arrows move in it', 'New…')
   await page.keyboard.press('Escape')
@@ -32,12 +32,12 @@ try {
   await page.keyboard.press('Escape')
   await focusIs('Esc again goes back to the document', 'document')
   await page.keyboard.press('Alt+h')
-  check('Alt+H opens Help', /Join a Shared Document/.test(await menu()), await menu())
+  check('Alt+H opens Help', /Join a shared document/.test(await menu()), await menu())
   await page.keyboard.press('Escape')
   await focusIs('and Esc goes straight back to the document', 'document')
   await page.keyboard.press('Alt')
   await page.keyboard.press('Alt+v')
-  await page.locator('.menu .menu-item', { hasText: 'Full Screen' }).focus()
+  await page.locator('.menu .menu-item', { hasText: 'Full screen' }).focus()
   await page.keyboard.press('Enter')
   await focusIs('and so does picking a command', 'document')
   await page.keyboard.press('Control+Alt+f')

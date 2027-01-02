@@ -28,6 +28,9 @@ export const isLinux = typeof navigator !== 'undefined' && /Linux/.test(navigato
  */
 export const isOmarchy = isTauri && isLinux && (window as { __writanOmarchy?: boolean }).__writanOmarchy === true
 
+/** Whether the web view has the system's own thin scrollbars (src-tauri/src/window_state.rs). Elsewhere Writan draws its own (lib/scrollbars.ts). */
+export const systemScrollbars = isTauri && (window as { __writanSystemScrollbars?: boolean }).__writanSystemScrollbars === true
+
 /** “Show in Finder” on a Mac, “Show in File Explorer” on Windows. */
 export const revealLabel = isMac ? 'Show in Finder' : isWindows ? 'Show in File Explorer' : 'Show in folder'
 
@@ -484,6 +487,16 @@ export async function pickAnyPath(name: string, near?: string | null): Promise<s
   return await save({ defaultPath: suggestedPath(name, near) })
 }
 
+/** The system's own notification, when Writan isn't the app in front. */
+export async function notifyAway(title: string, body: string): Promise<void> {
+  if (!isTauri || document.hasFocus()) return
+  const { invoke } = await core()
+  await invoke('notify', { title, body }).catch((err) => console.warn('Notification', err))
+}
+
+/** What to do when a part of Writan that loads the first time it's used doesn't. The app has every part on the computer; a browser downloads them. */
+export const CANT_LOAD = isTauri ? 'A part of Writan didn’t load. Restart Writan, and install it again if that doesn’t help.' : 'Check your internet connection and try again.'
+
 /** `path`, or null when a file is there and the user keeps it. */
 export async function confirmReplace(path: string): Promise<string | null> {
   if (!(await pathExists(path))) return path
@@ -688,9 +701,9 @@ export async function askSaveCopy(name: string, host: string, refused: boolean):
     title: `Your last changes to “${name}” haven’t reached ${host}`,
     message: refused ? 'The cell you’re typing in doesn’t allow that value, so a copy won’t have it either. To keep it, cancel and change it first.' : 'If you go on, they won’t. Save a copy to keep them.',
     buttons: [
-      { label: 'Don’t Save', value: 'discard', danger: true },
+      { label: 'Don’t save', value: 'discard', danger: true },
       { label: 'Cancel', value: 'cancel' },
-      { label: 'Save a Copy…', value: 'save', primary: true },
+      { label: 'Save a copy…', value: 'save', primary: true },
     ],
     cancelValue: 'cancel',
   })
@@ -709,7 +722,7 @@ export async function askSaveChanges(name: string, shared?: 'file' | 'no file'):
     title: `Do you want to save the changes you made to “${name}”?`,
     message: shared ? kept[shared] : 'Your changes will be lost if you don’t save them.',
     buttons: [
-      { label: 'Don’t Save', value: 'discard', danger: !shared },
+      { label: 'Don’t save', value: 'discard', danger: !shared },
       { label: 'Cancel', value: 'cancel' },
       { label: 'Save', value: 'save', primary: true },
     ],

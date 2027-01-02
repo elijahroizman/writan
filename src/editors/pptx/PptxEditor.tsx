@@ -1,31 +1,5 @@
 import { replayLog } from '../../lib/replay'
-import {
-  ArrowDown,
-  ArrowUp,
-  BringToFront,
-  ChevronLeft,
-  ChevronRight,
-  ClipboardPaste,
-  Copy,
-  Crop,
-  EyeOff,
-  FolderMinus,
-  FolderPlus,
-  Group,
-  MoveDown,
-  MoveUp,
-  Pencil,
-  Play,
-  Plus,
-  Scissors,
-  SendToBack,
-  Sigma,
-  StickyNote,
-  Trash2,
-  Ungroup,
-  History,
-  MessageSquarePlus,
-} from 'lucide-react'
+import { ChevronLeft, ChevronRight, Play, Plus, StickyNote } from 'lucide-react'
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type MutableRefObject } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { EditorProps } from '../../App'
@@ -33,8 +7,9 @@ import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
 import { finishAltText } from '../AltText'
 import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
+import { OpenFailed } from '../../components/OpenFailed'
 import type { MenuEntry } from '../../components/ui'
-import { Button, CenterState, IconButton, PopoverMenu, Section } from '../../components/ui'
+import { Button, CenterState, IconButton, inGroups, PopoverMenu, Section } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
 import type { Element, SlideInfo } from '../../engine/slides/engine'
 import { DESIGNS, SlidesEngine } from '../../engine/slides/engine'
@@ -42,6 +17,7 @@ import { slidesPdfSnapshot } from '../../engine/slides/pdf'
 import { SlideCanvas, SLIDES_CLIPBOARD, toggleText } from '../../engine/slides/SlideCanvas'
 import { copySlidesFromMenu, keepCut, keptSlides, slidesIn } from '../../engine/slides/slideClipboard'
 import { editPicture } from '../../lib/editPicture'
+import { copyFrom, pasteHere } from '../../lib/systemMenu'
 import { pictureItems } from '../../lib/pictureMenu'
 import { usePinchZoom } from '../../lib/pinch'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
@@ -83,7 +59,7 @@ import { openAudience } from './audience'
 import { follow } from './follow'
 import type { PickMode } from './SlideStrip'
 import { SlideStrip } from './SlideStrip'
-import { NEW_SLIDE_TEMPLATES, templateLabel } from './templates'
+import { NewSlideMenu } from './NewSlideMenu'
 import type { Deck } from './types'
 import { parseVideoLink, videoPoster } from './video'
 import './pptx.css'
@@ -123,9 +99,7 @@ export default function PptxEditor({ tab, active }: EditorProps) {
   }, [tab.loadId])
   if (error) {
     return (
-      <CenterState title="Couldn’t open this presentation">
-        <p className="muted">{error}</p>
-      </CenterState>
+      <OpenFailed tabId={tab.id} what="presentation" why={error} />
     )
   }
   if (!engine) return <CenterState spinner />
@@ -158,6 +132,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const hasSlides = useEngineSelector(engine, (e) => e.slides.length > 0, false)
   const markDirty = useWorkspace((s) => s.markDirty)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
+  const [adding, setAdding] = useState<Omit<ComponentProps<typeof NewSlideMenu>, 'onClose'> | null>(null)
   const [mathModal, setMathModal] = useState<{ mode: 'insert' | 'edit'; frameId?: number; inText?: string; initialSpec: LatexMathSpec } | null>(null)
   const [presenting, setPresenting] = useState<{ from: number; presenter: boolean; audience: Audience | null } | null>(null)
   const [findOpen, setFindOpen] = useState<false | 'find' | 'replace'>(false)
@@ -170,8 +145,6 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const wrapperRef = useRef<HTMLDivElement | null>(null)
   const pixelScale = useRef(1)
-  /** Frames copied here, for the menu's Paste. */
-  const copied = useRef<string | null>(null)
 
   // ── Unsaved changes follow the engine's history.
   useEffect(() => {
@@ -556,20 +529,16 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const newSlideMenu = (anchor: { x: number; y: number }, after = () => [engine.state.active]) => {
     const add = (cmd: { cmd: string; template?: string; layout?: string }) => after().forEach((at) => engine.run({ ...cmd, after: at }))
     const themed = engine.layouts.length > 1 && engine.layouts.some((layout) => layout.path.startsWith('ppt/writan-design/') && !layout.path.startsWith('ppt/writan-design/default/'))
-    const items: MenuEntry[] = themed
-      ? []
-      : NEW_SLIDE_TEMPLATES.map((template) => ({
-          label: templateLabel(template),
-          onSelect: () => {
-            if (engine.commandsHere) add({ cmd: 'addTemplate', template })
-            else void engine.loadCommands().then(() => !engine.disposed && add({ cmd: 'addTemplate', template }))
-          },
-        }))
-    if (engine.layouts.length > 1) {
-      const layouts = engine.layouts.filter((l) => !l.path.startsWith('ppt/writan-design/default/'))
-      layouts.forEach((l, i) => items.push({ label: l.name, separatorBefore: !themed && i === 0, onSelect: () => add({ cmd: 'addSlide', layout: l.path }) }))
-    }
-    setMenu({ ...anchor, items })
+    setAdding({
+      anchor,
+      readyMade: !themed,
+      layouts: engine.layouts.length > 1 ? engine.layouts.filter((l) => !l.path.startsWith('ppt/writan-design/default/')) : [],
+      onTemplate: (template) => {
+        if (engine.commandsHere) add({ cmd: 'addTemplate', template })
+        else void engine.loadCommands().then(() => !engine.disposed && add({ cmd: 'addTemplate', template }))
+      },
+      onLayout: (layout) => add({ cmd: 'addSlide', layout }),
+    })
   }
 
   const slideMenu = (index: number, x: number, y: number) => {
@@ -582,11 +551,11 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     const duplicate = () => engine.run({ cmd: 'duplicateSlides', indexes: chosen() })
     const allHidden = selectedSlides.every((i) => slides[i].hidden)
     // Not those someone else has hidden or shown since.
-    const toggle = { label: allHidden ? 'Show in slideshow' : 'Hide in slideshow', icon: <EyeOff size={14} />, onSelect: () => engine.run({ cmd: 'toggleHidden', indexes: chosen().filter((i) => allHidden === !!engine.slides[i].hidden) }) }
+    const toggle = { label: allHidden ? 'Show in slideshow' : 'Hide in slideshow', onSelect: () => engine.run({ cmd: 'toggleHidden', indexes: chosen().filter((i) => allHidden === !!engine.slides[i].hidden) }) }
     const clipboard: MenuEntry[] = [
-      { label: 'Cut', icon: <Scissors size={14} />, shortcut: 'Mod+X', onSelect: () => copySlidesFromMenu(engine, chosen()) && (keepCut(), deleteSlides(chosen())) },
-      { label: 'Copy', icon: <Copy size={14} />, shortcut: 'Mod+C', onSelect: () => copySlidesFromMenu(engine, chosen()) },
-      ...(kept ? [{ label: 'Paste', icon: <ClipboardPaste size={14} />, shortcut: 'Mod+V', onSelect: () => chosen().slice(-1).forEach((at) => void pasteSlides(kept, at)) }] : []),
+      { label: 'Cut', shortcut: 'Mod+X', onSelect: () => copySlidesFromMenu(engine, chosen()) && (keepCut(), deleteSlides(chosen())) },
+      { label: 'Copy', shortcut: 'Mod+C', onSelect: () => copySlidesFromMenu(engine, chosen()) },
+      ...(kept ? [{ label: 'Paste', shortcut: 'Mod+V', onSelect: () => chosen().slice(-1).forEach((at) => void pasteSlides(kept, at)) }] : []),
     ]
     if (selectedSlides.length > 1) {
       setMenu({
@@ -594,9 +563,9 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         y,
         items: [
           ...clipboard,
-          { label: `Duplicate ${selectedSlides.length} slides`, separatorBefore: true, icon: <Copy size={14} />, onSelect: duplicate },
+          { label: `Duplicate ${selectedSlides.length} slides`, separatorBefore: true, onSelect: duplicate },
           toggle,
-          { label: `Delete ${selectedSlides.length} slides`, icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => deleteSlides(chosen()) },
+          { label: `Delete ${selectedSlides.length} slides`, danger: true, separatorBefore: true, onSelect: () => deleteSlides(chosen()) },
         ],
       })
       return
@@ -609,20 +578,19 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         {
           label: 'New slide after',
           separatorBefore: true,
-          icon: <Plus size={14} />,
           onSelect: on((at) => {
             // New slides go after the current one.
             go(at)
             newSlideMenu({ x, y }, chosen)
           }),
         },
-        { label: 'Duplicate slide', icon: <Copy size={14} />, onSelect: duplicate },
+        { label: 'Duplicate slide', onSelect: duplicate },
         toggle,
-        ...(index > 0 ? [{ label: 'Move up', icon: <ArrowUp size={14} />, onSelect: on((at) => at > 0 && engine.run({ cmd: 'moveSlide', from: at, to: at - 1 })) }] : []),
-        ...(index < slides.length - 1 ? [{ label: 'Move down', icon: <ArrowDown size={14} />, onSelect: on((at) => engine.run({ cmd: 'moveSlide', from: at, to: at + 1 })) }] : []),
-        { label: 'Add section', icon: <FolderPlus size={14} />, separatorBefore: true, onSelect: on(addSection) },
-        { label: 'History', icon: <History size={14} />, onSelect: on((at) => showPartHistory(tab.id, { kind: 'slide', id: engine.slides[at].id, number: at + 1 })) },
-        { label: 'Delete slide', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => deleteSlides(chosen()) },
+        ...(index > 0 ? [{ label: 'Move up', onSelect: on((at) => at > 0 && engine.run({ cmd: 'moveSlide', from: at, to: at - 1 })) }] : []),
+        ...(index < slides.length - 1 ? [{ label: 'Move down', onSelect: on((at) => engine.run({ cmd: 'moveSlide', from: at, to: at + 1 })) }] : []),
+        { label: 'Add section', separatorBefore: true, onSelect: on(addSection) },
+        { label: 'History', onSelect: on((at) => showPartHistory(tab.id, { kind: 'slide', id: engine.slides[at].id, number: at + 1 })) },
+        { label: 'Delete slide', danger: true, separatorBefore: true, onSelect: () => deleteSlides(chosen()) },
       ],
     })
   }
@@ -641,22 +609,22 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     // Someone else can move it while the menu is open, or delete it.
     const on = (f: (index: number) => unknown) => () => engine.designs.filter((d) => d.id === design.id).forEach((d) => f(d.index))
     const move = (cmd: string, index: number, to: number) => to >= 0 && to < (design.master ? masterCount(engine) : placeOfLayout(engine, index).count) && engine.run({ cmd, index, to })
-    const items: MenuEntry[] = [{ label: 'New layout', icon: <Plus size={14} />, onSelect: on((index) => engine.run({ cmd: 'addLayout', index, copy: false })) }]
+    const items: MenuEntry[] = [{ label: 'New layout', onSelect: on((index) => engine.run({ cmd: 'addLayout', index, copy: false })) }]
     if (design.master) {
       items.push(
-        { label: 'New master', icon: <Plus size={14} />, onSelect: () => addMaster(engine) },
-        { label: 'Duplicate master', icon: <Copy size={14} />, onSelect: on((index) => engine.run({ cmd: 'copyMaster', index })) },
-        ...(placeOfMaster(engine, index) > 0 ? [{ label: 'Move up', icon: <ArrowUp size={14} />, onSelect: on((index) => move('moveMaster', index, placeOfMaster(engine, index) - 1)) }] : []),
-        ...(placeOfMaster(engine, index) < masterCount(engine) - 1 ? [{ label: 'Move down', icon: <ArrowDown size={14} />, onSelect: on((index) => move('moveMaster', index, placeOfMaster(engine, index) + 1)) }] : []),
-        { label: 'Delete master', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, disabled: design.slides > 0 || masterCount(engine) < 2, onSelect: on((index) => engine.run({ cmd: 'deleteMaster', index })) },
+        { label: 'New master', onSelect: () => addMaster(engine) },
+        { label: 'Duplicate master', onSelect: on((index) => engine.run({ cmd: 'copyMaster', index })) },
+        ...(placeOfMaster(engine, index) > 0 ? [{ label: 'Move up', onSelect: on((index) => move('moveMaster', index, placeOfMaster(engine, index) - 1)) }] : []),
+        ...(placeOfMaster(engine, index) < masterCount(engine) - 1 ? [{ label: 'Move down', onSelect: on((index) => move('moveMaster', index, placeOfMaster(engine, index) + 1)) }] : []),
+        { label: 'Delete master', danger: true, separatorBefore: true, disabled: design.slides > 0 || masterCount(engine) < 2, onSelect: on((index) => engine.run({ cmd: 'deleteMaster', index })) },
       )
     } else {
       const { at, count } = placeOfLayout(engine, index)
       items.push(
-        { label: 'Duplicate layout', icon: <Copy size={14} />, onSelect: on((index) => engine.run({ cmd: 'addLayout', index, copy: true })) },
-        ...(at > 0 ? [{ label: 'Move up', icon: <ArrowUp size={14} />, onSelect: on((index) => move('moveLayout', index, placeOfLayout(engine, index).at - 1)) }] : []),
-        ...(at < count - 1 ? [{ label: 'Move down', icon: <ArrowDown size={14} />, onSelect: on((index) => move('moveLayout', index, placeOfLayout(engine, index).at + 1)) }] : []),
-        { label: 'Delete layout', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, disabled: design.slides > 0 || count < 2, onSelect: on((index) => engine.run({ cmd: 'deleteLayout', index })) },
+        { label: 'Duplicate layout', onSelect: on((index) => engine.run({ cmd: 'addLayout', index, copy: true })) },
+        ...(at > 0 ? [{ label: 'Move up', onSelect: on((index) => move('moveLayout', index, placeOfLayout(engine, index).at - 1)) }] : []),
+        ...(at < count - 1 ? [{ label: 'Move down', onSelect: on((index) => move('moveLayout', index, placeOfLayout(engine, index).at + 1)) }] : []),
+        { label: 'Delete layout', danger: true, separatorBefore: true, disabled: design.slides > 0 || count < 2, onSelect: on((index) => engine.run({ cmd: 'deleteLayout', index })) },
       )
     }
     setMenu({ x, y, items })
@@ -678,16 +646,15 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       x,
       y,
       items: [
-        { label: 'Rename section', icon: <Pencil size={14} />, onSelect: () => setRenaming(id) },
-        ...(at > 0 ? [{ label: 'Move up', icon: <ArrowUp size={14} />, onSelect: () => move(-1) }] : []),
-        ...(at < last ? [{ label: 'Move down', icon: <ArrowDown size={14} />, onSelect: () => move(1) }] : []),
-        { label: 'Remove section', icon: <FolderMinus size={14} />, separatorBefore: true, onSelect: () => engine.run({ cmd: 'removeSection', id, slides: false }) },
-        ...(last > 0 ? [{ label: 'Remove all sections', icon: <FolderMinus size={14} />, onSelect: () => engine.run({ cmd: 'removeAllSections' }) }] : []),
+        { label: 'Rename section', onSelect: () => setRenaming(id) },
+        ...(at > 0 ? [{ label: 'Move up', onSelect: () => move(-1) }] : []),
+        ...(at < last ? [{ label: 'Move down', onSelect: () => move(1) }] : []),
+        { label: 'Remove section', separatorBefore: true, onSelect: () => engine.run({ cmd: 'removeSection', id, slides: false }) },
+        ...(last > 0 ? [{ label: 'Remove all sections', onSelect: () => engine.run({ cmd: 'removeAllSections' }) }] : []),
         ...(count
           ? [
               {
                 label: count === 1 ? 'Delete section and slide' : `Delete section and ${count} slides`,
-                icon: <Trash2 size={14} />,
                 danger: true,
                 separatorBefore: true,
                 onSelect: () => {
@@ -842,64 +809,56 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
 
   // ── Right-click on the slide: the canvas picks what was clicked; the menu is ours.
   const objectMenu = (x: number, y: number) => {
-    const ids = engine.state.frames
-    const items: MenuEntry[] = []
-    const copy = () => {
-      const frames = engine.doc.copyFrames()
-      if (frames === '[]') return false
-      copied.current = frames
-      return true
-    }
-    if (ids.length) {
-      items.push(
-        {
-          label: 'Cut',
-          icon: <Scissors size={14} />,
-          shortcut: 'Mod+X',
-          onSelect: () => {
-            if (copy()) engine.run({ cmd: 'delete' })
-          },
+    const { frames: ids, editing, restack: can } = engine.state
+    const field = viewportRef.current?.querySelector<HTMLTextAreaElement>('textarea[data-engine-input]')
+    // Copying goes through the canvas, as the keys do, so a paste works from either. While text is
+    // edited it's that text, not the box it's in.
+    const copied = editing ? !!engine.doc.copyText() : ids.length > 0
+    const clipboard: MenuEntry[] = [
+      { label: 'Cut', shortcut: 'Mod+X', disabled: !copied, onSelect: () => field && copyFrom(field, 'cut') },
+      { label: 'Copy', shortcut: 'Mod+C', disabled: !copied, onSelect: () => field && copyFrom(field, 'copy') },
+      {
+        label: 'Paste',
+        shortcut: 'Mod+V',
+        onSelect: () => {
+          field?.focus({ preventScroll: true })
+          void pasteHere((given) => {
+            if (engine.disposed) return
+            const text = given.replace(/\r\n?/g, '\n')
+            if (!engine.state.editing && engine.copied?.text === text) void engine.pasteFrames(engine.copied.frames)
+            else if (text) engine.run({ cmd: 'pasteText', text })
+          })
         },
-        { label: 'Copy', icon: <Copy size={14} />, shortcut: 'Mod+C', onSelect: copy },
-      )
-    }
-    if (copied.current) items.push({ label: 'Paste', icon: <ClipboardPaste size={14} />, shortcut: 'Mod+V', onSelect: () => void engine.pasteFrames(copied.current!) })
-    const comment: MenuEntry[] = engine.onDesigns
-      ? []
-      : [{ label: 'Add comment', icon: <MessageSquarePlus size={14} />, shortcut: keysFor('pptx.comment'), separatorBefore: items.length > 0 || ids.length > 0, onSelect: () => comments.add() }]
-    if (!ids.length) {
-      items.push(...comment)
-      if (items.length) setMenu({ x, y, items })
-      return
-    }
+      },
+    ]
     const el = ids.length === 1 ? engine.elements.find((e) => e.id === ids[0]) ?? null : null
-    if (el?.mathTag || engine.doc.selectedEquation()) {
-      items.push({ label: 'Edit equation', icon: <Sigma size={14} />, onSelect: () => openMathModal() })
-    }
-    items.push({ label: 'Duplicate', icon: <Copy size={14} />, shortcut: keysFor('pptx.duplicate'), onSelect: () => engine.run({ cmd: 'duplicate' }) })
+    const equation: MenuEntry[] = el?.mathTag || engine.doc.selectedEquation() ? [{ label: 'Edit equation', onSelect: () => openMathModal() }] : []
+    const comment: MenuEntry[] = engine.onDesigns ? [] : [{ label: 'Add comment', shortcut: keysFor('pptx.comment'), onSelect: () => comments.add() }]
+    if (!ids.length || editing) return setMenu({ x, y, items: inGroups([clipboard, equation, comment]) })
     const media = el?.type === 'image' && el.media && !el.mathTag && !el.clip ? engine.doc.media(el.media) : undefined
-    if (el?.media && media) items.push(...pictureItems({ bytes: () => media, name: el.media, crop: el.crop }, el.linkTag ? null : () => void editImage(el.id)))
-    if (croppable(el, ids.length)) items.push({ label: 'Crop', icon: <Crop size={14} />, onSelect: startCrop })
-    if (ids.length > 1) items.push({ label: 'Group', disabled: !canGroup(engine), icon: <Group size={14} />, shortcut: keysFor('pptx.group'), separatorBefore: true, onSelect: () => engine.run({ cmd: 'group' }) })
-    else if (el?.type === 'group') items.push({ label: 'Ungroup', icon: <Ungroup size={14} />, shortcut: keysFor('pptx.ungroup'), separatorBefore: true, onSelect: () => engine.run({ cmd: 'ungroup' }) })
-    const can = engine.state.restack
-    const layer = (label: string, how: Restack, icon: React.ReactNode, first = false): MenuEntry => ({
-      label,
-      icon,
-      shortcut: keysFor(`pptx.${how}`),
-      separatorBefore: first,
-      disabled: !can.includes(how),
-      onSelect: () => arrange(how),
+    const layer = (label: string, how: Restack): MenuEntry => ({ label, shortcut: keysFor(`pptx.${how}`), disabled: !can.includes(how), onSelect: () => arrange(how) })
+    setMenu({
+      x,
+      y,
+      items: inGroups([
+        [...clipboard, { label: 'Duplicate', shortcut: keysFor('pptx.duplicate'), onSelect: () => engine.run({ cmd: 'duplicate' }) }],
+        [
+          ...equation,
+          ...(el?.media && media ? pictureItems({ bytes: () => media, name: el.media, crop: el.crop }, el.linkTag ? null : () => void editImage(el.id)) : []),
+          ...(croppable(el, ids.length) ? [{ label: 'Crop', onSelect: startCrop }] : []),
+        ],
+        [
+          layer('Bring to front', 'front'),
+          layer('Bring forward', 'forward'),
+          layer('Send backward', 'backward'),
+          layer('Send to back', 'back'),
+          ...(ids.length > 1 ? [{ label: 'Group', disabled: !canGroup(engine), shortcut: keysFor('pptx.group'), onSelect: () => engine.run({ cmd: 'group' }) }] : []),
+          ...(el?.type === 'group' ? [{ label: 'Ungroup', shortcut: keysFor('pptx.ungroup'), onSelect: () => engine.run({ cmd: 'ungroup' }) }] : []),
+        ],
+        comment,
+        [{ label: 'Delete', danger: true, onSelect: () => engine.run({ cmd: 'delete' }) }],
+      ]),
     })
-    items.push(
-      layer('Bring to Front', 'front', <BringToFront size={14} />, true),
-      layer('Bring Forward', 'forward', <MoveUp size={14} />),
-      layer('Send Backward', 'backward', <MoveDown size={14} />),
-      layer('Send to Back', 'back', <SendToBack size={14} />),
-      ...comment,
-      { label: 'Delete', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => engine.run({ cmd: 'delete' }) },
-    )
-    setMenu({ x, y, items })
   }
 
   // Shortcut actions (see state/shortcuts.ts); they read live state from the engine.
@@ -1227,8 +1186,9 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       />
       <DeckCanvasBar engine={engine} scale={scale} notesOpen={notesOpen} callbacks={barCb} />
       {menu && <PopoverMenu anchor={menu} items={menu.items} onClose={() => setMenu(null)} />}
+      {adding && <NewSlideMenu {...adding} onClose={() => setAdding(null)} />}
       {crop && <CropOverlay src={crop.src} frame={crop.frame} image={crop.image} onDone={endCrop} onCancel={() => endCrop()} />}
-      <LinkExcelModal open={excelModalOpen} onClose={() => setExcelModalOpen(false)} controller={excelLinks} targetLabel="Slides" />
+      <LinkExcelModal open={excelModalOpen} onClose={() => setExcelModalOpen(false)} controller={excelLinks} />
       {mathModal && (
         <Suspense fallback={null}>
           <LatexMathModal

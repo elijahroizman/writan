@@ -12,7 +12,7 @@ try {
   check('Mia shares a document without a file, and Tom joins', (await mia.shareIt('Mia')) && (await tom.join('Tom')) && (await tom.has('Never saved.')))
   const closed = async () => {
     void mia.close()
-    await mia.page.getByRole('button', { name: 'Don’t Save' }).click()
+    await mia.page.getByRole('button', { name: 'Don’t save' }).click()
     await settled(() => tabs(mia.page), (t) => !t.length)
   }
   await closed()

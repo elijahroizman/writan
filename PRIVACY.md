@@ -6,7 +6,7 @@ This page lists everything Writan sends over the internet and why. If something 
 
 ## Rendering reports
 
-If a document looks wrong, you can send Writan's developer a copy of it and a screenshot of its document view, so the problem can be reproduced. Choose **This document looks wrong…** in a tab's right-click menu or the command palette, or **Looks wrong** when you edit a shared document in a browser. The report is private and isn't published anywhere.
+If a document looks wrong, you can send Writan's developer a copy of it and a screenshot of its document view, so the problem can be reproduced. Choose **This document looks wrong…** in the command palette, or **Looks wrong** when you edit a shared document in a browser. The report is private and isn't published anywhere.
 
 **Nothing is sent until you choose Send report.** The dialog first prepares everything on your computer and shows what would go. Choosing **Cancel** sends nothing. This is separate from usage data: turning that on never sends documents.
 

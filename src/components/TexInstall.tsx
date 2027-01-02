@@ -48,11 +48,13 @@ export function TexInstall() {
 
   return (
     <Modal placement="top" dim="light" layer="dialog" onClose={closeTexOffer}>
-      <div className="tex-install" role="dialog" aria-modal="true" aria-labelledby="tex-install-title">
-        <h2 id="tex-install-title">Install TeX for LaTeX documents?</h2>
-        <p className="muted">
+      <div className="dialog tex-install" role="dialog" aria-modal="true" aria-labelledby="tex-install-title">
+        <div className="dialog-text">
+          <h2 id="tex-install-title">Install TeX for LaTeX documents?</h2>
+          <p>
           Writan compiles LaTeX with the TeX on your computer, and it doesn’t have one yet. You can install it now, or later from Settings › General.
         </p>
+        </div>
         {choices.length === 0 && <p className="muted">{command ? 'Run this in a terminal, then come back here:' : 'Install TeX Live with your system’s package manager, then come back here.'}</p>}
         {manual && command && <code className="tex-install-command settings-code">{command}</code>}
         {!installing && choices.length > 0 && (
@@ -79,7 +81,7 @@ export function TexInstall() {
           </span>
         )}
         {error && <p className="tex-error">{error}</p>}
-        <div className="tex-install-actions">
+        <div className="dialog-actions">
           {manual && command && <CopyButton text={command} label="Copy command" />}
           <Button onClick={closeTexOffer}>{installing ? 'Hide' : error ? 'Close' : 'Not now'}</Button>
         </div>
@@ -107,12 +109,14 @@ export function TexRemove() {
   if (!removal) return null
   return (
     <Modal placement="top" dim="light" layer="dialog" onClose={() => void answerTexTurnOff(false, false)}>
-      <div className="tex-install" role="dialog" aria-modal="true" aria-labelledby="tex-remove-title">
-        <h2 id="tex-remove-title">Turn off LaTeX?</h2>
-        <p className="muted">
+      <div className="dialog tex-install" role="dialog" aria-modal="true" aria-labelledby="tex-remove-title">
+        <div className="dialog-text">
+          <h2 id="tex-remove-title">Turn off LaTeX?</h2>
+          <p>
           LaTeX files stop opening in Writan. The TeX on this computer isn’t part of Writan, so it stays
           {removal.method ? ' unless you remove it too.' : '.'}
         </p>
+        </div>
         {removal.checking && (
           <div className="tex-install-progress settings-hint">
             <Spinner size={14} />
@@ -132,7 +136,7 @@ export function TexRemove() {
           </div>
         )}
         {removal.error && <p className="tex-error">{removal.error}</p>}
-        <div className="tex-install-actions">
+        <div className="dialog-actions">
           <Button disabled={removal.busy} onClick={() => void answerTexTurnOff(false, false)}>
             Cancel
           </Button>

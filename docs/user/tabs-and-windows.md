@@ -14,7 +14,7 @@ The tab with the Writan logo is Home (⌘T). It has a button for each kind of ne
 
 - Switch with ⌘1 to ⌘9. ⌘1 is Home, and ⌘9 is always the last tab.
 - Drag a tab to move it. ⇧⌘T reopens the last one you closed.
-- Right-click a tab for more, such as **Duplicate tab**, **Version history…** and **Close other tabs**.
+- Right-click a tab for more, such as **Duplicate tab**, **Version history…** and **Close other tabs**. The command palette (⌘K) has the rest.
 
 ## Rename a document
 

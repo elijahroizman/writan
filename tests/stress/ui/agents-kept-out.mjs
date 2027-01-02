@@ -75,7 +75,7 @@ const closeMenu = async () => {
 const toggle = async (name) => {
   await menu(name)
   await item.click()
-  await closeMenu()
+  await page.getByRole('menu').waitFor({ state: 'hidden' })
 }
 page.setDefaultTimeout(8000)
 const REFUSED = 'Your person doesn’t let agents into this document.'
@@ -93,6 +93,7 @@ try {
   check('the tab’s menu says so', (await item.getAttribute('aria-checked')) === 'true')
   if (process.env.SHOTS) await shot(page, `${process.env.SHOTS}/menu-on.png`, page.getByRole('menu'))
   await item.click()
+  await menu('Secret')
   check('a click keeps them out of this one', (await item.getAttribute('aria-checked')) === 'false')
   if (process.env.SHOTS) {
     await shot(page, `${process.env.SHOTS}/menu-off.png`, page.getByRole('menu'))
@@ -106,6 +107,25 @@ try {
     await page.setViewportSize({ width: 1100, height: 760 })
   }
   await closeMenu()
+  // In the app the menu is the system's own, here a stand-in that picks the item.
+  await page.evaluate(() => {
+    const drawn = window.__TAURI_INTERNALS__.invoke
+    window.__shown = []
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+      if (cmd !== 'popup_menu') return drawn(cmd, args, opts)
+      const at = args.items.findIndex((i) => i.label === 'Let agents in')
+      window.__shown.push(args.items[at].checked)
+      if (window.__shown.length === 3) window.__TAURI_INTERNALS__.invoke = drawn
+      else window.__menuPicked(at)
+      return { shown: true }
+    }
+  })
+  for (let i = 1; i <= 3; i++) {
+    await menu('Secret')
+    await page.waitForFunction((n) => window.__shown.length === n, i)
+    await page.waitForTimeout(150)
+  }
+  check('the system’s menu has it too, and it works there', JSON.stringify(await page.evaluate(() => window.__shown)) === '[false,true,false]' && (await page.getByRole('menu').count()) === 0)
   check('nothing is written to the file', await page.evaluate(() => window.__fake.writes.length === 0))
 
   // Agents' tools
@@ -220,7 +240,7 @@ try {
   check('and not when agents are kept out of one it can list', (await tool('view_app')).error?.includes('on screen') && !(await pictured()).length)
   await keepBook(true)
   await link.locator('[data-testid="excel-link-range"]').fill('A1:A1')
-  await link.locator('[data-testid="excel-link-insert-btn"]').click()
+  await link.locator('.dialog-actions .primary').click()
   await link.waitFor({ state: 'detached' })
   const pages = front.locator('.docx-pages')
   await pages.getByText('first figure').waitFor()
@@ -297,7 +317,8 @@ try {
     window.__ask.choose(null)
   })
   await menu('Elsewhere')
-  check('without agents or a provider the menu doesn’t have it', (await page.getByRole('menuitem', { name: 'Duplicate tab' }).isVisible()) && (await item.count()) === 0)
+  await page.getByRole('menuitem', { name: 'Duplicate tab' }).waitFor()
+  check('without agents or a provider the menu doesn’t have it', (await item.count()) === 0)
   if (process.env.SHOTS) await shot(page, `${process.env.SHOTS}/menu-without.png`, page.getByRole('menu'))
   await closeMenu()
 } catch (err) {

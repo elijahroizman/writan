@@ -383,7 +383,7 @@ export function ensureTabLoaded(tabId: string): Promise<void> {
         activeId: s.activeId === tabId ? HOME_TAB_ID : s.activeId,
         split: s.split?.includes(tabId) ? null : s.split,
       }))
-      await platform.showError(`“${title}” couldn't be opened.\n\n${String(err)}`)
+      await platform.showError(saveError(err), `Couldn’t open “${title}”`)
     }
   })().finally(() => pendingDeferredLoads.delete(tabId))
   pendingDeferredLoads.set(tabId, job)
@@ -1241,7 +1241,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       } else if (existingToActivate) {
         get().activate(existingToActivate)
       }
-      if (failures.length) void platform.showError(failures.join('\n\n'))
+      if (failures.length) void platform.showError(failures.join('\n\n'), failures.length > 1 ? 'Some files couldn’t be opened' : 'Couldn’t open the file')
       if (needLatex.length) {
         if (await offerLatex(needLatex.map(platform.basename))) await get().openPaths(needLatex, opts)
       }
@@ -1406,7 +1406,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             return true
           } catch (err) {
             if (opts?.quiet) throw err
-            await platform.showError(err instanceof Error ? err.message : String(err))
+            await platform.showError(saveError(err), `Couldn’t save “${first.title}”`)
             return false
           }
         })()
@@ -1436,7 +1436,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           if (saved) await sayLeftOut(first.id)
           return saved
         } catch (err) {
-          await platform.showError(String(err))
+          await platform.showError(saveError(err), `Couldn’t save a copy of “${first.title}”`)
           return false
         }
       }
@@ -1658,7 +1658,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       try {
         return await job
       } catch (err) {
-        await platform.showError(saveError(err))
+        await platform.showError(saveError(err), `Couldn’t save “${tab.title}”`)
         return false
       } finally {
         saving.delete(id)
@@ -1684,7 +1684,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, bytes, password: passwordFor(t, bytes), recoveryOps: undefined, openEntry: undefined, loadId: t.loadId + 1, dirty: false, recovered: false, importedFrom: undefined } : t)),
         })
       } catch (err) {
-        await platform.showError(saveError(err))
+        await platform.showError(saveError(err), `Couldn’t reload “${tab.title}”`)
       }
     },
 
@@ -1799,7 +1799,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           near: tab.path ? undefined : saveNear(tab),
         })
       } catch (err) {
-        await platform.showError(String(err))
+        await platform.showError(saveError(err), `Couldn’t duplicate “${tab.title}”`)
       }
     },
 
@@ -1878,7 +1878,7 @@ function offerLatex(names: string[]): Promise<boolean> {
   return (offering ??= ask().finally(() => (offering = null)))
   async function ask() {
     const what = names.length === 1 ? `“${names[0]}” is a LaTeX document` : `${names.length} files are LaTeX documents`
-    const ok = await platform.confirmDialog(`${what}, and LaTeX is off. Turn it on?`, { okLabel: 'Turn On', kind: 'info' })
+    const ok = await platform.confirmDialog(`${what}, and LaTeX is off. Turn it on?`, { okLabel: 'Turn on', kind: 'info' })
     if (ok) turnOnLatex()
     return ok
   }

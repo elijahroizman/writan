@@ -17,7 +17,7 @@ import { useAgentsStatus } from './collab/agents/status'
 import { defaultAnalyticsOn, flushAnalytics, setAnalytics, track, useAnalytics } from './state/analytics'
 import { useUpdate } from './state/update'
 import { setUpdateChannel } from './state/updateChannel'
-import { isTauri, isWindows } from './lib/platform'
+import { isTauri, isWindows, systemScrollbars } from './lib/platform'
 // Inter, the UI font where the system has no San Francisco (Windows, Linux). Only declares the
 // faces; the files load only where the font stack reaches Inter, so never on a Mac.
 import '@fontsource-variable/inter/opsz.css'
@@ -47,8 +47,8 @@ const startScrollbars = (e: Event) => {
     () => setTimeout(() => (scrollbarsFor = undefined), 5000),
   )
 }
-document.addEventListener('scroll', startScrollbars, { capture: true, passive: true })
-document.addEventListener('pointermove', startScrollbars, { capture: true, passive: true })
+if (systemScrollbars) document.documentElement.dataset.scrollbars = 'system'
+else for (const type of ['scroll', 'pointermove']) document.addEventListener(type, startScrollbars, { capture: true, passive: true })
 // Before anything else listens: a panel closes on a press outside it, and its bar is outside it.
 for (const type of ['pointerdown', 'mousedown', 'click']) window.addEventListener(type, (e) => scrollbars?.pressScrollbar(e), true)
 if (isTauri && isWindows) {

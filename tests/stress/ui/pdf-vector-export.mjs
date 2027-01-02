@@ -577,7 +577,7 @@ try {
         await openFixture(page, 'book.xlsx', await book)
         await palette(page, 'Bundle open files')
         const dialog = page.getByRole('dialog', { name: 'Bundle open files into one PDF' })
-        await dialog.getByRole('button', { name: 'Merge 3 into PDF', exact: true }).click()
+        await dialog.getByRole('button', { name: 'Merge 3 files', exact: true }).click()
       },
       check({ images }) {
         checkPngImage(images)

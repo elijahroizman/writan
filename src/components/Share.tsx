@@ -2,7 +2,7 @@
 // bar's button and panel, and the dialog for joining what someone else shared. The work is in collab/session.ts.
 
 import './share.css'
-import { Check, CircleStop, Copy, Link2, LogIn, LogOut, RefreshCw, UserMinus } from 'lucide-react'
+import { Check, CircleStop, Copy, Link2, LogOut, RefreshCw, UserMinus } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Share } from '../collab/state'
@@ -13,8 +13,8 @@ import { AGENTS, type AgentId } from '../collab/agents/identity'
 import { askForNetwork, NETWORK_ASK, NETWORK_DENIED, openNetworkSettings, whileNetworkAllowed } from '../collab/network'
 import { OtherVersion } from '../collab/version'
 import { webLink } from '../collab/webLink'
-import { hasOpenModal } from '../lib/editorFocus'
-import { confirmDialog, isDevCopy, isMac, isTauri, isWeb, openExternal } from '../lib/platform'
+import { focusActiveEditorIfIdle, hasOpenModal } from '../lib/editorFocus'
+import { confirmDialog, isDevCopy, isMac, isTauri, openExternal } from '../lib/platform'
 import { askName, useName } from '../state/name'
 import { useSharePanel } from '../state/modals'
 import { openUpdatePanel } from '../state/update'
@@ -86,24 +86,39 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
     return () => {
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('pointerdown', onDown, true)
+      // Back to the document, unless a click has put the focus elsewhere by then.
+      requestAnimationFrame(focusActiveEditorIfIdle)
     }
   }, [anchor])
 
   const start = async () => {
     const who = await askName('The people you share with see it.')
-    if (!who) return
+    if (!who) return close()
     setBusy(true)
     setError(null)
     try {
       // On a Mac, macOS asks now whether Writan may reach the network, if it hasn't asked before.
       await askForNetwork()
       await share(tabId, who)
+      if (!useCollab.getState()[tabId]) setError('The document isn’t open yet. Try again in a moment.')
     } catch (err) {
       setError(String((err as Error)?.message ?? err))
     } finally {
       setBusy(false)
     }
   }
+
+  /** Closes the panel once the sharing it was about is over. */
+  const over = () => useCollab.getState()[tabId] || close()
+
+  // Opening it shares the document, unless it's shared already or was until now.
+  const starting = useRef(false)
+  useEffect(() => {
+    if (starting.current || (state && !state.private)) return
+    starting.current = true
+    void start()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const renew = async () => {
     setRenewing(true)
@@ -160,30 +175,30 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
       <>
         <header className="share-head">
           <h2 id="share-title">{state?.status === 'ended' || state?.status === 'disconnected' ? 'Not shared any more' : isTauri ? 'Share' : 'Share on your network'}</h2>
-          {state?.message && <p>{state.message}</p>}
+          {state?.message && state.message !== error && <p>{state.message}</p>}
           {agentsHere.length > 0 && <p>{`${agentsHere.join(' and ')} ${agentsHere.length === 1 ? 'is' : 'are'} working in it from this computer.`}</p>}
         </header>
-        {(!state || state.role === 'host') && (
-          <div className="share-body">
-            {error && <p className="share-error">{error}</p>}
-            {!isTauri && <p className="share-note">In the browser, sharing goes through the relay at the address in workspace.collabRelay.</p>}
-          </div>
+        <div className="share-body">
+          {error ? (
+            <p className="share-error" role="alert">
+              {error}
+            </p>
+          ) : busy ? (
+            <p className="share-starting" role="status">
+              <Spinner size={14} /> {isTauri ? 'Getting a code…' : 'Connecting…'}
+            </p>
+          ) : null}
+        </div>
+        {(error || (state && !state.private)) && (
+          <footer className="share-foot">
+            {state && !state.private && <Button onClick={() => (stop(tabId), over())}>Close</Button>}
+            {error && (
+              <Button variant="primary" onClick={() => void start()}>
+                Try again
+              </Button>
+            )}
+          </footer>
         )}
-        <footer className="share-foot">
-          {/* The web build follows one document, from its link. */}
-          {!isWeb && (
-            <button type="button" className="share-link" onClick={() => useSharePanel.setState({ tabId: null, joining: true })}>
-              <LogIn size={13} /> Join a shared document…
-            </button>
-          )}
-          {state && !state.private ? (
-            <Button onClick={() => stop(tabId)}>Close</Button>
-          ) : (
-            <Button variant="primary" disabled={busy} onClick={() => void start()}>
-              {busy ? <Spinner size={14} /> : null} Share
-            </Button>
-          )}
-        </footer>
       </>
     )
   } else {
@@ -299,7 +314,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
           </div>
         </div>
         <footer className="share-foot">
-          <button type="button" className="share-stop" onClick={() => void stopOnceDone(tabId)}>
+          <button type="button" className="share-stop" onClick={() => void stopOnceDone(tabId).then(over)}>
             {host ? <CircleStop size={15} /> : <LogOut size={15} />}
             {host ? 'Stop sharing' : 'Leave'}
           </button>

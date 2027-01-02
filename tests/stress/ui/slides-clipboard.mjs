@@ -30,6 +30,19 @@ try {
   const restored = await elements()
   check('paste restores the cut shape at its moved position', restored.length === initialCount + 1 && restored.at(-1)?.x === moved?.x)
 
+  // From the menu, where a browser's Paste gets only text.
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  const shapeMenu = async (name) => {
+    const last = await page.locator('.sc-box').last().boundingBox()
+    await page.mouse.click(last.x + last.width / 2, last.y + last.height / 2, { button: 'right' })
+    await page.locator('.menu-item', { hasText: new RegExp(`^${name}(Ctrl|⌘|$)`) }).click()
+  }
+  await shapeMenu('Copy')
+  await shapeMenu('Paste')
+  await page.waitForFunction((n) => window.__slides.elements.length > n, restored.length, { timeout: 3000 }).catch(() => {})
+  const pasted = await elements()
+  check('Copy and Paste in the menu duplicate a shape', pasted.length === restored.length + 1 && pasted.at(-1).type === 'shape', JSON.stringify(pasted.map((e) => e.type)))
+
   await run({ cmd: 'insertTextBox' })
   const textBox = (await elements()).at(-1)
   await run({ cmd: 'beginEdit', id: Number(textBox.id), x: null, y: null })

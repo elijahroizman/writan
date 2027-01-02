@@ -49,7 +49,7 @@ export async function editPicture(owner: string, picture: DocumentPicture, repla
       bytes = (await toPngOrJpeg(bytes, picture.name)).bytes
       format = sniffPicture(bytes)
     } catch {
-      await showError('Writan can’t edit this picture.')
+      await showError('Writan can’t read its format.', 'Couldn’t open the picture')
       return
     }
   }

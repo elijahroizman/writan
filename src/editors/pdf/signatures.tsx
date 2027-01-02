@@ -69,7 +69,7 @@ function persist(list: SavedSignature[]) {
   try {
     localStorage.setItem(KEY, JSON.stringify(list))
   } catch {
-    void platform.showError('Couldn’t remember that signature: the app’s storage is full. Remove one you don’t use.')
+    void platform.showError('Writan’s storage is full. Remove a signature you don’t use.', 'Couldn’t keep that signature')
   }
 }
 
@@ -203,7 +203,7 @@ export function SignaturePad({ kind, onClose }: { kind: SavedSignature['kind']; 
       const { openAsImage } = await import('../../lib/images/decode')
       setImage((await openAsImage(new Uint8Array(await file.arrayBuffer()), file.name)).img)
     } catch {
-      await platform.showError('That picture couldn’t be read.')
+      await platform.showError('Try another file.', 'Couldn’t read that picture')
     }
   }
 

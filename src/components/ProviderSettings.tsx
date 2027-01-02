@@ -68,7 +68,7 @@ export function ProviderSettings() {
           opener={menu.opener}
           onClose={() => setMenu(null)}
           items={[
-            ...(installed ?? []).map((id) => ({ label: AGENTS[id].product, icon: <ProviderLogo id={id} />, checked: id === provider, onSelect: () => pick(id) })),
+            ...(installed ?? []).map((id) => ({ label: AGENTS[id].product, checked: id === provider, onSelect: () => pick(id) })),
             { label: 'None', separatorBefore: true, checked: !provider, onSelect: () => pick(null) },
           ]}
         />

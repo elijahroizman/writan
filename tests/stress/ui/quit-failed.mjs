@@ -34,7 +34,7 @@ const kept = async (n) => {
 const dialog = page.locator('.dialog')
 const dontSave = async () => {
   await dialog.waitFor()
-  await dialog.getByRole('button', { name: /Don.t Save/ }).click()
+  await dialog.getByRole('button', { name: /Don.t save/ }).click()
 }
 const show = (kind) => page.evaluate((kind) => {
   const ws = window.__workspace.useWorkspace.getState()

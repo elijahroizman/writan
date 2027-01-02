@@ -1,6 +1,6 @@
 import type { WordEngine } from '../../engine/word/engine'
 import { useDocxEditor } from '../../engine/word/react'
-import { showError } from '../../lib/platform'
+import { CANT_LOAD, showError } from '../../lib/platform'
 
 /**
  * Runs something once the code it needs is here: the commands few documents use load with the first use. Not when the
@@ -12,7 +12,7 @@ export async function withCommands(editor: WordEngine | null, failed: string, th
   try {
     await editor.loadCommands()
   } catch {
-    return showError('Check your internet connection and try again.', failed)
+    return showError(CANT_LOAD, failed)
   }
   if (!editor.disposed && editor.doc.selection() === at) then(editor)
 }

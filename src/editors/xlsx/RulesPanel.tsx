@@ -1,3 +1,4 @@
+import { CANT_LOAD } from '../../lib/platform'
 import { Baseline, Bold, Funnel, PaintBucket, Pencil, Plus, Sheet, Table2, Trash2 } from 'lucide-react'
 import { memo, useEffect, useState } from 'react'
 import type React from 'react'
@@ -66,7 +67,7 @@ export const TableSection = memo(function TableSection({ engine, onRun, onPivot,
     if (!table) return
     void engine.loadCommands().then(
       () => setNote(engine.disposed ? null : engine.changeTable(sheet, table.name, patch)),
-      () => setNote('Check your internet connection and try again.'),
+      () => setNote(CANT_LOAD),
     )
   }
   const rename = (input: HTMLInputElement) => {
@@ -85,7 +86,7 @@ export const TableSection = memo(function TableSection({ engine, onRun, onPivot,
         if (why) input.value = name
       },
       () => {
-        setNote('Check your internet connection and try again.')
+        setNote(CANT_LOAD)
         input.value = name
       },
     )
@@ -129,7 +130,7 @@ export const TableSection = memo(function TableSection({ engine, onRun, onPivot,
                     if (engine.editRevision !== editRevision) return
                     setNote(refusal(onRun({ cmd: 'createTable', sheet: targetSheet, range: targetRange })))
                   },
-                  () => setNote('Check your internet connection and try again.'),
+                  () => setNote(CANT_LOAD),
                 )
               }}
             />
@@ -288,7 +289,7 @@ export function ConditionalRules({ engine, onRun }: { engine: SheetsEngine; onRu
         setNote(refusal(onRun({ cmd: 'deleteConditional', sheet: targetSheet, id })))
         setDraft(null)
       },
-      () => setNote('Check your internet connection and try again.'),
+      () => setNote(CANT_LOAD),
     )
   }
   return (
@@ -335,7 +336,7 @@ export function ConditionalRules({ engine, onRun }: { engine: SheetsEngine; onRu
                 setNote(why)
                 if (!why) setDraft(null)
               },
-              () => setNote('Check your internet connection and try again.'),
+              () => setNote(CANT_LOAD),
             )
           }}
         />
@@ -526,7 +527,7 @@ function ValidationForm({ engine, rule, onRun }: { engine: SheetsEngine; rule: V
         if (engine.editRevision !== editRevision) return
         setNote(refusal(onRun({ cmd: 'setValidation', sheet: targetSheet, range: targetRange, rule: spec })))
       },
-      () => setNote('Check your internet connection and try again.'),
+      () => setNote(CANT_LOAD),
     )
   }
   const field = (label: string, key: 'value1' | 'value2' | 'prompt' | 'error', placeholder?: string) => (
@@ -593,7 +594,7 @@ function ValidationForm({ engine, rule, onRun }: { engine: SheetsEngine; rule: V
                 if (engine.editRevision !== editRevision) return
                 setNote(refusal(onRun({ cmd: 'clearValidation', sheet: targetSheet, range: targetRange })))
               },
-              () => setNote('Check your internet connection and try again.'),
+              () => setNote(CANT_LOAD),
             )
           }}
         >

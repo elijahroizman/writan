@@ -80,7 +80,7 @@ try {
     await page.locator('.sg-editor').press('Enter')
     check(`${kind}: and Enter puts in one it does`, (await cell(at + 2)) === '5', await cell(at + 2))
     await page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab(window.__workspace.useWorkspace.getState().tabs[0].id))
-    await page.getByRole('button', { name: 'Don’t Save' }).click({ timeout: 5000 })
+    await page.getByRole('button', { name: 'Don’t save' }).click({ timeout: 5000 })
     await page.waitForFunction(() => !window.__workspace.useWorkspace.getState().tabs.length)
   }
 

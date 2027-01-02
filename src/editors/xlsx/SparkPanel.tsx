@@ -1,5 +1,6 @@
 // The inspector for the sparklines in the selected cells. A change is for their whole group, as in Excel.
 
+import { CANT_LOAD } from '../../lib/platform'
 import { Group, Trash2, Ungroup } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Act, ActGrid } from '../blocks'
@@ -32,7 +33,7 @@ const LIMITS = [
 export default function SparkPanel({ engine, onChange }: { engine: SheetsEngine; onChange: (op: SparkOp) => string | null }) {
   const [, setReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  useEffect(() => void engine.loadCommands().then(() => setReady(true), () => setError('Check your connection and try again.')), [engine])
+  useEffect(() => void engine.loadCommands().then(() => setReady(true), () => setError(CANT_LOAD)), [engine])
   const at = useEngineSelector(engine, (e) => `${e.revision}:${e.state.sheet}:${Object.values(e.range)}`, '')
   useEffect(() => setError(null), [at])
   const view = engine.sparksAt()

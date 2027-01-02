@@ -1,18 +1,20 @@
-import { BarChart3, FileSpreadsheet, Link2, RefreshCw, Table2, X } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import './link-excel.css'
+import { useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { Dialog } from '../components/Dialog'
+import { Checkbox, Hint, Segmented, SelectField, TextField } from '../components/ui'
 import { ChartSvg } from '../engine/sheets/Chart'
 import type { ExcelLinksController, OpenWorkbook } from './excelLinks'
 import { cutNote, selectionToA1 } from './excelLinks'
+import { useWorkspace } from '../state/workspace'
 
 interface LinkExcelModalProps {
   open: boolean
   onClose: () => void
   controller: ExcelLinksController
-  targetLabel: 'Word' | 'Slides'
 }
 
-export function LinkExcelModal({ open, onClose, controller, targetLabel }: LinkExcelModalProps) {
+export function LinkExcelModal({ open, onClose, controller }: LinkExcelModalProps) {
   const workbooks = controller.openWorkbooks
   const [tabId, setTabId] = useState<string>('')
   const [kind, setKind] = useState<'range' | 'chart'>('range')
@@ -45,15 +47,6 @@ export function LinkExcelModal({ open, onClose, controller, targetLabel }: LinkE
       setError(null)
     }
   }
-
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, onClose])
 
   const sheetIdx = useMemo(() => {
     if (!selectedWb) return 0
@@ -109,366 +102,84 @@ export function LinkExcelModal({ open, onClose, controller, targetLabel }: LinkE
     }
   }
 
-  const inputStyle: React.CSSProperties = {
-    width: '100%',
-    height: 32,
-    padding: '0 10px',
-    borderRadius: 6,
-    border: '1px solid var(--line)',
-    background: 'var(--field)',
-    color: 'var(--fg)',
-    fontSize: 12,
-    outline: 'none',
-    boxSizing: 'border-box',
-  }
-
   const canInsert = !busy && !!selectedWb && (kind === 'range' ? !!rangePreview : chartsOnSheet.length > 0)
+  const sheets = selectedWb?.engine.sheets ?? []
 
-  const dialog = (
-    <div
-      className="modal-backdrop modal-layer-dialog"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Link from Excel"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose()
-      }}
+  return createPortal(
+    <Dialog
+      title="Link from Excel"
+      hint={workbooks.length ? undefined : 'Open the workbook in Writan first. Then pick cells or a chart from it here.'}
+      size="wide"
+      ownKeys
+      ready={workbooks.length ? canInsert : !busy}
+      error={error}
+      save={workbooks.length ? (busy ? 'Inserting…' : 'Insert') : 'Open a workbook…'}
+      onSave={() => void (workbooks.length ? handleInsert() : useWorkspace.getState().openDialog())}
+      onClose={onClose}
     >
-      <div
-        style={{
-          width: '100%',
-          maxWidth: 500,
-          borderRadius: 12,
-          border: '1px solid var(--line)',
-          background: 'var(--panel)',
-          color: 'var(--fg)',
-          boxShadow: 'var(--shadow-pop)',
-          overflow: 'hidden',
-          fontFamily: 'var(--font-ui)',
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '12px 16px',
-            borderBottom: '1px solid var(--line)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13.5, fontWeight: 600 }}>
-            <Link2 size={15} />
-            <span>Link from Excel into {targetLabel}</span>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: 26,
-              height: 26,
-              borderRadius: 6,
-              border: 'none',
-              background: 'transparent',
-              color: 'var(--fg-muted)',
-              cursor: 'pointer',
-            }}
-          >
-            <X size={15} />
-          </button>
-        </div>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16, fontSize: 12 }}>
-          {!workbooks.length ? (
-            <div
-              style={{
-                borderRadius: 8,
-                border: '1px dashed var(--line)',
-                padding: '24px 16px',
-                textAlign: 'center',
-                color: 'var(--fg-muted)',
+      {workbooks.length > 0 && (
+        <>
+          <div className="grid-2">
+            <SelectField testId="excel-link-workbook" label="Workbook" value={selectedWb?.tabId ?? ''} options={workbooks.map((w) => ({ value: w.tabId, label: w.name }))} onChange={setTabId} />
+            <SelectField
+              testId="excel-link-sheet"
+              label="Sheet"
+              value={sheets[sheetIdx]?.name ?? ''}
+              options={sheets.map((s) => ({ value: s.name, label: s.name }))}
+              onChange={(name) => {
+                setSheet(name)
+                setChartIndex(0)
               }}
-            >
-              <FileSpreadsheet size={24} style={{ margin: '0 auto 8px', opacity: 0.7 }} />
-              <div style={{ fontWeight: 600, color: 'var(--fg)', marginBottom: 4 }}>No Excel workbooks open</div>
-              <div>
-                Open a spreadsheet tab in Writan first, then pick a cell range or chart here to keep it synced live.
-              </div>
-            </div>
-          ) : (
+            />
+          </div>
+          <Segmented
+            value={kind}
+            options={[
+              { value: 'range', label: 'Cells' },
+              { value: 'chart', label: `Chart (${chartsOnSheet.length})` },
+            ]}
+            onChange={setKind}
+          />
+          {kind === 'range' ? (
             <>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontWeight: 500, color: 'var(--fg-muted)' }}>Workbook</span>
-                  <select
-                    data-testid="excel-link-workbook"
-                    style={inputStyle}
-                    value={selectedWb?.tabId ?? ''}
-                    onChange={(e) => {
-                      // The next render starts from this workbook's sheet and selection.
-                      setTabId(e.target.value)
-                    }}
-                  >
-                    {workbooks.map((w) => (
-                      <option key={w.tabId} value={w.tabId}>
-                        {w.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontWeight: 500, color: 'var(--fg-muted)' }}>Sheet</span>
-                  <select
-                    data-testid="excel-link-sheet"
-                    style={inputStyle}
-                    value={selectedWb?.engine.sheets[sheetIdx]?.name ?? ''}
-                    onChange={(e) => {
-                      setSheet(e.target.value)
-                      setChartIndex(0)
-                    }}
-                  >
-                    {(selectedWb?.engine.sheets ?? []).map((s) => (
-                      <option key={s.name} value={s.name}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-
-              <div
-                style={{
-                  display: 'flex',
-                  gap: 4,
-                  padding: 3,
-                  borderRadius: 8,
-                  background: 'var(--field)',
-                  border: '1px solid var(--line)',
-                }}
-              >
-                <button
-                  type="button"
-                  data-testid="excel-link-kind-range"
-                  onClick={() => setKind('range')}
-                  style={{
-                    flex: 1,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 6,
-                    padding: '6px 10px',
-                    borderRadius: 6,
-                    border: 'none',
-                    fontSize: 12,
-                    fontWeight: 500,
-                    cursor: 'pointer',
-                    background: kind === 'range' ? 'var(--panel)' : 'transparent',
-                    color: kind === 'range' ? 'var(--fg)' : 'var(--fg-muted)',
-                    boxShadow: kind === 'range' ? '0 1px 2px rgba(0,0,0,0.12)' : 'none',
-                  }}
-                >
-                  <Table2 size={14} />
-                  Cell range
-                </button>
-                <button
-                  type="button"
-                  data-testid="excel-link-kind-chart"
-                  onClick={() => setKind('chart')}
-                  style={{
-                    flex: 1,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 6,
-                    padding: '6px 10px',
-                    borderRadius: 6,
-                    border: 'none',
-                    fontSize: 12,
-                    fontWeight: 500,
-                    cursor: 'pointer',
-                    background: kind === 'chart' ? 'var(--panel)' : 'transparent',
-                    color: kind === 'chart' ? 'var(--fg)' : 'var(--fg-muted)',
-                    boxShadow: kind === 'chart' ? '0 1px 2px rgba(0,0,0,0.12)' : 'none',
-                  }}
-                >
-                  <BarChart3 size={14} />
-                  Chart ({chartsOnSheet.length})
-                </button>
-              </div>
-
-              {kind === 'range' ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span style={{ fontWeight: 500, color: 'var(--fg-muted)' }}>Range (A1 notation)</span>
-                    <input
-                      data-testid="excel-link-range"
-                      type="text"
-                      value={range}
-                      onChange={(e) => setRange(e.target.value)}
-                      placeholder="A1:C5"
-                      style={{ ...inputStyle, fontFamily: 'var(--font-mono)' }}
-                    />
-                  </label>
-                  {rangePreview ? (
-                    <div
-                      style={{
-                        maxHeight: 160,
-                        overflow: 'auto',
-                        borderRadius: 6,
-                        border: '1px solid var(--line)',
-                        padding: 8,
-                        background: 'var(--raised)',
-                      }}
-                    >
-                      <div style={{ marginBottom: 6, fontSize: 11, color: 'var(--fg-muted)' }}>
-                        Preview: {rangePreview.rows.length} × {rangePreview.rows[0]?.length ?? 0} cells ({rangePreview.sheet}!{rangePreview.range})
-                      </div>
-                      {rangePreview.cut && (
-                        <div role="status" style={{ marginBottom: 6, fontWeight: 500 }}>
-                          This range is too big for a link. {cutNote(rangePreview.cut)}
-                        </div>
-                      )}
-                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
-                        <tbody>
-                          {rangePreview.rows.slice(0, 6).map((row, ri) => (
-                            <tr key={ri}>
-                              {row.slice(0, 6).map((cell, ci) => (
-                                <td
-                                  key={ci}
-                                  style={{
-                                    maxWidth: 96,
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                    whiteSpace: 'nowrap',
-                                    border: '1px solid var(--line)',
-                                    padding: '3px 6px',
-                                    fontWeight: cell.bold ? 600 : undefined,
-                                    fontStyle: cell.italic ? 'italic' : undefined,
-                                  }}
-                                >
-                                  {cell.text || '\u00a0'}
-                                </td>
-                              ))}
-                            </tr>
+              <TextField data-testid="excel-link-range" label="Range" value={range} placeholder="A1:C5" onChange={(e) => setRange(e.target.value)} />
+              {rangePreview ? (
+                <div className="link-preview cells">
+                  {rangePreview.cut && <p role="status">This range is too big for a link. {cutNote(rangePreview.cut)}</p>}
+                  <table>
+                    <tbody>
+                      {rangePreview.rows.slice(0, 6).map((row, ri) => (
+                        <tr key={ri}>
+                          {row.slice(0, 6).map((cell, ci) => (
+                            <td key={ci} style={{ fontWeight: cell.bold ? 600 : undefined, fontStyle: cell.italic ? 'italic' : undefined }}>
+                              {cell.text || '\u00a0'}
+                            </td>
                           ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : (
-                    <div style={{ fontSize: 11, color: 'var(--danger)' }}>Enter a valid A1 range like A1:C4.</div>
-                  )}
-                </div>
-              ) : chartsOnSheet.length === 0 ? (
-                <div
-                  style={{
-                    borderRadius: 6,
-                    border: '1px dashed var(--line)',
-                    padding: '20px 14px',
-                    textAlign: 'center',
-                    color: 'var(--fg-muted)',
-                  }}
-                >
-                  No charts on &ldquo;{selectedWb?.engine.sheets[sheetIdx]?.name}&rdquo;. Insert a chart in the spreadsheet first.
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <select
-                    data-testid="excel-link-chart-select"
-                    style={inputStyle}
-                    value={chartIndex}
-                    onChange={(e) => setChartIndex(Number(e.target.value))}
-                  >
-                    {chartsOnSheet.map((c, idx) => (
-                      <option key={idx} value={idx}>
-                        {c.title || `Chart ${idx + 1}`} ({c.kind})
-                      </option>
-                    ))}
-                  </select>
-                  {chartsOnSheet[chartIndex] && (
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'center',
-                        overflow: 'hidden',
-                        borderRadius: 6,
-                        border: '1px solid var(--line)',
-                        background: '#ffffff',
-                        padding: 8,
-                      }}
-                    >
-                      <ChartSvg chart={chartsOnSheet[chartIndex]} width={420} height={210} />
-                    </div>
-                  )}
+                <Hint>Type a range, such as A1:C4.</Hint>
+              )}
+            </>
+          ) : chartsOnSheet.length === 0 ? (
+            <Hint>“{sheets[sheetIdx]?.name}” has no charts.</Hint>
+          ) : (
+            <>
+              <SelectField testId="excel-link-chart-select" label="Chart" value={String(chartIndex)} options={chartsOnSheet.map((c, i) => ({ value: String(i), label: c.title || `Chart ${i + 1}` }))} onChange={(v) => setChartIndex(Number(v))} />
+              {chartsOnSheet[chartIndex] && (
+                <div className="link-preview">
+                  <ChartSvg chart={chartsOnSheet[chartIndex]} width={420} height={210} />
                 </div>
               )}
-
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 2, fontSize: 12, cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={autoUpdate}
-                  onChange={(e) => setAutoUpdate(e.target.checked)}
-                />
-                <RefreshCw size={12} style={{ color: 'var(--fg-muted)' }} />
-                <span>Update automatically whenever the workbook changes</span>
-              </label>
-
-              {error && <div style={{ fontSize: 12, color: 'var(--danger)' }}>{error}</div>}
             </>
           )}
-        </div>
-
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'flex-end',
-            gap: 8,
-            padding: '10px 16px',
-            borderTop: '1px solid var(--line)',
-          }}
-        >
-          <button
-            type="button"
-            onClick={onClose}
-            style={{
-              padding: '6px 12px',
-              borderRadius: 6,
-              border: '1px solid var(--line)',
-              background: 'transparent',
-              color: 'var(--fg)',
-              fontSize: 12,
-              cursor: 'pointer',
-            }}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            data-testid="excel-link-insert-btn"
-            disabled={!canInsert}
-            onClick={() => void handleInsert()}
-            style={{
-              padding: '6px 14px',
-              borderRadius: 6,
-              border: 'none',
-              background: 'var(--accent)',
-              color: 'var(--accent-fg)',
-              fontSize: 12,
-              fontWeight: 500,
-              cursor: canInsert ? 'pointer' : 'not-allowed',
-              opacity: canInsert ? 1 : 0.45,
-            }}
-          >
-            {busy ? 'Inserting…' : kind === 'range' ? 'Insert Linked Range' : 'Insert Linked Chart'}
-          </button>
-        </div>
-      </div>
-    </div>
+          <Checkbox checked={autoUpdate} onChange={setAutoUpdate} label="Update when the workbook changes" />
+        </>
+      )}
+    </Dialog>,
+    document.body,
   )
-
-  return createPortal(dialog, document.body)
 }

@@ -197,6 +197,8 @@ try {
   await box.waitFor()
   await page.keyboard.press('End')
   await page.keyboard.type(' alone')
+  // Past Cancel, which comes first.
+  await page.keyboard.press('Tab')
   await page.keyboard.press('Tab')
   await page.keyboard.press('Enter')
   await says(['Leave me alone'], 'Save from the keyboard')

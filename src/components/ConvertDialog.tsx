@@ -1,7 +1,7 @@
 // The list and its rows are the New File dialog's, so this loads their styles too.
 import './new-file.css'
 import './convert-dialog.css'
-import { ArrowDown, ArrowUp, Check, ClipboardCopy, Download, FileStack, FileText, FolderOpen } from 'lucide-react'
+import { ArrowDown, ArrowUp } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   bundleTabsToPdf,
@@ -17,7 +17,8 @@ import * as platform from '../lib/platform'
 import { isKeptOut } from '../state/keptOut'
 import { useConvertDialog } from '../state/modals'
 import { getEditor, saveNear, useWorkspace } from '../state/workspace'
-import { DocBadge, Kbd, Modal } from './ui'
+import { Dialog } from './Dialog'
+import { Button, Checkbox, Hint, IconButton, Kbd, KindIcon, Segmented, TextField } from './ui'
 
 export function ConvertModal() {
   const mode = useConvertDialog((s) => s.mode)
@@ -98,7 +99,7 @@ function ConvertFileDialog() {
     } else if (targets.length && e.key === 'ArrowUp') {
       setIndex((i) => (i - 1 + targets.length) % targets.length)
     } else if (targets.length && e.key === 'Enter' && !busy) {
-      if (e.target instanceof HTMLButtonElement) return
+      if (e.target instanceof HTMLButtonElement && !e.target.closest('.new-file-list')) return
       void runConvert((targets[index] ?? targets[0]).format)
     } else if (!e.metaKey && !e.ctrlKey && !e.altKey && !busy) {
       const at = Number(e.key)
@@ -120,102 +121,72 @@ function ConvertFileDialog() {
     return () => window.removeEventListener('keydown', onKey, true)
   }, [])
 
-  if (!tab) {
-    return (
-      <Modal placement="top" dim="light" layer="picker" onClose={close}>
-        <div className="new-file convert-dialog" role="dialog" aria-modal="true" aria-label="Convert file">
-          <h2>Convert file</h2>
-          <p className="convert-empty muted">Open a document first to convert it.</p>
-        </div>
-      </Modal>
-    )
-  }
-
-  const showCopyMd = canExportMarkdown(tab.kind)
+  if (!tab) return null
+  const target = targets[index] ?? targets[0]
 
   return (
-    <Modal placement="top" dim="light" layer="picker" onClose={dismiss}>
-      <div className="new-file convert-dialog" role="dialog" aria-modal="true" aria-label="Convert file">
-        <div className="convert-head">
-          <DocBadge kind={tab.kind} size={22} />
-          <div className="convert-head-text">
-            <h2>Convert “{tab.title}”</h2>
-          </div>
-          <button
-            type="button"
-            className="convert-switch"
-            disabled={!!busy}
-            onClick={() => useConvertDialog.getState().openBundle()}
-            title="Bundle open files into one PDF"
-          >
-            <FileStack size={13} />
-            <span>Bundle PDF…</span>
-          </button>
-        </div>
-
-        {showCopyMd && (
-          <button type="button" className="convert-copy-btn" onClick={() => void runCopyMarkdown()} disabled={!!busy}>
-            {copied ? <Check size={14} /> : <ClipboardCopy size={14} />}
-            <span>{copied ? 'Copied clean Markdown to clipboard' : 'Copy as clean Markdown (for LLMs)'}</span>
-          </button>
-        )}
-
-        {targets.length === 0 ? (
-          <p className="convert-empty muted">No conversion targets are available for this file type.</p>
-        ) : (
-          <div className="new-file-list" role="listbox" tabIndex={-1} ref={listRef} aria-activedescendant={`convert-${targets[index]?.format}`}>
+    <Dialog
+      title={`Convert “${tab.title}”`}
+      className="convert-dialog"
+      escape={false}
+      ready={!!target && !busy}
+      error={error}
+      save="Convert"
+      onSave={() => void runConvert(target.format)}
+      onClose={dismiss}
+      more={
+        canExportMarkdown(tab.kind) && (
+          <Button disabled={!!busy} onClick={() => void runCopyMarkdown()}>
+            {copied ? 'Copied' : 'Copy as Markdown'}
+          </Button>
+        )
+      }
+    >
+      {targets.length === 0 ? (
+        <Hint>Writan can’t convert this kind of file.</Hint>
+      ) : (
+        <>
+          <div className="new-file-list" role="listbox" aria-label="Format" tabIndex={-1} ref={listRef} aria-activedescendant={target && `convert-${target.format}`}>
             {targets.map((t, i) => (
               <button
                 key={t.format}
                 id={`convert-${t.format}`}
                 type="button"
                 role="option"
-                aria-selected={i === index}
+                tabIndex={-1}
+                aria-selected={t === target}
                 disabled={!!busy}
-                className={`new-file-item ${i === index ? 'on' : ''}`}
-                onMouseEnter={() => setIndex(i)}
-                onClick={() => void runConvert(t.format)}
+                title={t.hint}
+                className={`new-file-item ${t === target ? 'on' : ''}`}
+                onClick={() => setIndex(i)}
+                onDoubleClick={() => void runConvert(t.format)}
               >
-                <DocBadge kind={t.format === 'jpg' || t.format === 'png' ? 'image' : t.format} size={28} />
-                <span className="new-file-text">
-                  <strong>{t.label}</strong>
-                  <span className="muted">{t.hint}</span>
+                <span className="new-file-icon">
+                  <KindIcon kind={t.format === 'jpg' || t.format === 'png' ? 'image' : t.format} size={15} />
                 </span>
+                <span className="new-file-name">{t.label}</span>
+                <span className="new-file-ext">.{t.format}</span>
                 {i < 9 && <Kbd keys={String(i + 1)} />}
               </button>
             ))}
           </div>
-        )}
-
-        <div className="convert-footer">
-          <div className="convert-mode" role="radiogroup" aria-label="Delivery mode">
-            <button
-              type="button"
-              role="radio"
-              aria-checked={delivery === 'open'}
-              className={delivery === 'open' ? 'on' : ''}
-              onClick={() => setDelivery('open')}
-            >
-              <FolderOpen size={13} />
-              <span>Open in tab</span>
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={delivery === 'save'}
-              className={delivery === 'save' ? 'on' : ''}
-              onClick={() => setDelivery('save')}
-            >
-              <Download size={13} />
-              <span>Save to disk</span>
-            </button>
-          </div>
-          {busy && <span className="convert-status muted" role="status">{busy}</span>}
-          {ocrRunning && <button type="button" className="btn" onClick={() => conversion.current?.abort()}>Cancel</button>}
-        </div>
-        {error && <p className="convert-error">{error}</p>}
-      </div>
-    </Modal>
+          <Segmented
+            value={delivery}
+            disabled={!!busy}
+            options={[
+              { value: 'open', label: 'Open in a tab' },
+              { value: 'save', label: 'Save as a file' },
+            ]}
+            onChange={setDelivery}
+          />
+        </>
+      )}
+      {busy && (
+        <Hint>
+          <span role="status">{busy}</span>
+        </Hint>
+      )}
+    </Dialog>
   )
 }
 
@@ -296,95 +267,62 @@ function BundlePdfDialog() {
     return () => window.removeEventListener('keydown', onKey, true)
   }, [close])
 
+  const count = chosenTabs.length
   return (
-    <Modal placement="top" dim="light" layer="picker" onClose={close}>
-      <div className="new-file convert-dialog bundle-dialog" role="dialog" aria-modal="true" aria-label="Bundle open files into one PDF">
-        <div className="convert-head">
-          <FileStack size={18} />
-          <div className="convert-head-text">
-            <h2>Bundle open files into one PDF</h2>
-          </div>
-          {tabs.length > 0 && (
-            <button
-              type="button"
-              className="convert-switch"
-              onClick={() => useConvertDialog.getState().openConvert()}
-              title="Convert active file"
-            >
-              <FileText size={13} />
-              <span>Convert…</span>
-            </button>
-          )}
-        </div>
-
-        {orderedTabs.length === 0 ? (
-          <p className="convert-empty muted">Open one or more Word, PowerPoint, Excel, Markdown, image, or PDF files to bundle them.</p>
-        ) : (
-          <>
-            <div className="bundle-list">
-              {orderedTabs.map((t, i) => {
-                const checked = selected.has(t.id)
-                return (
-                  <div key={t.id} className={`bundle-row ${checked ? 'checked' : ''}`}>
-                    <label className="bundle-check">
-                      <input type="checkbox" checked={checked} onChange={() => toggle(t.id)} disabled={!!busy} />
-                      <DocBadge kind={t.kind} size={22} />
-                      <span className="bundle-title">{t.title}</span>
-                      <span className="bundle-kind muted">.{t.kind}</span>
-                    </label>
-                    <div className="bundle-order">
-                      <button
-                        type="button"
-                        aria-label={`Move ${t.title} up`}
-                        disabled={i === 0 || !!busy}
-                        onClick={() => move(i, -1)}
-                      >
-                        <ArrowUp size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Move ${t.title} down`}
-                        disabled={i === orderedTabs.length - 1 || !!busy}
-                        onClick={() => move(i, 1)}
-                      >
-                        <ArrowDown size={13} />
-                      </button>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-
-            <label className="bundle-name">
-              <span className="muted">Output filename</span>
-              <div className="bundle-name-field">
-                <input
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
+    <Dialog
+      title="Bundle open files into one PDF"
+      className="convert-dialog bundle-dialog"
+      size="medium"
+      escape={false}
+      ready={count > 0 && !busy}
+      error={error}
+      save={count > 1 ? `Merge ${count} files` : 'Make PDF'}
+      onSave={() => void runBundle('open')}
+      onClose={close}
+      more={
+        orderedTabs.length > 0 && (
+          <Button disabled={!count || !!busy} onClick={() => void runBundle('save')}>
+            Save PDF…
+          </Button>
+        )
+      }
+    >
+      {orderedTabs.length === 0 ? (
+        <Hint>Open the documents, pictures or PDFs to put in it first.</Hint>
+      ) : (
+        <>
+          <div className="bundle-list">
+            {orderedTabs.map((t, i) => (
+              <div key={t.id} className="bundle-row">
+                <Checkbox
+                  className="bundle-check"
+                  checked={selected.has(t.id)}
                   disabled={!!busy}
-                  placeholder="Bundle"
+                  onChange={() => toggle(t.id)}
+                  label={
+                    <>
+                      <KindIcon kind={t.kind} size={15} />
+                      <span className="bundle-title">{t.title}</span>
+                    </>
+                  }
                 />
-                <span className="muted">.pdf</span>
+                <IconButton size="sm" label={`Move ${t.title} up`} disabled={i === 0 || !!busy} onClick={() => move(i, -1)}>
+                  <ArrowUp size={13} />
+                </IconButton>
+                <IconButton size="sm" label={`Move ${t.title} down`} disabled={i === orderedTabs.length - 1 || !!busy} onClick={() => move(i, 1)}>
+                  <ArrowDown size={13} />
+                </IconButton>
               </div>
-            </label>
-
-            {busy && <p className="convert-status muted">{busy}</p>}
-            {error && <p className="convert-error">{error}</p>}
-
-            <div className="bundle-actions">
-              <button type="button" className="btn" disabled={!chosenTabs.length || !!busy} onClick={() => void runBundle('save')}>
-                <Download size={14} />
-                <span>Save PDF…</span>
-              </button>
-              <button type="button" className="btn primary" disabled={!chosenTabs.length || !!busy} onClick={() => void runBundle('open')}>
-                <FileStack size={14} />
-                <span>Merge {chosenTabs.length} into PDF</span>
-              </button>
-            </div>
-          </>
-        )}
-      </div>
-    </Modal>
+            ))}
+          </div>
+          <TextField label="Name" suffix=".pdf" value={name} placeholder="Bundle" disabled={!!busy} onChange={(e) => setName(e.target.value)} />
+        </>
+      )}
+      {busy && (
+        <Hint>
+          <span role="status">{busy}</span>
+        </Hint>
+      )}
+    </Dialog>
   )
 }

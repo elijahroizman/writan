@@ -21,10 +21,10 @@ If some pages couldn't be read, Writan tells you which.
 
 ## Get the text out of a picture
 
-Open the picture, then choose from the **More** menu (⋯):
+Right-click the picture, or open the **More** menu (⋯):
 
-- **Show Recognized Text** shows the text, with **Copy Text** to copy it.
-- **Save as Searchable PDF** saves the picture as a PDF whose text can be found and selected.
+- **Show recognized text** shows the text, with **Copy Text** to copy it.
+- **Save as searchable PDF** saves the picture as a PDF whose text can be found and selected.
 
 **Find** (⌘F) works in pictures too. The first search takes a moment, while Writan reads the text.
 

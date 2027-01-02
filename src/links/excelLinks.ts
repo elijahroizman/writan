@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RangeCellSnapshot, RangeSnapshot, SheetsEngine } from '../engine/sheets/engine'
 import { columnName } from '../lib/columnName'
 import { isProtected } from '../lib/officeTypes'
-import { pathExists, readFile, showMessage } from '../lib/platform'
+import { CANT_LOAD, pathExists, readFile, showMessage } from '../lib/platform'
 import { isKeptOut } from '../state/keptOut'
 import { useWorkspace } from '../state/workspace'
 import { findLinkedChart, type LinkedChart, rememberChart } from './findChart'
@@ -405,7 +405,7 @@ export function useExcelLinks(
       const done = data.range ? t?.updateLinkedTable(tag, data.range.rows) : data.chart && (await t?.updateLinkedImage(tag, data.chart.bytes, 'image/png'))
       return done ? { now: shown(data) } : gone
     } catch {
-      return { problem: 'Writan couldn’t load what it needs to update this. Check your internet connection and try again.' }
+      return { problem: `Writan couldn’t load what it needs to update this. ${CANT_LOAD}` }
     }
   }, [tabId])
 

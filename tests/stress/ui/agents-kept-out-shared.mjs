@@ -142,7 +142,6 @@ try {
 
   // ── Shared, with someone who has an agent
   await a.page.getByRole('button', { name: 'Share', exact: true }).click()
-  await a.page.getByRole('dialog', { name: 'Share' }).getByRole('button', { name: /Share$/ }).last().click()
   await named(a.page, 'Ada')
   await settled(() => share(a.page), (s) => s?.status === 'live' && s.invite)
   await a.page.keyboard.press('Escape')
@@ -218,7 +217,7 @@ try {
   await settled(() => share(b.page), (s) => s?.status !== 'live')
   copyFileSync(fileURLToPath(new URL('../samples/S2-docx-css-font-names.docx', import.meta.url)), file)
   await open(a.page, file)
-  const offer = a.page.getByRole('button', { name: 'Open Shared Version' })
+  const offer = a.page.getByRole('button', { name: 'Open shared version' })
   await offer.waitFor()
   const changed = await active(a.page)
   await toggle(a.page, false)

@@ -147,7 +147,7 @@ async function fetchRelease(channel: UpdateChannel): Promise<ReleaseNotes> {
       // A later page can fail without losing the releases already fetched. Leaving `url` set
       // marks the list truncated.
       if (!releases.length) {
-        throw new Error("Couldn't reach GitHub. Check your connection and try again.")
+        throw new Error('Couldn’t reach GitHub. Check your connection and try again.')
       }
       break
     }
@@ -219,7 +219,7 @@ export async function checkForUpdates(): Promise<void> {
       return
     }
     const info = remember(release.status === 'fulfilled' ? release.value : null, update)
-    const releaseError = release.status === 'rejected' ? "Couldn't reach GitHub. Check your connection and try again." : null
+    const releaseError = release.status === 'rejected' ? 'Couldn’t reach GitHub. Check your connection and try again.' : null
 
     const linux = await linuxPackage()
     // The channel can change while the first probe runs; this check's result is the old channel's.
@@ -253,7 +253,7 @@ export async function checkForUpdates(): Promise<void> {
       return
     }
     // Notes that didn't load only matter on their own when there's no updater to ask.
-    const error = found.status === 'rejected' ? "Couldn't check for an update." : updatesInstallable ? null : releaseError
+    const error = found.status === 'rejected' ? 'Couldn’t check for an update.' : updatesInstallable ? null : releaseError
     if (error) useUpdate.setState({ phase: 'error', ...info, error })
     else useUpdate.setState({ phase: 'current', ...info, error: releaseError })
   } finally {

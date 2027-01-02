@@ -4,6 +4,7 @@
 import { create } from 'zustand'
 import type { Part } from '../lib/partHistory'
 import * as platform from '../lib/platform'
+import { saveFirst } from './modals'
 import { useSettings } from './settings'
 import { useWorkspace } from './workspace'
 
@@ -21,12 +22,11 @@ export function showPartHistory(tabId: string, part: Part) {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   if (!tab) return
   if (!tab.path) {
-    void platform.showError('Save this document first. Writan keeps a version each time you save a file.', 'No versions yet')
-    return
+    return saveFirst(tabId, () => showPartHistory(tabId, part))
   }
   if (!useSettings.getState().history) {
     void platform
-      .confirmDialog('Version history is off, so Writan isn’t keeping copies when you save. Turn it on?', { okLabel: 'Turn On', kind: 'info' })
+      .confirmDialog('Version history is off, so Writan isn’t keeping copies when you save. Turn it on?', { okLabel: 'Turn on', kind: 'info' })
       .then((ok) => {
         if (!ok) return
         useSettings.getState().setHistory(true)

@@ -65,13 +65,13 @@ try {
   const wordFirstRange = await openDialogRange()
   check('Word dialog opens on the workbook selection', wordFirstRange === 'A1:B2', wordFirstRange)
   await page.locator('[data-testid="excel-link-range"]').fill('A1:B3')
-  await page.locator('[data-testid="excel-link-insert-btn"]').click()
+  await page.locator('.dialog-actions .primary').click()
   await page.waitForFunction(() => window.__docxLinks.links.length === 1, null, { timeout: 15000 })
 
   // Insert linked chart via UI modal
   await activeExcelBtn().click()
-  await page.locator('[data-testid="excel-link-kind-chart"]').click()
-  await page.locator('[data-testid="excel-link-insert-btn"]').click()
+  await page.getByRole('dialog').getByRole('radio', { name: 'Chart' }).click()
+  await page.locator('.dialog-actions .primary').click()
   await page.waitForFunction(() => window.__docxLinks.links.length === 2, null, { timeout: 15000 })
 
   const wordHas = (q) => page.evaluate((query) => window.__docxEditor.doc.paint(0, true).includes(query), q)
@@ -87,12 +87,12 @@ try {
   const slidesFirstRange = await openDialogRange()
   check('Slides dialog opens on the workbook selection', slidesFirstRange === 'A1:B2', slidesFirstRange)
   await page.locator('[data-testid="excel-link-range"]').fill('A1:B3')
-  await page.locator('[data-testid="excel-link-insert-btn"]').click()
+  await page.locator('.dialog-actions .primary').click()
   await page.waitForFunction(() => window.__slidesLinks.links.length === 1, null, { timeout: 15000 })
 
   await activeExcelBtn().click()
-  await page.locator('[data-testid="excel-link-kind-chart"]').click()
-  await page.locator('[data-testid="excel-link-insert-btn"]').click()
+  await page.getByRole('dialog').getByRole('radio', { name: 'Chart' }).click()
+  await page.locator('.dialog-actions .primary').click()
   await page.waitForFunction(() => window.__slidesLinks.links.length === 2, null, { timeout: 15000 })
 
   const slidesInitialText = await page.evaluate(() => JSON.parse(window.__slides.doc.elements(0)).map((e) => e.text || '').join('\n'))
