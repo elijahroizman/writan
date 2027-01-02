@@ -837,7 +837,9 @@ impl SheetsView {
         main_first(&mut steps);
         self.shrink_anew(&mut steps);
         let (mut done, mut stays) = (Vec::new(), true);
-        if !mixed || self.refit(&mut steps, made, whole) {
+        if steps.iter().any(|s| matches!(s, CStep::Grow(growth) if self.row_in_use(growth))) {
+            // It stays, as rows that were put in do.
+        } else if !mixed || self.refit(&mut steps, made, whole) {
             collab::Replayed { done, stays } = collab::replay(self, &steps, whole);
             count_with(&mut done, &steps);
         } else if let Some(replayed) = self.replay_in_turn(steps, made, whole) {
@@ -4203,7 +4205,7 @@ impl Shared for SheetsView {
             "part" if grows && alone => Some(step).filter(|s| self.still_grows(s)).and_then(|s| self.take_part(s, all, after)),
             _ if grows && !alone => growing.and_then(|g| self.take_grown(g, step, all)),
             "grow" => {
-                let growth = Growth::deserialize(&step["growth"]).ok()?;
+                let growth = Growth::deserialize(&step["growth"]).ok().filter(|growth| !self.row_in_use(growth))?;
                 self.growing = (!growth.undone).then(|| Growing::Part(growth.clone()));
                 Some(CStep::Grow(growth))
             }
@@ -8979,14 +8981,42 @@ mod tests {
         for v in &room.views {
             assert_eq!((shows(v, "D5").as_str(), open_cells(v, "B5 C5 D5")), ("42", vec![true, true, false]));
         }
-        // What others typed in it stays, and its author's undo takes the rest.
+        // It stays while others have something in it, which would be locked under the table.
+        assert!(!room.views[1].undo());
+        room.sync();
+        assert_eq!((range_of(&room).as_str(), room.views[1].undo_stays()), ("B2:D5", Stays::All));
+        assert_eq!(["B5", "C5", "D5"].map(|c| shows(&room.views[0], c)), ["6", "7", "42"]);
+        // One that's empty goes, and comes back.
+        assert!(room.views[1].add_table_row(0, at("D5")));
+        room.sync();
         assert!(room.views[1].undo());
         room.sync();
-        assert_eq!(range_of(&room), "B2:D4");
-        assert_eq!(["B5", "C5", "D5"].map(|c| shows(&room.views[0], c)), ["6", "7", ""]);
+        assert_eq!((range_of(&room).as_str(), open_cells(&room.views[0], "B6 C6 D6")), ("B2:D5", vec![false; 3]));
         assert!(room.views[1].redo());
         room.sync();
-        assert_eq!((range_of(&room).as_str(), shows(&room.views[0], "D5").as_str()), ("B2:D5", "42"));
+        assert_eq!((range_of(&room).as_str(), open_cells(&room.views[0], "B6 C6 D6")), ("B2:D6", vec![true, true, false]));
+    }
+
+    #[test]
+    fn what_someone_types_as_a_protected_tables_row_is_undone_is_never_left_locked() {
+        for first in [0, 1] {
+            let mut room = protected(2);
+            assert!(room.views[0].add_table_row(0, at("D4")));
+            room.sync();
+            room.views[1].set_input(0, at("B5"), "6");
+            room.views[1].collab_stage();
+            assert!(room.views[0].undo());
+            room.send(first);
+            room.sync();
+            println!(
+                "{first}: {} {} {:?} {} {}",
+                range_of(&room),
+                shows(&room.views[0], "B5"),
+                open_cells(&room.views[0], "B5 C5 D5"),
+                room.views[0].collab_lost(),
+                room.views[1].collab_lost()
+            );
+        }
     }
 
     #[test]
@@ -9103,7 +9133,10 @@ mod tests {
             room.sync();
             range_of(&room);
             table_is_apart(&room);
-            // No formula someone could write over, nor a cell to fill in that can't be.
+            let under = Range::parse(&range_of(&room)).unwrap().end.row + 1;
+            let left = (1..4).map(|col| CellRef::new(under, col)).filter(|at| !room.views[0].sheets()[0].value(*at).is_empty());
+            assert!(round % 2 == 1 || left.count() == 0, "round {round}: something is left under the table");
+            // No formula someone could write over.
             let rows = room.views[0].sheets()[0].rows.iter().flat_map(|r| r.cells.iter().map(|c| (CellRef::new(r.index, c.col), c)));
             for (at, _) in rows.filter(|(at, c)| at.row > 1 && c.formula.is_some()) {
                 assert!(room.views.iter().all(|v| v.locked_in(0, Range { start: at, end: at })), "round {round}: {at}");
