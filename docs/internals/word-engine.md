@@ -21,6 +21,15 @@ Styles, sources for citations and the last section's settings aren't in any para
 - The caret skips marks (`past_marks`), and find reads over them.
 - `mc:AlternateContent` has a drawing twice, for new and older versions of Word. A change to where it is goes into both (`places_in`). When its looks change, the older copy goes, as it wouldn't say the same.
 
+### When an agent rewrites a paragraph
+
+An agent sends only the new text, so `rewrite.rs` works out which words differ and replaces those.
+
+- **Each stretch of changed words is a step of its own** (`History::part`). Joined, they'd be one step from the first to the last, and would collide with whatever someone else typed between them.
+- **It compares what the agent read,** where a note is `[footnote 1]` and a field is its words. What the agent can't see stays. Text that's deleted with tracking on isn't read either (`unseen`).
+- **Something it did see but left out** stays if a word beside it does, and goes if all the text around it does. Anything less certain is refused, with a reason the agent can act on. Never drop it silently.
+- **A text with little in common** is replaced in one go. Word by word, nobody could read it.
+
 ## Sections and headers
 
 Deleting a section break gives its text to the section after it. That section may have left its headers to the one that's gone, so every edit writes them into it first (`keep_sections`). Accepting and rejecting changes do so too.

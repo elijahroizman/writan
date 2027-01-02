@@ -325,6 +325,10 @@ commands! {
         from: u32,
         to: u32,
     },
+    /// Paragraphs' new text, of which only what differs changes: see `office_word::view::on_demand::rewrite_paragraphs`.
+    RewriteParagraphs {
+        draft: serde_json::Value,
+    },
     Select {
         anchor: (Vec<u32>, u32),
         focus: (Vec<u32>, u32),
@@ -1182,6 +1186,7 @@ impl WordDoc {
             | Cmd::PatchMarks { .. }
             | Cmd::InsertParagraphs { .. }
             | Cmd::DeleteBlocks { .. }
+            | Cmd::RewriteParagraphs { .. }
             | Cmd::Select { .. }
             | Cmd::GoTo { .. } => out = self.cmd_marks_blocks(cmd),
             Cmd::InsertNote { .. }
@@ -1359,6 +1364,7 @@ impl WordDoc {
             Cmd::DeleteBlocks { container, from, to } => {
                 serde_json::json!(v.delete_blocks(&container, from, to).err().unwrap_or("ok"))
             }
+            Cmd::RewriteParagraphs { draft } => on_demand::rewrite_paragraphs(v, &draft),
             Cmd::Select { anchor, focus } => {
                 let (anchor, focus) = {
                     let blocks = v.current_blocks();

@@ -132,7 +132,7 @@ fn can_wrap(xml: &Element) -> bool {
 }
 
 /// Both changes a paragraph's mark can have: inserted by one author, deleted by another.
-fn mark_changes(p: &Paragraph) -> (Option<Change>, Option<Change>) {
+pub(super) fn mark_changes(p: &Paragraph) -> (Option<Change>, Option<Change>) {
     let Some(rpr) = p.origin.get().and_then(|o| o.child(ns::W, "pPr")).and_then(|ppr| ppr.child(ns::W, "rPr")) else { return (None, None) };
     let change = |local: &str| {
         rpr.child(ns::W, local).map(|el| Change {
@@ -142,6 +142,11 @@ fn mark_changes(p: &Paragraph) -> (Option<Change>, Option<Change>) {
         })
     };
     (change("ins"), change("del"))
+}
+
+/// Whether a paragraph's mark is deleted, so that the next one reads on from it.
+pub(super) fn mark_deleted(p: &Paragraph) -> bool {
+    mark_changes(p).1.is_some()
 }
 
 /// Marks a paragraph's mark deleted, keeping another author's insertion of it.

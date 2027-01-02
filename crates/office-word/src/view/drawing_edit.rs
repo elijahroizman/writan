@@ -858,11 +858,11 @@ impl WordView {
             Inline::Text(run) => run.text.matches(text::OBJECT).map(|_| vec![serde_json::Value::Null]).collect(),
             Inline::Break { .. } => Vec::new(),
         };
-        p.content.iter().filter(|i| !super::fields::is_mark(i)).flat_map(of).collect()
+        p.content.iter().filter(|i| !super::rewrite::unseen(i)).flat_map(of).collect()
     }
 
     /// What markup that isn't a drawing says: a link with a field in it, someone's inserted field, a note's number.
-    fn object_says(&self, xml: &Element) -> Option<String> {
+    pub(super) fn object_says(&self, xml: &Element) -> Option<String> {
         use super::resolve::{link_parts, raw_show, RawShow};
         if xml.is(ns::W, "hyperlink") {
             return Some(link_parts(xml).into_iter().map(|(t, _)| t).collect());
@@ -877,14 +877,16 @@ impl WordView {
         }
     }
 
-    /// Which characters of a paragraph's text, in UTF-16 units, are marks that nothing shows.
+    /// Which characters of a paragraph's text, in UTF-16 units, aren't there to read: marks that nothing shows, and
+    /// what's deleted with tracking on.
     pub fn hidden_marks(p: &office_core::model::Paragraph) -> Vec<usize> {
         let (mut at, mut out) = (0, Vec::new());
         for inline in &p.content {
-            if super::fields::is_mark(inline) {
-                out.push(at);
+            let n = if let Inline::Text(r) = inline { r.text.encode_utf16().count() } else { 1 };
+            if super::rewrite::unseen(inline) {
+                out.extend(at..at + n);
             }
-            at += if let Inline::Text(r) = inline { r.text.encode_utf16().count() } else { 1 };
+            at += n;
         }
         out
     }

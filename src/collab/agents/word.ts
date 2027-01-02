@@ -89,7 +89,7 @@ export const WORD_TOOLS: Tool[] = [
   {
     name: 'replace_paragraphs',
     description:
-      'Word: replaces paragraphs `from` to `to`. The first keeps the style of `from`. Paragraphs someone else wrote need `confirm`. A paragraph given by an id someone else has changed since is refused. Returns the new paragraphs.',
+      'Word: replaces paragraphs `from` to `to`. Only the words that differ change, so the rest keeps its formatting, links and comments. Keep marks like [footnote 1] and [picture] where they belong in the text. Paragraphs someone else wrote need `confirm`. A paragraph given by an id someone else has changed since is refused. Returns the new paragraphs.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -385,14 +385,20 @@ const sameList = (a: number[], b: number[]) => a.length === b.length && a.slice(
 /** Whether paragraph `b` comes straight after `a` in the same list, with no other block between. */
 const nextTo = (a: number[], b: number[]) => sameList(a, b) && b[b.length - 1] === a[a.length - 1] + 1
 
-const shown = (t: string) => t.replaceAll(MARK, '').replace(/￼/g, '[picture]').replace(/\f/g, '[page break]')
+const shown = (t: string) => t.replaceAll(MARK, '').replace(/￼/g, '[picture]').replace(/\f/g, '[page break]').replace(/\v/g, '[column break]')
+
+/** What an agent reads for each ￼ in a paragraph: a footnote's number, a field's words, or a picture with its alt text. */
+function objectsIn(e: WordEngine, p: Para): string[] {
+  if (!p.text.includes('￼')) return []
+  // (Alt text can have lines, and a line is a paragraph here.)
+  return altTexts(e, p).map((alts) => shown(alts.map((alt) => (typeof alt === 'string' ? alt : altNow(alt ?? undefined) ? `[picture, ${altNow(alt!)}]` : '￼')).join('')).replace(/\s+/g, ' '))
+}
 
 /** A paragraph's text, with the alt text of what's in it. */
 function described(e: WordEngine, p: Para): string {
-  if (!p.text.includes('￼')) return shown(p.text)
-  const alts = altTexts(e, p)
+  const objects = objectsIn(e, p)
   let k = 0
-  return shown(p.text.replace(/￼/g, () => alts[k++].map((alt) => (typeof alt === 'string' ? alt : altNow(alt ?? undefined) ? `[picture, ${altNow(alt!)}]` : '￼')).join('')))
+  return shown(p.text.replace(/￼/g, () => objects[k++]))
 }
 
 /** The alt text of what's at each ￼ in a paragraph: one thing, or several drawings anchored together. Null for what can't have any, and what it says for text. */
@@ -1115,32 +1121,11 @@ function nextStyles(e: WordEngine): Map<string, string> {
 /**
  * Resolves a batch line by line, as typing it would: its own style when given, else what Enter
  * after the line before gives. A style without a next keeps going, and one missing from the list
- * does too. `initial` is what Enter after the paragraph before the batch gives; with `keepFirst`,
- * the first line keeps the paragraph it replaces.
+ * does too. `initial` is what Enter after the paragraph before the batch gives.
  */
-function chainStyles(lines: { text: string; style: string | null }[], initial: string | null, nexts: Map<string, string>, keepFirst = false): (string | null)[] {
+function chainStyles(lines: { text: string; style: string | null }[], initial: string | null, nexts: Map<string, string>): (string | null)[] {
   let previous: string | null = null
-  return lines.map((l, k) => {
-    let style = l.style
-    if (!style) {
-      if (k === 0) style = keepFirst ? null : initial
-      else if (previous) style = nexts.get(previous) ?? previous
-      else style = initial
-    }
-    previous = style
-    return style
-  })
-}
-
-/** Sets the style of the paragraphs from number `first` on, each to its own: `styles[k]` for paragraph `first + k`, or leaves it where that's null. */
-function styleEach(e: WordEngine, first: number, styles: (string | null)[]) {
-  const now = paragraphsOf(e)
-  styles.forEach((id, k) => {
-    const p = now[first - 1 + k]
-    if (!id || !p) return
-    select(e, [p.path, 0], [p.path, p.text.length])
-    e.run({ cmd: 'style', id })
-  })
+  return lines.map((l) => (previous = l.style ?? (previous ? (nexts.get(previous) ?? previous) : initial)))
 }
 
 /**
@@ -1483,6 +1468,44 @@ function pageLayout(e: WordEngine, paras: Para[], at: At, args: Args): Answer {
   }
 }
 
+/** What `rewriteParagraphs` did: the blocks each new line is in, first and last, and whether that's a new paragraph. */
+interface Rewritten {
+  lines: ([first: number, last: number, added: boolean] | null)[]
+  end: number
+  kept: string[]
+  floating: string[]
+  gone: string[]
+}
+
+/** Why it did nothing. */
+interface Refusal {
+  why: 'missing' | 'place' | 'words' | 'within' | 'moved' | 'unknown' | 'prompt' | 'line' | 'long'
+  what?: string
+}
+
+const wordList = (all: string[]) => (all.length > 1 ? `${all.slice(0, -1).join(', ')} and ${all[all.length - 1]}` : all[0])
+
+/** A mark like [footnote 1] as it is, and words in quotes. */
+const quoted = (t: string) => (t.startsWith('[') ? t : `“${clip(t, 80)}”`)
+
+const takeOut = (what: string) => `To take out ${what}, replace the paragraph with its text exactly as it is now, less ${what}.`
+
+function refusal({ why, what = '' }: Refusal): string {
+  const said = quoted(what)
+  const out = takeOut(said)
+  return `Not replaced: ${{
+    missing: 'the document changed meanwhile. Read it again.',
+    place: `${said} is among words that change, and the new text doesn’t say where it goes. Put ${said} where it belongs in the text. ${out}`,
+    words: `${said} is a field or something else that’s made for the document, and would become plain text. Keep ${said} in the new text. ${out}`,
+    within: `${said} is a link or a form control, and the new text has none of its words, so Writan can’t tell where it goes. Keep some of them in the new text. ${out}`,
+    moved: `${said} would be somewhere else or there twice, which Writan can’t do. Keep it where it is among the words, once.`,
+    unknown: `there’s no ${said} in what you’re replacing, and text can’t make one. Leave it out, or read it again for what it has.`,
+    prompt: `${said} is where a form control is still to be filled in. Use edit_form_control.`,
+    line: 'a new paragraph can’t start in the form control there. Keep its text on one line.',
+    long: 'that’s too much text to compare. Replace fewer paragraphs at once.',
+  }[why]}`
+}
+
 /** What a restricted document still takes, for agents. */
 const RESTRICTED: Record<Restriction, string> = {
   readOnly: 'the document is only for reading, but for the parts it leaves open',
@@ -1492,7 +1515,7 @@ const RESTRICTED: Record<Restriction, string> = {
 }
 
 export async function wordTool(e: WordEngine, name: string, args: Args, local: boolean, history?: History): Promise<Answer> {
-  if (name === 'edit_style' || name === 'format_paragraphs' || name === 'edit_list' || name === 'edit_table' || name === 'edit_page_layout' || name === 'set_watermark' || name === 'edit_picture' || name === 'insert_shape' || name === 'edit_form_control' || REFERENCE_NAMES.has(name)) await whileOpen(e, e.loadCommands())
+  if (name === 'edit_style' || name === 'replace_paragraphs' || name === 'format_paragraphs' || name === 'edit_list' || name === 'edit_table' || name === 'edit_page_layout' || name === 'set_watermark' || name === 'edit_picture' || name === 'insert_shape' || name === 'edit_form_control' || REFERENCE_NAMES.has(name)) await whileOpen(e, e.loadCommands())
   // Undoing a change to a header or a box leaves it open, and the tools work in the text.
   if (e.state.textBox) e.run({ cmd: 'leaveTextBox' })
   if (e.state.headerFooter) e.run({ cmd: 'exitHeaderFooter' })
@@ -1573,7 +1596,7 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       const fromN = need(at('from', true), 'from')
       const from = para(paras, fromN)
       const toN = at('to', true) ?? fromN
-      const to = para(paras, toN)
+      para(paras, toN)
       if (toN < fromN) throw new ToolError('to comes before from.')
       // Within one list of paragraphs, as for delete_paragraphs: a range into a table would
       // take the table with it.
@@ -1583,14 +1606,39 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       for (let i = fromN; i < toN; i++) if (!nextTo(paras[i - 1].path, paras[i].path)) throw new ToolError('Something that isn’t a paragraph is among them. Replace the paragraphs around it separately.')
       const lines = newParagraphs(e, args)
       history?.check(fromN, toN, args, 'replaced')
-      // The first keeps its paragraph's style; the rest are what Enter after it gives, as typing
-      // them would make them: body text after a title, not more title.
-      grouped(e, () => {
-        select(e, [from.path, 0], [to.path, to.text.length])
-        e.run({ cmd: 'paste', text: lines.map((l) => l.text).join('\n'), json: null })
-        styleEach(e, fromN, chainStyles(lines, from.next ?? null, nextStyles(e), true))
+      const first = from.path[from.path.length - 1]
+      const draft = {
+        container: from.path.slice(0, -1),
+        from: first,
+        to: first + toN - fromN,
+        shown: paras.slice(fromN - 1, toN).map((p) => objectsIn(e, p)),
+        lines: lines.map((l) => ({ text: l.text, styled: !!l.style })),
+      }
+      const done = grouped(e, () => {
+        const done = e.run<Rewritten | Refusal | null>({ cmd: 'rewriteParagraphs', draft })
+        if (!done || 'why' in done) throw new ToolError(refusal(done ?? { why: 'missing' }))
+        // Paragraphs that were there keep their style, and new ones are what Enter after the one
+        // before gives, as typing them would make them: body text after a title, not more title.
+        const [now, nexts] = [paragraphsOf(e), nextStyles(e)]
+        const block = (i: number) => now.find((p) => samePath(p.path, [...draft.container, i]))
+        let before: { given: string | null; next?: string | null } = { given: null }
+        lines.forEach((line, k) => {
+          const place = done.lines[k]
+          const [a, b] = place ? [block(place[0]), block(place[1])] : []
+          if (!place || !a || !b) return
+          const given = line.style ?? (!place[2] ? null : before.given ? (nexts.get(before.given) ?? before.given) : (before.next ?? null))
+          before = { given, next: a.next }
+          if (!given) return
+          select(e, [a.path, 0], [b.path, b.text.length])
+          e.run({ cmd: 'style', id: given })
+        })
+        return done
       })
-      return { text: 'Replaced.', after: afterParas(e, fromN, fromN + lines.length - 1, history) }
+      const list = (all: string[]) => wordList(all.map(quoted))
+      const kept = done.kept.length ? ` Kept ${list(done.kept)}, which the new text left out. ${takeOut(list(done.kept))}` : ''
+      const floating = done.floating.length ? ` ${list(done.floating)} stayed, as it floats beside the text. edit_picture can delete it.` : ''
+      const gone = done.gone.length ? ` Took out ${list(done.gone)}.` : ''
+      return { text: `Replaced.${kept}${floating}${gone}`, after: afterParas(e, fromN, fromN + done.end - first, history) }
     }
     case 'delete_paragraphs': {
       const fromN = need(at('from', true), 'from')

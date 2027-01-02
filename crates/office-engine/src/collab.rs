@@ -423,6 +423,8 @@ pub struct Replica<S> {
     lost_open: bool,
     /// [`ONE_BY_ONE`], but less in tests.
     work: usize,
+    /// See [`Replica::part`].
+    parted: bool,
 }
 
 impl<S: Step> Replica<S> {
@@ -443,6 +445,7 @@ impl<S: Step> Replica<S> {
             forgotten: 0,
             lost_open: false,
             work: ONE_BY_ONE,
+            parted: false,
         }
     }
 
@@ -473,13 +476,16 @@ impl<S: Step> Replica<S> {
     pub fn made_with(&mut self, steps: impl IntoIterator<Item = (S, Did)>) {
         for (s, did) in steps {
             self.cuts.note(did);
-            if let Some(last) = self.outbox.last_mut() {
-                if last.absorb(&s) {
-                    continue;
-                }
+            if !std::mem::take(&mut self.parted) && self.outbox.last_mut().is_some_and(|last| last.absorb(&s)) {
+                continue;
             }
             self.outbox.push(s);
         }
+    }
+
+    /// Keeps the next step made here apart from the one before it ([`crate::history::History::part`]).
+    pub fn part(&mut self) {
+        self.parted = true;
     }
 
     /// What was just made undid or redid something.

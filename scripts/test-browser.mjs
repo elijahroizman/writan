@@ -228,6 +228,7 @@ const sharing = [
   ['tests/stress/ui/collab-file.mjs', 4],
   ['tests/stress/ui/agents-batch.mjs', 3],
   ['tests/stress/ui/agents-check.mjs', 3],
+  ['tests/stress/ui/agents-rewrite.mjs', 3],
   ['tests/stress/ui/agents-style-chaining.mjs', 2],
 ]
 const shardArg = process.argv.find((a) => a.startsWith('--shard='))?.slice(8)
