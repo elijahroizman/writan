@@ -83,7 +83,6 @@ try {
   await a.page.waitForFunction(() => window.__docxEditor)
   await a.page.evaluate(() => window.__docxEditor.run({ cmd: 'insertText', text: 'Hello.' }))
   await a.page.getByRole('button', { name: 'Share on your network' }).click()
-  await a.page.getByRole('dialog', { name: 'Share on your network' }).getByRole('button', { name: /^(Save and )?Share$/ }).click()
   await giveName(a.page, 'Ada')
   const invite = await a.page.getByLabel('Invite link', { exact: true }).inputValue()
   await join(b.page, invite)

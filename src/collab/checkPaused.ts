@@ -49,7 +49,7 @@ async function sayUnsent({ id, name }: { id: string; name: string }) {
     if (!(await collabHooks.goOnKept(id))) showError(`Writan can’t open ${title}.`)
     return
   }
-  await call(answer === 'delete' ? 'shared_kept_close' : 'shared_kept_longer', answer === 'delete' ? { id, forget: true } : { id }).catch((err) => showError(String(err)))
+  await call(answer === 'delete' ? 'shared_kept_close' : 'shared_kept_longer', answer === 'delete' ? { id, forget: true } : { id }).catch((err) => showError(String(err), `Couldn’t ${answer === 'delete' ? 'delete' : 'keep'} your changes to ${title}`))
 }
 
 async function say({ session, name, at, what }: Trouble) {
@@ -72,8 +72,8 @@ async function say({ session, name, at, what }: Trouble) {
       title: `${title} isn’t where it was`,
       message: 'You were sharing it, and its file was moved, renamed or deleted. Writan still has the shared version, with everyone’s changes. Open it to go on sharing, then save it where you want it.',
       buttons: [
-        { label: 'Not Now', value: 'no' },
-        { label: 'Open Shared Version', value: 'open', primary: true },
+        { label: 'Not now', value: 'no' },
+        { label: 'Open shared version', value: 'open', primary: true },
       ],
       cancelValue: 'no',
     })
@@ -88,13 +88,13 @@ async function say({ session, name, at, what }: Trouble) {
       message: at ? `It was never saved. ${at} has it for you, with everyone’s changes. If you delete it, you don’t get it back.` : 'It was never saved. Writan still has it, with everyone’s changes. If you delete it, it’s gone.',
       buttons: [
         { label: 'Delete', value: 'delete', danger: true },
-        { label: 'Not Now', value: 'no' },
+        { label: 'Not now', value: 'no' },
         { label: 'Open', value: 'open', primary: true },
       ],
       cancelValue: 'no',
     })
     if (answer === 'open') await collabHooks.goOnApart(session)
-    if (answer === 'delete') await call('collab_answer_paused', { session, delete: true }).catch((err) => showError(String(err)))
+    if (answer === 'delete') await call('collab_answer_paused', { session, delete: true }).catch((err) => showError(String(err), 'Couldn’t delete the shared version'))
     return
   }
   const answer = await showDialog({
@@ -107,10 +107,10 @@ async function say({ session, name, at, what }: Trouble) {
     buttons: [
       { label: 'Delete', value: 'delete', danger: true },
       { label: 'Keep', value: 'keep', ...(title ? {} : { primary: true }) },
-      ...(title ? [{ label: 'Open Shared Version', value: 'open', primary: true }] : []),
+      ...(title ? [{ label: 'Open shared version', value: 'open', primary: true }] : []),
     ],
     cancelValue: 'keep',
   })
   if (answer === 'open') return void (await collabHooks.goOnApart(session))
-  await call('collab_answer_paused', { session, delete: answer === 'delete' }).catch((err) => showError(String(err)))
+  await call('collab_answer_paused', { session, delete: answer === 'delete' }).catch((err) => showError(String(err), 'Couldn’t change the shared version'))
 }

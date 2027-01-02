@@ -58,6 +58,11 @@ const near = (a, b) => a && b && a.every((v, i) => Math.abs(v - b[i]) <= 1)
 const [bx, by] = [96 + 220, 96 + 20]
 await page.mouse.click(...(await point(0, bx + 2, by + 60)).slice(0, 2))
 check('a click selects the box', near(await frame(), [0, bx, by, 160, 80]), JSON.stringify(await frame()))
+await page.evaluate(() => window.__docxEditor.run({ cmd: 'selectAll' }))
+await page.mouse.click(...(await point(0, bx + 2, by + 60)).slice(0, 2), { button: 'right' })
+await page.getByRole('menuitem', { name: /^Cut/ }).waitFor()
+check('so does a right-click, whose menu is then for the box', near(await frame(), [0, bx, by, 160, 80]), JSON.stringify(await frame()))
+await page.keyboard.press('Escape')
 
 // Dragged: the box goes along with the pointer, and the text makes room where it lands.
 const text = page.getByText('First box')

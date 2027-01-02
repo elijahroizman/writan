@@ -1,5 +1,5 @@
 import './settings.css'
-import { Bot, ChevronRight, Monitor, Copy, Download, FlaskConical, FolderOpen, GripVertical, History, Info, Keyboard, MoreHorizontal, Palette, PanelRight, Pencil, Plus, RotateCcw, Save, ScanText, Search, Settings2, Share, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { Bot, ChevronRight, Monitor, Download, FlaskConical, FolderOpen, GripVertical, History, Info, Keyboard, MoreHorizontal, Palette, PanelRight, Plus, RotateCcw, Save, ScanText, Search, Settings2, SlidersHorizontal, X } from 'lucide-react'
 import type { PointerEvent as ReactPointerEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { runCommand } from '../App'
@@ -661,7 +661,7 @@ function DefaultAppsSection() {
     try {
       await makeDefault(ids)
     } catch (err) {
-      await showError(String(err))
+      await showError(String(err), 'Couldn’t make Writan the default')
     } finally {
       setBusy(false)
       refresh()
@@ -673,7 +673,7 @@ function DefaultAppsSection() {
     try {
       await openDefaultAppsSettings()
     } catch (err) {
-      await showError(String(err))
+      await showError(String(err), 'Couldn’t open Windows’ settings')
     } finally {
       setBusy(false)
       refresh()
@@ -839,7 +839,7 @@ function HistoryPage() {
       await clearAllHistory()
       setUsage(0)
     } catch (err) {
-      await showError(String(err))
+      await showError(String(err), 'Couldn’t delete the versions')
     }
   }
   return (
@@ -1096,15 +1096,14 @@ function AppearancePage() {
               <ThemeMenu
                 name={t.name}
                 items={[
-                  ...(t.custom ? [{ label: 'Edit…', icon: <Pencil size={14} />, onSelect: () => useThemeEditor.getState().open(t, true) }] : []),
-                  { label: 'Duplicate and edit…', icon: <Copy size={14} />, onSelect: () => useThemeEditor.getState().open(copyOf(t), false) },
-                  { label: 'Export…', icon: <Share size={14} />, onSelect: () => void exportTheme(t) },
-                  ...(t.published && isTauri && themesDir ? [{ label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealTheme(themesDir, t) }] : []),
+                  ...(t.custom ? [{ label: 'Edit…', onSelect: () => useThemeEditor.getState().open(t, true) }] : []),
+                  { label: 'Duplicate and edit…', onSelect: () => useThemeEditor.getState().open(copyOf(t), false) },
+                  { label: 'Export…', onSelect: () => void exportTheme(t) },
+                  ...(t.published && isTauri && themesDir ? [{ label: revealLabel, onSelect: () => void revealTheme(themesDir, t) }] : []),
                   ...(t.custom || (t.published && isTauri)
                     ? [
                         {
                           label: 'Delete',
-                          icon: <Trash2 size={14} />,
                           danger: true,
                           onSelect: () => void deleteTheme(t, remove),
                         },

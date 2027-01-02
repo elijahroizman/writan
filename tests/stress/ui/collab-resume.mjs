@@ -46,7 +46,6 @@ try {
   await open(a.page, file)
   await a.page.waitForFunction(() => window.__docxEditor)
   await a.page.getByRole('button', { name: 'Share', exact: true }).click()
-  await a.page.getByRole('dialog', { name: 'Share' }).getByRole('button', { name: /Share$/ }).last().click()
   await named(a.page, 'Ada')
   check('the host shares', await live(a.page))
   await a.page.getByText('Closing the document pauses sharing until you open it again.').waitFor()

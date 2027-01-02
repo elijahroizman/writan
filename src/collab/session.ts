@@ -14,7 +14,7 @@
 import { stripExtension } from '../lib/kinds'
 import { base64ToBytes, bytesToBase64 } from '../lib/base64'
 import { convertedFrom } from '../lib/oldFormats'
-import { confirmDialog, isTauri, isWeb, readFile, showMessage } from '../lib/platform'
+import { confirmDialog, isTauri, isWeb, notifyAway, readFile, showMessage } from '../lib/platform'
 import { personName, useName } from '../state/name'
 import { changingPassword, collabHooks, digest, diskDigest, getEditor, isLocked, recoveryHooks, useWorkspace, wakeTab } from '../state/workspace'
 import { MAX_CHANGE,
@@ -1022,6 +1022,7 @@ onHostEvents({
     if (!tabId || !now) return
     const others = (now.waiting ?? []).filter((r) => r.request !== req.request)
     update(tabId, { waiting: req.waiting ? [...others, req] : others })
+    if (req.waiting && others.length === (now.waiting ?? []).length) void notifyAway(`${req.name} wants to join`, useWorkspace.getState().tabs.find((t) => t.id === tabId)?.title ?? 'Your shared document')
   },
   heardOf,
 })
@@ -2623,9 +2624,9 @@ async function readyToStop(tabId: string): Promise<boolean> {
   if (!host) return true
   if (!link.engine?.doc.collabPending()) {
     if (!getEditor(tabId)?.refuses?.()) return true
-    return confirmDialog(`The cell you’re typing in doesn’t allow that value, so it hasn’t reached ${host}. To send it, stay and change it first.`, { title: 'Leave without what you’re typing?', okLabel: 'Leave Anyway', danger: true })
+    return confirmDialog(`The cell you’re typing in doesn’t allow that value, so it hasn’t reached ${host}. To send it, stay and change it first.`, { title: 'Leave without what you’re typing?', okLabel: 'Leave anyway', danger: true })
   }
-  return confirmDialog(`Your last changes haven’t reached ${host} yet. If you leave now, they stay only in this copy. ${isWeb ? 'Download' : 'Save'} a copy to keep them.`, { title: 'Leave before your changes are sent?', okLabel: 'Leave Anyway', danger: true })
+  return confirmDialog(`Your last changes haven’t reached ${host} yet. If you leave now, they stay only in this copy. ${isWeb ? 'Download' : 'Save'} a copy to keep them.`, { title: 'Leave before your changes are sent?', okLabel: 'Leave anyway', danger: true })
 }
 
 // Browser tests can't make QUIC or a WebSocket drop on cue. This does what the drop does in the

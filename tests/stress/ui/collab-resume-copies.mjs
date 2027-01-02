@@ -36,7 +36,6 @@ async function begin(kind, ready) {
   await open(a.page, file)
   await a.page.waitForFunction(ready)
   await a.page.getByRole('button', { name: 'Share', exact: true }).click()
-  await a.page.getByRole('dialog', { name: 'Share' }).getByRole('button', { name: /Share$/ }).last().click()
   await named(a.page, 'Ada')
   await live(a.page)
   await a.page.keyboard.press('Escape')

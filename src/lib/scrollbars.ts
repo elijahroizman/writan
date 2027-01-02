@@ -1,10 +1,11 @@
-// Writan's scrollbars, the same on every system: a slim thumb over the edge of a box, after a Mac's.
+// The scrollbars of the browser version: a slim thumb over the edge of a box, after a Mac's. The app has
+// the system's, set to the kind that floats (`system_scrollbars` in src-tauri/src/window_state.rs).
 //
-// app.css hides the web view's own, and this draws a thumb over the right or bottom edge of a box
-// while it scrolls, or while the pointer is at that edge. The thumb fades out a second later, widens
-// under the pointer, and can be dragged; a click beside it scrolls a page. It takes no room, so a
-// layout is the same width on every system. A Mac's own can't be used there: with a mouse, or set to
-// always show, they're wide gray ones in a gutter, and no theme changes them.
+// A browser's own can be wide gray ones in a gutter, which no theme changes, and a page can't ask for
+// others. app.css hides them, and this draws a thumb over the right or bottom edge of a box while it
+// scrolls, or while the pointer is at that edge. The thumb fades out a second later, widens under the
+// pointer, and can be dragged; a click beside it scrolls a page. It takes no room, so a layout is the
+// same width everywhere.
 //
 // One listener each for scroll and pointer movement on the document serves every box, and a box
 // gets its bars only while they show.

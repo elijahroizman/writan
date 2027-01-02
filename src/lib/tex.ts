@@ -91,7 +91,7 @@ export async function turnOffLatex() {
     const tabs = open.length === 1 ? `“${open[0].title}”` : `${open.length} tabs`
     const ok = await confirmDialog(`LaTeX can’t turn off while ${tabs} ${open.length === 1 ? 'is' : 'are'} open. Writan asks before closing anything with unsaved changes.`, {
       title: `Close ${tabs} and turn off LaTeX?`,
-      okLabel: open.length === 1 ? 'Close Tab' : 'Close Tabs',
+      okLabel: open.length === 1 ? 'Close tab' : 'Close tabs',
     })
     if (!ok) return
     for (const tab of open) if (!(await useWorkspace.getState().closeTab(tab.id))) return

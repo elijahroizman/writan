@@ -107,7 +107,7 @@ try {
   check('Lee leaves in the panel, and Tom has it', (await settled(() => tom.share(), (s) => !!s?.keeper && s.status === 'live'))?.keeper === 'Mia')
   check('Lee’s copy stays open', (await tabs(lee.page)).length === 1 && !(await lee.share()))
   await lee.close()
-  if (await lee.page.locator('.dialog').count()) await lee.page.getByRole('button', { name: 'Don’t Save' }).click()
+  if (await lee.page.locator('.dialog').count()) await lee.page.getByRole('button', { name: 'Don’t save' }).click()
   await tom.type('Lee left.')
   await open(mia.page, plan)
   await mia.ready()

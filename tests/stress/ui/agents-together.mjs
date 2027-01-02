@@ -94,8 +94,6 @@ try {
   await a.page.keyboard.press('Enter')
   await a.page.keyboard.type('Budget for the budget review.')
   await a.page.getByRole('button', { name: 'Share on your network' }).click()
-  const panel = a.page.getByRole('dialog', { name: 'Share on your network' })
-  await panel.getByRole('button', { name: /^(Save and )?Share$/ }).click()
   await giveName(a.page, 'Ada')
   const invite = await a.page.getByLabel('Invite link', { exact: true }).inputValue()
   await a.page.keyboard.press('Escape')

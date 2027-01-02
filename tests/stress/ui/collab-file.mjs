@@ -41,7 +41,6 @@ try {
   await a.page.locator('.docx-content-mount').click({ position: { x: 200, y: 120 } })
   await a.page.keyboard.type('Hello.')
   await a.page.getByRole('button', { name: 'Share on your network' }).click()
-  await a.page.getByRole('dialog', { name: 'Share on your network' }).getByRole('button', { name: /^(Save and )?Share$/ }).click()
   await giveName(a.page, 'Ada')
   const invite = await a.page.getByLabel('Invite link', { exact: true }).inputValue()
   await a.page.keyboard.press('Escape')

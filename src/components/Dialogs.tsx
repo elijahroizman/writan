@@ -1,18 +1,18 @@
 import { CircleAlert, Info, TriangleAlert } from 'lucide-react'
 import { useEffect, useRef } from 'react'
-import { answerDialog, useDialogs } from '../lib/dialogs'
+import { answerDialog, TYPING_PAUSE, useDialogs } from '../lib/dialogs'
 import { Button, Modal } from './ui'
 
 const ICONS = { info: Info, warning: TriangleAlert, error: CircleAlert }
 
 let box: HTMLDivElement | null = null
 
-/** How long nobody must have typed before a key answers a dialog that came up by itself. */
-const TYPING_PAUSE = 1000
 /** When the dialog came up, or a key that can't answer it was last pressed. */
 let typedAt = 0
+/** The question whose turn it is, once it's known that the system doesn't show it. */
+const drawn = (s: ReturnType<typeof useDialogs.getState>) => (s.queue[0]?.drawn ? s.queue[0] : undefined)
 useDialogs.subscribe((now, before) => {
-  if (now.queue[0] !== before.queue[0]) typedAt = performance.now()
+  if (drawn(now)?.id !== drawn(before)?.id) typedAt = performance.now()
 })
 
 // Added when this module loads, before any component's own listener, so while a dialog is up
@@ -20,7 +20,7 @@ useDialogs.subscribe((now, before) => {
 window.addEventListener(
   'keydown',
   (e) => {
-    const current = useDialogs.getState().queue[0]
+    const current = drawn(useDialogs.getState())
     if (!current) return
     e.stopImmediatePropagation()
     if (current.unasked) {
@@ -53,7 +53,7 @@ window.addEventListener(
 
 /** The app's own message box (lib/dialogs.ts): the first question in the queue. */
 export function Dialogs() {
-  const current = useDialogs((s) => s.queue[0])
+  const current = useDialogs(drawn)
   const ref = useRef<HTMLDivElement>(null)
 
   useEffect(() => {

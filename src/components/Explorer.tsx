@@ -1,5 +1,5 @@
 import './explorer.css'
-import { ChevronsDownUp, Copy, Folder, FolderOpen, Monitor, MoreHorizontal, RotateCw, Search, X } from 'lucide-react'
+import { Folder, Monitor, MoreHorizontal, Search, X } from 'lucide-react'
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { folderFiles, matchFiles, relativeDir } from '../lib/folderFiles'
 import { kindFromPath } from '../lib/kinds'
@@ -118,8 +118,8 @@ export function Explorer() {
   if (!root) return null
   const menuItems = (entry: DirEntry): MenuEntry[] => [
     ...(!entry.isDir && kindFromPath(entry.name) ? [{ label: 'Open', onSelect: () => void useWorkspace.getState().openPaths([entry.path]) }] : []),
-    ...(isTauri && !isRemotePath(entry.path) ? [{ label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealInFinder(entry.path) }] : []),
-    { label: 'Copy path', icon: <Copy size={14} />, onSelect: () => void navigator.clipboard?.writeText(copyablePath(entry.path)) },
+    ...(isTauri && !isRemotePath(entry.path) ? [{ label: revealLabel, onSelect: () => void revealInFinder(entry.path) }] : []),
+    { label: 'Copy path', onSelect: () => void navigator.clipboard?.writeText(copyablePath(entry.path)) },
   ]
   const remoteRoot = isRemotePath(root)
 
@@ -178,10 +178,10 @@ export function Explorer() {
           anchor={more}
           onClose={() => setMore(null)}
           items={[
-            { label: 'Refresh', icon: <RotateCw size={14} />, onSelect: refresh },
-            { label: 'Collapse all folders', icon: <ChevronsDownUp size={14} />, onSelect: collapseAll },
+            { label: 'Refresh', onSelect: refresh },
+            { label: 'Collapse all folders', onSelect: collapseAll },
             { label: showAll ? 'Show only documents' : 'Show all files', separatorBefore: true, onSelect: () => setShowAll(!showAll) },
-            ...(isTauri && !remoteRoot ? [{ label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealInFinder(root) }] : []),
+            ...(isTauri && !remoteRoot ? [{ label: revealLabel, onSelect: () => void revealInFinder(root) }] : []),
             { label: 'Hide folder sidebar', shortcut: keysFor('toggle-explorer'), separatorBefore: true, onSelect: toggleVisible },
             { label: 'Close folder', onSelect: close },
           ]}

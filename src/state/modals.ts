@@ -98,12 +98,18 @@ export const useVersionHistory = create<{ tabId: string | null; show(tabId: stri
   },
 }))
 
+/** Offers to save a document that has no file yet, for what needs one: its versions. `then` runs once it's saved. */
+export function saveFirst(tabId: string, then: () => void) {
+  void platform.confirmDialog('Writan keeps a version each time you save.', { title: 'Save this document to start its history', okLabel: 'Save…', kind: 'info' }).then(async (ok) => {
+    if (ok && (await useWorkspace.getState().save(tabId)) && useWorkspace.getState().tabs.find((t) => t.id === tabId)?.path) then()
+  })
+}
+
 export function showVersionHistory(tabId = useWorkspace.getState().activeId) {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   if (!tab) return
   if (!tab.path) {
-    void platform.showError('Save this document first. Writan keeps a version each time you save a file.', 'No versions yet')
-    return
+    return saveFirst(tabId, () => showVersionHistory(tabId))
   }
   if (isRemotePath(tab.path) && !isServerPath(tab.path)) {
     void platform.showError('Writan keeps versions only of files on this computer and on servers.', 'No versions here')
@@ -111,7 +117,7 @@ export function showVersionHistory(tabId = useWorkspace.getState().activeId) {
   }
   if (!useSettings.getState().history) {
     void platform
-      .confirmDialog('Version history is off, so Writan isn’t keeping copies when you save. Turn it on?', { okLabel: 'Turn On', kind: 'info' })
+      .confirmDialog('Version history is off, so Writan isn’t keeping copies when you save. Turn it on?', { okLabel: 'Turn on', kind: 'info' })
       .then((ok) => {
         if (!ok) return
         useSettings.getState().setHistory(true)

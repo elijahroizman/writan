@@ -86,4 +86,4 @@ These pages describe the newest code. The newest features reach [nightly builds]
 - [Updates, stable and nightly](updating.md)
 - [FAQ](faq.md)
 - [What Writan can't do yet](limitations.md)
-- Something's wrong? [Report it](https://github.com/elijahroizman/writan/issues/new/choose). For a document that looks wrong, right-click its tab and choose **This document looks wrong…** to send it privately.
+- Something's wrong? [Report it](https://github.com/elijahroizman/writan/issues/new/choose). For a document that looks wrong, choose **This document looks wrong…** in the command palette (⌘K) to send it privately.

@@ -4,7 +4,7 @@
 // light and dark palettes), which themes override.
 
 import { Check, ChevronDown, Copy, FileText } from 'lucide-react'
-import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, InputHTMLAttributes, TextareaHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
+import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, InputHTMLAttributes, TextareaHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode, Ref } from 'react'
 import { createContext, Fragment, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { DocKind } from '../lib/kinds'
@@ -12,6 +12,7 @@ import { KINDS } from '../lib/kinds'
 import { LOGO_PATHS, LOGO_SHADES } from '../lib/logo'
 import { keyLabel } from '../lib/keys'
 import { useModalFocus } from '../lib/modalFocus'
+import { popUpMenu } from '../lib/systemMenu'
 import { isChoice, plainColor, themeChoices, type ThemeColors } from '../lib/themeColors'
 
 /* ───────────────────────── Brand ───────────────────────── */
@@ -376,6 +377,7 @@ export function SelectField({
   onPicked,
   disabled,
   placeholder,
+  testId,
 }: {
   label?: ReactNode
   value: string | null
@@ -385,6 +387,7 @@ export function SelectField({
   onPicked?: () => void
   disabled?: boolean
   placeholder?: string
+  testId?: string
 }) {
   const known = value != null && options.some((o) => o.value === value)
   const select = useRef<HTMLSelectElement>(null)
@@ -409,6 +412,7 @@ export function SelectField({
       {label && <span className="field-label">{label}</span>}
       <select
         ref={select}
+        data-testid={testId}
         value={known ? value! : ''}
         disabled={disabled}
         onKeyDown={(e) => {
@@ -529,19 +533,25 @@ export function normalizeHex(value: string | null | undefined): string | null {
 
 export interface MenuEntry {
   label: string
+  /** What a menu with columns shows. Menus of names have none, as the system's don't. */
   icon?: ReactNode
+  /** Its keys, such as Mod+C. */
   shortcut?: string
   onSelect: () => void
   separatorBefore?: boolean
   danger?: boolean
   disabled?: boolean
-  /** For one that turns something on or off. Picking it leaves the menu open, to change several. */
+  /** For one that's on or off. */
   checked?: boolean
   /** Starts a group under this title. */
   heading?: string
   /** Optional warm-up triggered on pointerdown or after a brief hover/focus dwell. */
   onIntent?: () => void
 }
+
+/** A menu's items in groups, with a line between them. Empty groups are left out. */
+export const inGroups = (groups: readonly (readonly MenuEntry[])[]): MenuEntry[] =>
+  groups.filter((g) => g.length).flatMap((g, at) => g.map((item, i) => ({ ...item, separatorBefore: i ? item.separatorBefore : at > 0 })))
 
 /** The item under or over the one at `at`, in a menu with columns. */
 function nextRow(items: HTMLElement[], at: number, down: boolean) {
@@ -555,26 +565,61 @@ function nextRow(items: HTMLElement[], at: number, down: boolean) {
 /** Whether something is in a `Modal`, so that its menus go over that one. */
 const InModal = createContext(false)
 
-/**
- * A small popover menu anchored to a point or element. With `align: 'end'` its right edge sits at `x`.
- * Pass `opener`, the control that opened it, and the menu takes focus: the first item is focused,
- * Tab closes it, and closing hands focus back to `opener`. Without it focus stays where it was, as
- * the editors' context menus need. Arrow keys, Home and End move between items whenever focus is in the menu.
- * With `columns` the items are a grid of their icons, named when pointed at.
- */
-export function PopoverMenu({
-  anchor,
-  items,
-  onClose,
-  opener,
-  columns,
-}: {
+/** The width of an `IconButton`. */
+const ICON_BUTTON = 28
+
+interface PopoverMenuProps {
   anchor: { x: number; y: number; align?: 'start' | 'end' }
   items: MenuEntry[]
   onClose: () => void
   opener?: HTMLElement | null
   columns?: number
-}) {
+  named?: boolean
+  stays?: boolean
+}
+
+/**
+ * A menu anchored to a point or element. With `align: 'end'` its right edge sits at `x`. In the app
+ * it's the system's own (lib/systemMenu.ts). Writan draws it in a browser, and where the system's
+ * can't do it: `columns` makes the items a grid of their icons, named when pointed at or (`named`) under them, and one that
+ * `stays` is open until it's left, to turn several things on or off.
+ *
+ * Pass `opener`, the control that opened it, and the menu takes focus: the first item is focused,
+ * Tab closes it, and closing hands focus back to `opener`. Without it focus stays where it was, as
+ * the editors' context menus need. Arrow keys, Home and End move between items whenever focus is in the menu.
+ */
+export function PopoverMenu(props: PopoverMenuProps) {
+  const system = !props.columns && !props.stays
+  const [drawn, setDrawn] = useState(!system)
+  const { x, y } = props.anchor
+  const latest = useRef(props)
+  latest.current = props
+  useEffect(() => {
+    if (!system) return
+    let here = true
+    // The system's open from their left edge, so one at a button's right end starts at its left.
+    const left = latest.current.anchor.align === 'end' ? Math.max(0, x - ICON_BUTTON) : x
+    // Not at once: in development, React runs this twice.
+    const opening = window.setTimeout(async () => {
+      const shown = await popUpMenu(latest.current.items, { x: left, y }, (item) => {
+        if (!here) return
+        here = false
+        latest.current.onClose()
+        item.onSelect()
+      })
+      if (!here) return
+      if (shown) latest.current.onClose()
+      else setDrawn(true)
+    })
+    return () => {
+      here = false
+      window.clearTimeout(opening)
+    }
+  }, [x, y, system])
+  return drawn ? <DrawnMenu {...props} /> : null
+}
+
+function DrawnMenu({ anchor, items, onClose, opener, columns, named, stays }: PopoverMenuProps) {
   const ref = useRef<HTMLDivElement>(null)
   const intentTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [pos, setPos] = useState(anchor)
@@ -642,16 +687,22 @@ export function PopoverMenu({
   }, [anchor])
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    // First, and only for the menu: an editor has its own use for Escape.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopPropagation()
+      onClose()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [onClose])
 
   return createPortal(
     <>
       <div className={`menu-backdrop ${over}`} onMouseDown={onClose} onContextMenu={(e) => (e.preventDefault(), onClose())} />
       <div
-        className={`menu ${columns ? 'grid' : ''} ${over}`}
+        className={`menu ${columns ? 'grid' : ''} ${named ? 'named' : ''} ${over}`}
         ref={ref}
         style={{ left: pos.x, top: pos.y, gridTemplateColumns: columns && `repeat(${columns}, 1fr)` }}
         role="menu"
@@ -685,13 +736,13 @@ export function PopoverMenu({
               }
               onClick={() => {
                 clearIntent()
-                if (item.checked === undefined) onClose()
+                if (!stays || item.checked === undefined) onClose()
                 item.onSelect()
               }}
             >
               {item.checked !== undefined && <Check size={14} aria-hidden style={{ visibility: item.checked ? undefined : 'hidden' }} />}
-              {item.icon}
-              {!columns && <span className="label">{item.label}</span>}
+              {columns && item.icon}
+              {(!columns || named) && <span className="label">{item.label}</span>}
               <Kbd keys={item.shortcut} />
             </button>
           </Fragment>
@@ -905,19 +956,20 @@ export function Checkbox({
   )
 }
 
-/** A text input in the field style, with an optional leading icon (a search box, a name). */
-export function TextField({ icon, label, className = '', ...rest }: InputHTMLAttributes<HTMLInputElement> & { icon?: ReactNode; label?: ReactNode }) {
+/** A text input in the field style, with an optional leading icon (a search box, a name) and what comes after the text. */
+export function TextField({ icon, label, suffix, className = '', ...rest }: InputHTMLAttributes<HTMLInputElement> & { icon?: ReactNode; label?: ReactNode; suffix?: string }) {
   return (
     <label className={`field ${className}`}>
       {icon}
       {label && <span className="field-label">{label}</span>}
       <input spellCheck={false} {...rest} />
+      {suffix && <span className="field-suffix">{suffix}</span>}
     </label>
   )
 }
 
 /** A box for a few lines of text, in the field style. */
-export function TextArea({ className = '', ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+export function TextArea({ className = '', ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement> & { ref?: Ref<HTMLTextAreaElement> }) {
   return <textarea className={`text-area ${className}`} rows={2} {...rest} />
 }
 

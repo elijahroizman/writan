@@ -120,7 +120,6 @@ try {
   await panel.waitFor()
   check('the panel says Codex is working in it', (await panel.innerText()).includes('Codex is working in it from this computer.'), await panel.innerText())
   if (shots) await a.page.screenshot({ path: `${shots}/unshared-panel.png` })
-  await panel.getByRole('button', { name: /^(Save and )?Share$/ }).click()
   await giveName(a.page, 'Ada')
   const invite = a.page.getByLabel('Invite link', { exact: true })
   await invite.waitFor()

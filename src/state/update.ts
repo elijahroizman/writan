@@ -87,7 +87,7 @@ const check = () =>
   void withUpdater((m) => m.checkForUpdates()).catch((err) => {
     console.warn('Update check failed', err)
     // The updater didn't load, so nothing will finish the check the panel says is running.
-    if (useUpdate.getState().phase === 'checking' && !updater) useUpdate.setState({ phase: 'error', error: "Couldn't check for updates." })
+    if (useUpdate.getState().phase === 'checking' && !updater) useUpdate.setState({ phase: 'error', error: 'Couldn’t check for updates.' })
   })
 
 export function openUpdatePanel(): void {

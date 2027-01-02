@@ -1,5 +1,6 @@
 // Excel’s inspector with the tabs that Labs turns on. The one without them is in SheetEditor.tsx.
 
+import { CANT_LOAD } from '../../lib/platform'
 import { AlignCenter, AlignLeft, AlignRight, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd, AlignVerticalJustifyStart, ArrowDownAZ, ArrowDownToLine, ArrowDownZA, ArrowLeftToLine, ArrowRightToLine, ArrowUpDown, ArrowUpToLine, Bold, ChartColumn, Funnel, FunnelX, Grid2x2, Image as ImageIcon, Italic, Link, ListTree, Merge, MessageSquarePlus, RotateCw, Shapes as ShapesIcon, Sheet, Shrink, Snowflake, Strikethrough, Subscript, Superscript, Table2, Type, Underline, WrapText } from 'lucide-react'
 import { memo, useMemo, useRef } from 'react'
 import { CheckSection } from '../../check/CheckSection'
@@ -487,7 +488,7 @@ const MakeTableActs = memo(function MakeTableActs({ engine, onRun, onPivot, onSl
         const out = onRun({ cmd: 'createTable', sheet, range }) as { error?: string } | null
         if (out?.error) failed(out.error)
       },
-      () => failed('Check your internet connection and try again.'),
+      () => failed(CANT_LOAD),
     )
   }
   return (

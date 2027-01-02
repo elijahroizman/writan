@@ -264,11 +264,11 @@ function Composer({ label, initial, submit, actions, onSubmit, onDone }: { label
       />
       <span className="annot-note-actions">
         {/* Pressing them mustn't take the focus from the box first, which would keep what's in it. */}
-        <Button variant="primary" disabled={!words} onMouseDown={(e) => e.preventDefault()} onClick={finish}>
-          {submit}
-        </Button>
         <Button onMouseDown={(e) => e.preventDefault()} onClick={cancel}>
           Cancel
+        </Button>
+        <Button variant="primary" disabled={!words} onMouseDown={(e) => e.preventDefault()} onClick={finish}>
+          {submit}
         </Button>
       </span>
     </div>

@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Issues are public, so don't attach a private document. To send one privately, right-click its tab in Writan and choose **This document looks wrong…**.
+        Issues are public, so don't attach a private document. To send one privately, open it in Writan, press Ctrl+K (⌘K on a Mac) and choose **This document looks wrong…**.
   - type: textarea
     id: what
     attributes:

@@ -3,7 +3,7 @@
 import { Plus, Trash2 } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 import { Button, Hint, IconButton, SelectField, TextField } from '../../components/ui'
-import { Dialog } from '../Dialog'
+import { Dialog } from '../../components/Dialog'
 import type { DefinedName, SheetsEngine } from '../../engine/sheets/engine'
 import { useEngineSelector } from '../../engine/selector'
 import { a1 } from '../../engine/sheets/formula'

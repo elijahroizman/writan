@@ -1,11 +1,11 @@
 // The menu beside the inspector's Style list: making, changing, matching and deleting styles.
 
-import { MoreHorizontal, Pencil, Plus, TextSelect, Trash2 } from 'lucide-react'
+import { MoreHorizontal } from 'lucide-react'
 import { lazy, Suspense, useState } from 'react'
 import { IconButton, PopoverMenu } from '../../components/ui'
 import type { StyleDraft, StyleOption } from '../../engine/word/engine'
 import { useDocxEditor } from '../../engine/word/react'
-import { showError } from '../../lib/platform'
+import { CANT_LOAD, showError } from '../../lib/platform'
 
 const StyleDialog = lazy(() => import('./StyleDialog').then((m) => ({ default: m.StyleDialog })))
 
@@ -31,7 +31,7 @@ export function StyleMenu({ value, options }: { value: string | null; options: S
     try {
       await editor.loadCommands()
     } catch {
-      return showError('Check your internet connection and try again.', 'Writan couldn’t load what changes styles')
+      return showError(CANT_LOAD, 'Writan couldn’t load what changes styles')
     }
     if (!editor.disposed && !(bySelection && editor.doc.selection() !== at)) then()
   }
@@ -61,14 +61,14 @@ export function StyleMenu({ value, options }: { value: string | null; options: S
           opener={menu.opener}
           onClose={() => setMenu(null)}
           items={[
-            { label: 'New style…', icon: <Plus size={14} />, onSelect: () => ready(() => setDialog({ id: null })) },
+            { label: 'New style…', onSelect: () => ready(() => setDialog({ id: null })) },
             ...(current
               ? [
-                  { label: 'Edit style…', icon: <Pencil size={14} />, onSelect: () => ready(() => setDialog({ id: current.styleId })) },
-                  { label: 'Update to match selection', icon: <TextSelect size={14} />, onSelect: () => change({ id: current.styleId, take: 'look' }) },
+                  { label: 'Edit style…', onSelect: () => ready(() => setDialog({ id: current.styleId })) },
+                  { label: 'Update to match selection', onSelect: () => change({ id: current.styleId, take: 'look' }) },
                 ]
               : []),
-            ...(current?.custom ? [{ label: 'Delete style', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => change({ id: current.styleId, delete: true }) }] : []),
+            ...(current?.custom ? [{ label: 'Delete style', danger: true, separatorBefore: true, onSelect: () => change({ id: current.styleId, delete: true }) }] : []),
           ]}
         />
       )}

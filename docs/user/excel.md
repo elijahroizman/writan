@@ -33,7 +33,7 @@ Merging keeps only the content of the top-left cell. Writan asks first when othe
 
 ## Change rows and columns
 
-Right-click a heading to insert, delete, hide or [group](excel-data.md#group-rows-and-columns) rows or columns. A double line between headings marks hidden ones. To show them, select the headings on both sides, right-click them and pick **Show hidden rows** or **Show hidden columns**.
+Right-click a heading to insert, delete, hide or [group](excel-data.md#group-rows-and-columns) rows or columns. Select several first to insert as many. A double line between headings marks hidden ones. To show them, select the headings on both sides, right-click them and pick **Show hidden rows** or **Show hidden columns**.
 
 Drag the edge of a heading to resize it. Double-click a column's edge to fit it to its contents.
 

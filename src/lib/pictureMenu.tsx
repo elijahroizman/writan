@@ -1,6 +1,5 @@
 // What a right-click on a picture in a document offers.
 
-import { Copy, Pencil } from 'lucide-react'
 import type { MenuEntry } from '../components/ui'
 import { showError } from './platform'
 
@@ -15,8 +14,8 @@ export interface MenuPicture {
 /** `onEdit` opens it in the Images editor; null for one that can't be. */
 export function pictureItems(picture: MenuPicture, onEdit: (() => void) | null): MenuEntry[] {
   return [
-    { label: 'Copy image', icon: <Copy size={14} />, onSelect: () => void copyPicture(picture) },
-    ...(onEdit ? [{ label: 'Edit image', icon: <Pencil size={14} />, onSelect: onEdit }] : []),
+    { label: 'Copy image', onSelect: () => void copyPicture(picture) },
+    ...(onEdit ? [{ label: 'Edit image', onSelect: onEdit }] : []),
   ]
 }
 
@@ -42,6 +41,6 @@ async function copyPicture({ bytes, name, crop = [0, 0, 0, 0] }: MenuPicture) {
     // Safari wants the item now, with the data still coming.
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': png() })])
   } catch {
-    await showError('Writan couldn’t copy this picture.')
+    await showError('Writan can’t read it, or wasn’t let use the clipboard.', 'Couldn’t copy the picture')
   }
 }

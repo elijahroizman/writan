@@ -6,7 +6,7 @@ import { IconButton, NumberField, Segmented, SelectField, TextField } from '../.
 import type { ParaIndents, StyleAnswer, StyleDraft, StyleLook, StyleOption, WordEngine } from '../../engine/word/engine'
 import { LINE_SPACINGS, useFontFamily, useThemeColors } from '../../engine/word/react'
 import { ColorDots, TEXT_COLORS, Tools } from '../blocks'
-import { Dialog } from '../Dialog'
+import { Dialog } from '../../components/Dialog'
 import { IndentFields, LetterSpacing } from './fields'
 import { sortStyles } from './StyleMenu'
 

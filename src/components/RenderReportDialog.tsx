@@ -1,10 +1,10 @@
 import './render-report.css'
-import { FileWarning, Send } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { prepareRenderReport, renderReportZip, REPORT_RETENTION_DAYS, sendRenderReport, type PreparedRenderReport } from '../lib/renderReport'
 import { useRenderReport } from '../state/renderReport'
 import { formatVersionSize } from '../state/modals'
-import { Button, Modal } from './ui'
+import { Dialog } from './Dialog'
+import { TextArea } from './ui'
 
 type Phase =
   | { name: 'preparing' }
@@ -54,86 +54,53 @@ export function RenderReportDialog() {
   const ready = phase.name === 'ready' || phase.name === 'sending' || (phase.name === 'error' && !!phase.report)
   const report = 'report' in phase ? phase.report : undefined
 
+  const sent = phase.name === 'sent'
+  const sending = phase.name === 'sending'
+
   return (
-    <Modal placement="center" dim="light" layer="dialog" onClose={dismiss}>
-      <div className="render-report-dialog" role="dialog" aria-modal="true" aria-labelledby="render-report-title">
-        <div className="render-report-head">
-          <FileWarning size={20} />
-          <div>
-            <h2 id="render-report-title">This document looks wrong</h2>
-            <p className="muted">Send Writan’s developer a copy so the rendering bug can be reproduced.</p>
+    <Dialog
+      title={sent ? 'Report sent' : 'This document looks wrong'}
+      hint={sent || ready ? undefined : phase.name === 'preparing' ? 'Preparing a preview…' : undefined}
+      className="render-report-dialog"
+      size={sent ? '' : 'large'}
+      escape={!sending}
+      enter={false}
+      ready={phase.name !== 'preparing' && !sending}
+      cancel={!sent && !sending}
+      error={phase.name === 'error' ? phase.message : null}
+      save={sent ? 'Done' : sending ? 'Sending…' : phase.name === 'error' ? 'Try again' : 'Send report'}
+      onSave={() => {
+        if (sent) close()
+        else if (report) void send(report)
+        else setAttempt((count) => count + 1)
+      }}
+      onClose={dismiss}
+    >
+      {ready && report && (
+        <>
+          <div className="render-report-preview" tabIndex={0}>
+            <img src={report.screenshotDataUrl} alt={`Screenshot preview of ${report.fileName}`} />
           </div>
-        </div>
-
-        {phase.name === 'preparing' && <p className="render-report-status muted">Preparing a local preview…</p>}
-        {phase.name === 'error' && !phase.report && <p className="render-report-error" role="alert">{phase.message}</p>}
-
-        {ready && report && (
-          <>
-            <div className="render-report-preview" tabIndex={0}>
-              <img src={report.screenshotDataUrl} alt={`Screenshot preview of ${report.fileName}`} />
-            </div>
-            <div className="render-report-facts">
-              <h3>Exactly what will be sent</h3>
-              <ul>
-                <li>
-                  The document file <strong>{report.fileName}</strong> ({formatVersionSize(report.bytes.length)}){report.unprotected && ', without its password'}
-                </li>
-                <li>
-                  This screenshot of the document view ({report.screenshotWidth} × {report.screenshotHeight})
-                </li>
-                <li>Writan’s version, document type, file size, system type and language</li>
-                <li>Your note below</li>
-              </ul>
-              <p>
-                The report goes privately to Writan’s developer and isn’t published. The document and screenshot are deleted after {REPORT_RETENTION_DAYS} days. No folder path or collaborator name is included. This is separate from anonymous usage data, which never includes documents, and nothing has been sent yet.
-              </p>
-            </div>
-            <label className="render-report-note-label">
-              What looks wrong? (optional)
-              <textarea
-                className="render-report-note"
-                value={note}
-                maxLength={1000}
-                rows={3}
-                placeholder="Example: the table columns overlap on page 2"
-                disabled={phase.name === 'sending'}
-                onChange={(event) => setNote(event.target.value)}
-              />
-            </label>
-          </>
-        )}
-
-        {phase.name === 'sent' && (
-          <div className="render-report-sent" role="status">
-            <h3>Report sent</h3>
-            <p>Thank you. It went privately to Writan’s developer, and the document and screenshot are deleted after {REPORT_RETENTION_DAYS} days.</p>
+          <div className="render-report-facts">
+            <h3>Exactly what will be sent</h3>
+            <ul>
+              <li>
+                {report.fileName} ({formatVersionSize(report.bytes.length)}){report.unprotected && ', without its password'}
+              </li>
+              <li>This screenshot of it</li>
+              <li>Writan’s version, the file’s type and size, and your system and its language</li>
+              <li>What you write below</li>
+            </ul>
+            <p>It goes privately to Writan’s developer and is deleted after {REPORT_RETENTION_DAYS} days.</p>
           </div>
-        )}
-        {phase.name === 'error' && phase.report && <p className="render-report-error" role="alert">{phase.message}</p>}
-        {phase.name === 'sending' && <p className="render-report-status muted" role="status">Sending report…</p>}
-
-        <div className="render-report-actions">
-          {phase.name === 'sent' ? (
-            <Button variant="primary" onClick={close}>Done</Button>
-          ) : (
-            <>
-              <Button onClick={dismiss} disabled={phase.name === 'sending'}>Cancel</Button>
-              <Button
-                variant="primary"
-                disabled={phase.name !== 'ready' && phase.name !== 'error'}
-                onClick={() => {
-                  if (report) void send(report)
-                  else setAttempt((count) => count + 1)
-                }}
-              >
-                <Send size={14} />
-                {phase.name === 'error' ? 'Try again' : 'Send report'}
-              </Button>
-            </>
-          )}
-        </div>
-      </div>
-    </Modal>
+          <TextArea className="render-report-note" aria-label="What looks wrong?" placeholder="What looks wrong? For example, the table columns overlap on page 2." value={note} maxLength={1000} rows={3} disabled={sending} onChange={(event) => setNote(event.target.value)} />
+        </>
+      )}
+      {sent && (
+        <p className="render-report-sent" role="status">
+          Thank you. It went privately to Writan’s developer, and is deleted after {REPORT_RETENTION_DAYS} days.
+        </p>
+      )}
+    </Dialog>
   )
 }

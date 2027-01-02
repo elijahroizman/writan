@@ -10,7 +10,7 @@ import { Copy, Printer } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import { CanvasBar, FindBar, Workbench } from '../../components/Workbench'
-import { Section } from '../../components/ui'
+import { inGroups, Section } from '../../components/ui'
 import { Act, ActGrid, InspectorBlocks } from '../blocks'
 import type { ViewMode } from '../../components/ViewSwitch'
 import { nextView, useView, ViewSwitch } from '../../components/ViewSwitch'
@@ -861,11 +861,13 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   }
 
   const onPreviewClick = (e: React.MouseEvent) => {
-    const target = e.target as HTMLElement
-    const link = target.closest('a')
+    const link = (e.target as HTMLElement).closest('a')
     if (!link) return
-    const href = link.getAttribute('href') ?? ''
     e.preventDefault()
+    openLink(link)
+  }
+  const openLink = (link: HTMLAnchorElement) => {
+    const href = link.getAttribute('href') ?? ''
     if (href.startsWith('#')) {
       previewRef.current?.querySelector(`#${CSS.escape(safeDecodeURI(href.slice(1), decodeURIComponent))}`)?.scrollIntoView({ behavior: 'smooth' })
     } else if (/^(https?:|mailto:)/i.test(href)) {
@@ -891,12 +893,25 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   }
 
   const onPreviewContextMenu = (e: React.MouseEvent) => {
-    const img = (e.target as HTMLElement).closest('img')
-    // One from the web isn't here to copy.
-    if (!img || !/^(data|blob):/i.test(img.src)) return
+    const target = e.target as HTMLElement
+    const img = target.closest('img')
+    const link = target.closest('a')
+    const text = window.getSelection()?.toString() ?? ''
     e.preventDefault()
-    const bytes = async () => new Uint8Array(await (await fetch(img.src)).arrayBuffer())
-    showFloatingMenu({ x: e.clientX, y: e.clientY, items: pictureItems({ bytes, name: '' }, imageEdit(img)) })
+    const bytes = async () => new Uint8Array(await (await fetch(img!.src)).arrayBuffer())
+    showFloatingMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: inGroups([
+        [
+          { label: 'Copy', shortcut: 'Mod+C', disabled: !text, onSelect: () => document.execCommand('copy') },
+          { label: 'Select all', shortcut: 'Mod+A', onSelect: () => articleRef.current && window.getSelection()?.selectAllChildren(articleRef.current) },
+        ],
+        // One from the web isn't here to copy.
+        img && /^(data|blob):/i.test(img.src) ? pictureItems({ bytes, name: '' }, imageEdit(img)) : [],
+        link ? [{ label: 'Open link', onSelect: () => openLink(link) }] : [],
+      ]),
+    })
   }
 
   const editEmbedded = (img: HTMLImageElement, raw: string, start: number, view: EditorView) => {

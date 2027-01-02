@@ -16,8 +16,8 @@ This works for Word, PowerPoint, Excel, CSV, Markdown and text files, and for pi
 ## Convert to another type
 
 1. Right-click the file's tab and choose **Convert file…**. It's in the command palette (⌘K) too.
-2. Choose **Open in tab** or **Save to disk** at the bottom.
-3. Click the type you want.
+2. Pick the type you want, and **Open in a tab** or **Save as a file**.
+3. Click **Convert**.
 
 | From | To |
 | --- | --- |
@@ -32,13 +32,13 @@ This works for Word, PowerPoint, Excel, CSV, Markdown and text files, and for pi
 
 1. Open everything you want in the PDF.
 2. Choose **Bundle open files into one PDF…** in the command palette.
-3. Untick what you don't want and put the rest in order.
+3. Untick what you don't want, put the rest in order, and click **Merge**. **Save PDF…** saves it without opening it.
 
 This takes Word, PowerPoint, Excel, CSV, Markdown, text, picture and PDF files. For a LaTeX document, open its PDF in a tab first.
 
 ## Copy for an AI chat
 
-**Copy as Markdown (for LLMs)** in the command palette copies a document's text, with its headings, lists and tables, ready to paste into a chat. It works for every type except pictures and LaTeX.
+**Copy as Markdown** in the command palette copies a document's text, with its headings, lists and tables, ready to paste into a chat. It works for every type except pictures and LaTeX.
 
 ## Print
 
