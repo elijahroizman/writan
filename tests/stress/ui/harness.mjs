@@ -507,7 +507,6 @@ export async function appPair(name) {
       await open(a.page, file)
       await ready(a.page)
       await a.page.getByRole('button', { name: 'Share', exact: true }).click()
-      await a.page.getByRole('dialog', { name: 'Share' }).getByRole('button', { name: /Share$/ }).last().click()
       await named(a.page, 'Ada')
       await live(a.page)
       await a.page.keyboard.press('Escape')
@@ -735,6 +734,8 @@ export const dialogText = (page) => page.evaluate(() => document.querySelector('
 /** Answers the question for the person's name, which the first click that needs it asks; nothing if they've given one. */
 export async function giveName(page, name) {
   const ask = page.getByRole('dialog', { name: 'What’s your name?' })
+  // Sharing asks a moment after its panel opens, and only the first time.
+  await ask.waitFor({ timeout: 1500 }).catch(() => {})
   if (!(await ask.count())) return
   await ask.getByLabel('Your name').fill(name)
   await ask.getByRole('button', { name: 'Continue' }).click()
@@ -1111,7 +1112,6 @@ export async function appsTogether(name, count) {
       },
       shareIt: async (who) => {
         await page.getByRole('button', { name: 'Share', exact: true }).click()
-        await page.getByRole('dialog', { name: 'Share' }).getByRole('button', { name: 'Share', exact: true }).click()
         await people[i].named(who)
         const ok = await people[i].live()
         await page.keyboard.press('Escape')

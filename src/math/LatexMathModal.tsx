@@ -1,13 +1,12 @@
-import { AlertCircle, Sigma, X } from 'lucide-react'
+import './latex-math.css'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { keyLabel } from '../lib/keys'
+import { Dialog } from '../components/Dialog'
+import { Button, ColorField, NumberField, Segmented, TextArea } from '../components/ui'
 import type { LatexMathSpec } from './latexTag'
 import { normalizeHexColor } from './latexTag'
 import { LATEX_SNIPPETS, latexToOmml, renderLatexToSvg } from './latexMath'
 import { loadMath, mathModule } from './mathEngine'
-
-const COLOR_SWATCHES = ['#000000', '#FFFFFF', '#1E40AF', '#DC2626', '#15803D', '#7C3AED']
 
 function isLightColor(hex: string): boolean {
   const clean = hex.replace(/^#/, '')
@@ -66,18 +65,6 @@ export function LatexMathModal({ open, mode, targetLabel, initialSpec, onClose, 
     })
   }, [open, initialSpec])
 
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, onClose])
-
   const spec: LatexMathSpec = useMemo(
     () => ({
       latex,
@@ -132,314 +119,56 @@ export function LatexMathModal({ open, mode, targetLabel, initialSpec, onClose, 
     }
   }
 
-  const darkPreviewBg = isLightColor(spec.color)
-
-  const fieldStyle: React.CSSProperties = {
-    width: '100%',
-    padding: '8px 10px',
-    borderRadius: 7,
-    border: '1px solid var(--line)',
-    background: 'var(--field)',
-    color: 'var(--fg)',
-    fontSize: 12.5,
-    fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
-    outline: 'none',
-    boxSizing: 'border-box',
-    resize: 'vertical',
-    minHeight: 74,
-    lineHeight: 1.45,
-  }
-
-  const dialog = (
-    <div
-      className="modal-backdrop modal-layer-dialog"
-      role="dialog"
-      aria-modal="true"
-      aria-label={mode === 'edit' ? 'Edit LaTeX math' : 'Insert LaTeX math'}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose()
-      }}
+  return createPortal(
+    <Dialog
+      title={mode === 'edit' ? 'Edit equation' : 'Equation'}
+      size="wide"
+      ownKeys
+      ready={canSubmit}
+      error={submitError}
+      save={busy ? 'Rendering…' : mode === 'edit' ? 'Save' : 'Insert'}
+      onSave={handleSubmit}
+      onClose={onClose}
     >
-      <div
-        style={{
-          width: '100%',
-          maxWidth: 520,
-          borderRadius: 12,
-          border: '1px solid var(--line)',
-          background: 'var(--panel)',
-          color: 'var(--fg)',
-          boxShadow: 'var(--shadow-pop)',
-          overflow: 'hidden',
-          fontFamily: 'var(--font-ui)',
+      <TextArea
+        id="writan-latex-input"
+        ref={inputRef}
+        className="latex-input"
+        aria-label="LaTeX"
+        value={latex}
+        placeholder="\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}"
+        spellCheck={false}
+        onChange={(e) => setLatex(e.target.value)}
+        onKeyDown={(e) => {
+          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+            e.preventDefault()
+            handleSubmit()
+          }
         }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '12px 16px',
-            borderBottom: '1px solid var(--line)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13.5, fontWeight: 600 }}>
-            <Sigma size={15} />
-            <span>{mode === 'edit' ? 'Edit LaTeX equation' : `Insert LaTeX math into ${targetLabel}`}</span>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: 26,
-              height: 26,
-              borderRadius: 6,
-              border: 'none',
-              background: 'transparent',
-              color: 'var(--muted)',
-              cursor: 'pointer',
-            }}
-          >
-            <X size={15} />
-          </button>
-        </div>
-
-        <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-              <label htmlFor="writan-latex-input" style={{ fontSize: 12, fontWeight: 500, color: 'var(--muted)' }}>
-                LaTeX expression
-              </label>
-              <span style={{ fontSize: 11, color: 'var(--faint)' }}>{keyLabel('Mod+Enter')} to {mode === 'edit' ? 'update' : 'insert'}</span>
-            </div>
-            <textarea
-              id="writan-latex-input"
-              ref={inputRef}
-              value={latex}
-              placeholder="e.g. \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}"
-              spellCheck={false}
-              style={fieldStyle}
-              onChange={(e) => setLatex(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                  e.preventDefault()
-                  void handleSubmit()
-                }
-              }}
-            />
-          </div>
-
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-            {LATEX_SNIPPETS.map((s) => (
-              <button
-                key={s.label}
-                type="button"
-                title={s.title}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => insertSnippet(s.insert)}
-                style={{
-                  padding: '3px 8px',
-                  borderRadius: 6,
-                  border: '1px solid var(--line)',
-                  background: 'var(--field)',
-                  color: 'var(--fg)',
-                  fontSize: 11.5,
-                  cursor: 'pointer',
-                }}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
-
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ fontSize: 12, color: 'var(--muted)' }}>Style</span>
-              <div
-                style={{
-                  display: 'inline-flex',
-                  borderRadius: 7,
-                  border: '1px solid var(--line)',
-                  background: 'var(--field)',
-                  padding: 2,
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => setDisplay(false)}
-                  style={{
-                    padding: '3px 9px',
-                    borderRadius: 5,
-                    border: 'none',
-                    background: !display ? 'var(--accent)' : 'transparent',
-                    color: !display ? '#ffffff' : 'var(--fg)',
-                    fontSize: 11.5,
-                    fontWeight: 500,
-                    cursor: 'pointer',
-                  }}
-                >
-                  Inline ($…$)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDisplay(true)}
-                  style={{
-                    padding: '3px 9px',
-                    borderRadius: 5,
-                    border: 'none',
-                    background: display ? 'var(--accent)' : 'transparent',
-                    color: display ? '#ffffff' : 'var(--fg)',
-                    fontSize: 11.5,
-                    fontWeight: 500,
-                    cursor: 'pointer',
-                  }}
-                >
-                  Display ($$…$$)
-                </button>
-              </div>
-            </div>
-
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--muted)' }}>
-              <span>Size</span>
-              <input
-                type="number"
-                min={6}
-                max={144}
-                step={1}
-                value={fontSizePt}
-                onChange={(e) => setFontSizePt(Number(e.target.value) || 12)}
-                style={{
-                  width: 56,
-                  padding: '4px 6px',
-                  borderRadius: 6,
-                  border: '1px solid var(--line)',
-                  background: 'var(--field)',
-                  color: 'var(--fg)',
-                  fontSize: 12,
-                }}
-              />
-              <span>pt</span>
-            </label>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-              <span style={{ fontSize: 12, color: 'var(--muted)' }}>Color</span>
-              {COLOR_SWATCHES.map((sw) => (
-                <button
-                  key={sw}
-                  type="button"
-                  aria-label={`Color ${sw}`}
-                  onClick={() => setColor(sw)}
-                  style={{
-                    width: 18,
-                    height: 18,
-                    borderRadius: '50%',
-                    border: spec.color === sw ? '2px solid var(--accent)' : '1px solid var(--line)',
-                    background: sw,
-                    cursor: 'pointer',
-                    padding: 0,
-                  }}
-                />
-              ))}
-              <input
-                type="color"
-                aria-label="Custom equation color"
-                value={spec.color}
-                onChange={(e) => setColor(e.target.value)}
-                style={{
-                  width: 22,
-                  height: 22,
-                  border: 'none',
-                  background: 'transparent',
-                  padding: 0,
-                  cursor: 'pointer',
-                }}
-              />
-            </div>
-          </div>
-
-          <div
-            data-testid="latex-math-preview"
-            style={{
-              minHeight: 82,
-              maxHeight: 200,
-              overflow: 'auto',
-              borderRadius: 8,
-              border: '1px solid var(--line)',
-              background: darkPreviewBg ? '#18181b' : '#ffffff',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: 14,
-            }}
-          >
-            {!spec.latex.trim() ? (
-              <span style={{ fontSize: 12, color: darkPreviewBg ? '#a1a1aa' : '#71717a' }}>Live equation preview</span>
-            ) : preview?.error ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#dc2626', fontSize: 12 }}>
-                <AlertCircle size={14} />
-                <span>{preview.error}</span>
-              </div>
-            ) : preview?.svg ? (
-              <div dangerouslySetInnerHTML={{ __html: preview.svg }} />
-            ) : null}
-          </div>
-
-          {submitError && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#dc2626', fontSize: 12 }}>
-              <AlertCircle size={14} />
-              <span>{submitError}</span>
-            </div>
-          )}
-        </div>
-
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'flex-end',
-            gap: 8,
-            padding: '10px 16px',
-            borderTop: '1px solid var(--line)',
-          }}
-        >
-          <button
-            type="button"
-            onClick={onClose}
-            style={{
-              padding: '6px 12px',
-              borderRadius: 7,
-              border: '1px solid var(--line)',
-              background: 'transparent',
-              color: 'var(--fg)',
-              fontSize: 12.5,
-              cursor: 'pointer',
-            }}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!canSubmit}
-            onClick={() => void handleSubmit()}
-            style={{
-              padding: '6px 14px',
-              borderRadius: 7,
-              border: 'none',
-              background: canSubmit ? 'var(--accent)' : 'var(--line)',
-              color: canSubmit ? '#ffffff' : 'var(--muted)',
-              fontSize: 12.5,
-              fontWeight: 500,
-              cursor: canSubmit ? 'pointer' : 'not-allowed',
-            }}
-          >
-            {busy ? 'Rendering…' : mode === 'edit' ? 'Update equation' : 'Insert equation'}
-          </button>
-        </div>
+      />
+      <div className="latex-snippets">
+        {LATEX_SNIPPETS.map((s) => (
+          <Button key={s.label} title={s.title} onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet(s.insert)}>
+            {s.label}
+          </Button>
+        ))}
       </div>
-    </div>
+      <div className="grid-2">
+        <Segmented
+          value={display ? 'display' : 'inline'}
+          options={[
+            { value: 'inline', label: 'In the text' },
+            { value: 'display', label: 'On its own line' },
+          ]}
+          onChange={(v) => setDisplay(v === 'display')}
+        />
+        <NumberField label="Size" suffix="pt" min={6} max={144} value={fontSizePt} onCommit={setFontSizePt} />
+      </div>
+      <ColorField label="Color" value={spec.color} onChange={(hex) => setColor(`#${hex}`)} />
+      <div data-testid="latex-math-preview" className={`latex-preview ${isLightColor(spec.color) ? 'dark' : ''}`}>
+        {!spec.latex.trim() ? 'The equation shows here' : preview?.error ? <span className="error">{preview.error}</span> : preview?.svg ? <div dangerouslySetInnerHTML={{ __html: preview.svg }} /> : null}
+      </div>
+    </Dialog>,
+    document.body,
   )
-
-  return createPortal(dialog, document.body)
 }

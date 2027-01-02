@@ -307,7 +307,7 @@ try {
   await open(page, paths['see-through.webp'])
   await page.waitForSelector(`${view} .img-picture`, { timeout: 20000 })
   await page.locator(`${view} .img-toolbar button[title="More"]`).click()
-  const convert = page.locator(`${view} .img-menu-item`).first()
+  const convert = page.locator('.menu .menu-item').first()
   check('a see-through WebP has "Convert to PNG" in its menu', (await convert.textContent()) === 'Convert to PNG', String(await convert.textContent()))
   const tabCount = await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.length)
   await convert.click()

@@ -1,7 +1,7 @@
 // Which functions of Word's engine load on demand (scripts/wasm-tools.mjs, scripts/engine.mjs).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { checkSplit, moveData, onlyThrough } from '../../scripts/wasm-tools.mjs'
+import { addAsyncReset, checkSplit, moveData, onlyThrough } from '../../scripts/wasm-tools.mjs'
 
 const KEY = 'digraph call {\n  subgraph cluster_key {\n    "A" -> "B" [style="filled, rounded", label = "Direct Call"];\n  }\n\n  node [shape=box];\n'
 const node = (name, kind = '') => `  "${name}" [style="filled${kind === 'table' ? ', rounded' : ''}"${kind === 'table' ? '' : `, fillcolor="${kind === 'export' ? 'gray' : 'white'}"`}];\n`
@@ -55,5 +55,56 @@ test('a table that loads on demand is at the same address once the second half s
     const original = new WebAssembly.Instance(new WebAssembly.Module(whole)).exports.m
     assert.ok(Buffer.from(original.buffer).equals(Buffer.from(m.buffer)))
   }
+})
+
+test('addAsyncReset adds an async reset that uses WebAssembly.instantiate and honors canReset', async () => {
+  const js = [
+    'let __wbg_instance_id = 0;',
+    'let cachedUint8ArrayMemory0 = "stale";',
+    'let __wbg_reinit_scheduled = true;',
+    'let wasmModule, wasmInstance, wasm;',
+    'function __wbg_get_imports() { return {}; }',
+    'export function __wbg_reset_state () {',
+    '    __wbg_instance_id++;',
+    '    cachedUint8ArrayMemory0 = null;',
+    '    __wbg_reinit_scheduled = false;',
+    '    wasmInstance = new WebAssembly.Instance(wasmModule, __wbg_get_imports());',
+    '    wasm = wasmInstance.exports;',
+    '    wasm.__wbindgen_start();',
+    '}',
+  ].join('\n')
+  const dts = 'export function __wbg_reset_state(): void;\n'
+  const patched = addAsyncReset(js, dts)
+  assert.match(patched.dts, /export function __wbg_reset_state_async\(canReset\?: \(\) => boolean\): Promise<boolean>;/)
+  assert.match(patched.js, /await WebAssembly\.instantiate\(wasmModule, __wbg_get_imports\(\)\)/)
+
+  // Run the generated function against a real minimal WebAssembly module with an exported start.
+  const minimal = bytes(HEADER, [1, 4, 1, 0x60, 0, 0], [3, 2, 1, 0], [7, 20, 1, 16], '__wbindgen_start', [0, 0], [10, 4, 1, 2, 0, 0x0b])
+  const mod = await WebAssembly.compile(minimal)
+  const run = new Function(
+    'mod',
+    `${patched.js.replace(/export /g, '')}
+     wasmModule = mod;
+     return {
+       resetAsync: __wbg_reset_state_async,
+       state: () => ({ id: __wbg_instance_id, cached: cachedUint8ArrayMemory0, scheduled: __wbg_reinit_scheduled, wasmInstance, wasm }),
+     };`,
+  )(mod)
+
+  // Aborted reset leaves all state untouched.
+  assert.equal(await run.resetAsync(() => false), false)
+  assert.deepEqual(run.state(), { id: 0, cached: 'stale', scheduled: true, wasmInstance: undefined, wasm: undefined })
+
+  // Allowed reset installs a fresh instance and clears caches.
+  assert.equal(await run.resetAsync(() => true), true)
+  const after = run.state()
+  assert.equal(after.id, 1)
+  assert.equal(after.cached, null)
+  assert.equal(after.scheduled, false)
+  assert.ok(after.wasmInstance instanceof WebAssembly.Instance)
+  assert.equal(after.wasm, after.wasmInstance.exports)
+
+  assert.throws(() => addAsyncReset('export function other() {}', dts), /Expected wasm-bindgen __wbg_reset_state/)
+  assert.throws(() => addAsyncReset(js, 'export function other(): void;'), /Expected __wbg_reset_state\(\) declaration/)
 })
 

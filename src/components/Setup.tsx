@@ -356,7 +356,7 @@ function DefaultsRow() {
     try {
       setWindowsNote(await makeDefault(missing.map((k) => k.id)))
     } catch (err) {
-      await showError(String(err))
+      await showError(String(err), 'Couldn’t make Writan the default')
     } finally {
       setBusy(false)
       refresh()

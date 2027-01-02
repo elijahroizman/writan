@@ -531,7 +531,9 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     e.preventDefault()
     if (frames === '[]') return
     e.clipboardData.setData(SLIDES_CLIPBOARD, frames)
-    e.clipboardData.setData('text/plain', engine.elements.filter((x) => st.frames.includes(x.id)).map((x) => x.text).join('\n'))
+    const text = engine.elements.filter((x) => st.frames.includes(x.id)).map((x) => x.text).join('\n')
+    e.clipboardData.setData('text/plain', text)
+    engine.copied = { frames, text }
     rich()
     if (cut) run({ cmd: 'delete' })
   }

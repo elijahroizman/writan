@@ -1,11 +1,11 @@
 // The inspector's Multilevel list button: Word's ways to number a list's levels, and a dialog for one's own.
 
-import { Hash, ListRestart, ListStart, ListTree, Pencil, Plus } from 'lucide-react'
+import { ListTree } from 'lucide-react'
 import { lazy, Suspense, useState } from 'react'
 import { IconButton, PopoverMenu } from '../../components/ui'
 import type { LevelDraft, ListLook, ListStyle, StyleOption } from '../../engine/word/engine'
 import { useDocxEditor, useEditorCommand, useWordSelector } from '../../engine/word/react'
-import { showError } from '../../lib/platform'
+import { CANT_LOAD, showError } from '../../lib/platform'
 import { headings, PRESETS } from './lists'
 
 const ListDialog = lazy(() => import('./ListDialog').then((m) => ({ default: m.ListDialog })))
@@ -26,7 +26,7 @@ export function ListMenu() {
     try {
       await editor.loadCommands()
     } catch {
-      return showError('Check your internet connection and try again.', 'Writan couldn’t load what numbers lists')
+      return showError(CANT_LOAD, 'Writan couldn’t load what numbers lists')
     }
     if (!editor.disposed && editor.doc.selection() === at) then()
   }
@@ -74,12 +74,12 @@ export function ListMenu() {
             ...named.map((s, i) => ({ label: s.name, separatorBefore: !i, onSelect: () => change({ cmd: 'saveList', draft: { style: s.id } }) })),
             ...(inList === 'numbered'
               ? [
-                  { label: 'Restart at 1', icon: <ListRestart size={14} />, separatorBefore: true, onSelect: () => change({ cmd: 'restartList', at: 1 }) },
-                  { label: 'Continue previous list', icon: <ListStart size={14} />, onSelect: () => change({ cmd: 'restartList' }) },
-                  { label: 'Set number…', icon: <Hash size={14} />, onSelect: () => void ready(() => setDialog('number')) },
+                  { label: 'Restart at 1', separatorBefore: true, onSelect: () => change({ cmd: 'restartList', at: 1 }) },
+                  { label: 'Continue previous list', onSelect: () => change({ cmd: 'restartList' }) },
+                  { label: 'Set number…', onSelect: () => void ready(() => setDialog('number')) },
                 ]
               : []),
-            { label: inList ? 'Edit list…' : 'New list…', icon: inList ? <Pencil size={14} /> : <Plus size={14} />, separatorBefore: true, onSelect: () => void ready(() => setDialog('list')) },
+            { label: inList ? 'Edit list…' : 'New list…', separatorBefore: true, onSelect: () => void ready(() => setDialog('list')) },
           ]}
         />
       )}

@@ -85,7 +85,7 @@ try {
         'Page 1 Page 1 ends early because N paragraphs are set to “Keep with next”.',
         'Page 3 Page 3 is blank because of an extra page break.',
         'Page 4 Page 4 ends early because of a page break.',
-        'Page 7 Page 7 is blank because the empty paragraph that has to follow a table didn’t fit on page 6.',
+        'Page 7 Page 7 is blank because the empty paragraph after the table didn’t fit on page 6.',
       ]),
     JSON.stringify(all),
   )

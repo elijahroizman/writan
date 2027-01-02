@@ -4,10 +4,10 @@ Edit a Word document, presentation or workbook with other people at the same tim
 
 ## Share a document
 
-1. Click **Share** in the title bar, then **Share** in the panel. You don't have to save it first.
+1. Click **Share** in the title bar. You don't have to save the document first.
 2. The first time, type the name the others will see. On a Mac, choose **Allow** if macOS asks about your local network.
 3. Give people the six-digit code. For someone without Writan, use **Copy link** instead.
-4. When someone asks to join, click **Let in**, or **Deny** if you don't know them. The code alone lets nobody in.
+4. When someone asks to join, click **Let in**, or **Deny** if you don't know them. The code alone lets nobody in. If you're in another app, a notification tells you.
 
 The code works while you have the document open. **New code** replaces it, and people who are already in stay.
 
@@ -35,8 +35,8 @@ When you close the tab or quit Writan, the others can go on editing without you.
 - When nobody has the app, sharing pauses instead until you open the file again.
 - If whoever has it can't be reached when you're back, you see your last version and can edit it. After a minute you share it again yourself. What they did comes in once their Writan is running, and the document opens there by itself for that.
 - Writan first waits a few seconds for the others' last changes.
-- If you choose **Don't Save**, the file stays as it is. The shared version keeps the changes, so they're back when you open it.
-- If something else changed the file meanwhile, it opens as it is now and isn't shared. **Open Shared Version** opens what the others have, in its own tab.
+- If you choose **Don't save**, the file stays as it is. The shared version keeps the changes, so they're back when you open it.
+- If something else changed the file meanwhile, it opens as it is now and isn't shared. **Open shared version** opens what the others have, in its own tab.
 - If you moved the file, Writan offers the shared version the next time it starts. If you never saved the document, it does so each time, until you open or delete it.
 
 Writan keeps a paused document for 14 days after you last had it open. Then it deletes it if your file has everything in it, and asks you if not.

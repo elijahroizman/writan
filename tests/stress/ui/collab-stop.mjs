@@ -35,7 +35,6 @@ async function shared(make) {
   await start(b.page)
   await make(a.page)
   await a.page.getByRole('button', { name: 'Share on your network' }).click()
-  await a.page.getByRole('dialog', { name: 'Share on your network' }).getByRole('button', { name: /^(Save and )?Share$/ }).click()
   await giveName(a.page, 'Ada')
   const invite = await a.page.getByLabel('Invite link', { exact: true }).inputValue()
   await b.page.getByRole('tab', { name: 'Home' }).click()
@@ -150,7 +149,7 @@ try {
   const ask = guest.locator('.dialog').filter({ hasText: 'haven’t reached Ada' })
   await ask.waitFor()
   const copy = guest.waitForEvent('download', { timeout: 5000 }).catch(() => null)
-  await ask.getByRole('button', { name: 'Save a Copy…' }).click()
+  await ask.getByRole('button', { name: 'Save a copy…' }).click()
   const saved = await copy
   check('it saves a copy', !!saved, saved?.suggestedFilename())
   check('and then the tab closes', (await settled(() => guest.evaluate(() => window.__closed), (c) => c !== null)) === true)

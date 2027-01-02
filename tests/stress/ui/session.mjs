@@ -117,9 +117,9 @@ try {
   await waitStored((d) => d.length === 1 && d[0].id === again.id, 'kept copy follows the second reload')
   const closing = ws((w, i) => w.closeTab(i), again.id)
   await dialog.waitFor({ state: 'visible' })
-  await answer('Don’t Save')
+  await answer('Don’t save')
   await closing
-  await waitStored((d) => d.length === 0, 'Don’t Save drops the kept copy')
+  await waitStored((d) => d.length === 0, 'Don’t save drops the kept copy')
   restored = await reload(1)
   check('a discarded tab stays discarded', restored.length === 1 && restored[0].path === path, JSON.stringify(restored))
 
@@ -136,9 +136,9 @@ try {
   const before = await remembered()
   await page.evaluate(() => window.__fake.emit('tauri://close-requested', null))
   await dialog.waitFor({ state: 'visible' })
-  await answer('Don’t Save')
+  await answer('Don’t save')
   await page.waitForFunction(() => window.__fake.destroyed)
-  await waitStored((d) => d.length === 0, 'quitting after Don’t Save drops the kept copy')
+  await waitStored((d) => d.length === 0, 'quitting after Don’t save drops the kept copy')
   restored = await reload(0)
   check('the launch after quitting has no tabs', restored.length === 0, JSON.stringify(restored))
   const kept = await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.folder')))

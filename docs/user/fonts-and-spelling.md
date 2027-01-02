@@ -23,8 +23,8 @@ An exported PDF contains the fonts you see, so it looks the same on other comput
 
 Misspelled words get a red wavy line wherever you type. Right-click one for corrections, or choose:
 
-- **Ignore Spelling** to leave the word alone until you quit Writan.
-- **Learn Spelling** to add it to your dictionary.
+- **Ignore spelling** to leave the word alone until you quit Writan.
+- **Learn spelling** to add it to your dictionary.
 
 Writan uses your computer's own spell checker and language. In Excel, a cell is checked while you type in it, and formulas aren't. In LaTeX, commands, math and comments are left alone.
 

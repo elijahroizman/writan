@@ -49,6 +49,7 @@ interface Props {
    * same key mounts again (a PDF reloaded in place, like a LaTeX build opened in its own tab).
    */
   positionKey?: string
+  onContextMenu?: (e: React.MouseEvent) => void
   /**
    * New pages are the same document built again. A build that stops early is shorter for a while;
    * the view then goes back to the reader's place once the pages are there again.
@@ -67,7 +68,7 @@ const positions = new Map<string, { index: number; v: number; zoom?: number }>()
 export const openAt = (positionKey: string, index: number, v: number) => void positions.set(positionKey, { index, v })
 
 /** Scrolling, virtualized list of pages with pinch zoom. Only pages near the window exist in the DOM. */
-export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, pages, awake, className, onPageChange, onZoomChange, renderPage, positionKey, rebuilt }, ref) {
+export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, pages, awake, className, onPageChange, onZoomChange, renderPage, positionKey, rebuilt, onContextMenu }, ref) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const [viewport, setViewport] = useState({ width: 0, height: 0 })
@@ -428,7 +429,7 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
   if (awake && viewport.width) for (let i = range[0]; i <= range[1] && i < pages.length; i++) slots.push(i)
 
   return (
-    <div ref={scrollRef} className={`pdf-container ${className ?? ''}`} tabIndex={-1}>
+    <div ref={scrollRef} className={`pdf-container ${className ?? ''}`} tabIndex={-1} onContextMenu={onContextMenu}>
       <div ref={contentRef} className="pdf-pages" style={{ width: layout.width, height: layout.height }}>
         {slots.map((i) => (
           <PageView

@@ -105,6 +105,7 @@ try {
   const menu = page.getByRole('menu')
   const item = (name) => menu.getByRole('menuitemcheckbox', { name, exact: true })
   await provider.click()
+  await menu.waitFor()
   const offered = (await menu.locator('.menu-item').allTextContents()).join()
   check('Settings offers the installed providers', offered === 'Claude Code,Codex,Grok Build,None', offered)
   if (shots) await shot(page, `${shots}/provider-menu.png`)

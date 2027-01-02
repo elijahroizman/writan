@@ -113,7 +113,6 @@ try {
   await a.page.evaluate((bytes) => window.__workspace.useWorkspace.getState().openUnsaved(new Uint8Array(bytes), 'Budget.docx'), bytes)
   await a.page.waitForFunction(() => window.__docxEditor)
   await a.page.getByRole('button', { name: 'Share on your network' }).click()
-  await a.page.getByRole('dialog', { name: 'Share on your network' }).getByRole('button', { name: /^(Save and )?Share$/ }).click()
   await giveName(a.page, 'Ada')
   const invite = a.page.getByRole('textbox', { name: 'Invite link' })
   await invite.waitFor()

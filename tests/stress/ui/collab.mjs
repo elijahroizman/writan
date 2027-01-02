@@ -22,9 +22,7 @@ const bodyText = (page) => page.locator('.docx-pages').innerText()
 
 async function shareActive(page, name) {
   await page.getByRole('button', { name: 'Share on your network' }).click()
-  const panel = page.getByRole('dialog', { name: 'Share on your network' })
-  // A document that isn't saved is saved first: the button says so.
-  await panel.getByRole('button', { name: /^(Save and )?Share$/ }).click()
+  // A document that isn't saved is saved first.
   await giveName(page, name)
   const invite = page.getByLabel('Invite link', { exact: true })
   await invite.waitFor()
@@ -107,7 +105,13 @@ try {
   const stopped = b.page.locator('.collab-banner')
   await stopped.waitFor()
   check('the guest is told sharing stopped', /Sharing has stopped/.test(await stopped.innerText()), await stopped.innerText())
-  check('the bar offers to save a copy', (await stopped.getByRole('button', { name: 'Save a Copy…' }).count()) === 1)
+  check('the bar offers to save a copy', (await stopped.getByRole('button', { name: 'Save a copy…' }).count()) === 1)
+  await a.page.locator('.share-panel').waitFor({ state: 'detached' })
+  const tabOf = (page) => page.evaluate(() => window.__workspace.useWorkspace.getState().activeId)
+  const stoppedTab = await tabOf(a.page)
+  for (const tab of ['home', stoppedTab]) await a.page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), tab)
+  await a.page.waitForTimeout(500)
+  check('and isn’t shared again by going back to its tab', (await a.page.evaluate((id) => !window.__collab.useCollab.getState()[id], stoppedTab)) && (await a.page.locator('.share-panel').count()) === 0)
   check('the guest keeps its copy', await b.page.locator('.docx-pages').isVisible() && (await b.page.locator('.dialog').count()) === 0)
 
   // ── PowerPoint

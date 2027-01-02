@@ -333,6 +333,28 @@ fn inner_size<R: Runtime>(window: &WebviewWindow<R>, frame: &Rect) -> tauri::Res
     })
 }
 
+/// The system's own scrollbars, thin and over the edge of a box, instead of the wide ones a web view
+/// has on Windows, and on a Mac with a mouse. The page draws its own where this doesn't say so
+/// (`src/lib/scrollbars.ts`). On Windows every window needs them: WebView2 refuses one whose settings
+/// differ from the others' on the same data folder.
+pub fn system_scrollbars<'a, R: Runtime, M: Manager<R>>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    #[cfg(windows)]
+    let builder = builder.scroll_bar_style(tauri::webview::ScrollBarStyle::FluentOverlay);
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSString, NSUserDefaults};
+        // For Writan alone. Read when the first scrollbar is drawn.
+        let (thin, key) = ("WhenScrolling", "AppleShowScrollBars");
+        unsafe {
+            NSUserDefaults::standardUserDefaults()
+                .setObject_forKey(Some(&NSString::from_str(thin)), &NSString::from_str(key))
+        };
+    }
+    builder.initialization_script("window.__writanSystemScrollbars = true;")
+}
+
 /// Creates the main window, hidden. `show` gives it its place.
 pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
     let config = app
@@ -343,7 +365,8 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>>
         .find(|w| w.label == "main")
         .ok_or(tauri::Error::WindowNotFound)?;
     let handle = app.clone();
-    let mut builder = WebviewWindowBuilder::from_config(app, config)?.title(crate::identity::APP);
+    let mut builder = system_scrollbars(WebviewWindowBuilder::from_config(app, config)?)
+        .title(crate::identity::APP);
     if crate::identity::DEV_COPY {
         // For a changed interface, which isn't built knowing it (`isDevCopy` in lib/platform.ts).
         builder = builder.initialization_script("window.__writanDevCopy = true;");

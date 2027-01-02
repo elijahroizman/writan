@@ -6,7 +6,7 @@ import { personNamed } from '../../engine/word/names'
 import type { Cited, Source, WordEngine } from '../../engine/word/engine'
 import { showError } from '../../lib/platform'
 import { PickRow } from '../blocks'
-import { Dialog } from '../Dialog'
+import { Dialog } from '../../components/Dialog'
 import { type DialogProps, StyleField } from './References'
 
 /** The everyday kinds of source, with what to ask about each, by Word's names. */

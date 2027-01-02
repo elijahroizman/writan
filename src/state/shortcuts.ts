@@ -58,7 +58,7 @@ const DEFAULTS: ShortcutDef[] = [
   { id: 'convert-file', label: 'Convert file…', group: 'Files and tabs', scope: 'app', keys: '' },
   { id: 'edit-as-word', label: 'Edit PDF as Word document', group: 'Files and tabs', scope: 'app', keys: '' },
   { id: 'ocr-document', label: 'Recognize text (OCR)…', group: 'Files and tabs', scope: 'app', keys: 'Mod+Alt+O' },
-  { id: 'copy-markdown', label: 'Copy as Markdown (for LLMs)', group: 'Files and tabs', scope: 'app', keys: '' },
+  { id: 'copy-markdown', label: 'Copy as Markdown', group: 'Files and tabs', scope: 'app', keys: '' },
   { id: 'export-pdf', label: 'Export as PDF', group: 'Files and tabs', scope: 'app', keys: '' },
   { id: 'bundle-pdf', label: 'Bundle open files into one PDF…', group: 'Files and tabs', scope: 'app', keys: '' },
   { id: 'print', label: 'Print…', group: 'Files and tabs', scope: 'app', keys: 'Mod+P' },

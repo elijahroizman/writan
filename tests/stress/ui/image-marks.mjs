@@ -144,7 +144,7 @@ try {
   // ── Right-click
   await picture.click({ button: 'right', position: { x: 100, y: 100 } })
   const items = await page.locator('.menu .menu-item').allInnerTexts()
-  check('a right-click offers Copy', items.length === 1 && items[0].startsWith('Copy'), items.join())
+  check('a right-click offers Copy', items[0].startsWith('Copy'), items.join())
   await page.keyboard.press('Escape')
 
   // ── Types Writan can't write

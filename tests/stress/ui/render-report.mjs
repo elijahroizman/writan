@@ -32,7 +32,7 @@ async function openDialog(page, { allowError = false } = {}) {
   await page.getByRole('button', { name: /^(Send report|Try again)$/ }).waitFor({ state: 'visible' })
   // The Send button is visible while disabled; the preview means capture and its cleanup finished.
   const preview = page.locator('.render-report-preview img')
-  const error = page.locator('.render-report-error')
+  const error = page.locator('.render-report-dialog [role="alert"]')
   await preview.or(error).waitFor()
   if (!allowError) assert.equal(await error.count(), 0, (await error.allTextContents()).join('\n'))
 }
@@ -69,12 +69,12 @@ try {
 
   await openDialog(page, { allowError: true })
   assert.equal(await sent(page), 0, 'a failed preparation sends nothing')
-  const preparationError = page.locator('.render-report-error')
+  const preparationError = page.locator('.render-report-dialog [role="alert"]')
   await preparationError.waitFor()
   assert.ok((await preparationError.textContent()).includes('The document bytes could not be read.'), 'the preparation failure is shown')
   await page.getByRole('button', { name: 'Try again' }).click()
   await page.locator('.render-report-preview img').waitFor()
-  assert.equal(await page.locator('.render-report-error').count(), 0, 'retry clears the preparation failure')
+  assert.equal(await page.locator('.render-report-dialog [role="alert"]').count(), 0, 'retry clears the preparation failure')
   assert.equal(await sent(page), 0, 'retrying preparation sends nothing')
   check('try again after a preparation failure prepares the preview', true)
 

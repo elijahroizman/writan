@@ -66,7 +66,7 @@ function gapSays(g: PageGap): [string, string] {
       case 'evenPage':
         return [`${blank} the next section starts on an ${g.why === 'oddPage' ? 'odd' : 'even'} page.`, '']
       case 'afterTable':
-        return [`${blank} the empty paragraph that has to follow a table didn’t fit on page ${page - 1}.`, 'Shrink the paragraph']
+        return [`${blank} the empty paragraph after the table didn’t fit on page ${page - 1}.`, 'Shrink the paragraph']
       case 'pageBreak':
         return [`${blank} of an extra page break.`, 'Remove the page break']
       case 'pushedBreak':

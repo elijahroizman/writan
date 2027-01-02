@@ -164,10 +164,10 @@ export async function spellingMenu(word: string, replace: (with_: string) => voi
   const guesses = (await b.suggest(word).catch(() => [] as string[])).slice(0, 6)
   const items: MenuEntry[] = guesses.length
     ? guesses.map((g) => ({ label: g, onSelect: () => replace(g) }))
-    : [{ label: 'No Guesses Found', disabled: true, onSelect: () => {} }]
+    : [{ label: 'No guesses found', disabled: true, onSelect: () => {} }]
   items.push(
     {
-      label: 'Ignore Spelling',
+      label: 'Ignore spelling',
       separatorBefore: true,
       onSelect: () => {
         ignored.add(word)
@@ -175,7 +175,7 @@ export async function spellingMenu(word: string, replace: (with_: string) => voi
       },
     },
     {
-      label: 'Learn Spelling',
+      label: 'Learn spelling',
       onSelect: () => {
         learned.add(word)
         known.set(word, true)

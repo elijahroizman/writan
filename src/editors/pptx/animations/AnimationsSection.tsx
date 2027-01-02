@@ -170,10 +170,7 @@ export function AnimationsSection({ engine, state, onState }: AnimatingProps & {
           opener={menu.opener}
           onClose={() => setMenu(null)}
           items={[
-            ...CLASSES.map(({ value, label }) => {
-              const Icon = ICONS[value]
-              return { label, icon: <Icon size={14} />, onSelect: () => add(value) }
-            }),
+            ...CLASSES.map(({ value, label }) => ({ label, onSelect: () => add(value) })),
             { label: 'Draw a path', separatorBefore: true, onSelect: () => onState({ drawing: { frames, places: null } }) },
           ]}
         />

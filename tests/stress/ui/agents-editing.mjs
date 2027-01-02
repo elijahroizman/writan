@@ -57,8 +57,6 @@ async function mcpClient(agent, clientName) {
 
 async function shareActive(page, name) {
   await page.getByRole('button', { name: 'Share on your network' }).click()
-  const panel = page.getByRole('dialog', { name: 'Share on your network' })
-  await panel.getByRole('button', { name: /^(Save and )?Share$/ }).click()
   await giveName(page, name)
   await page.getByLabel('Invite link', { exact: true }).waitFor()
   await page.keyboard.press('Escape')

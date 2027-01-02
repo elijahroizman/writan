@@ -41,7 +41,7 @@
   padding: 6px;
   gap: 2px;
   border: 0;
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--raised);
   color: var(--fg);
   box-shadow: var(--shadow-pop);
@@ -59,7 +59,7 @@
 .docx-link-popover .docx-hyperlink-popup__url {
   max-width: 220px;
   padding: 0 6px;
-  color: var(--ws-accent);
+  color: var(--accent-ink);
 }
 
 .revision-list {

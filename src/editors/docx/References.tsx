@@ -5,7 +5,7 @@ import { Button, Checkbox, EmptyState, Segmented, SelectField, TextField } from 
 import type { CaptionNumbers, RefItem, RefPart, RefShow, RefTarget, References, WordEngine } from '../../engine/word/engine'
 import { CitationDialog } from './Citations'
 import { PickRow } from '../blocks'
-import { Dialog } from '../Dialog'
+import { Dialog } from '../../components/Dialog'
 import { showError } from '../../lib/platform'
 
 export type ReferenceDialog = 'caption' | 'reference' | 'bookmark' | 'figures' | 'citation' | 'bibliography'

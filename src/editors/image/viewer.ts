@@ -13,7 +13,9 @@ import { getPackMeta } from '../../lib/ocr/catalog'
 import { useOcrPacks } from '../../lib/ocr/packs'
 import { isMac } from '../../lib/platform'
 import { keyLabel } from '../../lib/keys'
+import { inGroups, type MenuEntry } from '../../components/ui'
 import { showFloatingMenu } from '../../lib/floatingMenu'
+import { keysFor } from '../../state/shortcuts'
 import { schedulePrintCleanup } from '../../lib/print'
 import type { IconName } from './icons'
 import { icon } from './icons'
@@ -958,7 +960,11 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     // The text box keeps the web view's own menu, for its spelling and Paste.
     if (!work || draft?.box.contains(e.target as Node)) return
     e.preventDefault()
-    showFloatingMenu({ x: e.clientX, y: e.clientY, items: [{ label: 'Copy', shortcut: keyLabel('Mod+C'), onSelect: () => void copy() }] })
+    showFloatingMenu({ x: e.clientX, y: e.clientY, items: inGroups([
+        [{ label: 'Copy', shortcut: 'Mod+C', onSelect: () => void copy() }],
+        [{ label: 'Turn left', onSelect: () => rotate(-1) }, { label: 'Turn right', onSelect: () => rotate(1) }],
+        moreItems(),
+      ]) })
   })
 
   /** The conversion for each version of the picture (`revision`): reading every pixel takes a moment. */
@@ -1264,23 +1270,16 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     hideBar.appendChild(b)
   }
 
-  const menu = el('div', 'img-menu')
-  menu.hidden = true
-  const menuItem = (label: string, onClick: () => void) => {
-    const item = el('button', 'img-menu-item', label)
-    item.type = 'button'
-    item.addEventListener('click', () => {
-      menu.hidden = true
-      onClick()
-    })
-    menu.appendChild(item)
-    return item
+  /** What isn't on the toolbar. */
+  const moreItems = (): MenuEntry[] => {
+    const to = pictureTarget()
+    return [
+      ...(to ? [{ label: `Convert to ${to.toUpperCase()}`, onSelect: () => void convertCopy() }] : []),
+      { label: 'Show recognized text', onSelect: () => void runOcr() },
+      { label: 'Save as searchable PDF', onSelect: () => void runOcr(true) },
+      { label: 'Print…', shortcut: keysFor('print'), onSelect: () => void print() },
+    ]
   }
-  // Labelled as the menu opens.
-  const convertItem = menuItem('', () => void convertCopy())
-  menuItem('Show Recognized Text', () => void runOcr())
-  menuItem('Save as Searchable PDF', () => void runOcr(true))
-  menuItem('Print…', () => void print())
 
   for (const t of tools) toolbar.appendChild(button(`tool-${t.id}`, t.icon, t.label, () => setTool(t.id)))
   toolbar.append(divider(), button('rotate-left', 'rotateLeft', 'Turn left', () => rotate(-1)), button('rotate-right', 'rotateRight', 'Turn right', () => rotate(1)))
@@ -1293,24 +1292,11 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
   // Not every web view moves the focus to a clicked button. A color is for the text being typed.
   toolbar.addEventListener('pointerdown', (e) => void (swatches.contains(e.target as Node) || finish()))
   swatches.addEventListener('mousedown', (e) => e.preventDefault())
-  toolbar.append(button('copy', 'copy', `Copy (${keyLabel('Mod+C')})`, () => void copy()), button('more', 'more', 'More', toggleMenu))
-  root.appendChild(menu)
-  function toggleMenu() {
-    menu.hidden = !menu.hidden
-    if (!menu.hidden) {
-      const to = pictureTarget()
-      convertItem.hidden = !to
-      if (to) convertItem.textContent = `Convert to ${to.toUpperCase()}`
-    }
-    // Under the button, lined up with its right edge.
+  toolbar.append(button('copy', 'copy', `Copy (${keyLabel('Mod+C')})`, () => void copy()), button('more', 'more', 'More', showMore))
+  function showMore() {
     const at = buttons.get('more')!.getBoundingClientRect()
-    menu.style.left = `${at.right - root.getBoundingClientRect().left}px`
+    showFloatingMenu({ x: at.right, y: at.bottom + 4, align: 'end', items: moreItems() })
   }
-  // Clicking anywhere else closes the menu.
-  const closeMenu = (e: PointerEvent) => {
-    if (!menu.hidden && !menu.contains(e.target as Node) && !buttons.get('more')?.contains(e.target as Node)) menu.hidden = true
-  }
-  document.addEventListener('pointerdown', closeMenu, true)
 
   for (const c of COLORS) {
     const swatch = el('button', 'img-swatch')
@@ -1377,8 +1363,7 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
       e.preventDefault()
       redo()
     } else if (e.key === 'Escape') {
-      if (!menu.hidden) menu.hidden = true
-      else if (selection) cancelSelection()
+      if (selection) cancelSelection()
       else if (picked) {
         picked = null
         drawOverlay()
@@ -1458,7 +1443,6 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     setActive(on) {
       active = on
       if (on) return
-      menu.hidden = true
       finish()
     },
     focus() {
@@ -1474,8 +1458,7 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
       window.clearTimeout(rereadTimer)
       resize.disconnect()
       window.removeEventListener('keydown', onKey)
-      document.removeEventListener('pointerdown', closeMenu, true)
-      if (note) window.clearTimeout(note.timer)
+          if (note) window.clearTimeout(note.timer)
       // Let go of the pixels now rather than whenever the canvases are collected.
       for (const c of [source, work, overlay]) if (c) c.width = c.height = 0
       root.remove()

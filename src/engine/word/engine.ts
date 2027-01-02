@@ -2,6 +2,7 @@
 // inspector read, and what the page view needs to draw. Commands go in; after each one the
 // layout, the selection and the state are brought up to date and subscribers hear about it.
 
+import { CANT_LOAD } from '../../lib/platform'
 import { fontsSettled, preloadFonts, wordHost } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
 import { inCurrentFormat } from '../import/client'
@@ -1017,7 +1018,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
       // What was drawn without its code can have equations, which were waiting to ask for their font.
       if (!this.disposed && this.doc.hasMath()) await giveMathFont(this.module)
     } catch (err) {
-      throw new Error('Something in this document couldn’t be drawn. Check your connection and try again.', { cause: err })
+      throw new Error(`Something in this document couldn’t be drawn. ${CANT_LOAD}`, { cause: err })
     }
     this.onDemandArrived()
     return false

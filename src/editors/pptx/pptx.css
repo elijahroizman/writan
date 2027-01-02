@@ -616,3 +616,22 @@
   width: 16px;
 }
 
+
+/* A layout in the New slide menu (NewSlideMenu.tsx). */
+.layout-picture {
+  width: 100px;
+  height: 56px;
+}
+
+.layout-picture .paper {
+  fill: var(--field);
+  stroke: var(--line);
+}
+
+.layout-picture .title {
+  fill: color-mix(in srgb, var(--fg) 46%, transparent);
+}
+
+.layout-picture .box {
+  fill: color-mix(in srgb, var(--fg) 17%, transparent);
+}

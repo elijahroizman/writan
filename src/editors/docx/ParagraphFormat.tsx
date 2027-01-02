@@ -5,7 +5,7 @@ import { ArrowRightToLine, FoldVertical, Square } from 'lucide-react'
 import { lazy, Suspense, useState, type ReactNode } from 'react'
 import { IconButton } from '../../components/ui'
 import { useDocxEditor } from '../../engine/word/react'
-import { showError } from '../../lib/platform'
+import { CANT_LOAD, showError } from '../../lib/platform'
 import { Tools } from '../blocks'
 import type { Panel } from './ParagraphFormatPanel'
 
@@ -26,7 +26,7 @@ export function ParagraphFormat({ children }: { children?: ReactNode }) {
     try {
       await editor?.loadCommands()
     } catch {
-      return showError('Check your internet connection and try again.', 'Writan couldn’t load these settings')
+      return showError(CANT_LOAD, 'Writan couldn’t load these settings')
     }
     setOpen(panel)
   }

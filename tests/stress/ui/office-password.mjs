@@ -160,7 +160,6 @@ console.log('PASS  its version history opens with the same password, and only on
 
 // ── Not where it would be kept without the password
 await page.getByRole('button', { name: 'Share', exact: true }).click()
-await page.getByRole('dialog', { name: /^Share/ }).getByRole('button', { name: /^(Save and )?Share$/ }).click()
 await giveName(page, 'Ada')
 await page.getByText('Documents with one can’t be shared').waitFor()
 assert.deepEqual((await storage()).previews ?? [], [], 'Home has no preview of it')

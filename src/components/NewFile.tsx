@@ -1,11 +1,11 @@
 import './new-file.css'
-import { X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useNewFile } from '../state/modals'
 import { useEnabledKinds } from '../state/latex'
 import { useWorkspace } from '../state/workspace'
 import { cancelWarm, scheduleWarm, warmEditor } from './editorLoader'
-import { Button, IconButton, Kbd, KindIcon, Modal } from './ui'
+import { Dialog } from './Dialog'
+import { Kbd, KindIcon, TextField } from './ui'
 
 /**
  * ⌘N: pick the kind of file to create, and optionally its name. Arrows and return, or the
@@ -63,54 +63,35 @@ export function NewFilePicker() {
   }, [])
 
   return (
-    <Modal placement="top" dim="light" layer="picker" onClose={close}>
-      <div className="new-file" role="dialog" aria-modal="true" aria-labelledby="new-file-title">
-        <div className="new-file-head">
-          <h2 id="new-file-title">New file</h2>
-          <IconButton label="Close (Esc)" onClick={close}>
-            <X size={15} />
-          </IconButton>
-        </div>
-        <div className="new-file-list" role="listbox" aria-label="Kind" tabIndex={0} ref={list} aria-activedescendant={selected ? `new-${selected.id}` : undefined}>
-          {items.map((k, i) => (
-            <button
-              key={k.id}
-              id={`new-${k.id}`}
-              type="button"
-              role="option"
-              // The arrow keys choose, and Enter makes what they chose, so Tab stops at the list.
-              tabIndex={-1}
-              aria-selected={i === index}
-              aria-label={k.title}
-              title={k.hint}
-              className={`new-file-item ${i === index ? 'on' : ''}`}
-              onMouseEnter={() => setIndex(i)}
-              onPointerDown={() => warmEditor(k.id)}
-              onClick={() => create(k, name)}
-            >
-              <span className="new-file-icon">
-                <KindIcon kind={k.id} size={15} />
-              </span>
-              <span className="new-file-name">{newName(k.title)}</span>
-              <span className="new-file-ext">.{k.ext}</span>
-              {i < 9 && <Kbd keys={String(i + 1)} />}
-            </button>
-          ))}
-        </div>
-        <label className="new-file-field">
-          <input value={name} placeholder={selected?.untitled ?? 'Untitled'} aria-label="Name" spellCheck={false} onChange={(e) => setName(e.currentTarget.value)} />
-          {selected && <span className="new-file-suffix">.{selected.ext}</span>}
-        </label>
-        <div className="new-file-foot">
-          <Button variant="quiet" onClick={close}>
-            Cancel
-          </Button>
-          <Button variant="primary" onClick={() => create(selected, name)}>
-            Create
-          </Button>
-        </div>
+    <Dialog title="New file" className="new-file" escape={false} save="Create" onSave={() => create(selected, name)} onClose={close}>
+      <div className="new-file-list" role="listbox" aria-label="Kind" tabIndex={0} ref={list} aria-activedescendant={selected ? `new-${selected.id}` : undefined}>
+        {items.map((k, i) => (
+          <button
+            key={k.id}
+            id={`new-${k.id}`}
+            type="button"
+            role="option"
+            // The arrow keys choose, and Enter makes what they chose, so Tab stops at the list.
+            tabIndex={-1}
+            aria-selected={i === index}
+            aria-label={k.title}
+            title={k.hint}
+            className={`new-file-item ${i === index ? 'on' : ''}`}
+            onMouseEnter={() => setIndex(i)}
+            onPointerDown={() => warmEditor(k.id)}
+            onClick={() => create(k, name)}
+          >
+            <span className="new-file-icon">
+              <KindIcon kind={k.id} size={15} />
+            </span>
+            <span className="new-file-name">{newName(k.title)}</span>
+            <span className="new-file-ext">.{k.ext}</span>
+            {i < 9 && <Kbd keys={String(i + 1)} />}
+          </button>
+        ))}
       </div>
-    </Modal>
+      <TextField aria-label="Name" value={name} placeholder={selected?.untitled ?? 'Untitled'} suffix={selected && `.${selected.ext}`} onChange={(e) => setName(e.currentTarget.value)} />
+    </Dialog>
   )
 }
 

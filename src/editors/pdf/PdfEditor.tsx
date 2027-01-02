@@ -33,15 +33,16 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { EditorProps } from '../../App'
 import { CanvasBar, FindBar, formatZoom, Workbench, PageColorsButton } from '../../components/Workbench'
 import { Act, ActGrid, Count, InspectorBlocks, Tools } from '../blocks'
+import { OpenFailed } from '../../components/OpenFailed'
 import type { MenuEntry } from '../../components/ui'
 import { PasswordPrompt } from '../../components/PasswordPrompt'
-import { CenterState, IconButton, LinkButton, PopoverMenu, Section, Segmented, Switch } from '../../components/ui'
+import { CenterState, IconButton, inGroups, LinkButton, PopoverMenu, Section, Segmented, Switch } from '../../components/ui'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { useOcrPacks } from '../../lib/ocr/packs'
 import { usePictureDrops } from '../../lib/pictureDrops'
 import * as platform from '../../lib/platform'
 import { keyLabel } from '../../lib/keys'
-import { withKeys } from '../../state/shortcuts'
+import { keysFor, withKeys } from '../../state/shortcuts'
 import { formatVersionSize } from '../../state/modals'
 import { usePdfToWord } from '../../state/pdfToWord'
 import { isOwnFile, registerEditor, saveNear, useWorkspace } from '../../state/workspace'
@@ -252,7 +253,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const [find, setFind] = useState<FindState | null>(null)
   /** The current match: its page and its number there, so it stays put as matches arrive. */
   const [findAt, setFindAt] = useState<{ key: number; n: number } | null>(null)
-  const [menu, setMenu] = useState<{ x: number; y: number; index: number } | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number; index?: number } | null>(null)
   const [selected, setSelected] = useState<{ key: number; id: string } | null>(null)
   const selectedRef = useRef(selected)
   selectedRef.current = selected
@@ -570,7 +571,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       try {
         await fn()
       } catch (err) {
-        if (!isCancelled(err)) await platform.showError(err instanceof Error ? err.message : String(err))
+        if (!isCancelled(err)) await platform.showError(err instanceof Error ? err.message : String(err), 'Couldn’t change the PDF')
       } finally {
         inFlightOpsRef.current = Math.max(0, inFlightOpsRef.current - 1)
         setBusy(false)
@@ -790,7 +791,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       const path = await platform.pickSavePath(name, 'pdf', saveNear(tab))
       if (path) await writeCopy(path, bytes)
     } catch (err) {
-      await platform.showError(String(err))
+      await platform.showError(String(err), 'Couldn’t extract the pages')
     }
   }
 
@@ -805,14 +806,46 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   }
 
   const pageMenu = (index: number): MenuEntry[] => [
-    { label: 'Rotate right', icon: <RotateCw size={14} />, onSelect: () => rotatePage(index, 1) },
-    { label: 'Rotate left', icon: <RotateCcw size={14} />, onSelect: () => rotatePage(index, -1) },
-    { label: 'Duplicate', icon: <Copy size={14} />, onSelect: () => duplicatePage(index), separatorBefore: true },
-    { label: 'Insert blank page after', icon: <FilePlus2 size={14} />, onSelect: () => insertBlank(index) },
-    { label: 'Insert pages from file…', icon: <ArrowDownToLine size={14} />, onSelect: () => void insertFromFile(index) },
-    { label: 'Extract as PDF…', icon: <FileOutput size={14} />, onSelect: () => void extract([index]), separatorBefore: true },
-    ...(pages.length > 1 ? [{ label: 'Delete page', icon: <Trash2 size={14} />, danger: true, onSelect: () => deletePage(index), separatorBefore: true }] : []),
+    { label: 'Rotate right', onSelect: () => rotatePage(index, 1) },
+    { label: 'Rotate left', onSelect: () => rotatePage(index, -1) },
+    { label: 'Duplicate', onSelect: () => duplicatePage(index), separatorBefore: true },
+    { label: 'Insert blank page after', onSelect: () => insertBlank(index) },
+    { label: 'Insert pages from file…', onSelect: () => void insertFromFile(index) },
+    { label: 'Extract as PDF…', onSelect: () => void extract([index]), separatorBefore: true },
+    ...(pages.length > 1 ? [{ label: 'Delete page', danger: true, onSelect: () => deletePage(index), separatorBefore: true }] : []),
   ]
+
+  /** What a right-click on a page offers, for the text or the place that was clicked. */
+  const textMenu = (x: number, y: number): MenuEntry[] => {
+    const sel = selectionRef.current
+    const none = !sel || sel.empty
+    const at = viewer.current?.locate(x, y)
+    const key = at && pages[at.index]?.key
+    return inGroups([
+      [
+        { label: 'Copy', shortcut: 'Mod+C', disabled: none, onSelect: () => (viewer.current?.scroller()?.focus({ preventScroll: true }), document.execCommand('copy')) },
+        { label: 'Select all', shortcut: 'Mod+A', onSelect: () => sel?.selectAll() },
+      ],
+      [
+        { label: 'Highlight', disabled: none, onSelect: () => void highlightSelection() },
+        {
+          label: 'Add comment',
+          shortcut: keysFor('pdf.comment'),
+          onSelect: () => {
+            if (!none) selectTool('comment')
+            else if (at && key != null && mayStart()) placeNote(key, at.x, at.y)
+          },
+        },
+      ],
+    ])
+  }
+  const onPagesMenu = (e: React.MouseEvent) => {
+    // A field or a comment being written keeps the web view's menu, with its spelling.
+    if ((e.target as Element).closest('input, textarea, select, [contenteditable]')) return
+    e.preventDefault()
+    selectionRef.current?.pickAt(e.clientX, e.clientY)
+    setMenu({ x: e.clientX, y: e.clientY })
+  }
 
   // ── Annotations
 
@@ -1327,7 +1360,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       const box = { x: within(at?.x ?? target.width / 2, w, target.width), y: within(at?.y ?? target.height / 2, h, target.height), w, h }
       await createAnnot(target.key, { type: PdfAnnotationSubtype.STAMP, id: '', pageIndex: indexOfKey(key), rect: toRect(box) } as PdfAnnotationObject, bytes, true)
     } catch (err) {
-      await platform.showError(`Couldn’t add that image. ${err instanceof Error ? err.message : ''}`)
+      await platform.showError(err instanceof Error ? err.message : String(err), 'Couldn’t add the picture')
     }
   }
 
@@ -1508,7 +1541,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       const path = await platform.pickSavePath(`${tab.title} (flattened)`, 'pdf', saveNear(tab))
       if (path) await writeCopy(path, bytes)
     } catch (err) {
-      await platform.showError(`Couldn’t make a flattened copy. ${err instanceof Error ? err.message : String(err)}`)
+      await platform.showError(err instanceof Error ? err.message : String(err), 'Couldn’t make a flattened copy')
     }
   }
 
@@ -2364,14 +2397,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     ) : undefined}>
       <div ref={stageRef} className={`pdf-stage tool-${tool} ${hasForm && showFields ? 'show-fields' : ''}`} onFocus={(e) => leaveField(e.target)}>
         {store && (
-          <Viewer ref={viewer} store={store} pages={pages} awake={awake} onPageChange={onPageChange} onZoomChange={onZoomChange} renderPage={renderPage} positionKey={tab.id} />
+          <Viewer ref={viewer} store={store} pages={pages} awake={awake} onPageChange={onPageChange} onZoomChange={onZoomChange} renderPage={renderPage} positionKey={tab.id} onContextMenu={onPagesMenu} />
         )}
       </div>
       {!store && !error && !password && <CenterState spinner />}
       {error && (
-        <CenterState title="Couldn’t open this PDF">
-          <p className="muted">{error}</p>
-        </CenterState>
+        <OpenFailed tabId={tab.id} what="PDF" why={error} />
       )}
       {password && <PasswordPrompt what="PDF" name={tab.title} active={active} retry={password.retry} onSubmit={(pw) => void openWith(pw)} />}
       <FindBar
@@ -2435,7 +2466,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           </IconButton>
         </CanvasBar>
       )}
-      {menu && <PopoverMenu anchor={menu} items={pageMenu(menu.index)} onClose={() => setMenu(null)} />}
+      {menu && <PopoverMenu anchor={menu} items={menu.index === undefined ? textMenu(menu.x, menu.y) : pageMenu(menu.index)} onClose={() => setMenu(null)} />}
       {pad && <SignaturePad kind={pad} onClose={padClosed} />}
     </Workbench>
   )

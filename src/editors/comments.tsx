@@ -57,10 +57,10 @@ export function Composer({ placeholder, submitLabel, initial, onSubmit, onCancel
         }}
       />
       <div className="row">
+        {onCancel && <Button onClick={onCancel}>Cancel</Button>}
         <Button variant="primary" disabled={!text.trim()} onClick={() => void submit()}>
           {submitLabel}
         </Button>
-        {onCancel && <Button onClick={onCancel}>Cancel</Button>}
       </div>
     </div>
   )
