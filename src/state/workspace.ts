@@ -10,7 +10,7 @@ import { markQuit, lastQuit } from '../lib/quitMark'
 import { closeFolderOnQuit, openFolderOf, useFolder } from './folder'
 import { kindEnabled, turnOnLatex } from './latex'
 import { useSettings } from './settings'
-import { copyKeptOut, filesKeptOut, followTabs, moveKeptOut, pruneKeptOut } from './keptOut'
+import { copyKeptOut, followTabs, moveKeptOut, pruneKeptOut } from './keptOut'
 import { track } from './analytics'
 import { recordSave } from '../lib/starPrompt'
 import { showHidden } from './tileFit'
@@ -1174,8 +1174,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             return { id: newId(), kind, title, path, bytes: null, deferred: true, loadId: 0, dirty: false }
           }
           try {
-            const kept = filesKeptOut().length ? await (await import('../lib/keptOutFile')).keptOutFile(path) : undefined
-            if (kept) copyKeptOut({ file: kept }, { file: path })
             if (!deferInactive && isTemplate(path)) return fromTemplate(path, kind, await platform.readFile(path))
             const [bytes, paused] = await Promise.all([platform.readFile(path, { hold: true }), OFFICE.has(kind) && collabHooks.paused(path)])
             const id = newId()

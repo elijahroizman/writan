@@ -54,12 +54,22 @@ export const isFileKeptOut = (path: string | null | undefined) => !!path && !!us
 export const isSessionKeptOut = (id: string | null | undefined) => !!id && !!useKeptOut.getState().kept[sessionKey(id)]
 export const isKeptOut = (tab: Tab) => !!useKeptOut.getState().kept[tabKey(tab.id)] || isFileKeptOut(tab.path)
 
+/** Whether whoever shares a tab's document keeps agents out of it, and not this person. */
+export const isKeptOutByHost = (id: string) => useKeptOut.getState().kept[tabKey(id)] === 'host'
+
+/** The tabs agents are kept out of, also ones that closed. */
+export const tabsKeptOut = () => Object.keys(useKeptOut.getState().kept).flatMap((k) => (k.startsWith('tab:') ? k.slice(4) : []))
+
 /** The files agents are kept out of. */
 export const filesKeptOut = () => Object.keys(useKeptOut.getState().kept).flatMap((k) => (k.startsWith('file:') ? k.slice(5) : []))
 
+/** The last session each open tab's document was shared in: it can go on after its connection is gone. */
+const sessions = new Map<string, string>()
+
 /** What a tab's document is found by. `sessionOf` gives the session it's shared in. */
 const keysOf = (tab: Tab, sessionOf: (tabId: string) => string | undefined) => {
-  const session = sessionOf(tab.id)
+  const session = sessionOf(tab.id) ?? sessions.get(tab.id)
+  if (session) sessions.set(tab.id, session)
   return [tabKey(tab.id), ...(tab.path ? [fileKey(tab.path)] : []), ...(session ? [sessionKey(session)] : [])]
 }
 
@@ -81,6 +91,7 @@ export function letAgentsIn(tab: Tab, on: boolean, tabs: Tab[], sessionOf: (tabI
 export function followTabs(tabs: Tab[], before: Tab[], sessionOf: (tabId: string) => string | undefined) {
   if (!Object.keys(useKeptOut.getState().kept).length) return
   const known = new Set(before.map((t) => t.id))
+  for (const id of sessions.keys()) if (!tabs.some((t) => t.id === id)) sessions.delete(id)
   change((kept) => {
     for (const tab of tabs) {
       const keys = keysOf(tab, sessionOf)

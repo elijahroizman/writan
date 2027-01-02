@@ -15,7 +15,7 @@ import { stripExtension } from '../lib/kinds'
 import { base64ToBytes, bytesToBase64 } from '../lib/base64'
 import { convertedFrom } from '../lib/oldFormats'
 import { confirmDialog, isTauri, isWeb, readFile, showMessage } from '../lib/platform'
-import { isFileKeptOut, isKeptOut, isSessionKeptOut, letAgentsIn, useKeptOut } from '../state/keptOut'
+import { isFileKeptOut, isKeptOut, isKeptOutByHost, isSessionKeptOut, letAgentsIn, useKeptOut } from '../state/keptOut'
 import { personName, useName } from '../state/name'
 import { changingPassword, collabHooks, digest, diskDigest, getEditor, isLocked, recoveryHooks, sessionOf as sessionFor, useWorkspace, wakeTab } from '../state/workspace'
 import { MAX_CHANGE,
@@ -305,7 +305,8 @@ const canHost = (link: Link) => isTauri && link.role === 'guest' && !link.agent 
 /** Whether whoever has the session lets agents into it, for its relay to tell the others. The document's owner
  * says it. Someone who has it for them passes on what they said, if that's known. */
 function letsAgentsIn(link: Link): boolean | undefined {
-  if (link.role !== 'host' && !link.owns) return useCollab.getState()[link.tabId]?.agents
+  // It can have heard that before Writan started again.
+  if (link.role !== 'host' && !link.owns) return useCollab.getState()[link.tabId]?.agents ?? (isKeptOutByHost(link.tabId) ? false : undefined)
   const tab = useWorkspace.getState().tabs.find((t) => t.id === link.tabId)
   // Sharing that goes on says hello before its tab is there.
   return !(tab ? isKeptOut(tab) : isFileKeptOut(link.path) || isSessionKeptOut(link.session))

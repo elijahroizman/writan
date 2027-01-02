@@ -5,7 +5,7 @@
 
 import { KINDS, kindFromPath } from '../../lib/kinds'
 import { savedAs } from '../../lib/oldFormats'
-import { keptOutFile } from '../../lib/keptOutFile'
+import { leadsToKeptOut } from '../../lib/keptOutFile'
 import { pathExists } from '../../lib/platform'
 import { machineName, onMachine, parseRemotePath, remotePath } from '../../lib/remote'
 import { getEditor, tabOpenedFrom, useWorkspace, wakeTab } from '../../state/workspace'
@@ -74,7 +74,7 @@ export async function openDocument(
   const k = kindFromPath(path)
   if (k !== 'docx' && k !== 'pptx' && k !== 'xlsx') throw new ToolError('Agents work on Word documents, presentations and workbooks (.docx, .pptx, .xlsx).')
   if (!(await pathExists(path))) throw new ToolError(`There’s no file at ${asked}.`)
-  if (await keptOutFile(path)) throw new ToolError(KEPT_OUT)
+  if (await leadsToKeptOut(path)) throw new ToolError(KEPT_OUT)
   await workspace.openPaths([path])
   const tab = tabOpenedFrom(path)
   if (!tab) throw new ToolError(`Writan couldn’t open ${asked}.`)

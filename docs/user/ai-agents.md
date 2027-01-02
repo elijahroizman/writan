@@ -37,7 +37,7 @@ It only covers what goes through Writan:
 
 - **An agent that can read your files can still read this one from the disk.** Don't give the agent access to its folder, or [set a password](file-types.md#passwords).
 - What an agent has already read, it keeps.
-- If you move or rename the file outside Writan, or open it on another computer, choose it again there.
+- If you move or rename the file outside Writan, or open it through a link or on another computer, choose it again there.
 - Agents can still see the document's name in the window.
 - People you share it with have a copy of their own, which they can give to an agent in another app. If their Writan is from before this was added, it can still give agents what they select for [Ask at the caret](#ask-at-the-caret) and pictures of its window. While it [has the document for you](sharing.md#close-a-document-you-share), it can let its own agents in.
 - A [changed interface](custom-interface.md) that an agent built can do anything Writan can, this included.

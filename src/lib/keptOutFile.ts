@@ -1,10 +1,11 @@
 import { filesKeptOut, isFileKeptOut } from '../state/keptOut'
 import { sameFile } from './platform'
 
-/** The file agents are kept out of that `path` leads to, also written another way or through a link. */
-export async function keptOutFile(path: string): Promise<string | undefined> {
-  if (isFileKeptOut(path)) return path
-  const files = filesKeptOut()
-  const same = await Promise.all(files.map((file) => sameFile(path, file).catch(() => false)))
-  return files[same.indexOf(true)]
+/** Whether a path that an agent gave is of a file agents are kept out of, also written another way or through a link. */
+export async function leadsToKeptOut(path: string): Promise<boolean> {
+  if (isFileKeptOut(path)) return true
+  // One on a drive that's away takes long to answer, and an agent can't read it from there either.
+  const late = new Promise<false>((r) => setTimeout(r, 3000, false))
+  const same = filesKeptOut().map((file) => Promise.race([sameFile(path, file).catch(() => false), late]))
+  return (await Promise.all(same)).includes(true)
 }

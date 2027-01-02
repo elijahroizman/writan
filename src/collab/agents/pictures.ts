@@ -2,7 +2,7 @@
 // picture, and scaled down when far bigger than the document could show.
 
 import { PICTURE_MIME, sniffPicture } from '../../lib/images/formats'
-import { keptOutFile } from '../../lib/keptOutFile'
+import { leadsToKeptOut } from '../../lib/keptOutFile'
 import { shrinkPicture } from '../../lib/pictures'
 import { fetchBytes, readFile } from '../../lib/platform'
 import { type Args, KEPT_OUT, str, ToolError } from './common'
@@ -17,7 +17,7 @@ export async function pictureBytes(args: Args, local: boolean, what = 'picture')
   const data = str(args, 'data')
   if ((path || url) && !local) throw new ToolError(`Agents on another computer can only send a ${what} as data (base64). path and url are for agents on the computer Writan runs on.`)
   if (path) {
-    if (await keptOutFile(path)) throw new ToolError(KEPT_OUT)
+    if (await leadsToKeptOut(path)) throw new ToolError(KEPT_OUT)
     let bytes: Uint8Array
     try {
       bytes = await readFile(path)

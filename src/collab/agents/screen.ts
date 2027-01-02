@@ -18,13 +18,17 @@ import { findShape, slideIndex } from './slides'
 /** Other people's carets, boxes and name tags aren't part of the document. */
 const PRESENCE = '.peer-caret, .peer-box, .peer-sel, .peer-tags, .peer-dots'
 
-/** Whether something of a document agents are kept out of is on screen: in front, beside it in split view, or quoted
- * in the corner, where changes of this person's that were lost show from any tab. */
+/** Whether something of a document agents are kept out of is on screen: in front, beside it in split view, one of the
+ * pictures its sidebar lists, or quoted in the corner, where changes of this person's that were lost show from any tab. */
 function keptOutShows(): boolean {
   const { activeId, split, tabs } = useWorkspace.getState()
+  const group = tabs.find((t) => t.id === activeId)?.group
   const quoted = (id: string) => !!useLost.getState()[id]?.length || !!useKept.getState()[id]?.length
-  return tabs.some((t) => (t.id === activeId || split?.includes(t.id) || quoted(t.id)) && isKeptOut(t))
+  return tabs.some((t) => (t.id === activeId || split?.includes(t.id) || (group && t.group === group) || quoted(t.id)) && isKeptOut(t))
 }
+
+/** How many pictures are being taken now. */
+let taking = 0
 
 /**
  * What `take`, which pictures the window, gives; null when a document agents are kept out of was on screen
@@ -44,7 +48,10 @@ export async function withoutKeptOut<T>(take: () => Promise<T>): Promise<T | nul
     view.style.setProperty('transition', 'none', 'important')
     view.style.setProperty('opacity', '0', 'important')
   }
-  usePictured.setState({ on: any })
+  if (any) {
+    taking++
+    usePictured.setState({ on: true })
+  }
   try {
     // A window that's hidden, or behind others, may draw nothing, and then what's in it isn't known.
     const drawn = !any || await Promise.race([painted().then(() => true), new Promise<false>((r) => setTimeout(r, 2000, false))])
@@ -54,8 +61,11 @@ export async function withoutKeptOut<T>(take: () => Promise<T>): Promise<T | nul
     return shown ? null : taken
   } finally {
     for (const stop of stops) stop()
-    for (const view of behind) for (const p of ['transition', 'opacity']) view.style.removeProperty(p)
-    usePictured.setState({ on: false })
+    // Another agent's can still be on its way.
+    if (any && !--taking) {
+      for (const view of document.querySelectorAll<HTMLElement>('.view')) for (const p of ['transition', 'opacity']) view.style.removeProperty(p)
+      usePictured.setState({ on: false })
+    }
   }
 }
 

@@ -7,16 +7,18 @@ import { resolve } from 'node:path'
 import { launch, start, open, check, crash, done, settled, shot } from './harness.mjs'
 
 const sample = readFileSync(resolve(import.meta.dirname, '../samples/S2-docx-css-font-names.docx')).toString('base64')
+const PICTURES = ['letter-page.png', 'letter-page-2.png'].map((name) => resolve('/work', name))
+const picture = readFileSync(resolve(import.meta.dirname, '../../fixtures/ocr/letter-page.png')).toString('base64')
 const SECRET = '/work/Secret.docx'
 const OPEN = '/work/Open.docx'
 
 const { browser, page, logs } = await launch({
   viewport: { width: 1100, height: 760 },
-  initArg: [sample, [SECRET, OPEN, '/other/Elsewhere.docx']],
-  init: ([b64, paths]) => {
+  initArg: [[[sample, [SECRET, OPEN, '/other/Elsewhere.docx']], [picture, PICTURES]], SECRET],
+  init: ([files, secret]) => {
     // On disk, also after a reload.
-    for (const path of paths) window.__fake.files.set(path, Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))
-    window.__fake.links.set('/work/Link.docx', paths[0])
+    for (const [b64, paths] of files) for (const path of paths) window.__fake.files.set(path, Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))
+    window.__fake.links.set('/work/Link.docx', secret)
     localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false } }))
     localStorage.getItem('workspace.provider') ?? localStorage.setItem('workspace.provider', 'claude')
     window.__asked = []
@@ -34,11 +36,11 @@ const { browser, page, logs } = await launch({
     const real = window.__TAURI_INTERNALS__.invoke
     window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
       if (cmd === 'window_snapshot') {
+        await window.__meanwhile?.()
         window.__pictured.push({
           previews: [...document.querySelectorAll('.recent-thumb')].map((t) => !!t.querySelector('img')),
           behind: [...document.querySelectorAll('.view[data-active="false"]')].map((v) => getComputedStyle(v).opacity),
         })
-        await window.__meanwhile?.()
       }
       return real(cmd, args, opts)
     }
@@ -157,7 +159,26 @@ try {
   const home = await tool('view_app')
   const [{ previews }] = await pictured()
   check('Home’s picture of it isn’t shown to agents', before === 2 && home.pictures === 1 && previews.filter(Boolean).length === 1, JSON.stringify({ before, home, previews }))
+  // One agent's is done while another's is being taken.
+  await page.evaluate(() => {
+    let first = true
+    window.__meanwhile = () => new Promise((r) => setTimeout(r, first ? ((first = false), 0) : 600))
+  })
+  await Promise.all([tool('view_app'), tool('view_app')])
+  await page.evaluate(() => (window.__meanwhile = null))
+  const both = await pictured()
+  check('nor when two look at once', both.length === 2 && both.every((p) => p.previews.filter(Boolean).length === 1), JSON.stringify(both))
   check('and is back after', (await settled(() => page.locator('.recent-thumb img').count(), (n) => n === 2)) === 2)
+
+  // Pictures opened together are listed beside the one in front.
+  await ws((s, paths) => s.openPaths(paths), PICTURES)
+  await page.locator('.img-picture').first().waitFor()
+  check('view_app shows pictures opened together', (await tool('view_app')).pictures === 1)
+  await ws((s, path) => window.__workspace.letAgentsIn(s.tabs.find((t) => t.path === path), false), PICTURES[1])
+  await activate(await idOf(PICTURES[0]))
+  await pictured()
+  check('and not when agents are kept out of one that’s listed', (await tool('view_app')).error?.includes('on screen') && !(await pictured()).length)
+  await ws((s, path) => s.closeGroup(s.tabs.find((t) => t.path === path).group), PICTURES[0])
 
   // It follows the document
   await ws((s, path) => s.rename({ path }, 'Hidden'), SECRET)
@@ -168,12 +189,6 @@ try {
   check('so does one saved somewhere else, and where it was', (await idOf('/other/Elsewhere.docx')) === secret && (await tool('read_document', { document: secret })).error === REFUSED && (await tool('open_document', { path: '/work/Hidden.docx' })).error === REFUSED)
   await ws((s, id) => s.duplicateTab(id), secret)
   check('and a copy of its tab', (await tool('read_document', { document: await active() })).error === REFUSED)
-  await ws((s, id) => s.closeTab(id), await active())
-
-  // One that the person opens through a link
-  await page.evaluate(() => window.__fake.links.set('/work/Link2.docx', '/work/Hidden.docx'))
-  await open(page, ['/work/Link2.docx'])
-  check('and its file opened through a link', (await tool('read_document', { document: await active() })).error === REFUSED)
   await ws((s, id) => s.closeTab(id), await active())
 
   // Names for new documents

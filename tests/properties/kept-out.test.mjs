@@ -87,6 +87,15 @@ test('a document without a file comes back by its tab or its session', () => {
   assert.equal(out(), 'a-again,b-again')
 })
 
+test('let in again after its sharing broke off, it stays so once that goes on', () => {
+  now(tab('a', '/a.docx'))
+  sessions.a = 's1'
+  keepOut('a')
+  delete sessions.a
+  letIn('a')
+  assert.ok(!k.isSessionKeptOut('s1') && !k.isFileKeptOut('/a.docx'))
+})
+
 test('a host who lets agents in again leaves what this person chose', () => {
   now(tab('a'), tab('b'))
   sessions.a = 's1'

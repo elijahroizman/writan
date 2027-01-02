@@ -10,7 +10,7 @@ import type { SlidesEngine } from '../../engine/slides/engine'
 import type { WordEngine } from '../../engine/word/engine'
 import { stripExtension } from '../../lib/kinds'
 import { onMachine } from '../../lib/remote'
-import { isKeptOut, useKeptOut } from '../../state/keptOut'
+import { isKeptOut, tabsKeptOut, useKeptOut } from '../../state/keptOut'
 import { useWorkspace } from '../../state/workspace'
 import { lostDetail } from '../state'
 import { appliedSeq, attach, clientOf, comings, followAsAgent, inviteOf, keeperOf, leaveAsAgent, nameOf, onApplied, onComing, onOthersChange, openToAgents, SHAREABLE, useCollab, usePresence, type Lost, type Opened, type Peer } from '../session'
@@ -491,7 +491,7 @@ export async function runTool(session: AgentSession, name: string, args: Args, l
   // Some take a second document, as to copy a slide from.
   const named = JSON.stringify(args)
   const still = () => {
-    if (useWorkspace.getState().tabs.some((t) => isKeptOut(t) && named.includes(`"${t.id}"`))) throw new ToolError(KEPT_OUT)
+    if (tabsKeptOut().some((id) => named.includes(`"${id}"`))) throw new ToolError(KEPT_OUT)
   }
   still()
   try {
