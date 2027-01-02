@@ -90,6 +90,18 @@ fn about(v: &SheetsView) -> Vec<String> {
     out
 }
 
+fn note(cell: &str, id: &str) -> CommentOp {
+    CommentOp::Add {
+        row: at(cell).row,
+        col: at(cell).col,
+        note: true,
+        id: id.into(),
+        author: "Ana".into(),
+        date: "2026-01-02T03:04:05Z".into(),
+        text: cell.into(),
+    }
+}
+
 fn shown_all(v: &mut SheetsView) {
     v.clear_filter(0, at("A1")).unwrap();
 }
@@ -189,15 +201,6 @@ fn formats_links_comments_and_rules_land_with_their_cells() {
     v.format(0, range("F11:F12"), &FormatPatch { bold: Some(true), ..Default::default() });
     v.format(0, range("B2:B8"), &FormatPatch { italic: Some(true), ..Default::default() });
     v.set_link(0, range("F11:F13"), Some("https://a.example")).unwrap();
-    let note = |cell: &str, id: &str| CommentOp::Add {
-        row: at(cell).row,
-        col: at(cell).col,
-        note: true,
-        id: id.into(),
-        author: "Ana".into(),
-        date: "2026-01-02T03:04:05Z".into(),
-        text: cell.into(),
-    };
     for (cell, id) in [("F12", "{1}"), ("B3", "{2}"), ("B5", "{3}")] {
         v.comment(0, &note(cell, id)).unwrap();
     }
@@ -303,12 +306,12 @@ fn cut_columns_of_a_filtered_list_move_sideways() {
     v.paste(0, range("C2"), &text, cells);
     assert_eq!((column(&v, "B"), column(&v, "D")), (",,,,,,,".into(), "10,20,30,40,50,60,70,".into()));
     // But not over anything in a hidden row, whatever it is.
-    for what in ["text", "format", "link", "merge"] {
+    for what in ["text", "format", "note", "merge"] {
         let mut v = list();
         match what {
             "text" => v.set_input(0, at("J4"), "hidden"),
             "format" => v.format(0, range("J4"), &FormatPatch { bold: Some(true), ..Default::default() }),
-            "link" => v.set_link(0, range("J4"), Some("https://a.example")).unwrap(),
+            "note" => v.comment(0, &note("J4", "{1}")).unwrap(),
             _ => v.toggle_merge(0, range("J4:K4")),
         }
         let clipboard = cut(&mut v, "B2:B8");
@@ -407,15 +410,22 @@ fn cut_rows_that_were_hidden_stay_with_the_others() {
 /// Where other cells were cut, what's in the same place on another sheet isn't theirs.
 #[test]
 fn rows_cut_in_another_workbook_leave_what_empty_hidden_cells_have() {
-    let (mut from, mut to) = (list(), list());
+    let mut from = list();
     let clipboard = cut(&mut from, "B2:B8");
-    to.clear(0, range("B2:B8"));
-    assert_eq!(stops(&mut to, "B2", &clipboard), None);
-    to.set_link(0, range("B3"), Some("https://a.example")).unwrap();
-    assert_eq!(stops(&mut to, "B2", &clipboard), Some(PasteStop::Filter));
-    // Text leaves it alone.
-    let (text, cells) = clipboard();
-    assert_eq!(to.paste_stops(0, range("B2"), &text, cells.as_ref(), PasteKind::Values), None);
+    for what in ["nothing", "format", "note"] {
+        let mut to = list();
+        to.clear(0, range("B2:B8"));
+        match what {
+            "format" => to.format(0, range("B3"), &FormatPatch { bold: Some(true), ..Default::default() }),
+            "note" => to.comment(0, &note("B3", "{1}")).unwrap(),
+            _ => {}
+        }
+        let stop = (what != "nothing").then_some(PasteStop::Filter);
+        assert_eq!(stops(&mut to, "B2", &clipboard), stop, "{what}");
+        // Values leave it alone.
+        let (text, cells) = clipboard();
+        assert_eq!(to.paste_stops(0, range("B2"), &text, cells.as_ref(), PasteKind::Values), None, "{what}");
+    }
 }
 
 #[test]
