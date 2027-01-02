@@ -502,6 +502,24 @@ fn a_deleted_comment_is_sent_only_once_it_is_back() {
     assert!(remarks(&room.views[1]).is_empty());
 }
 
+/// One that was resolved when it was deleted comes back resolved.
+#[test]
+fn a_deleted_comment_comes_back_resolved() {
+    let mut v = document(&["One two three"]);
+    let id = on_comment(
+        &mut v,
+        serde_json::json!({ "do": "add", "at": { "path": [0], "start": 4, "end": 7 }, "author": "Ada", "date": "2027-01-01T00:00:00Z", "text": "Hm" }),
+        "delete",
+    );
+    on_comment(&mut v, serde_json::json!({ "do": "resolve", "id": id, "on": true }), "resolve");
+    on_comment(&mut v, serde_json::json!({ "do": "delete", "id": id }), "restore");
+    let mut room = share(v, 2);
+    for want in [&["Hm\u{2713}"][..], &["Hm"], &[]] {
+        assert!(step(&mut room, true));
+        assert_eq!(remarks(&room.views[1]), want);
+    }
+}
+
 /// What the file's own comment said is gone with it, so undoing its deletion goes on to the change before.
 #[test]
 fn a_files_comment_that_was_deleted_is_passed_over() {

@@ -36,6 +36,24 @@ fn share(mut v: SheetsView, n: usize) -> TestRoom<SheetsView> {
     room
 }
 
+fn name(v: &mut SheetsView, name: &str, refers: &str) {
+    let to = super::names::Name { name: name.into(), refers: refers.into(), sheet: None };
+    _ = v.set_name(None, Some(to), 0);
+}
+
+/// Moves cells on the first sheet, as cutting and pasting does.
+fn cut(v: &mut SheetsView, from: &str, to: &str) {
+    v.cut(0, range(from), "move".into());
+    let (text, clipboard) = v.copy(0, range(from), Some("move"));
+    v.paste(0, range(to), &text, clipboard);
+}
+
+/// The names, and what tables there are: in the file too, with all that it relates its sheets to.
+fn around(v: &SheetsView) -> Vec<String> {
+    let names = crate::names(&v.doc).iter().map(|n| format!("{}={}", n.name, n.formula));
+    names.chain((0..v.sheets().len()).flat_map(|i| v.tables(i)).map(|t| format!("{} {:?}", t.name, t.range))).collect()
+}
+
 /// Every sheet: its cells, with their formulas and bold, its merged cells, and how high and wide its first rows and
 /// columns are.
 fn looks(v: &SheetsView) -> Vec<String> {
@@ -55,7 +73,7 @@ fn looks(v: &SheetsView) -> Vec<String> {
         let cells: Vec<String> = cells.map(cell).filter(|c| !c.ends_with('=')).collect();
         format!("{} {} {cells:?} {:?} {} {}", s.name, s.hidden, s.merges, s.charts.len(), s.pictures.len())
     };
-    v.sheets().iter().map(sheet).collect()
+    v.sheets().iter().map(sheet).chain(around(v)).chain(chart_refs(v)).collect()
 }
 
 fn agree(room: &TestRoom<SheetsView>) -> Vec<String> {
@@ -134,6 +152,37 @@ const EDITS: &[Edit] = &[
         v.set_input(0, at("A1"), "5");
         v.shift_rows(1, 1, -1);
     }),
+    ("a table", |v| _ = v.create_table(0, range("A1:B3")).unwrap()),
+    ("a table on a new sheet", |v| {
+        v.add_sheet();
+        v.set_input(1, at("A1"), "Name");
+        v.create_table(1, range("A1:B3")).unwrap();
+        v.set_input(1, at("A2"), "Ada");
+    }),
+    ("a chart, then a table", |v| {
+        v.add_chart(0, range("A1:A2"), ChartKind::Column).unwrap();
+        v.create_table(0, range("A1:B3")).unwrap();
+    }),
+    ("a table, then a chart", |v| {
+        v.create_table(0, range("A1:B3")).unwrap();
+        v.add_chart(0, range("A1:A2"), ChartKind::Column).unwrap();
+        v.rename_table("Table1", "Sales").unwrap();
+    }),
+    ("a name", |v| name(v, "Rate", "=Sheet1!$A$2")),
+    ("a sheet's own name", |v| {
+        let to = super::names::Name { name: "Own".into(), refers: "=Sheet1!$A$2".into(), sheet: Some(0) };
+        v.set_name(None, Some(to), 0).unwrap();
+        name(v, "Rate", "=Sheet1!$A$2");
+    }),
+    ("names, and rows", |v| {
+        name(v, "Rate", "=Sheet1!$A$2");
+        v.shift_rows(0, 0, 1);
+        name(v, "Other", "=Sheet1!$B$2");
+    }),
+    ("a chart whose cells were cut", |v| {
+        v.add_chart(0, range("A1:A2"), ChartKind::Column).unwrap();
+        cut(v, "A1:A2", "E1");
+    }),
     ("a hidden sheet", |v| {
         v.add_sheet();
         v.hide_sheet(0, true);
@@ -161,6 +210,7 @@ fn what_was_done_before_sharing_goes_back_and_again() {
         undo_all(&mut room, name);
         assert_eq!(looks(&room.views[1]), was, "{name}");
         assert_eq!(looks(&open(&mut room.views[1])), was, "{name}");
+        room.views.iter_mut().for_each(whole);
     }
 }
 
@@ -348,6 +398,25 @@ fn chart_refs(v: &SheetsView) -> Vec<String> {
     charts.map(|c| format!("{:?} {:?} {:?}", c.kind, c.anchor.from, c.refs().collect::<std::collections::BTreeSet<_>>())).collect()
 }
 
+/// Everything a sheet's parts are related by is there, and everything its markup names.
+fn whole(v: &mut SheetsView) {
+    let bytes = v.save().unwrap();
+    let pkg = office_core::opc::Package::read(&bytes).unwrap();
+    for part in pkg.part_names().filter(|p| p.starts_with("xl/") && p.ends_with(".xml") && !p.contains("_rels")) {
+        let rels = pkg.rels(part).unwrap();
+        for r in rels.0.iter() {
+            assert!(pkg.target(part, r).is_none_or(|t| pkg.has(&t)), "{part} {r:?}");
+        }
+        fn ids(el: &office_core::xml::Element, out: &mut Vec<String>) {
+            out.extend(el.attrs.iter().filter(|a| a.ns.as_deref().is_some_and(|n| n.ends_with("/relationships"))).map(|a| a.value.clone()));
+            el.elements().for_each(|e| ids(e, out));
+        }
+        let mut named = Vec::new();
+        ids(&pkg.xml(part).unwrap().root, &mut named);
+        assert!(named.iter().all(|id| rels.get(id).is_some()), "{part} {named:?} {rels:?}");
+    }
+}
+
 /// Rows and columns that came or went on a sheet with charts, which refer to their cells.
 #[test]
 fn rows_go_back_beside_charts() {
@@ -464,8 +533,10 @@ fn it_goes_back_alone_after_sharing_ends() {
         while v.undo() {}
         assert_eq!((looks(&v), v.undo_stays()), (was.clone(), Stays::Nothing), "{name}");
         assert_eq!(looks(&open(&mut v)), was, "{name}");
+        whole(&mut v);
         while v.redo() {}
         assert_eq!(looks(&v), made, "{name}");
+        whole(&mut v);
     }
 }
 
@@ -511,11 +582,14 @@ fn random_histories_from_before_sharing_go_back_beside_others() {
             seed ^= seed << 17;
             (seed % n as u64) as u32
         };
+        let said = std::cell::RefCell::new(String::new());
         let edit = |v: &mut SheetsView, next: &mut dyn FnMut(usize) -> u32, mine: bool| {
             let n = v.sheets().len();
             let sheet = next(n) as usize;
             let cell = CellRef::new(next(5), next(4));
-            match next(13) {
+            let what = next(16);
+            said.borrow_mut().push_str(&format!("{}{what} on {sheet} at {cell}; ", if mine { "" } else { "Q" }));
+            match what {
                 0..=4 => v.set_input(sheet, cell, if mine { "x" } else { "Q" }),
                 5 => v.set_input(sheet, cell, "=A1"),
                 6 => bold(v, sheet, "A1:B3"),
@@ -524,6 +598,9 @@ fn random_histories_from_before_sharing_go_back_beside_others() {
                 9 if mine => v.shift_cols(sheet, next(3), -1),
                 10 => v.set_column_width(sheet, next(4), Some(50.0 + f64::from(next(50)))),
                 11 if n < 3 => v.add_sheet(),
+                13 if mine => name(v, ["Rate", "Other"][next(2) as usize], &format!("=Sheet1!$A${}", 1 + next(5))),
+                14 if mine => _ = v.create_table(sheet, range(["A1:B3", "C2:D4"][next(2) as usize])),
+                15 if mine => _ = v.add_chart(sheet, range("A1:B3"), ChartKind::Column),
                 12 if n > 1 => v.move_sheet(sheet, next(n) as usize),
                 _ => v.toggle_merge(sheet, range("C1:D2")),
             }
@@ -574,7 +651,7 @@ fn random_histories_from_before_sharing_go_back_beside_others() {
         room.sync();
         agree(&room);
         if !others {
-            assert!(!stayed, "round {round}");
+            assert!(!stayed, "round {round}: {}{:?}", said.borrow(), looks(&room.views[0]));
             assert_eq!(looks(&room.views[0]), was, "round {round}");
         }
         while room.views[0].redo() {}

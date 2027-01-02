@@ -44,6 +44,11 @@ struct At {
     designs: HashMap<String, Pair<Slide>>,
 }
 
+/// Whether two frames are the same, without reading their markup.
+fn as_is(a: &Frame, b: &Frame) -> bool {
+    a == b && a.origin.id() == b.origin.id() && same_origins(std::slice::from_ref(a), std::slice::from_ref(b))
+}
+
 fn same_slide(a: &Slide, b: &Slide) -> bool {
     // Which section it's in is a change of its own.
     let bare = |s: &Slide| Slide { section: None, ..s.clone() };
@@ -109,12 +114,35 @@ impl Reopened<'_> {
     fn slide(&mut self, was: Option<(&Slide, &Slide)>, to: &Slide) -> Option<Slide> {
         let old = to.relationship_part().unwrap_or_default();
         let new = was.and_then(|(_, now)| now.relationship_part()).unwrap_or(old).to_string();
-        let into = Here { before: &mut self.before, doc: self.doc, tag: &self.tag, part: (old, &new), there: &|_, _| true };
-        let mut out = onto(was, to, into)?;
+        // A frame at a time: most steps leave all but one alone, and reading what's in the others takes long.
+        let mut frames = Vec::with_capacity(to.frames.len());
+        for f in &to.frames {
+            let of = |s: &Slide| s.frames.iter().position(|x| x.id == f.id);
+            let pair = was.and_then(|(was, now)| Some((&was.frames[of(was)?], &now.frames[of(now)?])));
+            frames.push(match pair {
+                Some((was, now)) if as_is(was, f) => now.clone(),
+                _ => {
+                    let made = self.onto(pair, f, (old, &new))?;
+                    has_charts(self.doc, std::slice::from_ref(&made)).then_some(made)?
+                }
+            });
+        }
+        let bare = |s: &Slide| Slide { frames: Vec::new(), ..s.clone() };
+        let to = bare(to);
+        let rest = was.map(|(was, now)| (bare(was), bare(now)));
+        let mut out = match &rest {
+            Some((was, now)) if *was == to && was.origin.id() == to.origin.id() => now.clone(),
+            rest => self.onto(rest.as_ref().map(|(was, now)| (was, now)), &to, (old, &new))?,
+        };
         if let Some((_, now)) = was {
             (out.part, out.relationship_source) = (now.part.clone(), now.relationship_source.clone());
         }
-        has_charts(self.doc, &out.frames).then_some(out)
+        out.frames = frames;
+        Some(out)
+    }
+
+    fn onto<T: serde::Serialize + serde::de::DeserializeOwned>(&mut self, was: Option<(&T, &T)>, to: &T, part: (&str, &str)) -> Option<T> {
+        onto(was, to, Here { before: &mut self.before, doc: self.doc, tag: &self.tag, part, there: &|_, _| true })
     }
 
     /// Whether the parts a layout or master points at are in the file.
@@ -142,6 +170,9 @@ impl Reopened<'_> {
 
     /// `from`, which a step made or started from, as it is now: what someone changed since, in `at`, is theirs.
     fn there(&mut self, at: Option<&Pair<Slide>>, from: &Slide) -> Slide {
+        if let Some((_, now)) = at.filter(|(was, _)| std::ptr::eq(&**was, from)) {
+            return (**now).clone();
+        }
         let now = at.and_then(|(was, now)| self.slide(Some((&**was, &**now)), from));
         now.unwrap_or_else(|| Slide { part: at.map_or(&from.part, |(_, now)| &now.part).clone(), ..from.clone() })
     }

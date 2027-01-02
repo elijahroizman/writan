@@ -365,6 +365,16 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         self.mixed = self.next_version;
     }
 
+    /// Which entries there are so far, for [`Self::is_from`].
+    pub fn so_far(&self) -> u64 {
+        self.next_version
+    }
+
+    /// Whether an entry was there at `so_far`.
+    pub fn is_from(&self, e: &Entry<S, Sel>, so_far: u64) -> bool {
+        e.version < so_far
+    }
+
     /// Whether another copy changed the document since this entry was made.
     pub fn is_mixed(&self, e: &Entry<S, Sel>) -> bool {
         e.version < self.mixed

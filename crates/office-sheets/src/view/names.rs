@@ -97,7 +97,7 @@ pub fn answer(v: &mut SheetsView, ask: Ask) -> Result<Value, String> {
 }
 
 /// Changes a name in the workbook's markup, if it's there: `None` takes it out.
-fn change_markup(origin: &mut Origin, of: &DefinedName, to: Option<&DefinedName>) {
+pub(super) fn change_markup(origin: &mut Origin, of: &DefinedName, to: Option<&DefinedName>) {
     let Some(workbook) = origin.get() else { return };
     let scope = of.sheet.map(|i| i.to_string());
     let is = |e: &Element| e.attr("name").is_some_and(|n| n.eq_ignore_ascii_case(&of.name)) && e.attr("localSheetId") == scope.as_deref();

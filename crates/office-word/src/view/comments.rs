@@ -1273,10 +1273,16 @@ impl WordView {
             return None;
         }
         for mut op in now {
+            let resolved = op["resolved"] == true;
             if let Value::Object(op) = &mut op {
                 op.remove("alone");
+                op.remove("resolved");
             }
+            let id = op["id"].clone();
             self.say_comment(op);
+            if resolved {
+                self.say_comment(object(&mut [("do", "resolve".into()), ("id", id), ("on", true.into())]));
+            }
         }
         Some(id.to_string())
     }

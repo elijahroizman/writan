@@ -677,6 +677,8 @@ pub struct SheetsView {
     /// the first.
     last_shape: u32,
     pub(crate) replica: Option<office_engine::collab::Replica<CStep>>,
+    /// The entries of the history from before sharing started ([`History::so_far`]).
+    from_before: u64,
     /// The changes made since an agent's first, to undo the agent's (see `agents`).
     pub(crate) trail: Option<office_engine::trail::Trail<CStep>>,
     /// What the last undo or redo left as it is, since someone else changed it after.
@@ -910,6 +912,7 @@ impl SheetsView {
             whole: false,
             rewritten: false,
             replica: None,
+            from_before: 0,
             trail: None,
             undo_stays: Default::default(),
             typing: None,

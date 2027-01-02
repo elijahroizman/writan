@@ -3,14 +3,22 @@
 //!
 //! Cells say the same after saving. What doesn't is what's around them: a sheet's markup, its part, and its charts
 //! and pictures, which say where the file has them. So only those are followed, and a step that holds a whole sheet
-//! has them as they are now.
+//! has them as they are now. Nor do the workbook's markup, with its names, and what relates a sheet to its parts.
+
+use std::collections::HashMap;
 
 use office_core::formats::xlsx::shapes;
 use office_core::model::{Chart, ChartSource, Document, Origin, Sheet, SheetPicture};
+use office_core::opc::rels::Relationships;
+use office_core::opc::Package;
+use office_core::xml::ns;
 use office_engine::history::{Entry, History};
 use office_engine::reopened::Before;
 
+use crate::DefinedName;
+
 use super::agents::{same_charts, same_origin};
+use super::charts::RefMove;
 use super::collab::keep_saved;
 use super::{CStep, SheetSel, SheetsView};
 
@@ -19,6 +27,9 @@ pub struct Past {
     history: History<CStep, SheetSel>,
     before: Before,
     sheets: Vec<Around>,
+    /// The workbook's markup and names.
+    origin: Origin,
+    names: Vec<DefinedName>,
 }
 
 /// A sheet without its cells.
@@ -39,8 +50,16 @@ impl Around {
 /// A sheet as it was at some point of the history, and as that is now.
 type Pair = (Around, Around);
 
-/// The sheets like that. One that can't come back has its place, as the steps before count it.
-type At = Vec<Option<Pair>>;
+/// The workbook like that.
+#[derive(Clone)]
+struct At {
+    /// One that can't come back has its place, as the steps before count it.
+    sheets: Vec<Option<Pair>>,
+    /// Its markup.
+    origin: (Origin, Origin),
+    /// The parts of the file that steps changed.
+    parts: HashMap<String, (Vec<u8>, Vec<u8>)>,
+}
 
 fn same_picture(a: &SheetPicture, b: &SheetPicture) -> bool {
     a == b && same_origin(&a.xml, &b.xml)
@@ -50,6 +69,8 @@ struct Reopened<'a> {
     doc: &'a mut Document,
     before: Before,
     tag: String,
+    /// The names made for one sheet, with which that was and is.
+    scopes: Vec<(String, usize, usize)>,
 }
 
 impl Reopened<'_> {
@@ -97,8 +118,15 @@ impl Reopened<'_> {
         }
         from.pictures = there;
         origins_past((&mut was.origin, &mut now.origin), &mut from.origin, &mut to.origin);
+        from.part.clone_from(&now.part);
+        // A table gives a new sheet its part, if the file hasn't got another sheet there by now.
+        let free = |part: &String| !self.doc.package.as_ref().is_some_and(|p| p.has(part));
+        if now.part.is_none() && to.part.is_some() {
+            now.part = to.part.take_if(|part| free(part));
+            fits &= now.part.is_some();
+        }
+        to.part.clone_from(&now.part);
         for s in [from, to] {
-            s.part.clone_from(&now.part);
             as_new(s);
         }
         fits
@@ -129,23 +157,33 @@ impl Reopened<'_> {
         match step {
             CStep::SheetMeta { sheet, before_origin, after_origin, .. } => {
                 let (from, to) = if done { (after_origin, before_origin) } else { (before_origin, after_origin) };
-                let (was, now) = at.get_mut(*sheet)?.as_mut()?;
+                let (was, now) = at.sheets.get_mut(*sheet)?.as_mut()?;
                 origins_past((&mut was.origin, &mut now.origin), from, to);
             }
             CStep::Charts { sheet, before, after } => {
                 let (from, to) = if done { (after, before) } else { (before, after) };
-                let (was, now) = at.get_mut(*sheet)?.as_mut()?;
+                let (was, now) = at.sheets.get_mut(*sheet)?.as_mut()?;
                 charts_past((&mut was.charts, &mut now.charts), from, to).then_some(())?;
             }
             CStep::ChartRefs { sheet, moves } => {
-                let (was, now) = at.get_mut(*sheet)?.as_mut()?;
-                for m in moves {
+                let (was, now) = at.sheets.get_mut(*sheet)?.as_mut()?;
+                let mut own = Vec::new();
+                for m in moves.iter() {
+                    // The file has more of a chart it got since, which says the same.
+                    let (says, to) = if done { (&m.to, &m.from) } else { (&m.from, &m.to) };
+                    let new = was.charts.get(m.chart).is_some_and(|c| c.source.is_none());
                     m.apply(&mut was.charts, done);
                     m.apply(&mut now.charts, done);
+                    let Some(chart) = now.charts.get_mut(m.chart).filter(|c| new && c.source.is_some()) else { continue };
+                    for (place, r) in chart.refs_mut().enumerate().filter(|(place, r)| *place != m.place && *r == says) {
+                        r.clone_from(to);
+                        own.push(RefMove { place, ..m.clone() });
+                    }
                 }
+                moves.extend(own);
             }
             CStep::Shapes { sheet, shapes } => {
-                let (was, now) = at.get_mut(*sheet)?.as_mut()?;
+                let (was, now) = at.sheets.get_mut(*sheet)?.as_mut()?;
                 for c in shapes {
                     let i = was.pictures.iter().position(|p| p.id == c.id()).filter(|i| *i < now.pictures.len());
                     let pair = i.map(|i| (was.pictures[i].clone(), now.pictures[i].clone()));
@@ -164,13 +202,13 @@ impl Reopened<'_> {
             }
             CStep::Sheet { sheet, before, after, .. } => {
                 let (from, to) = if done { (after, before) } else { (before, after) };
-                self.sheet(at.get_mut(*sheet)?.as_mut()?, from, to).then_some(())?;
+                self.sheet(at.sheets.get_mut(*sheet)?.as_mut()?, from, to).then_some(())?;
             }
             CStep::Book { before, after, .. } => {
                 let (from, to) = if done { (after, before) } else { (before, after) };
-                (from.len() == at.len() && to.len() == at.len()).then_some(())?;
+                (from.len() == at.sheets.len() && to.len() == at.sheets.len()).then_some(())?;
                 let mut fits = true;
-                for ((from, to), at) in from.iter_mut().zip(to).zip(at) {
+                for ((from, to), at) in from.iter_mut().zip(to).zip(&mut at.sheets) {
                     fits &= at.as_mut().is_some_and(|at| self.sheet(at, from, to));
                 }
                 fits.then_some(())?;
@@ -179,9 +217,46 @@ impl Reopened<'_> {
             CStep::RemoveSheet { index, sheet } => self.came_or_went(at, *index, sheet, done)?,
             CStep::MoveSheet { from, to } => {
                 let (from, to) = if done { (*to, *from) } else { (*from, *to) };
-                at.get(from.max(to))?;
-                let s = at.remove(from);
-                at.insert(to, s);
+                at.sheets.get(from.max(to))?;
+                let s = at.sheets.remove(from);
+                at.sheets.insert(to, s);
+            }
+            CStep::Names { before, after } => {
+                let (from, to) = if done { (after, before) } else { (before, after) };
+                for n in from.0.iter_mut().chain(&mut to.0) {
+                    // One made for a single sheet has its place in the file now.
+                    let own = |s: &&(String, usize, usize)| s.0.eq_ignore_ascii_case(&n.name) && n.sheet == Some(s.1);
+                    n.sheet = self.scopes.iter().find(own).map(|s| s.2).or(n.sheet);
+                }
+                let (was, now) = &mut at.origin;
+                let there = if same_origin(&from.1, was) { now.clone() } else { with_names(now, &from.1) };
+                let mut back = if same_origin(&from.1, &to.1) { there.clone() } else { with_names(now, &to.1) };
+                // Names made since the file was opened got into the markup only as it was saved.
+                for n in from.0.iter().filter(|n| !to.0.contains(n)) {
+                    let is = |to: &&DefinedName| to.sheet == n.sheet && to.name.eq_ignore_ascii_case(&n.name);
+                    super::names::change_markup(&mut back, n, to.0.iter().find(is));
+                }
+                *was = std::mem::replace(&mut to.1, back.clone());
+                *now = back;
+                from.1 = there;
+            }
+            CStep::Part { name, before, after } => {
+                let (from, to) = if done { (after, before) } else { (before, after) };
+                let (was, now) = at.parts.entry(name.clone()).or_insert_with(|| {
+                    let of =
+                        |pkg: Option<&Package>| pkg.filter(|p| p.has(name)).and_then(|p| p.part(name).ok()).unwrap_or_default().to_vec();
+                    (of(self.before.package()), of(self.doc.package.as_ref()))
+                });
+                // A new sheet's own part, made for its table to go with, is the sheet's since it was saved.
+                if name.starts_with("xl/worksheets/") && !name.ends_with(".rels") && was != now {
+                    (from.clone_from(now), to.clone_from(now));
+                    return Some(());
+                }
+                let (there, back) = (part_now(was, now, from), part_now(was, now, to));
+                was.clone_from(to);
+                let (there, back) = there.zip(back)?;
+                now.clone_from(&back);
+                (*from, *to) = (there, back);
             }
             CStep::Cells { .. }
             | CStep::Rows { .. }
@@ -189,9 +264,7 @@ impl Reopened<'_> {
             | CStep::HideSheet { .. }
             | CStep::RenameSheet { .. }
             | CStep::Follow { .. }
-            | CStep::Names { .. }
             | CStep::Results(_)
-            | CStep::Part { .. }
             | CStep::Grow(_) => {}
         }
         Some(())
@@ -199,13 +272,13 @@ impl Reopened<'_> {
 
     fn came_or_went(&mut self, at: &mut At, index: usize, sheet: &mut std::sync::Arc<Sheet>, comes: bool) -> Option<()> {
         if comes {
-            at.get(..index)?;
+            at.sheets.get(..index)?;
             let (s, pair) = self.back(sheet).unzip();
-            at.insert(index, pair);
+            at.sheets.insert(index, pair);
             *sheet = std::sync::Arc::new(s?);
         } else {
-            at.get(index)?;
-            let (_, now) = at.remove(index)?;
+            at.sheets.get(index)?;
+            let (_, now) = at.sheets.remove(index)?;
             let s = std::sync::Arc::make_mut(sheet);
             Around { origin: s.origin, charts: s.charts, pictures: s.pictures, part: s.part } = now;
             as_new(s);
@@ -237,6 +310,40 @@ fn origins_past(at: (&mut Origin, &mut Origin), from: &mut Origin, to: &mut Orig
     *was = std::mem::replace(to, back.clone());
     *now = back;
     *from = there;
+}
+
+/// The workbook's markup as it is `now`, with the names `names` has.
+fn with_names(now: &Origin, names: &Origin) -> Origin {
+    let Some(mut root) = now.get().cloned() else { return names.clone() };
+    root.remove_children(ns::X, "definedNames");
+    if let Some(list) = names.get().and_then(|root| root.child(ns::X, "definedNames")) {
+        root.place(list.clone(), crate::WORKBOOK_ORDER);
+    }
+    Origin::new(root)
+}
+
+/// `part`, which a step made of `was`, when that's `now`. Saving adds to what relates a sheet to its parts, and that stays.
+fn part_now(was: &[u8], now: &[u8], part: &[u8]) -> Option<Vec<u8>> {
+    if was == now || part == was {
+        return Some(if part == was { now } else { part }.to_vec());
+    }
+    let read = |b: &[u8]| -> Option<Relationships> {
+        if b.is_empty() {
+            return Some(Relationships::default());
+        }
+        Some(Relationships::parse(&office_core::xml::parse(b).ok()?))
+    };
+    let (was, mut out, part) = (read(was)?, read(now)?, read(part)?);
+    // (Nothing else that saving writes anew is read so.)
+    if was.0.is_empty() && part.0.is_empty() {
+        return None;
+    }
+    out.0.retain(|r| was.get(&r.id).is_none() || part.get(&r.id).is_some());
+    for r in part.0.iter().filter(|r| was.get(&r.id).is_none()) {
+        out.get(&r.id).is_none().then_some(())?;
+        out.0.push(r.clone());
+    }
+    Some(if out.0.is_empty() { Vec::new() } else { out.to_xml().to_bytes() })
 }
 
 /// Which of `list` each of `charts` is: by what it says, by the part it's in or by its id. One made since the file was
@@ -313,18 +420,27 @@ impl SheetsView {
         let history = self.history.take();
         let any = history.can_undo() || history.can_redo();
         let sheets = self.sheets().iter().filter(|_| any).map(Around::of).collect();
-        Past { history, before: Before::of(&self.doc), sheets }
+        Past { history, before: Before::of(&self.doc), sheets, origin: self.doc.origin.clone(), names: crate::names(&self.doc).to_vec() }
     }
 
     /// Goes on with the history of this workbook from before it was opened again.
     pub fn history_in(&mut self, past: Past) {
-        let Past { mut history, before, sheets } = past;
+        let Past { mut history, before, sheets, origin, names } = past;
         if !history.can_undo() && !history.can_redo() || sheets.len() != self.sheets().len() {
             return;
         }
-        let end: At = sheets.into_iter().zip(self.sheets().iter().map(Around::of)).map(Some).collect();
+        let end = At {
+            sheets: sheets.into_iter().zip(self.sheets().iter().map(Around::of)).map(Some).collect(),
+            origin: (origin, self.doc.origin.clone()),
+            parts: HashMap::new(),
+        };
         let tag = self.replica.as_ref().map_or_else(|| "new".to_string(), |r| r.tag());
-        let mut here = Reopened { doc: &mut self.doc, before, tag };
+        let scope = |was: &DefinedName| {
+            let now = crate::names(&self.doc).iter().find(|n| n.sheet.is_some() && n.name == was.name && n.formula == was.formula)?;
+            Some((was.name.clone(), was.sheet?, now.sheet?))
+        };
+        let scopes = names.iter().filter_map(scope).collect();
+        let mut here = Reopened { doc: &mut self.doc, before, tag, scopes };
         let (mut at, mut undoing, mut all) = (end.clone(), true, true);
         history.from_here(|e, done| {
             if undoing && !done {
@@ -338,10 +454,11 @@ impl SheetsView {
         if let Some(r) = &mut self.replica {
             r.hold(added);
         }
-        // With all of it there the steps are just what was done here, and go back as such.
+        // With all of it there, they're what was done here with nobody else's changes after them.
         if !all {
             history.others_changed();
         }
+        self.from_before = history.so_far();
         self.history = history;
         self.saved = self.history.version();
     }

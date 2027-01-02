@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use office_core::model::{Block, Document};
+use office_core::model::{Block, Document, Inline};
 use office_core::xml::{ns, Element};
 use office_engine::edit::Splice;
 use office_engine::history::History;
@@ -48,6 +48,19 @@ fn key(story: StoryId, b: &Block) -> Option<Key> {
     // A table isn't the first paragraph in it.
     let kind = if matches!(b, Block::Table(_)) { "t" } else { "" };
     Some((story, format!("{kind}{}", first?)))
+}
+
+/// Whether two paragraphs are the same, without reading their markup. Of anything else that isn't told.
+fn as_is(a: &Block, b: &Block) -> bool {
+    let (Block::Paragraph(a), Block::Paragraph(b)) = (a, b) else { return false };
+    let same = |(a, b): (&Inline, &Inline)| match (a, b) {
+        (Inline::Text(a), Inline::Text(b)) => a.origin.id() == b.origin.id(),
+        (Inline::Break { origin: a, .. }, Inline::Break { origin: b, .. }) => a.id() == b.id(),
+        (Inline::Image(a), Inline::Image(b)) => a.origin.id() == b.origin.id(),
+        (Inline::Raw { .. }, Inline::Raw { .. }) => true,
+        _ => false,
+    };
+    a == b && a.origin.id() == b.origin.id() && a.content.iter().zip(&b.content).all(same)
 }
 
 /// The blocks of a story that have one of `keys`, in tables too.
@@ -259,6 +272,9 @@ impl WordView {
                 continue;
             }
             let mut op = json!({ "do": "add", "author": note["author"], "date": note["date"], "text": note["text"] });
+            if c["resolved"] == true {
+                op["resolved"] = true.into();
+            }
             match thread {
                 Some(root) => {
                     let Some(root) = called.get(root) else { continue };
@@ -334,12 +350,16 @@ impl WordView {
                 let mut there = Vec::with_capacity(from.len());
                 for (k, b) in from_keys.iter().zip(from) {
                     let pair = k.as_ref().and_then(|k| at.get(k));
-                    there.push(pair.and_then(|p| made_of(Some((&p.0, &p.1)), b)).unwrap_or_else(|| b.clone()));
+                    let now = pair.and_then(|p| if as_is(&p.0, b) { Some(p.1.clone()) } else { made_of(Some((&p.0, &p.1)), b) });
+                    there.push(now.unwrap_or_else(|| b.clone()));
                 }
                 let mut back = Vec::with_capacity(to.len());
                 for (k, b) in to_keys.iter().zip(to) {
                     let i = from_keys.iter().position(|f| f.is_some() && f == k);
-                    back.push(made_of(i.map(|i| (&from[i], &there[i])), b)?);
+                    back.push(match i {
+                        Some(i) if as_is(&from[i], b) => there[i].clone(),
+                        i => made_of(i.map(|i| (&from[i], &there[i])), b)?,
+                    });
                 }
                 in_tables(&mut at, *story, s, done, (&from_keys, &there, &back));
                 from_keys.iter().flatten().for_each(|k| _ = at.remove(k));
