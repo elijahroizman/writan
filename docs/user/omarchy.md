@@ -4,7 +4,9 @@ On [Omarchy](https://omarchy.org), Writan follows your Omarchy theme and fits it
 
 ## Follow the Omarchy theme
 
-Writan uses the **Omarchy** theme until you pick another one. It takes the colors of your current Omarchy theme, its monospace font and Hyprland's rounded corners. When you switch theme in Omarchy, Writan changes with it.
+Writan uses the **Omarchy** theme until you pick another one. It takes the colors of your current Omarchy theme. When you switch theme in Omarchy, Writan changes with it.
+
+With every theme, Writan uses Omarchy's monospace font and Hyprland's rounded corners.
 
 To go back to it after trying another theme, choose **Omarchy** in **Settings › Appearance**.
 

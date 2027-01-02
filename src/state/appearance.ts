@@ -6,7 +6,7 @@
 // themes folder has a file in it, and the CSS checker (lib/themeCss.ts) when a theme has CSS.
 
 import { create } from 'zustand'
-import { isTauri, isWindows, joinPath, listen } from '../lib/platform'
+import { isOmarchy, isTauri, isWindows, joinPath, listen } from '../lib/platform'
 import type { Appearance, RoleColors, ThemeDef } from '../lib/themeRuntime'
 import { DEFAULT_THEME_ID, isColor, isHex, isThemeId, OMARCHY_THEME_ID, PRESET_THEMES, RETIRED_THEME_IDS, ROLE_KEYS, THEME_CSS_MAX_LENGTH, themeVars } from '../lib/themeRuntime'
 import type { OmarchyPalette } from '../lib/omarchy'
@@ -32,6 +32,8 @@ interface AppearanceState {
   themesDir: string | null
   /** Omarchy's theme in use, on Omarchy only (lib/omarchy.ts). */
   omarchy: ThemeDef | null
+  /** Hyprland's corners, as CSS that goes under every theme's own. On Omarchy only. */
+  corners: string | null
   /** The theme editor's draft, shown in place of the theme in use while it's open. */
   preview: { theme: ThemeDef; mode: Appearance } | null
   /** One appearance, or both when `mode` is omitted. */
@@ -130,6 +132,7 @@ export const useAppearance = create<AppearanceState>((set, get) => {
     published: [],
     themesDir: null,
     omarchy: null,
+    corners: null,
     preview: null,
     realPages: loadFlag(REAL_PAGES_KEY),
     setRealPages: (realPages) => {
@@ -201,7 +204,9 @@ async function readFolder() {
     const { dir, themes } = read
     // Omarchy's reader loads only on Omarchy. Mid-switch its palette can be missing for a moment;
     // the last one stays until the new one is read.
-    const omarchy = read.omarchy ? (await import('../lib/omarchy')).omarchyTheme(read.omarchy) : null
+    const reader = read.omarchy ? await import('../lib/omarchy') : null
+    const omarchy = reader && read.omarchy ? reader.omarchyTheme(read.omarchy) : null
+    const corners = reader && read.omarchy ? reader.omarchyCorners(read.omarchy) : null
     const published: ThemeDef[] = []
     // The reader for theme files loads only when there's a file to read.
     if (themes.length) {
@@ -215,7 +220,7 @@ async function readFolder() {
         }
       }
     }
-    useAppearance.setState(omarchy ? { themesDir: dir, published, omarchy } : { themesDir: dir, published })
+    useAppearance.setState(omarchy ? { themesDir: dir, published, omarchy, corners } : { themesDir: dir, published })
     if (omarchy && !picked()) useAppearance.getState().use(omarchy.id)
   } catch (err) {
     console.warn('Themes folder', err)
@@ -319,7 +324,8 @@ function apply() {
   const vars = themeVars(theme, mode)
   for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value)
   applied = Object.keys(vars)
-  applyCss(theme.css)
+  // The theme's own comes last, so it can still change the corners.
+  applyCss([useAppearance.getState().corners, theme.css].filter(Boolean).join('\n'))
   void applyBackground(theme)
   applyPageColors()
   if (isTauri && isWindows) void syncWindowTheme()
@@ -369,11 +375,12 @@ async function syncWindowTheme() {
 
 /** Applies now, and again whenever the appearance or the theme changes. */
 export function startAppearance() {
+  if (isOmarchy) document.documentElement.dataset.omarchy = ''
   apply()
   useWorkspace.subscribe((s, prev) => (s.theme !== prev.theme || s.themeMode !== prev.themeMode) && apply())
   useAppearance.subscribe((s, prev) => {
     if (s.realPages !== prev.realPages || s.pdfRealPages !== prev.pdfRealPages) applyPageColors()
-    if (s.light === prev.light && s.dark === prev.dark && s.custom === prev.custom && s.preview === prev.preview && s.published === prev.published && s.omarchy === prev.omarchy) return
+    if (s.light === prev.light && s.dark === prev.dark && s.custom === prev.custom && s.preview === prev.preview && s.published === prev.published && s.omarchy === prev.omarchy && s.corners === prev.corners) return
     apply()
   })
   void refreshPublished()

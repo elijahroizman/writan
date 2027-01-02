@@ -8,6 +8,7 @@ import { useWorkspace } from '../state/workspace'
 import { useAppearance } from '../state/appearance'
 import { withKeys } from '../state/shortcuts'
 import { keyLabel } from '../lib/keys'
+import { isOmarchy } from '../lib/platform'
 import { fitPanels, useTileFit } from '../state/tileFit'
 import { usePartHistoryShown } from '../state/partHistory'
 import { Button, IconButton, KindIcon } from './ui'
@@ -208,8 +209,10 @@ export function Workbench({
 
 const NO_PANELS = { left: false, right: false }
 
+/** The stylesheet's widths (app.css). */
+const DEFAULT_WIDTHS = { left: 236, right: isOmarchy ? 312 : 272 }
 /** A side panel's width: the one dragged to (Resizer sets it on <html>), else the stylesheet's. */
-export const panelWidth = (side: 'left' | 'right') => parseFloat(document.documentElement.style.getPropertyValue(`--${side}-w`)) || (side === 'left' ? 236 : 272)
+export const panelWidth = (side: 'left' | 'right') => parseFloat(document.documentElement.style.getPropertyValue(`--${side}-w`)) || DEFAULT_WIDTHS[side]
 
 /** A split view pane's name, over its document; the focused pane's is highlighted. */
 function SplitHead({ tab }: { tab: DocTab }) {

@@ -1,5 +1,5 @@
-// The Omarchy theme: on Omarchy, Writan takes the palette of the Omarchy theme in use, its font and
-// Hyprland's corners, as T3 Code and Omarchy's other apps do. The app reads `colors.toml` from
+// The Omarchy theme: on Omarchy, Writan takes the palette of the Omarchy theme in use, and with any
+// theme Hyprland's corners, as T3 Code and Omarchy's other apps do. The app reads `colors.toml` from
 // Omarchy's current-theme folder (src-tauri/src/omarchy.rs) and reads it again on every switch.
 // On any other system there's no palette, and no Omarchy theme. This loads only when there is one.
 //
@@ -53,15 +53,13 @@ function modeOf(palette: OmarchyPalette, background: string): Appearance {
 }
 
 /**
- * Omarchy's look: the monospace font Omarchy sets for everything, and Hyprland's corners. Square
+ * Hyprland's corners, which Writan has with every theme (its font is in styles/app.css). Square
  * corners are forced everywhere but on documents, since many controls are rounded at fixed sizes.
  */
-function chromeCss(radius: number | null): string {
-  const css = [':root { --font-ui: monospace, monospace; }']
-  if (radius === null) return css[0]
-  css.push(`:root { --radius: ${radius}px; --radius-sm: ${Math.min(radius, 7)}px; --radius-panel: ${radius}px; }`)
-  if (radius === 0) css.push('body *:not(.canvas *), body *:not(.canvas *)::before, body *:not(.canvas *)::after { border-radius: 0 !important; }')
-  return css.join('\n')
+export function omarchyCorners({ radius }: OmarchyPalette): string | null {
+  if (radius === null) return null
+  const css = `:root { --radius: ${radius}px; --radius-sm: ${Math.min(radius, 7)}px; --radius-panel: ${radius}px; }`
+  return radius === 0 ? `${css}\nbody *:not(.canvas *), body *:not(.canvas *)::before, body *:not(.canvas *)::after { border-radius: 0 !important; }` : css
 }
 
 /** The Omarchy theme from its palette, or null when the palette has no background or text color. */
@@ -109,7 +107,6 @@ export function omarchyTheme(palette: OmarchyPalette): ThemeDef | null {
     light: mode === 'light' ? background : other,
     dark: mode === 'dark' ? background : other,
     variants: { [mode]: roles },
-    css: chromeCss(palette.radius),
     omarchy: true,
   }
 }
