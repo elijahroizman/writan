@@ -183,7 +183,7 @@ struct SentSheet {
 struct SentRules {
     sheet: usize,
     place: Place,
-    at: Option<usize>,
+    at: Option<follow::At>,
     from: Option<String>,
     to: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -4107,7 +4107,7 @@ impl Shared for SheetsView {
                 let rules = rules.iter().map(|r| SentRules {
                     sheet: r.sheet,
                     place: r.place,
-                    at: r.at,
+                    at: r.at.clone(),
                     from: text(r, &r.from),
                     to: text(r, &r.to),
                     set: r.set,

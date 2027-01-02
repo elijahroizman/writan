@@ -28,6 +28,13 @@ export function CheckSection({ doc }: { doc: Checked }) {
     }
   }
 
+  // A workbook's check has code that loads on demand.
+  const start = () => {
+    if (doc.kind !== 'xlsx' || engine.commandsHere) return run()
+    const ready = () => docRef.current.engine === engine && !engine.disposed && run()
+    void engine.loadCommands().then(ready, ready)
+  }
+
   // Once checked, check again when the document settles after a change. The engine is watched
   // here, not through state, so a caret or cell move doesn't render the block.
   const checked = problems !== null
@@ -71,7 +78,7 @@ export function CheckSection({ doc }: { doc: Checked }) {
   return (
     <Section title="Check" actions={<Count n={problems?.length} />}>
       {problems === null ? (
-        <Button block onClick={run}>
+        <Button block onClick={start}>
           Check layout
         </Button>
       ) : problems.length === 0 ? (

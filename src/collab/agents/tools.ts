@@ -565,8 +565,10 @@ async function runOn(session: AgentSession, copy: Copy, engine: Engine, name: st
       return { ...drawn, text: `${drawn.text}\nDrawn by Writan’s layout engine. When all of it is on screen in the desktop app, this is a screenshot.` }
     }
     case 'check_document':
+      if (copy.kind === 'xlsx') await whileOpen(engine, engine.loadCommands())
       return runCheckTool(name, copy.kind, engine, args)
     case 'fix_problem':
+      if (copy.kind === 'xlsx') await whileOpen(engine, engine.loadCommands())
       answer = runCheckTool(name, copy.kind, engine, args)
       break
     case 'wait_for_changes': {

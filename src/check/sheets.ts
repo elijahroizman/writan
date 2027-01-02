@@ -1,13 +1,21 @@
 // The layout check for a workbook: numbers stored as text, which sums and sorting skip,
-// formulas that refer to a cell that's gone (#REF!), and charts on top of filled cells. The engine
-// finds them.
+// formulas that refer to a cell that's gone (#REF!), charts on top of filled cells, and conditional
+// formatting rules that are one rule in pieces. The engine finds them.
 
 import { columnName, type SheetsEngine } from '../engine/sheets/engine'
+import { describe } from '../engine/sheets/ruleWords'
 import type { Problem } from './types'
 
 /** Cells of each kind listed per sheet, at most. */
 const LIMIT = 50
 
+/** A rule's cells, in short when they're many ranges. */
+function onCells(range: string) {
+  const all = range.split(' ')
+  return all.length > 4 ? `${all.slice(0, 3).join(', ')} and ${all.length - 3} more` : all.join(', ')
+}
+
+/** Needs the code that loads on demand (`loadCommands`). Without it, what that code finds isn't listed. */
 export function checkSheets(e: SheetsEngine): Problem[] {
   const problems: Problem[] = []
   e.sheets.forEach((sheet, s) => {
@@ -50,6 +58,21 @@ export function checkSheets(e: SheetsEngine): Problem[] {
         fix: free ? 'Move it beside them' : undefined,
         place: { sheet: s, row, col },
         apply: free ? () => e.run({ cmd: 'moveChart', sheet: s, index, x, y: chart.y, w: chart.w, h: chart.h }) : undefined,
+      })
+    }
+    const split = JSON.parse(e.doc.splitRules(s, LIMIT)) as { id: string; pieces: number; range: string; row: number; col: number }[]
+    for (const { id, pieces, range, row, col } of split) {
+      const rule = e.rulesOf(s).find((r) => r.id === id)
+      if (!rule) continue
+      const name = describe(rule).replace(/“/g, '‘').replace(/”/g, '’')
+      problems.push({
+        id: `split-rule:${s + 1}:${id}`,
+        kind: 'split-rule',
+        where: where(row, col),
+        text: `Conditional formatting “${name}” is split into ${pieces} rules. One on ${onCells(range)} does the same.`,
+        fix: 'Join',
+        place: { sheet: s, row, col },
+        apply: () => e.run({ cmd: 'joinRule', sheet: s, id }),
       })
     }
   })

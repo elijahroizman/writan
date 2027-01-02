@@ -864,7 +864,7 @@ export interface Protection {
 export const PROTECTED = 'This sheet is protected, and doesn’t allow that. You can unprotect it in the inspector, under Sheet.'
 /** The commands that a protected sheet has to allow, with the part each goes by. Without one it allows none. */
 const GUARDED: Record<string, SheetPart | null> = {
-  format: 'formatCells', paintFormat: 'formatCells', setConditional: 'formatCells', deleteConditional: 'formatCells',
+  format: 'formatCells', paintFormat: 'formatCells', setConditional: 'formatCells', deleteConditional: 'formatCells', joinRule: 'formatCells',
   columnWidth: 'formatColumns', fitColumns: 'formatColumns', rowHeight: 'formatRows', deleteVisibleRows: 'deleteRows',
   sort: 'sort', // (The engine looks at which cells move.)
   setFilter: 'autoFilter', clearFilter: 'autoFilter', reapplyFilter: 'autoFilter',

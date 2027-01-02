@@ -3,6 +3,7 @@
 //
 // Shares through a relay of its own with MCP on (startRelay in harness.mjs), built first with:
 //   cd src-tauri && cargo build -p collab-relay
+import { readFileSync } from 'node:fs'
 import { check, done, launch, settled, start, startRelay, AGENTS } from './harness.mjs'
 
 const relay = await startRelay(AGENTS)
@@ -85,6 +86,18 @@ try {
 
   const view = await agent.call('view_document', { document: deck, slide: 1 })
   check('view_document shows the slide as a picture', view.images.length === 1 && /Slide 1/.test(view.text), view.text)
+
+  // A workbook with conditional formatting in pieces.
+  const bytes = [...readFileSync(new URL('../samples/L1-layout-check.xlsx', import.meta.url))]
+  await page.evaluate((b) => void window.__workspace.useWorkspace.getState().openUnsaved(new Uint8Array(b), 'L1-layout-check.xlsx'), bytes)
+  await page.waitForFunction(() => window.__sheets?.sheets.length === 2)
+  const book = /L1-layout-check[^\n]*document: "([^"]+)"/.exec((await agent.call('list_documents')).text)?.[1]
+  const pieces = await agent.call('check_document', { document: book })
+  check('check_document finds rules in pieces', (pieces.text.match(/^- split-rule:2:m\d+ \(Stock!A2\): .* is split into 3 rules/gm) ?? []).length === 2, pieces.text)
+  const joined = await agent.call('fix_problem', { document: book, problem: /split-rule:2:m\d+/.exec(pieces.text)?.[0] })
+  check('fix_problem joins one', !joined.error && /Fixed 1 problem/.test(joined.text), joined.text)
+  const rules = await settled(() => page.evaluate(() => window.__sheets.rulesOf(1).length), (n) => n === 4)
+  check('and the person’s copy has it', rules === 4, String(rules))
 } finally {
   await done(browser, logs)
 }

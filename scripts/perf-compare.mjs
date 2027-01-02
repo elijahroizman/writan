@@ -126,6 +126,8 @@ const noShapeEdits = (main) => main.moveMs === null
 const noSparklines = (main) => main.sparksMs === null
 // Or have a table take in what's typed under it.
 const noGrowing = (main) => main.growMs === null
+// Or find conditional formatting in pieces.
+const noJoining = (main) => main.findMs === null
 // Or change PivotTables.
 const noPivots = (main) => main.changeMs === null
 // Or open and save files protected with a password.
@@ -227,6 +229,7 @@ const ALL_SCENARIOS = [
   { name: 'type beside a combo chart with a trendline, a radar, a surface and bubbles', type: 'xlsx-chart-kinds', seconds: [9, 9], metrics: [ms('kindsMs', 6), ...mt, ...mem].map((m) => ({ ...m, mainCannot: noChartKinds })) },
   { name: 'make sparklines for 1,000 rows and type beside them', type: 'xlsx-sparklines', seconds: [9, 9], metrics: [ms('sparksMs', 15), ms('recolorMs', 10), ms('sparkEditMs', 3), ...mt, ...mem].map((m) => ({ ...m, mainCannot: noSparklines })) },
   { name: 'type in a 1,000-row table and rows under it', type: 'xlsx-table-rows', seconds: [9, 9], metrics: [ms('tableEditMs', 3), { ...ms('growMs', 6), mainCannot: noGrowing }, ...mt, ...mem] },
+  { name: 'find and join conditional formatting in 200 pieces', type: 'xlsx-split-rules', seconds: [9, 9], metrics: [ms('findMs', 5), ms('joinMs', 6), ...mt, ...mem].map((m) => ({ ...m, mainCannot: noJoining })) },
   { name: 'move and color text boxes on a sheet', type: 'xlsx-shape-edits', file: 'shapes-sheet.xlsx', seconds: [10, 10], metrics: [ms('moveMs', 6), ms('colorMs', 10), ...mt, ...mem].map((m) => ({ ...m, mainCannot: noShapeEdits })) },
   { name: 'pivot a 5,000-row list', type: 'xlsx-pivot', seconds: [24, 22], metrics: [ms('editMs', 3), ...[ms('changeMs', 10), ms('refreshMs', 15), ...mt, ...mem].map((m) => ({ ...m, mainCannot: noPivots }))] },
   { name: 'type beside the slicers of a 5,000-row table', type: 'xlsx-slicers', seconds: [19, 18], metrics: [{ ...ms('editMs', 3), mainCannot: noSlicers }, { ...ms('filterMs', 6), mainCannot: noSlicers }, ...mt, ...mem] },
