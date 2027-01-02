@@ -492,6 +492,33 @@ fn a_last_section_with_nothing_in_it() {
 }
 
 #[test]
+fn a_last_section_that_found_no_room_on_the_page_it_shares() {
+    let goes_on = LETTER.replace("<w:sectPr>", r#"<w:sectPr><w:type w:val="continuous"/>"#);
+    for (rows, pages) in [([300, 300], 1), ([300, 330], 2)] {
+        let (v, _) = laid_out(&markup(&format!("{}{}{EMPTY}", table(&rows), section("nextPage")), Some(&goes_on)));
+        assert_eq!((v.page_count(), v.find_page_gaps()), (pages, Vec::new()));
+    }
+}
+
+#[test]
+fn tracked_changes_nobody_has_settled_stay() {
+    let who = r#"w:id="9" w:author="Ada" w:date="2026-12-01T10:00:00Z""#;
+    let empties = EMPTY.repeat(60);
+    let bodies = [
+        format!("{empties}<w:p><w:pPr><w:rPr><w:del {who}/></w:rPr></w:pPr></w:p>"),
+        format!("{empties}<w:p><w:pPr><w:rPr><w:ins {who}/></w:rPr></w:pPr></w:p>"),
+        format!(r#"{empties}<w:p><w:del {who}><w:r><w:delText xml:space="preserve">  </w:delText></w:r></w:del></w:p>"#),
+        format!("<w:p>{}<w:ins {who}>{PB}</w:ins></w:p>", run("Said")),
+        format!("<w:p><w:del {who}>{PB}</w:del></w:p>"),
+    ];
+    for body in bodies {
+        let (v, _) = open(&format!("{}{body}{EMPTY}", text(4)));
+        let gaps = v.find_page_gaps();
+        assert!(gaps.iter().any(|g| g.blank) && gaps.iter().all(|g| !g.fixable), "{gaps:?}\n{body}");
+    }
+}
+
+#[test]
 fn a_long_table_is_looked_at_once() {
     let (v, _) = open(&format!("{}{}", table(&[20; 2000]), text(3)));
     assert!(v.page_count() > 50);

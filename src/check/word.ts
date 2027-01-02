@@ -27,9 +27,9 @@ const HEADING = /^(heading \d+|title|subtitle)$/i
 const hasContent = (t: string) => /[^\s\u200b\u00a0]/.test(t)
 const clip = (t: string) => (t.length > 48 ? `“${t.slice(0, 47).trim()}…”` : `“${t.trim()}”`)
 
-/** Paths here are the body's: leave a header, footer or note being edited first. */
-function toBody(e: WordEngine) {
-  if (e.state.headerFooter || e.state.note !== null) e.run({ cmd: 'exitHeaderFooter' })
+/** Paths here are the body's: leave a header, footer, note or text box being edited first. */
+export function toBody(e: WordEngine) {
+  if (e.state.headerFooter || e.state.note !== null || e.state.textBox) e.run({ cmd: 'exitHeaderFooter' })
 }
 
 function selectParagraph(e: WordEngine, p: Para) {

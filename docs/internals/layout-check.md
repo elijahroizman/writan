@@ -15,7 +15,7 @@ The same code runs in the sidebar's **Check** block and in the MCP tools `check_
 
 - **Contrast** skips text over a picture. The fix, black or white text, is offered only when it reads well on everything behind the text.
 - **Titles** in a plain text box count too, since the Blank layout has no title placeholder. `src/check/titles.ts` finds them, and an agent's `add_slide` copies their place.
-- **Word fixes** first leave a header, footer or note that's being edited, because the check's paths are the body's.
+- **Word fixes** first leave a header, footer, note or text box that's being edited, because the check's paths are the body's.
 - **A paragraph with a break typed into it** is split on purpose, so it's never a widow or orphan.
 - **Blank pages and large gaps** are read from the finished pages (`crates/office-word/src/view/page_gaps.rs`), never noted while pages fill, so layout costs nothing more. What didn't fit is worked out again with the page filler's own `keep_back`. If that doesn't end the page where it ended, nothing is said. A new rule for where pages end needs a cause there too.
 - **A button that closes a gap** has to pass `is_safe` there, which looks at what a deletion takes along: marks, controls, the paragraph between two tables. `random_documents_lose_only_the_gap` presses every button and compares all that's left.

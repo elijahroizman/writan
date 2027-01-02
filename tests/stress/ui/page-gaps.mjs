@@ -114,6 +114,20 @@ try {
   check('the button takes the blank page away', (await pages()) === was - 1 && !(await said()).some((t) => /extra page break/.test(t)))
   await page.evaluate(() => window.__docxEditor.run({ cmd: 'undo' }))
   check('one undo brings it back', (await pages()) === was)
+
+  // While typing in a text box on another page.
+  const inBox = await page.evaluate(() => {
+    const e = window.__docxEditor
+    e.run({ cmd: 'goTo', path: [0] })
+    e.run({ cmd: 'shape', draft: { do: 'insert' } })
+    return e.state.textBox
+  })
+  await settled(said, (t) => t.length === 3)
+  await gaps().filter({ hasText: 'extra page break' }).getByRole('button', { name: 'Remove the page break' }).click()
+  check('the button works from a text box too', inBox && (await settled(pages, (n) => n === was - 1)) === was - 1, `in the box: ${inBox}`)
+  for (let i = 0; i < 2; i++) await page.evaluate(() => window.__docxEditor.run({ cmd: 'undo' }))
+  await settled(said, (t) => t.length === 4)
+
   await rightClick(6, 400)
   await menu().getByRole('menuitem', { name: 'Shrink the paragraph' }).click()
   check('the menu’s button does too', (await settled(pages, (n) => n === was - 1)) === was - 1)

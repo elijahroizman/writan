@@ -24,18 +24,17 @@ export function CheckSection({ doc }: { doc: Checked }) {
 
   const run = () => {
     try {
-      setProblems(checkDocument(docRef.current))
-      setError(null)
+      const d = docRef.current
+      setProblems(checkDocument(d))
+      setError(d.kind === 'docx' && !d.engine.commandsHere ? NO_GAPS : null)
     } catch (err) {
       setError(String((err as Error)?.message ?? err))
     }
   }
 
   const start = async () => {
-    const ready = await checkReady(doc).then(() => true, () => false)
-    if (docRef.current.engine !== engine || engine.disposed) return
-    run()
-    if (!ready) setError(NO_GAPS)
+    await checkReady(doc).catch(() => {})
+    if (docRef.current.engine === engine && !engine.disposed) run()
   }
 
   // Once checked, check again when the document settles after a change. The engine is watched

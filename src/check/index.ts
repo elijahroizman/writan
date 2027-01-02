@@ -9,7 +9,7 @@ import type { WordEngine } from '../engine/word/engine'
 import { checkSheets } from './sheets'
 import { checkSlides } from './slides'
 import type { Problem } from './types'
-import { checkWord } from './word'
+import { checkWord, toBody } from './word'
 
 export type Checked = { kind: 'pptx'; engine: SlidesEngine } | { kind: 'docx'; engine: WordEngine } | { kind: 'xlsx'; engine: SheetsEngine }
 
@@ -42,8 +42,7 @@ export function selectProblem(d: Checked, p: Problem) {
     if (e.state.editing) e.run({ cmd: 'endEdit' })
     e.run({ cmd: 'selectFrames', ids: at.shape ? [Number(at.shape)] : [] })
   } else if (d.kind === 'docx' && 'paragraph' in at) {
-    // The path is the body's, not the header's or a note's being edited.
-    if (d.engine.state.headerFooter || d.engine.state.note !== null) d.engine.run({ cmd: 'exitHeaderFooter' })
+    toBody(d.engine)
     d.engine.run({ cmd: 'goTo', path: at.paragraph })
   } else if (d.kind === 'xlsx' && 'sheet' in at) {
     d.engine.run({ cmd: 'select', sheet: at.sheet, anchor: [at.row, at.col], focus: [at.row, at.col] })

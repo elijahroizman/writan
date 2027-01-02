@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use office_core::model::{Block, Inline, Paragraph};
+use office_core::model::{Block, BreakKind, Inline, Paragraph};
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::flow::{BlockBox, ParaBox};
@@ -27,6 +27,7 @@ use super::resolve::emu_px;
 use super::section_edit::ends_section;
 use super::units::{keep_back, push_block_units, Unit};
 use super::{Page, PagePart, ParaIndents, StoryId, WordView};
+use crate::revisions::mark_changes;
 use crate::word;
 
 /// How much of the room for text has to be empty for it to be a large gap.
@@ -167,10 +168,11 @@ impl WordView {
             path.0.len() == 1 && block.is_some_and(|b| keys(b).is_empty() && !matches!(b, Block::Paragraph(p) if has_marks(p)))
         };
         let changed = fix.cut.iter().map(|c| &c.0).chain(&fix.starts_page).chain(&fix.loosen).chain(&fix.shrink);
-        // A break can be all a field shows, which goes with it.
+        // A break can be all a field shows, which goes with it, or a tracked change.
         let alone = |(path, at): &(Path, u32)| {
             pos::para(blocks, path).is_some_and(|p| {
-                text::flat(p).text.as_bytes().get(*at as usize) == Some(&(text::PAGE_BREAK as u8))
+                let here = text::flat(p).spans.iter().position(|s| *s == (*at, at + 1)).map(|i| &p.content[i]);
+                here.is_some_and(|i| matches!(i, Inline::Break { kind: BreakKind::Page, .. }) && !in_change(i))
                     && whole_fields(p, *at, at + 1) == (*at, at + 1)
             })
         };
@@ -456,6 +458,10 @@ impl WordView {
                 return found(Why::PageBreak, u, 1, unbroken(u));
             }
             if started == Started::Anyway {
+                // (One that goes on on the same page is only here for want of room, or on other paper.)
+                if !matches!(self.sections[si].section.start.as_str(), "nextPage" | "oddPage" | "evenPage") {
+                    return None;
+                }
                 let path = self.first_path(self.sections[si].first.checked_sub(1)?)?;
                 return Some(blank(i, page, Why::NewSection, path, 1, Fix::default()));
             }
@@ -754,10 +760,23 @@ fn room_end(page: &Page, part: &PagePart) -> f64 {
     part.top + part.notes_bottom - notes_height(page) - part.body_y
 }
 
+/// Whether text or a break is a tracked change.
+fn in_change(i: &Inline) -> bool {
+    match i {
+        Inline::Text(r) => !r.tracked.is_empty(),
+        Inline::Break { origin, .. } => origin.get().is_some_and(|o| !o.is(ns::W, "r")),
+        _ => false,
+    }
+}
+
 /// Whether a paragraph has at most spaces, breaks and marks that don't show in it. With `loses`, none of those marks can be
-/// one that something else refers to.
+/// one that something else refers to, nor anything there a tracked change, which someone has yet to settle.
 fn says_nothing(p: &Paragraph, loses: bool) -> bool {
     let mut back = None;
+    let (added, gone) = mark_changes(p);
+    if loses && (added || gone || p.content.iter().any(in_change)) {
+        return false;
+    }
     p.content.iter().all(|i| match i {
         Inline::Text(r) => r.text.chars().all(char::is_whitespace),
         Inline::Break { .. } => true,
