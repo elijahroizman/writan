@@ -95,6 +95,8 @@ The host's tab opens the session's bytes again, and a document that was saved sa
 - **Saving leaves out what nothing shows**, so undo can need what the file no longer has. Pictures, notes and comments come along. An entry that needs another part is marked `stuck` and passed over, never half done. The steps before it are changed as if what it can't bring back was never there.
 - **Nobody gets what was deleted before they joined.** It's held here, and sent with the change that brings it back (`hold`, `hold_note` and `hold_comment`).
 - **A mistake here can only make a wrong undo**, never copies that differ: what undo does still goes to everyone as an ordinary change.
+- **Each such step is checked before it goes back**, also once sharing is over. Nothing else is then between it and the file (`from_before` in Excel's view, others' changes in the others).
+- **Only what a step changed is converted.** Doing so for whole slides made joining six times slower.
 
 A new kind of step needs a case there if it holds anything saving rewrites.
 
