@@ -5,7 +5,7 @@
 use office_core::model::{CellRef, Sheet, Value};
 use serde::Serialize;
 
-use crate::formula::{Expr, RefPart, Reference};
+use crate::formula::{Expr, RefPart};
 
 /// Cells the layout check lists on one sheet, as `(row, col, what it holds)`.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -91,7 +91,7 @@ fn alike(a: &Expr, at: CellRef, b: &Expr, other: CellRef, depth: usize) -> bool 
 fn stands_alone(e: &Expr, at: CellRef, down: bool) -> bool {
     /// Whether it reads something, or `None` if that's the cell beside it.
     fn reads(e: &Expr, at: CellRef, down: bool, depth: usize) -> Option<bool> {
-        let all = |parts: &mut dyn Iterator<Item = &Expr>| parts.try_fold(false, |any, e| Some(reads(e, at, down, depth + 1)? || any));
+        let more = |e: &Expr| reads(e, at, down, depth + 1);
         match e {
             _ if depth == DEPTH => None,
             Expr::Ref(r) => {
@@ -100,9 +100,9 @@ fn stands_alone(e: &Expr, at: CellRef, down: bool) -> bool {
                 (r.end.is_some() || r.sheet.is_some() || along != 1 || !across).then_some(true)
             }
             Expr::Table(_) | Expr::Name(..) => Some(true),
-            Expr::Neg(a) | Expr::Percent(a) => all(&mut std::iter::once(&**a)),
-            Expr::Binary(_, a, b) => all(&mut [&**a, &**b].into_iter()),
-            Expr::Call(_, args) => all(&mut args.iter()),
+            Expr::Neg(a) | Expr::Percent(a) => more(a),
+            Expr::Binary(_, a, b) => Some(more(a)? | more(b)?),
+            Expr::Call(_, args) => args.iter().try_fold(false, |any, e| Some(any | more(e)?)),
             Expr::Array(_) | Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => Some(false),
         }
     }
