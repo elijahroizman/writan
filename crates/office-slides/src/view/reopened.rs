@@ -50,11 +50,31 @@ fn as_is(a: &Frame, b: &Frame) -> bool {
 }
 
 fn same_slide(a: &Slide, b: &Slide) -> bool {
+    if std::ptr::eq(a, b) {
+        return true;
+    }
     // Which section it's in is a change of its own.
-    let bare = |s: &Slide| Slide { section: None, ..s.clone() };
+    let alone = |s: &Slide| Slide { section: None, ..bare(s) };
+    let (x, y) = (alone(a), alone(b));
     a.part == b.part
-        && a.frames == b.frames
-        && (a.origin.id() == b.origin.id() && same_origins(&a.frames, &b.frames) && bare(a) == bare(b) || same(&bare(a), &bare(b)))
+        && a.frames.len() == b.frames.len()
+        && (x == y && a.origin.id() == b.origin.id() || same(&x, &y))
+        && a.frames.iter().zip(&b.frames).all(|(a, b)| as_is(a, b) || same(a, b))
+}
+
+/// A slide without its frames, which aren't copied for it.
+fn bare(s: &Slide) -> Slide {
+    Slide {
+        frames: Vec::new(),
+        name: s.name.clone(),
+        hidden: s.hidden,
+        part: s.part.clone(),
+        relationship_source: s.relationship_source.clone(),
+        layout: s.layout.clone(),
+        section: s.section.clone(),
+        origin: s.origin.clone(),
+        read_as: s.read_as,
+    }
 }
 
 /// Whether the charts copied slides show by their part are in `doc`.
@@ -127,7 +147,6 @@ impl Reopened<'_> {
                 }
             });
         }
-        let bare = |s: &Slide| Slide { frames: Vec::new(), ..s.clone() };
         let to = bare(to);
         let rest = was.map(|(was, now)| (bare(was), bare(now)));
         let mut out = match &rest {

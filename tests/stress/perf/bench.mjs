@@ -708,12 +708,20 @@ try {
         } else was.run({ cmd: 'input', sheet: 0, row: i, col: 1, text: String(i) })
       }
       const bytes = was.save()
+      // What it takes to keep the history, which older builds throw away: not in `joinMs`.
+      let historyMs = was.doc.historyOut ? 0 : null
+      const timed = (f) => {
+        const start = performance.now()
+        const out = f()
+        historyMs += performance.now() - start
+        return out
+      }
       const phase = await window.__perfProbe.measure(async () => {
-        const past = was.doc.historyOut?.()
+        const past = was.doc.historyOut ? timed(() => was.doc.historyOut()) : null
         useWorkspace.getState().reloadBytes(id, bytes, true)
         while (!engine() || engine() === was) await new Promise((r) => setTimeout(r))
         engine().doc.collabStart('person')
-        if (past) engine().doc.historyIn(past)
+        if (past) timed(() => engine().doc.historyIn(past))
       })
       const now = engine()
       let undone = 0
@@ -721,7 +729,7 @@ try {
       while (now.run({ cmd: 'undo' }) === true) undone++
       const undoAllMs = undone ? performance.now() - start : null
       if (now.doc.historyIn && undone !== edits) throw Error(`${undone} of ${edits} changes went back`)
-      return { joinMs: phase.ms, undone, undoAllMs, mainThread: phase.mainThread }
+      return { joinMs: phase.ms - (historyMs ?? 0), historyMs, undone, undoAllMs, mainThread: phase.mainThread }
     })
     const { mainThread, ...rest } = stats
     console.log(JSON.stringify({ type, file, appMs, ...rest, mainThread: summarizeMainThread({ total: mainThread }), errors: logs, failures }, null, 2))
