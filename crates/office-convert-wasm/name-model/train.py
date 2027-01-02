@@ -83,7 +83,7 @@ if __name__ == "__main__":
     sch = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.steps + 1, pct_start=0.05)
     os.makedirs(a.out, exist_ok=True)
     t0 = time.time()
-    tot = best = 0
+    tot = 0
     src = list(SHARE)
     w = [SHARE[s] if by[s] else 0 for s in src]
 
@@ -150,6 +150,3 @@ if __name__ == "__main__":
             print(step, f"{tot / 1000:.3f}", f"{time.time() - t0:.0f}s", check(), flush=True)
             tot = 0
             torch.save({"config": net.config, "model": ema}, a.out + "/last.pt")
-            if (ap := check.ap) > best:
-                best = ap
-                torch.save({"config": net.config, "model": ema}, a.out + "/best.pt")

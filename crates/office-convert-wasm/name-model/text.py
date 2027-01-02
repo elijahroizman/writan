@@ -2,9 +2,11 @@
 
 import re
 
+START = 12000  # letters read
 MOST = 448  # words read
-LONGEST = 24  # words in a name, or letters in a script without spaces
+LONGEST = 48  # words in a name, or letters in a script without spaces
 BUCKETS = 8192
+WIDEST = 80  # letters in a name
 HASHES = 4
 FEATS = 26
 DENSE = re.compile(r"[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
@@ -23,7 +25,7 @@ def fnv(s):
 
 def lines(text):
     """(kind, words) for each line: kind 0 text, 1-3 heading, 4 list, 5 numbered, 6 quote, 7 table, 8 bold."""
-    for raw in text.split("\n"):
+    for raw in text[:START].split("\n"):
         line, kind = raw.strip(), 0
         if not line or re.fullmatch(r"[\s|:*_=\-]+", line) or line.startswith("```"):
             yield None
@@ -49,7 +51,7 @@ def lines(text):
 
 def clean(s):
     s = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", s)
-    return re.sub(r"\*\*|__|`|(?<!\w)[*_]|[*_](?!\w)", "", s).strip()
+    return re.sub(r"\*\*|__|~~|`|(?<!\w)[*_]|[*_](?!\w)", "", s).strip()
 
 
 def words(line):
@@ -138,9 +140,26 @@ def name(toks, i, j):
 
 
 def fits(toks, i, j):
-    """Whether the words from i to j can be a name: with letters, and no address."""
+    """Whether the words from i to j can be a name: with letters, no address, not too long and not cut off by the limit."""
     s = toks[i][0][toks[i][1] : toks[j][2]]
-    return not re.search(r"@|://|www\.", s) and sum(c.isalpha() for c in s) >= (2 if DENSE.search(s) else 3)
+    return (
+        len(s) <= WIDEST
+        and j - i + 1 < LONGEST
+        and not re.search(r"@|://|www\.", s)
+        and sum(c.isalpha() for c in s) >= (2 if DENSE.search(s) else 3)
+    )
+
+
+def whole(toks, i, j):
+    """In a script without spaces a phrase can end inside a word, so one that's most of its line is the line."""
+    if not DENSE.search(toks[i][0][toks[i][1] : toks[j][2]]):
+        return i, j
+    a, b = i, j
+    while a and toks[a - 1][3] == toks[i][3]:
+        a -= 1
+    while b + 1 < len(toks) and toks[b + 1][3] == toks[i][3]:
+        b += 1
+    return (a, b) if (j - i + 1) * 10 >= (b - a + 1) * 7 and fits(toks, a, b) else (i, j)
 
 
 def choose(toks, p):
@@ -152,4 +171,4 @@ def choose(toks, p):
         s = sum(v * 2 * max(0, min(j, b) - max(i, a) + 1) / (j - i + 1 + b - a + 1) for v, a, b in top)
         if s > best[0]:
             best = (s, (i, j))
-    return best
+    return (best[0], whole(toks, *best[1])) if best[1] else best

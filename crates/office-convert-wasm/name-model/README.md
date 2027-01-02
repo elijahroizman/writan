@@ -8,7 +8,7 @@ It reads the first 448 words as Markdown. Each word is hashed, whole and in part
 
 ## Train it again
 
-You need an NVIDIA GPU and about 10 GB of disk. Training takes ten minutes on an RTX 5070 Ti, and preparing the documents about as long. Reading GOV.UK slowly enough takes hours, so the network in the app learned from the first 12,822 of its texts. `fetch_gov.py` can be stopped at any time.
+You need an NVIDIA GPU and about 10 GB of disk. Training takes ten minutes on an RTX 5070 Ti, and preparing the documents about as long. Reading GOV.UK slowly enough takes hours, so the network in the app learned from 18,077 texts read until then. `fetch_gov.py` can be stopped at any time.
 
 In `data/`, put the newest `<language>wikinews-latest-pages-articles.xml.bz2` of Wikinews as `<language>.xml.bz2`, parts 0, 3, 5, 7 and 9 of the synthetic PDFs' text as `pdf-<part>.parquet`, and in `data/school/` the `.json.gz` files of OER Commons and LibreTexts. Then:
 
@@ -29,27 +29,31 @@ python testset.py work/a work/tests.json     # documents.txt, and documents kept
 python rules.py work/tests.json work/names   # the names to beat
 python predict.py runs/a/small.pt work/tests.json work/names-model.json 0.5
 python ask.py cloud work/tests.json work/names-cloud.json
-python ask.py judge work/tests.json work/names-*.json
+python ask.py judge work/tests.json work/names-{model,rule,rule-strict,rule-line,cloud}.json
+python compare.py work/tests.json work/names-{model,rule,rule-strict,rule-line,cloud}.json
 ```
 
 `ask.py` runs Claude Code with your account and sends it the tests, which are all public or made up. Never test with anyone's own documents. What it answers is only for measuring: **don't train on it**, as Anthropic's usage policy doesn't allow that without permission.
 
 ## Scores to beat
 
-288 documents that the network never saw, in 29 languages: the 24 in `documents.txt`, which Claude Opus 5.6 made up for this, and 264 kept out of training. Ten of those have a title that a document in training has too, such as “Summary”. The 264 get their titles put on top, or not, by the same code as in training, so the 24 are the fairer test, if a small one. Claude Opus 5.6 also scored each name from 1 to 5 against the text, without knowing whose it was. Good is 4 or 5, and bad is 1 or 2.
+318 documents in 22 languages, named as the app names them: at 60 words, again at 250, and never with over 80 letters. Claude Opus 5.6 scored each name from 1 to 5 against the text, without knowing whose it was. Good is 4 or 5, and bad is 1 or 2.
 
 | Names | Good | Usable | Bad | None |
 | --- | --- | --- | --- | --- |
-| The title or first heading | 12% | 3% | 19% | 66% |
-| That, or a first line that looks like a title | 24% | 5% | 26% | 45% |
-| **This network** | **26%** | 6% | **8%** | 60% |
-| Claude Sonnet 5.6, as Writan asked it before | 99% | 1% | 0% | 0% |
+| The first heading | 14% | 2% | 22% | 62% |
+| A heading or bold line the text starts with, unless it's one like “Summary” | 19% | 2% | 7% | 72% |
+| The first heading, or a first line that looks like a title | 27% | 4% | 31% | 38% |
+| **This network** | **28%** | 7% | **8%** | 57% |
+| Claude Sonnet 5.6, as Writan asked it before | 97% | 3% | 0% | 0% |
 
-On the 24 alone: 25%, 42%, **33%** and 100% good, and 4%, 17%, **4%** and 0% bad.
+- It gives 9 points more good names than the second rule (95% range 5 to 14) with about as many bad ones.
+- It gives no more good names than the third (1 point, -2 to 5), but 23 points fewer bad ones.
+- **On the 24 documents in `documents.txt`, it's no better than the rules:** 7 good names, and 6, 7 and 10 for them. They're of the kinds people write, but few, and Claude Opus 5.6 made them up.
 
-Naming only when it's at least 50% sure is `SURE` in `name.rs`. On other documents, 30% gave 32% good names and 9% bad ones, and 80% gave 25% and 1%.
+The other 294 were kept out of training, and share less than a third of their text with any document in it. They still come from the same places, and get their titles put on top, or not, by the same code.
 
-What limits it is that a name has to be in the text. If it always gave one, 38% would be good. More of the same data and longer training no longer helped.
+A name is given when it's at least 50% sure: `SURE` in `name.rs`, chosen on other documents. What limits it is that a name has to be in the text. Longer training and more of the same data no longer helped.
 
 ## Data
 

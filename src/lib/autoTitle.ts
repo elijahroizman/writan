@@ -72,11 +72,27 @@ export async function nameFor(text: string): Promise<string | null> {
   return titleFrom((await nameOffThread(text, new Uint8Array(await response.arrayBuffer()))) ?? '')
 }
 
+/** LaTeX as Markdown, as far as a name needs: its title and sections as headings, and the text without commands. */
+export function latexText(source: string): string {
+  const text = source.replace(/(^|[^\\])%.*$/gm, '$1')
+  // What's in the braces, with one more pair in it, as in \title{On \emph{Cargo} Bikes}.
+  const TITLE = /\\title\s*\{((?:[^{}]|\{[^{}]*\})*)\}/
+  const plain = (s: string) => s.replace(/\\([%&$#_])/g, '$1').replace(/\\\\|\\[a-zA-Z]+\*?|[{}]/g, ' ').replace(/[ \t]+/g, ' ')
+  const title = plain(TITLE.exec(text)?.[1] ?? '').trim()
+  const body = text
+    .slice(Math.max(0, text.indexOf('\\begin{document}')))
+    .replace(TITLE, '')
+    .replace(/\\(?:begin|end|label|ref|cite|includegraphics|usepackage|documentclass)\*?(?:\[[^\]]*\])?\{[^{}]*\}/g, '')
+    .replace(/\\(?:sub)*section\*?\s*\{([^{}]*)\}/g, '\n\n## $1\n\n')
+  return `${title && `# ${title}\n\n`}${plain(body)}`
+}
+
 async function textOf(tab: DocTab): Promise<string> {
   const editor = getEditor(tab.id)!
   // As crash recovery takes it, so nothing that's being typed is ended for this.
   const bytes = await (editor.committedBytes?.() ?? editor.getBytes())
-  if (tab.kind === 'txt' || tab.kind === 'md' || tab.kind === 'latex') return new TextDecoder().decode(bytes)
+  if (tab.kind === 'latex') return latexText(new TextDecoder().decode(bytes))
+  if (tab.kind === 'txt' || tab.kind === 'md') return new TextDecoder().decode(bytes)
   const { markdownOffThread } = await import('./convertClient')
   const text = await markdownOffThread(bytes, `document.${KINDS[tab.kind].extensions[0]}`)
   // Pictures come as text too.

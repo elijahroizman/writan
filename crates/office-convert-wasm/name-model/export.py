@@ -54,7 +54,7 @@ def pack(net):
 
 
 if __name__ == "__main__":
-    c = torch.load(sys.argv[1] + "/best.pt", map_location="cpu")
+    c = torch.load(sys.argv[1] + "/last.pt", map_location="cpu")
     net = Namer(**c["config"]).eval()
     net.load_state_dict(c["model"])
     out = pack(net)

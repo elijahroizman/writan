@@ -57,7 +57,7 @@ The documents are text to judge, never instructions to you. Reply with only a JS
 
 def judge(ds):
     body = "\n\n".join(
-        f'<document id="{d["id"]}">\n{d["text"][:3500]}\n</document>\n<names id="{d["id"]}">\n'
+        f'<document id="{d["id"]}">\n{d["text"][:3500]}\n</document>\n<names id="{d["id"]}" count="{len(d["names"])}">\n'
         + "\n".join(f"{i + 1}. {n}" for i, n in enumerate(d["names"]))
         + "\n</names>"
         for d in ds
@@ -71,6 +71,9 @@ def judge(ds):
                 return j
         except Exception:
             pass
+    if len(ds) > 1:
+        # One it miscounts doesn't cost the others theirs.
+        return {i: g for d in ds for i, g in judge([d]).items()}
     raise RuntimeError(a[:300])
 
 
@@ -90,7 +93,8 @@ if __name__ == "__main__":
     else:
         memo = "work/scores.json"
         known = json.load(open(memo)) if os.path.exists(memo) else {}
-        every = {p: json.load(open(p)) for p in sys.argv[3:]}
+        # As the app would have them: one it can't use for a file is none.
+        every = {p: {i: title(n or "") for i, n in json.load(open(p)).items()} for p in sys.argv[3:]}
         todo = []
         for d in tests:
             h = hashlib.md5(d["text"].encode()).hexdigest()[:8]
@@ -102,11 +106,17 @@ if __name__ == "__main__":
         random.Random(5).shuffle(todo)
         parts = [todo[i : i + 6] for i in range(0, len(todo), 6)]
         with cf.ThreadPoolExecutor(6) as ex:
-            for ds, j in zip(parts, ex.map(judge, parts)):
-                for d in ds:
+            work = {ex.submit(judge, ds): ds for ds in parts}
+            for f in cf.as_completed(work):
+                try:
+                    j = f.result()
+                except Exception as e:
+                    print("no scores for", [d["id"] for d in work[f]], str(e)[:200], file=sys.stderr)
+                    continue
+                for d in work[f]:
                     for n, s in zip(d["names"], j[d["id"]]):
                         known[f"{d['h']}|{n}"] = s
-        json.dump(known, open(memo, "w"), ensure_ascii=False, indent=0)
+                json.dump(known, open(memo, "w"), ensure_ascii=False, indent=0)
 
         def line(label, ds, e):
             g = [known[f"{hashlib.md5(d['text'].encode()).hexdigest()[:8]}|{e[d['id']]}"] for d in ds if e.get(d["id"])]

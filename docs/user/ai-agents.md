@@ -110,5 +110,5 @@ Web pages and the public internet can't reach the address. What an agent sends t
 - Agents can't edit PDFs, CSV, Markdown, text files or pictures, and can't join documents with a password.
 - An agent in a container can't connect through a name such as `host.docker.internal`. It has to use `127.0.0.1`, `localhost` or the Tailscale address.
 - Names for new documents can only use words that are in the document, so many letters, notes and spreadsheets stay untitled.
-- Ask at the caret isn't in the browser version. At most 8 of these agents run at once, and quitting Writan stops them.
+- Ask at the caret and names for new documents aren't in the browser version. At most 8 agents asked at the caret run at once, and quitting Writan stops them.
 - With Antigravity and Grok Build, wait until it has joined a document before you ask there again. If you also use that agent there yourself, Writan can mix the two up, and the end of one takes the other out of the document.

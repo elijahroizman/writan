@@ -1,4 +1,4 @@
-"""predict.py <run> <tests.json> <out.json> [least]: the model's names, and what it was surest of."""
+"""predict.py <run> <tests.json> <out.json> [least]: the names the app would give, those from 60 and from 250 words, and what the model was surest of."""
 
 import json, sys, torch
 from net import Namer
@@ -6,7 +6,7 @@ from text import choose, name, read
 
 
 def load(run):
-    c = torch.load(run if run.endswith(".pt") else run + "/best.pt", map_location="cpu")
+    c = torch.load(run if run.endswith(".pt") else run + "/last.pt", map_location="cpu")
     n = Namer(**c["config"]).eval()
     n.load_state_dict(c["model"])
     return n
@@ -28,11 +28,22 @@ def say(net, text):
 
 if __name__ == "__main__":
     torch.set_num_threads(2)
-    net = load(sys.argv[1])
+    run, tests, out = sys.argv[1:4]
+    net = load(run)
     least = float(sys.argv[4]) if len(sys.argv) > 4 else 0
     with torch.no_grad():
-        o = {d["id"]: say(net, d["text"]) for d in json.load(open(sys.argv[2]))}
-    json.dump(
-        {k: n if v >= least else None for k, (n, v) in o.items()}, open(sys.argv[3], "w"), ensure_ascii=False, indent=1
-    )
-    json.dump(o, open(sys.argv[3][:-5] + ".sure", "w"), ensure_ascii=False, indent=1)
+        early, sure = (
+            {d["id"]: say(net, d["text"]) for d in json.load(open(p))} for p in (tests[:-5] + "-60.json", tests)
+        )
+    enough = lambda said: {i: n if v >= least else None for i, (n, v) in said.items()}
+    first, second = enough(early), enough(sure)
+    # As in the app: the name from 60 words stays when there's none at 250.
+    last = {i: second[i] or first[i] for i in second}
+    for end, names in (
+        (".json", last),
+        ("-60.json", first),
+        ("-250.json", second),
+        (".sure", sure),
+        ("-60.sure", early),
+    ):
+        json.dump(names, open(out[:-5] + end, "w"), ensure_ascii=False, indent=1)

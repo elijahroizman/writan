@@ -39,6 +39,7 @@ const isNamed = (title) => settled(last, (t) => t === title, 12000).then((t) => 
 const read = (n) => settled(async () => loads.length, (k) => k >= n, 12000)
 
 const TITLE = 'Proposal: A Cargo Bike Scheme for Market Traders'
+const SECOND = 'How Six Cargo Bikes Would Help the Market Traders'
 const START = `${TITLE}\n\nWe ask the council for six electric cargo bikes that traders can borrow.`
 const MORE = ' Most stalls are restocked by van between six and eight in the morning, which blocks the street and is the biggest single cost that traders have after the rent. A bike carries as much as a small van, needs no parking space, and costs a few pence a day to run. We would keep the bikes at the market, and the traders would book them by phone.'
 const PAGE = ' The bikes would be shared by all the stalls, and each trader would sign for one in the morning.'.repeat(14)
@@ -61,12 +62,13 @@ try {
   await paste(' And one more thing about the bikes.')
   await pause()
   check('it isn’t read again for a little more', loads.length === first)
-  await paste(PAGE)
-  await read(first + 1)
-  check('but once there’s a page', loads.length === first + 1)
+  // Written again under another title, at a page long.
+  await page.keyboard.press('Control+a')
+  await page.keyboard.insertText(`${SECOND}\n\nWe ask the council for six electric cargo bikes that traders can borrow.${MORE}${PAGE}`)
+  check('but once there’s a page it gets a better one', (await isNamed(SECOND)) && loads.length === first + 1, await last())
   await paste(PAGE)
   await pause()
-  check('and that name is the last', loads.length === first + 1 && (await isNamed(TITLE.replace(':', ' -'))), await last())
+  check('and that name is the last', loads.length === first + 1 && (await last()) === SECOND, await last())
 
   // The person's own name wins.
   await make('txt')
@@ -78,20 +80,56 @@ try {
   await pause()
   check('a document someone named keeps that name', (await last()) === 'Mine' && loads.length === first + 1, await last())
 
+  // Also when it comes while the name is being found.
+  const hold = async (act) => {
+    let go
+    const held = new Promise((r) => (go = r))
+    let reached
+    const asked = new Promise((r) => (reached = r))
+    await page.route(/nameModel/, async (route) => {
+      reached()
+      await held
+      await route.continue()
+    })
+    await make('txt')
+    await paste(START + MORE)
+    await asked
+    await act()
+    go()
+    await page.waitForTimeout(1500)
+    await page.unroute(/nameModel/)
+  }
+  await hold(() => page.evaluate(() => {
+    const ws = window.__workspace.useWorkspace.getState()
+    return ws.rename({ tabId: ws.activeId }, 'Mine too')
+  }))
+  check('nor does a name that was being found replace it', (await last()) === 'Mine too', await last())
+  await hold(() => naming(false))
+  check('and one that was being found when naming went off isn’t used', (await last()).startsWith('Untitled'), await last())
+  await naming(true)
+  const held = loads.length
+
   // Word, and text in which nothing says what it is
   await make('docx')
   await page.waitForFunction(() => window.__docxEditor)
   await page.evaluate((text) => window.__docxEditor.run({ cmd: 'insertText', text }), Array.from({ length: 70 }, (_, i) => `word${i}`).join(' '))
-  await read(first + 2)
+  await read(held + 1)
   await page.waitForTimeout(1000)
-  check('a Word document is read too, and stays untitled when nothing is clearly its name', (await last()) === 'Untitled Document' && loads.length === first + 2, await last())
+  check('a Word document is read too, and stays untitled when nothing is clearly its name', (await last()) === 'Untitled Document' && loads.length === held + 1, await last())
+
+  await make('latex')
+  await page.locator('.view[data-active="true"] .cm-content').click()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.insertText(`\\documentclass{article}\n\\title{A Cargo \\emph{Bike} Scheme for Market Traders}\n\\begin{document}\n\\maketitle\n${START.split('\n').at(-1)}${MORE}\n\\end{document}`)
+  check('LaTeX gets its title', await isNamed('A Cargo Bike Scheme for Market Traders'), await last())
+  const before = loads.length
 
   // Turned off while an edit waits
   await make('txt')
   await paste(START + MORE)
   await ai(false)
   await pause()
-  check('nothing is named with the main switch off, not even for an edit before', (await last()).startsWith('Untitled') && loads.length === first + 2, await last())
+  check('nothing is named with the main switch off, not even for an edit before', (await last()).startsWith('Untitled') && loads.length === before, await last())
   await ai(true)
   await paste(' More.')
   check('and turning it on again names it', await isNamed(TITLE.replace(':', ' -')), await last())

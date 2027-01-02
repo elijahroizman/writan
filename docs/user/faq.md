@@ -34,7 +34,7 @@ They can keep editing their own copy, but not see each other's changes. The docu
 
 ## Which AI agents work with it?
 
-Claude Code, Codex, Antigravity, Grok Build, Hermes Agent and Pi connect with one click, and others can use the address in **Settings › AI agents**. Writan has no AI of its own. See [AI agents](ai-agents.md).
+Claude Code, Codex, Antigravity, Grok Build, Hermes Agent and Pi connect with one click, and others can use the address in **Settings › AI agents**. Writan has no assistant of its own, only small models that run on your computer, such as the one that [names new documents](ai-agents.md#names-for-new-documents). See [AI agents](ai-agents.md).
 
 ## Can an agent wreck my document?
 

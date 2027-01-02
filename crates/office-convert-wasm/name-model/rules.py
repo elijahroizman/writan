@@ -1,9 +1,12 @@
-"""rules.py <tests.json> <out>: the names to beat: a document's title or first heading, and that or a first line that looks like a title."""
+"""rules.py <tests.json> <out>: the names to beat. `rule` is a document's first heading, `rule-line` that or a first line that looks like a title, and `rule-strict` only a heading or bold line that the text starts with."""
 
 import json
 import re
 import sys
+from prep import FIRST
 from text import lines, words
+
+GENERIC = {h.lower() for hs in FIRST.values() for h in hs}
 
 
 def heading(text):
@@ -37,9 +40,18 @@ def first(text):
     return h
 
 
+def strict(text):
+    """The heading or bold line a document starts with, after any that only names a kind of text."""
+    for l in lines(text):
+        if not l or l[1].lower().rstrip(":") in GENERIC:
+            continue
+        return l[1][:80] if l[0] in (1, 2, 3, 8) and l[1] else None
+    return None
+
+
 if __name__ == "__main__":
     tests, out = json.load(open(sys.argv[1])), sys.argv[2]
-    for name, rule in (("rule", heading), ("rule-line", first)):
+    for name, rule in (("rule", heading), ("rule-line", first), ("rule-strict", strict)):
         json.dump(
             {d["id"]: rule(d["text"]) for d in tests}, open(f"{out}-{name}.json", "w"), ensure_ascii=False, indent=1
         )

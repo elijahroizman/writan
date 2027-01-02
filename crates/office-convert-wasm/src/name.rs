@@ -7,10 +7,13 @@ use std::collections::HashMap;
 
 use crate::pdf_docx::net::{add, blend, dot, exp, relu, Linear, Norm, Reader};
 
-/// The words that are read: about a page.
+/// The letters that are read, and the words: about a page.
+const START: usize = 12_000;
 const MOST: usize = 448;
 /// The words a name can have, or letters in a script without spaces.
-const LONGEST: usize = 24;
+const LONGEST: usize = 48;
+/// The letters a name can have.
+const WIDEST: usize = 80;
 /// The likeliest phrases a name is chosen from.
 const CHOICES: usize = 40;
 const BUCKETS: usize = 8192;
@@ -77,7 +80,7 @@ fn clean(text: &str) -> String {
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
-        if matches!(c, '*' | '_') && chars.get(i + 1) == Some(&c) {
+        if matches!(c, '*' | '_' | '~') && chars.get(i + 1) == Some(&c) {
             i += 2;
             continue;
         }
@@ -126,7 +129,8 @@ fn slide_title(line: &str) -> &str {
 
 /// The lines with something in them, and `None` for the others.
 fn lines(text: &str) -> impl Iterator<Item = Option<Line>> + '_ {
-    text.split('\n').flat_map(|raw| {
+    let end = text.char_indices().nth(START).map_or(text.len(), |(at, _)| at);
+    text[..end].split('\n').flat_map(|raw| {
         let line = raw.trim();
         if line.starts_with("```") || line.chars().all(|c| c.is_whitespace() || "|:*_=-".contains(c)) {
             return vec![None];
@@ -258,7 +262,7 @@ struct Block {
     attend: Option<Attend>,
 }
 
-struct Net {
+pub(crate) struct Net {
     heads: usize,
     embed: usize,
     words: Vec<f32>,
@@ -271,7 +275,7 @@ struct Net {
 }
 
 impl Net {
-    fn read(bytes: &[u8]) -> Option<Net> {
+    pub(crate) fn read(bytes: &[u8]) -> Option<Net> {
         let mut r = Reader(bytes);
         let head = r.take(8)?;
         if &head[..4] != b"WNM1" {
@@ -414,22 +418,25 @@ fn tidy(phrase: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Whether a phrase can be a name: with letters, and no address.
+/// Whether a phrase can be a name: with letters, no address, and not too long.
 fn fits(phrase: &str) -> bool {
     let letters = phrase.chars().filter(|c| c.is_alphabetic()).count();
-    !["@", "://", "www."].iter().any(|a| phrase.contains(a)) && letters >= if phrase.contains(dense) { 2 } else { 3 }
+    phrase.chars().count() <= WIDEST
+        && !["@", "://", "www."].iter().any(|a| phrase.contains(a))
+        && letters >= if phrase.contains(dense) { 2 } else { 3 }
 }
 
 /// The phrase that names a document best, and how sure that is, from 0 to 1. `text` is the document
-/// as Markdown, and `model` is `src/lib/nameModel.bin`.
-pub(crate) fn likeliest(text: &str, model: &[u8]) -> Option<(String, f32)> {
+/// as Markdown.
+pub(crate) fn likeliest(text: &str, net: &Net) -> Option<(String, f32)> {
     let (lines, words) = read(text);
     if words.is_empty() {
         return None;
     }
     let phrase = |from: usize, to: usize| &lines[words[from].line][words[from].from..words[to].to];
-    let mut likely = Net::read(model)?.run(&words);
-    likely.retain(|(p, from, to)| *p > 1e-6 && fits(phrase(*from, *to)));
+    let mut likely = net.run(&words);
+    // One as long as the limit was cut off by it.
+    likely.retain(|(p, from, to)| *p > 1e-6 && to - from + 1 < LONGEST && fits(phrase(*from, *to)));
     // Much the same phrase can be there with a word more or less, each only a little likely. So it's
     // the one that has the most in common with all of them.
     let shared = |(from, to): (usize, usize)| -> f32 {
@@ -442,12 +449,22 @@ pub(crate) fn likeliest(text: &str, model: &[u8]) -> Option<(String, f32)> {
             best = Some((sure, from, to));
         }
     }
-    best.map(|(sure, from, to)| (tidy(phrase(from, to)), sure))
+    let (sure, mut from, mut to) = best?;
+    // In a script without spaces a phrase can end inside a word, so one that's most of its line is the line.
+    if phrase(from, to).contains(dense) {
+        let line = words[from].line;
+        let start = words.partition_point(|w| w.line < line);
+        let end = words.partition_point(|w| w.line <= line) - 1;
+        if (to - from + 1) * 10 >= (end - start + 1) * 7 && fits(phrase(start, end)) {
+            (from, to) = (start, end);
+        }
+    }
+    Some((tidy(phrase(from, to)), sure))
 }
 
-/// A name for a document, or `None` when nothing in it clearly is one.
+/// A name for a document, or `None` when nothing in it clearly is one. `model` is `src/lib/nameModel.bin`.
 pub fn name_document(text: &str, model: &[u8]) -> Option<String> {
-    likeliest(text, model).filter(|(name, sure)| *sure >= SURE && !name.is_empty()).map(|(name, _)| name)
+    likeliest(text, &Net::read(model)?).filter(|(name, sure)| *sure >= SURE && !name.is_empty()).map(|(name, _)| name)
 }
 
 #[cfg(test)]
@@ -461,8 +478,9 @@ mod tests {
     fn it_says_the_same_as_in_training() {
         let samples: Vec<(String, String, f32)> = serde_json::from_str(include_str!("../name-model/same.json")).unwrap();
         assert!(samples.len() > 10);
+        let net = Net::read(MODEL).unwrap();
         for (text, name, sure) in samples {
-            let (here, sure_here) = likeliest(&text, MODEL).unwrap();
+            let (here, sure_here) = likeliest(&text, &net).unwrap();
             assert_eq!(here, name, "{text}");
             assert!((sure - sure_here).abs() < 0.01, "{name}: {sure} and {sure_here}");
         }
@@ -497,6 +515,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_long_title_without_spaces_is_whole() {
+        let body = "今年业务有所增长，各部门完成了主要任务。下面说明具体情况和问题。";
+        for title in
+            ["二〇二六年第三季度华东地区销售情况总结及下一季度工作计划", "东部地区停车场与道路照明设施改造工程的调查报告书及后续安排"]
+        {
+            assert_eq!(name_document(&format!("# {title}\n\n{body}"), MODEL).as_deref(), Some(title));
+        }
+    }
+
+    #[test]
+    fn a_strange_text_does_not_hold_up_the_rest() {
+        let started = std::time::Instant::now();
+        let net = net();
+        for text in ["[".repeat(200_000), "![".repeat(100_000), "é".repeat(200_000), "a ".repeat(200_000)] {
+            likeliest(&text, net);
+        }
+        // A second or so here without optimizing. It took minutes when all of it was read.
+        assert!(started.elapsed().as_secs() < 60);
+    }
+
+    fn net() -> &'static Net {
+        static NET: std::sync::OnceLock<Net> = std::sync::OnceLock::new();
+        NET.get_or_init(|| Net::read(MODEL).unwrap())
+    }
+
     proptest::proptest! {
         #[test]
         fn a_name_is_in_the_text(text in "([a-zA-Z#*|>_`()!“”.:,0-9 é書類の\\n-]{0,200})") {
@@ -504,7 +548,7 @@ mod tests {
             for w in &words {
                 proptest::prop_assert!(!lines[w.line][w.from..w.to].is_empty());
             }
-            if let Some((name, _)) = likeliest(&text, MODEL) {
+            if let Some((name, _)) = likeliest(&text, net()) {
                 let squash = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
                 proptest::prop_assert!(squash(&text).contains(&squash(&name)));
             }
