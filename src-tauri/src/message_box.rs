@@ -1,6 +1,7 @@
 //! The system's own message boxes, for the page's questions, warnings and errors
 //! (`src/lib/dialogs.ts`). Each system puts the buttons in its own order. A button that throws
-//! something away is never the one Enter presses, which the dialog plugin can't promise.
+//! something away is never the one Enter presses, which the dialog plugin can't promise. Windows has
+//! none of this: its box stays white when Writan is dark, so the page draws its own there.
 
 use serde::{Deserialize, Serialize};
 use tauri::{Runtime, WebviewWindow};
@@ -63,20 +64,6 @@ impl Request {
         self.buttons
             .iter()
             .position(|b| b.value == self.cancel_value)
-    }
-
-    /// The buttons with the main one first and the one that changes nothing last, as on Windows.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    fn main_first(&self) -> Vec<usize> {
-        let cancel = self.cancel();
-        let mut order: Vec<usize> = (0..self.buttons.len()).collect();
-        order.sort_by_key(|&i| {
-            (
-                Some(i) == cancel && !self.buttons[i].primary,
-                !self.buttons[i].primary,
-            )
-        });
-        order
     }
 }
 
@@ -195,123 +182,6 @@ mod platform {
             });
         }
         answer.await.map_err(|e| e.to_string())
-    }
-}
-
-#[cfg(windows)]
-mod platform {
-    use super::*;
-    use std::time::Instant;
-
-    use windows::core::{HRESULT, HSTRING, PCWSTR};
-    use windows::Win32::Foundation::{HWND, LPARAM, S_OK, WPARAM};
-    use windows::Win32::UI::Controls::*;
-    use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
-
-    /// The first button's number. Below it are Windows' own, such as Cancel's.
-    const FIRST: i32 = 100;
-
-    struct Settling {
-        since: Instant,
-        buttons: usize,
-        done: bool,
-    }
-
-    /// Runs its own message loop, so it has a thread of its own.
-    pub async fn ask<R: Runtime>(
-        window: WebviewWindow<R>,
-        request: Request,
-    ) -> Result<Option<usize>, String> {
-        let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
-        let (tx, answer) = oneshot::channel();
-        std::thread::spawn(move || drop(tx.send(show(owner, &request))));
-        answer
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())
-    }
-
-    fn show(owner: isize, request: &Request) -> windows::core::Result<Option<usize>> {
-        let title = HSTRING::from(crate::identity::APP);
-        let heading = HSTRING::from(&request.title);
-        let message = HSTRING::from(request.message.as_deref().unwrap_or(""));
-        let order = request.main_first();
-        let labels: Vec<HSTRING> = order
-            .iter()
-            .map(|&i| HSTRING::from(request.buttons[i].label.replace('&', "&&")))
-            .collect();
-        let buttons: Vec<TASKDIALOG_BUTTON> = order
-            .iter()
-            .zip(&labels)
-            .map(|(&i, label)| TASKDIALOG_BUTTON {
-                nButtonID: FIRST + i as i32,
-                pszButtonText: PCWSTR(label.as_ptr()),
-            })
-            .collect();
-        let settling = std::cell::RefCell::new(Settling {
-            since: Instant::now(),
-            buttons: request.buttons.len(),
-            done: !request.unasked,
-        });
-        let mut config = TASKDIALOGCONFIG {
-            cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
-            hwndParent: HWND(owner as _),
-            dwFlags: TDF_ALLOW_DIALOG_CANCELLATION
-                | TDF_POSITION_RELATIVE_TO_WINDOW
-                | TDF_SIZE_TO_CONTENT
-                | TDF_CALLBACK_TIMER,
-            pszWindowTitle: PCWSTR(title.as_ptr()),
-            pszMainInstruction: PCWSTR(heading.as_ptr()),
-            pszContent: PCWSTR(message.as_ptr()),
-            cButtons: buttons.len() as u32,
-            pButtons: buttons.as_ptr(),
-            // Without a safe one, the one that changes nothing.
-            nDefaultButton: request
-                .enter()
-                .or(request.cancel())
-                .map_or(0, |i| FIRST + i as i32),
-            pfCallback: Some(heard),
-            lpCallbackData: &settling as *const _ as isize,
-            ..Default::default()
-        };
-        config.Anonymous1.pszMainIcon = match request.kind {
-            Kind::Info => TD_INFORMATION_ICON,
-            Kind::Warning => TD_WARNING_ICON,
-            Kind::Error => TD_ERROR_ICON,
-        };
-        let mut pressed = 0;
-        unsafe { TaskDialogIndirect(&config, Some(&mut pressed), None, None)? };
-        Ok(usize::try_from(pressed - FIRST).ok())
-    }
-
-    unsafe extern "system" fn heard(
-        hwnd: HWND,
-        what: TASKDIALOG_NOTIFICATIONS,
-        _: WPARAM,
-        _: LPARAM,
-        data: isize,
-    ) -> HRESULT {
-        let settling = &*(data as *const std::cell::RefCell<Settling>);
-        // Turning a button on or off can call this again.
-        let Ok(mut s) = settling.try_borrow_mut() else {
-            return S_OK;
-        };
-        if s.done {
-            return S_OK;
-        }
-        let on = s.since.elapsed() >= SETTLE;
-        if what == TDN_CREATED || (what == TDN_TIMER && on) {
-            s.done = on;
-            for i in 0..s.buttons {
-                SendMessageW(
-                    hwnd,
-                    TDM_ENABLE_BUTTON.0 as u32,
-                    Some(WPARAM(FIRST as usize + i)),
-                    Some(LPARAM(on as isize)),
-                );
-            }
-        }
-        S_OK
     }
 }
 
@@ -437,24 +307,5 @@ mod tests {
             .enter(),
             Some(2)
         );
-    }
-
-    #[test]
-    fn windows_has_the_main_button_first_and_cancel_last() {
-        assert_eq!(
-            request(&[
-                ("discard", false, true),
-                ("cancel", false, false),
-                ("save", true, false)
-            ])
-            .main_first(),
-            [2, 0, 1]
-        );
-        assert_eq!(
-            request(&[("cancel", false, false), ("delete", true, true)]).main_first(),
-            [1, 0]
-        );
-        // A message with only OK, which is also what Escape answers.
-        assert_eq!(request(&[("cancel", true, false)]).main_first(), [0]);
     }
 }

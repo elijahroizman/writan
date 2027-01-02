@@ -23,6 +23,7 @@ mod identity;
 mod launch_services;
 #[cfg(target_os = "macos")]
 mod menu;
+#[cfg(not(windows))]
 mod message_box;
 pub mod ocr;
 mod omarchy;
@@ -454,7 +455,9 @@ pub fn run() {
             notify,
             popup::popup_menu,
             popup::paste_here,
+            #[cfg(not(windows))]
             message_box::has_message_box,
+            #[cfg(not(windows))]
             message_box::message_box,
             spelling::spell_check,
             spelling::spell_suggest,

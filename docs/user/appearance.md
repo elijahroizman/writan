@@ -14,7 +14,7 @@ To change theme without opening Settings, press ⌃⌘T on a Mac or Ctrl+Alt+A o
 
 If a theme's text would be hard to see, Writan uses the nearest shade that isn't.
 
-Menus and message boxes are your system's own, so they follow light and dark but not the theme.
+Menus, and message boxes on a Mac and Linux, are your system's own, so they follow light and dark but not the theme.
 
 ## Keep pages white in dark mode
 

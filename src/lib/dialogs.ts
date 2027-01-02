@@ -1,9 +1,10 @@
-// Questions and alerts. In the app they're the system's own message boxes (src-tauri/src/message_box.rs),
-// and in a browser, or if the system can't show one, components/Dialogs.tsx draws them. One shows at
+// Questions and alerts. In the app on a Mac and Linux they're the system's own message boxes
+// (src-tauri/src/message_box.rs). In a browser, on Windows, whose box stays white when Writan is dark,
+// or if the system can't show one, components/Dialogs.tsx draws them. One shows at
 // a time; the rest wait their turn.
 
 import { create } from 'zustand'
-import { isTauri } from './platform'
+import { isTauri, isWindows } from './platform'
 
 export interface DialogButton {
   label: string
@@ -54,7 +55,7 @@ async function show(entry: DialogRequest): Promise<void> {
 
 /** The answer from the system's message box, or null when there's none to show. */
 async function askSystem({ kind, title, message, buttons, cancelValue, unasked }: DialogRequest): Promise<string | null> {
-  if (!isTauri) return null
+  if (!isTauri || isWindows) return null
   try {
     const { invoke } = await import('@tauri-apps/api/core')
     if (!(await invoke('has_message_box'))) return null
