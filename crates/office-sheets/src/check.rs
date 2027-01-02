@@ -85,26 +85,28 @@ fn alike(a: &Expr, at: CellRef, b: &Expr, other: CellRef, depth: usize) -> bool 
     }
 }
 
-/// Whether a formula reads anything besides the cells right beside it in its line. One that doesn't,
-/// like a year's `=B1+1`, goes on from the cell before it, and a number in between starts it again.
-fn reads_more(e: &Expr, at: CellRef, down: bool, depth: usize) -> bool {
-    let beside = |r: &Reference| match (&r.end, r.start.row, r.start.col) {
-        (None, Some(row), Some(col)) if r.sheet.is_none() => {
-            let (along, across) = if down { ((row, at.row), (col, at.col)) } else { ((col, at.col), (row, at.row)) };
-            across.0 == across.1 && along.0.abs_diff(along.1) == 1
+/// Whether a formula is worked out from other cells, but not from the one beside it in its line. One
+/// that is, like a year's `=B1+1` or a balance's `=D4+B5`, goes on from there, and a number in between
+/// starts it again.
+fn stands_alone(e: &Expr, at: CellRef, down: bool) -> bool {
+    /// Whether it reads something, or `None` if that's the cell beside it.
+    fn reads(e: &Expr, at: CellRef, down: bool, depth: usize) -> Option<bool> {
+        let all = |parts: &mut dyn Iterator<Item = &Expr>| parts.try_fold(false, |any, e| Some(reads(e, at, down, depth + 1)? || any));
+        match e {
+            _ if depth == DEPTH => None,
+            Expr::Ref(r) => {
+                let (row, col) = (r.start.row.unwrap_or(u32::MAX), r.start.col.unwrap_or(u32::MAX));
+                let (along, across) = if down { (row.abs_diff(at.row), col == at.col) } else { (col.abs_diff(at.col), row == at.row) };
+                (r.end.is_some() || r.sheet.is_some() || along != 1 || !across).then_some(true)
+            }
+            Expr::Table(_) | Expr::Name(..) => Some(true),
+            Expr::Neg(a) | Expr::Percent(a) => all(&mut std::iter::once(&**a)),
+            Expr::Binary(_, a, b) => all(&mut [&**a, &**b].into_iter()),
+            Expr::Call(_, args) => all(&mut args.iter()),
+            Expr::Array(_) | Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => Some(false),
         }
-        _ => false,
-    };
-    let more = |e: &Expr| reads_more(e, at, down, depth + 1);
-    match e {
-        _ if depth == DEPTH => false,
-        Expr::Ref(r) => !beside(r),
-        Expr::Table(_) | Expr::Name(..) => true,
-        Expr::Neg(a) | Expr::Percent(a) => more(a),
-        Expr::Binary(_, a, b) => more(a) || more(b),
-        Expr::Call(_, args) => args.iter().any(more),
-        Expr::Array(_) | Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => false,
     }
+    reads(e, at, down, 0) == Some(true)
 }
 
 /// What a cell is to [`typed_over`].
@@ -128,12 +130,12 @@ struct Stretch<'a> {
     between: Vec<(u32, u32)>,
 }
 
-/// Numbers among formulas, each with a cell that has the formula, or `None` where it goes on from
-/// the cell before, so that the number may start it again.
-type Found = Vec<(CellRef, Option<CellRef>)>;
+/// Numbers among formulas, each with a cell that has the formula, and whether there are many of
+/// those, or `None` where it goes on from the cell before, so that the number may start it again.
+type Found<'a> = Vec<(CellRef, Option<(CellRef, &'a Expr, bool)>)>;
 
 impl<'a> Stretch<'a> {
-    fn add(&mut self, at: CellRef, down: bool, holds: Holds<'a>, out: &mut Found) {
+    fn add(&mut self, at: CellRef, down: bool, holds: Holds<'a>, out: &mut Found<'a>) {
         let here = if down { at.row } else { at.col };
         if here != self.next {
             self.end(down, out);
@@ -158,7 +160,7 @@ impl<'a> Stretch<'a> {
 
     /// Adds its numbers to `out` if the formulas clearly belong together: three for a number, and
     /// ten for each one more.
-    fn end(&mut self, down: bool, out: &mut Found) {
+    fn end(&mut self, down: bool, out: &mut Found<'a>) {
         let between = std::mem::take(&mut self.between);
         let formulas = std::mem::take(&mut self.formulas);
         self.since = 0;
@@ -167,7 +169,7 @@ impl<'a> Stretch<'a> {
         if numbers == 0 {
             return;
         }
-        let near_it = reads_more(e, near, down, 0).then_some(near);
+        let near_it = stands_alone(e, near, down).then_some((near, e, formulas >= 20 * numbers));
         if near_it.is_some() && (formulas < 3 || numbers > 1 + formulas / 10) {
             return;
         }
@@ -180,9 +182,9 @@ impl<'a> Stretch<'a> {
 /// copied along, each with a cell that has it. `parsed` gives a cell's formula, and `filled` says whether an
 /// array fills it.
 ///
-/// Typing over a formula can be meant, so this keeps to what's clearly out of place: a number
-/// beside others like it is a row or column of inputs between formulas, not a slip, and one that
-/// starts a series again in its row is no slip in its column either.
+/// Typing over a formula can be meant, so this keeps to what's clearly out of place. A number
+/// beside others like it is a row of inputs, not a slip, except in a long list whose columns each have a
+/// formula of their own. One that starts a series again in its row is no slip in its column either.
 pub(crate) fn typed_over<'a>(
     sheet: &Sheet,
     parsed: impl Fn(CellRef) -> Option<&'a Expr>,
@@ -220,7 +222,7 @@ pub(crate) fn typed_over<'a>(
         column.end(true, &mut down);
     }
     let holds_at = |at: CellRef| sheet.cell(at).map_or(Holds::Other, |cell| holds(at, cell));
-    // Whether a cell is a number with formulas on both sides, whichever they are.
+    // The formula before a cell, if it's a number with formulas on both sides, whichever they are.
     let amid = |at: CellRef, is_down: bool| {
         let step = |n: i64| {
             let (row, col) = (i64::from(at.row), i64::from(at.col));
@@ -228,25 +230,30 @@ pub(crate) fn typed_over<'a>(
             Some(CellRef::new(u32::try_from(row).ok()?, u32::try_from(col).ok()?))
         };
         let ends = |way: i64| {
-            let mut cells = (1..=20).map_while(|n| step(n * way)).map(holds_at);
-            matches!(cells.find(|h| !matches!(h, Holds::Number)), Some(Holds::Formula(_)))
+            let mut cells = (1..=20).map_while(|n| step(n * way)).map(|at| (at, holds_at(at)));
+            match cells.find(|(_, h)| !matches!(h, Holds::Number))? {
+                (at, Holds::Formula(e)) => Some((at, e)),
+                _ => None,
+            }
         };
-        matches!(holds_at(at), Holds::Number) && ends(-1) && ends(1)
+        matches!(holds_at(at), Holds::Number).then(|| ends(1).and(ends(-1))).flatten()
     };
-    let alone = |at: CellRef, is_down: bool| {
+    let slip = |at: CellRef, near: Option<(CellRef, &Expr, bool)>, is_down: bool| {
+        let Some((near, e, many)) = near else { return true };
+        let like = |(other, e2): (CellRef, &Expr)| !many || alike(e2, other, e, near, 0);
         let beside = |before: bool| {
             let i = if is_down { at.col } else { at.row };
             let i = if before { i.checked_sub(1)? } else { i + 1 };
             Some(if is_down { CellRef::new(at.row, i) } else { CellRef::new(i, at.col) })
         };
-        ![beside(true), beside(false)].into_iter().flatten().any(|b| amid(b, is_down))
+        ![beside(true), beside(false)].into_iter().flatten().filter_map(|b| amid(b, is_down)).any(like)
     };
-    across.retain(|(at, near)| near.is_none() || alone(*at, false));
-    down.retain(|(at, near)| near.is_none() || alone(*at, true));
+    across.retain(|(at, near)| slip(*at, *near, false));
+    down.retain(|(at, near)| slip(*at, *near, true));
     across.append(&mut down);
     across.sort_by_key(|(at, near)| (at.row, at.col, near.is_some()));
     across.dedup_by_key(|(at, _)| *at);
-    across.into_iter().filter_map(|(at, near)| Some((at, near?))).collect()
+    across.into_iter().filter_map(|(at, near)| Some((at, near?.0))).collect()
 }
 
 #[cfg(test)]
@@ -303,9 +310,14 @@ mod tests {
             &["=SUM($A1:A2)*$A$1", "=SUM($A1:B2)*$A$1", "99", "=SUM($A1:D2)*$A$1", "=SUM($A1:E2)*$A$1"],
         ]);
         assert_eq!(typed(&v), ["C3 99 =SUM($A1:C2)*$A$1"]);
-        // In a balance that also reads the row above.
-        let v = book(&[&["5", "100"], &["5", "=B1+A2"], &["5", "=B2+A3"], &["5", "120"], &["5", "=B4+A5"]]);
-        assert_eq!(typed(&v), ["B4 120 =B3+A4"]);
+        // All that's worked out in one row of a long list.
+        let mut v = orders(30, |r| (r == 20).then_some("7"));
+        for r in 2..32 {
+            let (tax, all) = if r == 20 { ("1".into(), "8".into()) } else { (format!("=C{r}*0.1"), format!("=C{r}+D{r}")) };
+            v.set_input(0, CellRef::new(r - 1, 3), &tax);
+            v.set_input(0, CellRef::new(r - 1, 4), &all);
+        }
+        assert_eq!(typed(&v), ["C20 7 =A20*B20", "D20 1 =C20*0.1", "E20 8 =C20+D20"]);
         // A dash for 0 says nothing, so it's the number.
         let mut v = orders(5, |r| (r == 4).then_some("0"));
         let at = office_core::model::Range::parse("C4").unwrap();
@@ -333,6 +345,28 @@ mod tests {
         // Years or dates that go on from the one before, started again.
         assert_eq!(column(&["2020", "=A1+1", "=A2+1", "=A3+1", "2030", "=A5+1", "=A6+1"]), none);
         assert_eq!(column(&["=A2-1", "=A3-1", "=A4-1", "2030", "=A6-1", "=A7-1"]), none);
+        // A balance, and growth at a rate that's in a cell.
+        let v = book(&[&["5", "100"], &["5", "=B1+A2"], &["5", "=B2+A3"], &["5", "120"], &["5", "=B4+A5"]]);
+        assert_eq!(typed(&v), none);
+        let v = book(&[&["5%"], &["100", "=A2*(1+$A$1)", "=B2*(1+$A$1)", "130", "=D2*(1+$A$1)", "=E2*(1+$A$1)"]]);
+        assert_eq!(typed(&v), none);
+        // A date that's fixed in a plan where each job starts after the one before.
+        let mut v = book(&[&["Days", "Start", "End"], &["3", "3/2/2026", "=B2+A2"]]);
+        for r in 3..9 {
+            let start = if r == 6 { "3/30/2026".into() } else { format!("=C{}+1", r - 1) };
+            for (c, text) in ["2".into(), start, format!("=B{r}+A{r}")].iter().enumerate() {
+                v.set_input(0, CellRef::new(r - 1, c as u32), text);
+            }
+        }
+        assert_eq!(v.cell_info(0, CellRef::new(5, 1)).display, "3/30/2026");
+        assert_eq!(typed(&v), none);
+        // A line of a budget with the same every month, among many that grow.
+        let mut v = SheetsView::blank(Kind::Sheets);
+        for (row, col) in (0..40).flat_map(|r| (0..6).map(move |c| (r, c))) {
+            let grows = if col == 0 { "100".into() } else { format!("={}*$H$1", CellRef::new(row, col - 1)) };
+            v.set_input(0, CellRef::new(row, col), if row == 15 { "2000" } else { &grows });
+        }
+        assert_eq!(typed(&v), none);
         // A rate that stays until it changes.
         assert_eq!(column(&["3%", "=A1", "=A2", "=A3", "4%", "=A5", "=A6"]), none);
         // One of several such rates, which its column has the same formula for.

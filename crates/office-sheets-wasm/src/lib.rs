@@ -693,6 +693,12 @@ impl SheetsDoc {
         json(&self.view.cell_info(sheet, CellRef::new(row, col)))
     }
 
+    /// The formula a table puts in a cell as it takes in the rows from `first` to it, if it does.
+    #[wasm_bindgen(js_name = formulaUnder)]
+    pub fn formula_under(&self, sheet: usize, row: u32, col: u32, first: u32) -> Option<String> {
+        self.view.formula_under(sheet, CellRef::new(row, col), first)
+    }
+
     /// For the layout check: `{ numbers, broken, typed }` on a sheet, each `[[row, col, text], …]`:
     /// text that reads as a number, formulas that refer to a cell that's gone, and numbers typed in
     /// among matching formulas, which also have the formula that would be there. At most `limit` of each.

@@ -1165,6 +1165,10 @@ impl SheetsView {
         crate::check::typed_over(&self.sheets()[sheet], parsed, filled)
             .into_iter()
             .filter_map(|(at, near)| {
+                // A date is often fixed on purpose.
+                if crate::numfmt::is_date_format(&format_of(&self.doc, sheet, at).number_format) {
+                    return None;
+                }
                 // A hidden formula stays hidden, so there's nothing to say about it.
                 let theirs = self.cell_info(sheet, near).input;
                 let (rows, cols) = (i64::from(at.row) - i64::from(near.row), i64::from(at.col) - i64::from(near.col));

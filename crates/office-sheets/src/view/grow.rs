@@ -358,6 +358,24 @@ impl SheetsView {
         Some((text, CellRef::new(*rows.start(), col)))
     }
 
+    /// The formula a table fills `at` with as it takes in the rows from `first` to there, if it ends right above them.
+    pub fn formula_under(&self, sheet: usize, at: CellRef, first: u32) -> Option<String> {
+        let pkg = self.doc.package.as_ref()?;
+        tables::parts(pkg, self.sheets().get(sheet)?).into_iter().find_map(|(_, part)| {
+            let xml = pkg.xml_shared(&part).ok().filter(|x| x.root.is(ns::X, "table"))?;
+            let range = tables::range(&xml.root)?;
+            let under = (first..=at.row).contains(&(range.end.row + 1)) && (range.start.col..=range.end.col).contains(&at.col);
+            if !under || count(&xml.root, "totalsRowCount", 0) > 0 {
+                return None;
+            }
+            let column = columns(&xml.root).nth((at.col - range.start.col) as usize)?;
+            let called = xml.root.attr("displayName").unwrap_or_default();
+            let (f, from) = self.column_formula(sheet, column, called, at.col, &data_rows(&xml.root, range))?;
+            let f = shift(&f, i64::from(at.row) - i64::from(from.row), 0).ok()?;
+            Some(format!("={}", crate::formula::display_text(&f)))
+        })
+    }
+
     /// Has a table's part say the formula of a column, as it is in the first row under the headers.
     fn note_formula(&self, sheet: usize, column: &mut Element, table: &str, first: CellRef, (text, from): &Typed) {
         let Ok(text) = shift(text, i64::from(first.row) - i64::from(from.row), 0) else { return };
@@ -566,6 +584,11 @@ pub(super) mod tests {
         let money = FormatPatch { number_format: Some("0.00".into()), fill: Some("FFFF00".into()), ..Default::default() };
         v.format(0, Range::parse("C3:D4").unwrap(), &money);
         v.set_input(0, at("F1"), "=SUM(Table1[Total])");
+        // What it will put there, asked before.
+        let under = |v: &SheetsView, a: &str, first| v.formula_under(0, at(a), first);
+        assert_eq!(under(&v, "D5", 4).as_deref(), Some("=[@Bags]*[@Price]"));
+        assert_eq!(under(&v, "D7", 4).as_deref(), Some("=[@Bags]*[@Price]"));
+        assert_eq!([under(&v, "D7", 5), under(&v, "C5", 4), under(&v, "E5", 4), under(&v, "D4", 3)], [None, None, None, None]);
         v.set_input(0, at("B5"), "6");
         assert_eq!(table(&v), "B2:D5");
         v.set_input(0, at("C5"), "7");

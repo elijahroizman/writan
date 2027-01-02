@@ -399,7 +399,7 @@ export function sheetIndex(e: SheetsEngine, name: string | undefined): number {
   return i
 }
 
-const cellOf = (e: SheetsEngine, s: number, r: number, c: number) => JSON.parse(e.doc.cell(s, r, c)) as { input: string; display: string; formulaHidden?: boolean; merged?: boolean; link?: CellLink }
+const cellOf = (e: SheetsEngine, s: number, r: number, c: number) => JSON.parse(e.doc.cell(s, r, c)) as { input: string; display: string; numberFormat?: string; formulaHidden?: boolean; merged?: boolean; link?: CellLink }
 
 function cellText(e: SheetsEngine, s: number, r: number, c: number): string | null {
   const cell = cellOf(e, s, r, c)
@@ -661,14 +661,26 @@ const afterCells = (e: SheetsEngine, s: number, refs: [number, number][]) => () 
 
 /** Refuses to type a value over a formula, which would stop the cell from updating. */
 function keepFormulas(e: SheetsEngine, s: number, entries: (readonly [[number, number], string])[]) {
-  const over = entries.flatMap(([[r, c], text]) => {
-    const typed = text.trim()
-    // Another formula takes its place, and an empty cell doesn't pass for a result.
-    if (!typed || (typed.startsWith('=') && typed !== '=')) return []
-    const { input, formulaHidden } = cellOf(e, s, r, c)
+  const tables = (JSON.parse(e.doc.tables(s)) as TableView[]).length > 0
+  // The row being gone through, and the first of those right above it that get something too.
+  let row = -1
+  let first = 0
+  const over = entries.flatMap(([[r, c], given]) => {
+    const text = given.trim()
+    // An empty cell doesn't pass for a result.
+    if (!text) return []
+    if (r > row + 1) first = r
+    row = r
+    const { input, formulaHidden, numberFormat } = cellOf(e, s, r, c)
+    // Another formula takes its place, but in a cell formatted as text it would only be text.
+    const asText = text.startsWith('=') && text !== '='
+    if (asText && numberFormat !== '@') return []
     if (formulaHidden) return [`${refName(r, c)} (hidden)`]
     // Text can start with = too.
-    return input.startsWith('=') && e.cellText(s, r, c).text === undefined ? [`${refName(r, c)} ${clip(input)}`] : []
+    if (input.startsWith('=') && e.cellText(s, r, c).text === undefined) return [`${refName(r, c)} ${clip(input)}${asText ? ' (formatted as text, which makes a formula typed there text)' : ''}`]
+    // A table takes in the rows written right under it, and fills in its formulas.
+    const filled = !tables || asText || input ? undefined : e.doc.formulaUnder(s, r, c, first)
+    return filled ? [`${refName(r, c)} ${clip(filled)} (which its table fills in, so leave it out)`] : []
   })
   if (!over.length) return
   const list = `${over.slice(0, 40).join(' | ')}${over.length > 40 ? ` (and ${over.length - 40} more)` : ''}`

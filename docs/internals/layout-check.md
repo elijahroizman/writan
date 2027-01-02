@@ -17,7 +17,7 @@ The same code runs in the sidebar's **Check** block and in the MCP tools `check_
 - **Titles** in a plain text box count too, since the Blank layout has no title placeholder. `src/check/titles.ts` finds them, and an agent's `add_slide` copies their place.
 - **Word fixes** first leave a header, footer or note that's being edited, because the check's paths are the body's.
 - **A paragraph with a break typed into it** is split on purpose, so it's never a widow or orphan.
-- **A number among formulas** is often meant, and a check that cries wolf gets ignored. So `typed_over` in `crates/office-sheets/src/check.rs` leaves out actual figures before a forecast, a row of inputs, and a series that starts again. It has no fix, as only its author knows which is right.
+- **A number among formulas** is often meant, and a check that cries wolf gets ignored. So `typed_over` in `crates/office-sheets/src/check.rs` leaves out dates, actual figures before a forecast, a row of inputs, and a number among formulas that go on from the cell beside them, which may start them again. That misses a number typed in a running balance. It has no fix, as only its author knows which is right.
 - **Fonts** that Writan ships, or matches width for width, never count as missing.
 
 ## Screenshots
