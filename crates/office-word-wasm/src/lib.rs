@@ -975,6 +975,12 @@ impl WordDoc {
         )
     }
 
+    /// The paragraphs around the caret for a screen reader, as a `Reading`, or `null`.
+    pub fn reading(&mut self) -> String {
+        let mut m = JsMeasurer(&self.host);
+        json(&self.view.reading(&mut m))
+    }
+
     /// Whether a page has a header (`header`) or footer (`footer`).
     #[wasm_bindgen(js_name = hasHeaderFooter)]
     pub fn has_header_footer(&self, page: usize, which: &str) -> bool {

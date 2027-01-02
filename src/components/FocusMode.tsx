@@ -51,7 +51,7 @@ export function FocusMode() {
       const node = sel.focusNode
       const el = node instanceof HTMLElement ? node : node.parentElement
       // Only the document in front: not a field in the inspector, not a background tab.
-      if (!el?.closest(".view[data-active='true'] .canvas") || el.closest('input, textarea, .find-bar')) return
+      if (!el?.closest(".view[data-active='true'] .canvas") || el.closest('input, textarea, [data-engine-input], .find-bar')) return
       if (dim) {
         const paragraph = el.closest('[data-paragraph-id]')
         if (paragraph) dimAllBut(paragraph.getAttribute('data-paragraph-id'))

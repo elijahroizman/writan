@@ -150,7 +150,12 @@ export const typeEmojiInWebKitGTK = (page, data) =>
     const field = document.activeElement
     const composed = { data, inputType: 'insertFromComposition', isComposing: true, bubbles: true }
     if (!field.dispatchEvent(new InputEvent('beforeinput', { ...composed, cancelable: true }))) return
-    field.setRangeText(data, field.selectionStart, field.selectionEnd, 'end')
+    if (field.isContentEditable) {
+      const range = getSelection().getRangeAt(0)
+      range.deleteContents()
+      range.insertNode(document.createTextNode(data))
+      range.collapse(false)
+    } else field.setRangeText(data, field.selectionStart, field.selectionEnd, 'end')
     field.dispatchEvent(new InputEvent('input', composed))
     field.dispatchEvent(new CompositionEvent('compositionend', { data, bubbles: true }))
   }, data)

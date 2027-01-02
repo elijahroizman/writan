@@ -2,6 +2,7 @@
 // with one where it can: in the app, for a menu of names. Elsewhere, such as in a browser, it draws its own.
 
 import type { MenuEntry } from '../components/ui'
+import { focusInPlace } from './inPlace'
 import { toAccelerator } from '../state/shortcuts'
 import { clipboardText, isTauri } from './platform'
 
@@ -52,9 +53,14 @@ export async function pasteHere(insert: (text: string) => void): Promise<void> {
 }
 
 /** Copy or Cut, for a menu: the editor's hidden field gets the event that the keys would send it. */
-export function copyFrom(field: HTMLInputElement | HTMLTextAreaElement, how: 'copy' | 'cut'): void {
-  field.focus({ preventScroll: true })
+export function copyFrom(field: HTMLElement, how: 'copy' | 'cut'): void {
+  focusInPlace(field)
   // The web view copies only with something selected in the field.
+  if (!(field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)) {
+    window.getSelection()?.selectAllChildren(field)
+    document.execCommand(how)
+    return
+  }
   field.value = ' '
   field.select()
   document.execCommand(how)

@@ -81,6 +81,19 @@ Until the code that knows the rules has loaded, every change in a control or in 
 - Putting a control in or taking it away isn't a tracked change. What fills it is.
 - Exceptions for named people are kept in the file, and open nothing here.
 
+## For screen readers
+
+The pages are only drawn, so they're hidden from screen readers. The field that takes the keyboard (`.wp-input`) has the paragraphs around the caret instead, as real headings, lists, links and tables, and its selection follows the engine's. `reading.rs` gives the text and `src/engine/word/reading.ts` puts it there. So a screen reader treats the field like any other text, and Writan writes nothing for it to say.
+
+- **The paragraph on each side of the caret is always there before the caret is.** Orca reads out text that's put in the field during ↑ or ↓, and misses a caret that goes from the start of one text to the start of another.
+- **Elements that stay are kept,** and only what's different in a text changes. A screen reader follows the element the caret is in.
+- **A line in the field is a line on the page.** Each is kept whole in a field too narrow for two words, and breaks at its own last space. WebKit takes the start of a line for the end of the one before when it breaks anywhere else.
+- **The field is a copy.** Keys go to the engine, which changes the document, and then the field. What an input method or the system writes there is compared with what was there, sent to the engine, and made again.
+- **WebKit needs some things done its way.** It tells a screen reader what's deleted only when the browser deletes it (`takeOut`), which can take out more than asked, so the field is checked and made again if it did. It scrolls to the field when it gets the keyboard, so use `engine.focus()`, not `focus()` (`src/lib/inPlace.ts`). On Linux it loses Orca in a table and after a picture, so there cells are paragraphs and pictures are words.
+- **It has only some of the document,** so a long one costs no more than a short one. What a list says of how many items it has is how many of them are near.
+
+Test a change with a real screen reader. A browser's accessibility tree was right in cases where Orca said the wrong thing. Orca's log (`orca --debug-file`) has all it says. Orca writes it in blocks, and some of what it says has line breaks in it.
+
 ## Where Word differs from its own documentation
 
 - **Passwords on a restricted document:** Word hashes the older 32-bit key with the salt in front. [MS-OE376] says it comes after (`crates/office-crypt-wasm/src/restriction.rs`).

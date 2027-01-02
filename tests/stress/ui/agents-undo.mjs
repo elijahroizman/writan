@@ -79,7 +79,7 @@ try {
   check('the title bar offers to undo the agent’s edits', (await button.getAttribute('aria-label')) === 'Undo Claude’s edits')
 
   // A person's edit after the agent's, in the agent's own paragraph, and one of their own.
-  await page.locator('.docx-content-mount').getByText('Third from the agent.').click()
+  await page.locator('.docx-pages').getByText('Third from the agent.').click()
   await page.keyboard.press('End')
   await page.keyboard.type(' And a person.')
   await page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('And a person.'))
@@ -107,7 +107,7 @@ try {
   if (shots) await page.screenshot({ path: `${shots}/undo-agent-done.png` })
   await page.keyboard.press('Escape')
   await panel.waitFor({ state: 'detached' })
-  await page.locator('.docx-content-mount').getByText('Written by a person.').click()
+  await page.locator('.docx-pages').getByText('Written by a person.').click()
   await page.keyboard.press('Control+z')
   await page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('First from the agent.'))
   check('Ctrl+Z brings the agent’s back', true)
@@ -117,7 +117,7 @@ try {
   // The agent leaves; its edits can still be undone, around what the person does alone.
   await claude.call('leave_document', { document: doc })
   await page.waitForFunction((id) => !window.__collab.useCollab.getState()[id], doc)
-  await page.locator('.docx-content-mount').getByText('Written by a person.').click()
+  await page.locator('.docx-pages').getByText('Written by a person.').click()
   await page.keyboard.press('End')
   await page.keyboard.type(' Alone now.')
   await page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Alone now.'))

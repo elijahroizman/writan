@@ -6,9 +6,9 @@
 const TEXT_INPUTS = new Set(['text', 'search', 'url', 'tel', 'email', 'password', 'number'])
 
 function editsText(target: Element): boolean {
-  const field = target.closest('input, textarea')
   // The engines' hidden input isn't a field anyone sees.
-  if (field?.hasAttribute('data-engine-input')) return false
+  if (target.closest('[data-engine-input]')) return false
+  const field = target.closest('input, textarea')
   if (field instanceof HTMLInputElement) return TEXT_INPUTS.has(field.type)
   return !!field || (target instanceof HTMLElement && target.isContentEditable)
 }
@@ -17,6 +17,8 @@ function editsText(target: Element): boolean {
 function onSelectedText(x: number, y: number): boolean {
   const selection = window.getSelection()
   if (!selection || selection.isCollapsed || !selection.rangeCount || !selection.toString().trim()) return false
+  // Nor is what's selected in the engines' hidden input, which goes past what shows of it.
+  if (selection.anchorNode?.parentElement?.closest('[data-engine-input]')) return false
   return [...selection.getRangeAt(0).getClientRects()].some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)
 }
 

@@ -369,7 +369,7 @@ try {
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
     const data = new DataTransfer()
     data.items.add(new File([bytes], name, { type }))
-    const input = document.querySelector('.view[data-active="true"] textarea.wp-input')
+    const input = document.querySelector('.view[data-active="true"] .wp-input')
     input.focus()
     input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
   }, [buffer.toString('base64'), name, type])

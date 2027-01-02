@@ -34,7 +34,7 @@ const { browser, page, logs } = await launch({ viewport: { width: 1400, height: 
 await start(page)
 await open(page, file)
 await page.locator('.docx-page').first().waitFor()
-await page.getByText('First box').waitFor()
+await page.locator('.docx-pages').getByText('First box').waitFor()
 
 /** The selected drawing's page and box there, rounded, as the engine has it. */
 const frame = () => page.evaluate(() => window.__docxEditor.overlay.drawing?.slice(0, 5).map(Math.round) ?? null)
@@ -65,7 +65,7 @@ check('so does a right-click, whose menu is then for the box', near(await frame(
 await page.keyboard.press('Escape')
 
 // Dragged: the box goes along with the pointer, and the text makes room where it lands.
-const text = page.getByText('First box')
+const text = page.locator('.docx-pages').getByText('First box')
 const before = await text.boundingBox()
 const [, , zoom] = await point(0, 0, 0)
 await drag(await point(0, bx + 3, by + 60), await point(0, bx + 3 - 100, by + 60 + 300), async () => {
@@ -122,13 +122,13 @@ await first.scrollIntoViewIfNeeded()
 let [wx, wy, ww] = await word()
 await page.mouse.click(wx + ww + 2, wy)
 await page.keyboard.type(' here')
-check('typing goes in the box', (await page.getByText('First box here').count()) === 1)
+check('typing goes in the box', (await page.locator('.docx-pages').getByText('First box here').count()) === 1)
 const typed = await page.locator('.docx-page-content span', { hasText: 'First box here' }).boundingBox()
 ;[wx, wy] = [typed.x, typed.y + typed.height / 2]
 await drag([wx + 1, wy], [wx + typed.width + 3, wy])
 check('dragging selects its text', (await page.evaluate(() => window.__docxEditor.run({ cmd: 'copy' }).text)) === 'First box here')
 await page.keyboard.type('New')
-check('typing over it replaces it', (await page.getByText('First box').count()) === 0 && (await page.getByText('New', { exact: true }).count()) === 1)
+check('typing over it replaces it', (await page.locator('.docx-pages').getByText('First box').count()) === 0 && (await page.locator('.docx-pages').getByText('New', { exact: true }).count()) === 1)
 
 // Gradients and shadows, on the page and in an exported PDF, where they're pictures.
 await open(page, colorful)

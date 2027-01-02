@@ -2,6 +2,7 @@
 // inspector read, and what the page view needs to draw. Commands go in; after each one the
 // layout, the selection and the state are brought up to date and subscribers hear about it.
 
+import { focusInPlace } from '../../lib/inPlace'
 import { CANT_LOAD } from '../../lib/platform'
 import { fontsSettled, preloadFonts, wordHost } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
@@ -530,7 +531,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   /** Goes up when pages must be drawn again. */
   revision = 0
   /** The page view's text field, which takes the keyboard. */
-  input: HTMLTextAreaElement | null = null
+  input: HTMLElement | null = null
   /** Maps between the screen and page coordinates, set by the page view. */
   pagePoint: ((clientX: number, clientY: number) => { page: number; x: number; y: number }) | null = null
   toClient: ((page: number, x: number, y: number) => { x: number; y: number }) | null = null
@@ -1041,7 +1042,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   }
 
   focus() {
-    this.input?.focus({ preventScroll: true })
+    if (this.input) focusInPlace(this.input)
   }
 
   /** Where the caret is, for the others while shared (collab/session.ts). */
