@@ -206,7 +206,7 @@ impl SheetsView {
     }
 
     /// What a rule says, whatever cells it's on and whichever goes first, to tell whether two are the same.
-    fn rule_says(&self, place: Place, e: &Element) -> String {
+    pub(super) fn rule_says(&self, place: Place, e: &Element) -> String {
         // About a cell with room around it for what its formulas are about.
         let at = CellRef::new(crate::MAX_ROWS / 2, crate::MAX_COLS / 2);
         let mut e = on_cells(place, &if place == Place::Format { self.with_looks(e) } else { e.clone() }, &[Range { start: at, end: at }]);

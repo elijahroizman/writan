@@ -28,7 +28,7 @@ use super::page_setup::{HeaderPlace, PageFields, PagePatch};
 use super::protect::{PasswordCheck, ProtectionDraft};
 use super::slicers::{self, Labels};
 use super::table_look::PivotLook;
-use super::{ChartPatch, ChartView, CommentOp, CommentView, Condition, FilterColumn, SheetsView, SortKey, SortPlan};
+use super::{ChartPatch, ChartView, CommentOp, CommentView, Condition, FilterColumn, SheetsView, SortKey, SortPlan, SplitRule};
 use crate::eval::{Context, R, V};
 use crate::formula::Expr;
 use crate::rules::{RuleSpec, RuleView, ValidationSpec};
@@ -250,6 +250,16 @@ on_demand! {
     fn conditional_rules(view: &SheetsView, sheet: usize) -> Vec<RuleView>, else Vec::new();
     {
         view.conditional_rules_inner(sheet)
+    }
+
+    fn split_rules(view: &SheetsView, sheet: usize, limit: usize) -> Vec<SplitRule>, else Vec::new();
+    {
+        view.split_rules_inner(sheet, limit)
+    }
+
+    fn join_rule(view: &mut SheetsView, sheet: usize, id: &str) -> Result<(), String>, else Ok(());
+    {
+        view.join_rule_inner(sheet, id)
     }
 
     fn set_conditional_json(view: &mut SheetsView, sheet: usize, id: Option<&str>, spec: serde_json::Value) -> Result<Result<(), String>, String>, else Ok(Ok(()));

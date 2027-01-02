@@ -86,6 +86,36 @@ impl Whole {
     }
 }
 
+/// The priority of each rule in one of a sheet's lists. The lowest goes first.
+pub(super) fn ranks(list: &Element) -> impl Iterator<Item = Option<i64>> + '_ {
+    list.elements().filter(|e| e.local == "cfRule").map(|e| e.attr("priority")?.parse().ok())
+}
+
+/// Whether rules that are joined in the first of `to` go past no other on their cells. Someone can have put one
+/// there since.
+pub(super) fn keeps_order(root: &Element, place: Place, from: &[Element], to: &[Element]) -> bool {
+    let stay: HashSet<i64> = to.iter().flat_map(ranks).flatten().collect();
+    let Some(now) = to.first().and_then(|one| ranks(one).next()?) else { return true };
+    let mut gone: Vec<(i64, Vec<Range>)> = Vec::new();
+    for e in from {
+        gone.extend(ranks(e).flatten().filter(|r| !stay.contains(r)).map(|r| (r, place.area(e))));
+    }
+    if gone.is_empty() {
+        return true;
+    }
+    let joined: HashSet<i64> = gone.iter().map(|g| g.0).chain([now]).collect();
+    let lists = [Place::Format, Place::ExtFormat].into_iter().flat_map(|p| p.all(root).into_iter().map(move |e| (p, e)));
+    lists.into_iter().all(|(p, e)| {
+        let others: Vec<i64> = ranks(e).flatten().filter(|r| !joined.contains(r)).collect();
+        let past = |was: i64| others.iter().any(|r| (was.min(now)..was.max(now)).contains(r));
+        let mut area = None;
+        gone.iter().filter(|g| past(g.0)).all(|(_, on)| {
+            let area = area.get_or_insert_with(|| p.area(e));
+            !area.iter().any(|a| on.iter().any(|b| super::commands::overlaps(a, b)))
+        })
+    })
+}
+
 impl RuleMove {
     pub(super) fn inverse(&self) -> RuleMove {
         RuleMove { from: self.to.clone(), to: self.from.clone(), ..*self }
@@ -733,6 +763,11 @@ impl SheetsView {
                     None => (from.as_slice(), to.as_slice()),
                 },
             };
+            let rules = matches!(r.place, Place::Format | Place::ExtFormat);
+            let root = self.sheets().get(r.sheet).and_then(|s| s.origin.get()).filter(|_| rules && !from.is_empty());
+            if root.is_some_and(|root| !keeps_order(root, r.place, from, to)) {
+                continue;
+            }
             if let Some(at) = lists[i].1.swap(r.at, from, to) {
                 lists[i].2 = true;
                 let (from, to) = if undo { (to, from) } else { (from, to) };

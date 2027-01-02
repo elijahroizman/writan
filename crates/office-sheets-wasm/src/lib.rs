@@ -259,6 +259,10 @@ pub(crate) enum Cmd {
         sheet: usize,
         id: String,
     },
+    JoinRule {
+        sheet: usize,
+        id: String,
+    },
     SetValidation {
         sheet: usize,
         range: R,
@@ -710,6 +714,12 @@ impl SheetsDoc {
     pub fn edge(&mut self, sheet: usize, row: u32, col: u32, down: i32, right: i32) -> Vec<u32> {
         let to = self.view.edge(sheet, CellRef::new(row, col), down, right);
         vec![to.row, to.col]
+    }
+
+    /// The conditional formatting rules of a sheet that are one rule in pieces, at most `limit` (see `SplitRule`).
+    #[wasm_bindgen(js_name = splitRules)]
+    pub fn split_rules(&self, sheet: usize, limit: usize) -> String {
+        json(&self.view.split_rules(sheet, limit))
     }
 
     /// For the layout check: the charts on a sheet that cover filled cells, each
@@ -1164,6 +1174,7 @@ fn run_feature_cmd(v: &mut SheetsView, cmd: Cmd) -> Result<serde_json::Value, St
         }
         Cmd::SetConditional { sheet, id, rule } => refused(on_demand::set_conditional_from_json(v, sheet, id.as_deref(), rule)?),
         Cmd::DeleteConditional { sheet, id } => refused(v.delete_conditional(sheet, &id)),
+        Cmd::JoinRule { sheet, id } => refused(v.join_rule(sheet, &id)),
         Cmd::SetValidation { sheet, range, rule } => refused(on_demand::set_validation_from_json(v, sheet, range.range(), rule)?),
         Cmd::ClearValidation { sheet, range } => refused(v.clear_validation(sheet, range.range())),
         Cmd::Sort { sheet, range, keys, header } => refused(on_demand::sort_from_json(v, sheet, range.range(), keys, header)?),

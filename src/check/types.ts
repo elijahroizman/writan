@@ -17,6 +17,7 @@ export type ProblemKind =
   | 'broken-reference'
   | 'title-style'
   | 'covered-cells'
+  | 'split-rule'
 
 /** Where a problem is, to select it. */
 export type Place =

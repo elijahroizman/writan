@@ -509,6 +509,8 @@ const sheetsSplit = {
     'office_sheets::view::SheetsView>::conditional_rules_inner',
     'office_sheets::view::SheetsView>::set_conditional_inner',
     'office_sheets::view::SheetsView>::delete_conditional_inner',
+    'office_sheets::view::SheetsView>::split_rules_inner',
+    'office_sheets::view::SheetsView>::join_rule_inner',
     'office_sheets::view::SheetsView>::set_validation_inner',
     'office_sheets::view::SheetsView>::clear_validation_inner',
     'office_sheets::view::SheetsView>::create_table_inner',

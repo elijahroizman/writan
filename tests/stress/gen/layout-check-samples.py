@@ -11,6 +11,8 @@ from pathlib import Path
 import openpyxl
 from docx import Document
 from docx.shared import Pt
+from openpyxl.formatting.rule import CellIsRule, FormulaRule
+from openpyxl.styles import Font, PatternFill
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.util import Emu, Pt as PPt
@@ -89,6 +91,16 @@ def workbook() -> None:
     ws["A4"], ws["B4"] = "Sum", "=SUM(B2:B3)"
     ws["A5"], ws["B5"] = "Gone", "=#REF!*2"  # a formula whose cell was deleted
     ws["A6"], ws["B6"] = "Order ID", "00042"  # leading zero: meant as text
+
+    # Two rules on every row, in three pieces each, as Excel leaves them once a row was copied in between.
+    ws = wb.create_sheet("Stock")
+    for row in [("Item", "Stock", "Minimum"), ("Pens", 4, 10), ("Paper", 30, 20), ("Ink", 2, 5), ("Clips", 80, 15), ("Tape", 3, 8), ("Glue", 12, 6)]:
+        ws.append(row)
+    red, bold = Font(color="9C0006"), Font(bold=True)
+    for first, last in [(2, 3), (4, 4), (5, 7)]:
+        on = f"A{first}:C{last}"
+        ws.conditional_formatting.add(on, FormulaRule(formula=[f"$B{first}<$C{first}"], font=red, fill=PatternFill(bgColor="FFC7CE")))
+        ws.conditional_formatting.add(on, CellIsRule(operator="greaterThan", formula=["25"], font=bold))
     wb.save(OUT / "L1-layout-check.xlsx")
 
 
