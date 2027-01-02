@@ -1614,15 +1614,17 @@ try {
       const rows = e.geometryOf(0).info.rows
       // The same over some of the list, with most of its rows hidden and a rule on all of a column.
       ok(e.run({ cmd: 'setValidation', sheet: 0, range: { r0: 1, c0: 7, r1: 5000, c1: 7 }, rule: { kind: 'whole', operator: 'between', value1: '1', value2: '9', allowBlank: true, dropdown: true, promptTitle: '', prompt: '', showError: false, errorStyle: 'stop', errorTitle: '', error: '' } }))
-      const block = e.copy?.(0, { r0: 1, c0: 7, r1: 1000, c1: 8 })
+      // From a row lower than it goes, so that no row gets what it has.
+      const block = e.copy?.(0, { r0: 2, c0: 7, r1: 1001, c1: 8 })
       ok(e.run({ cmd: 'toggleFilter', sheet: 0, range: at }))
       ok(e.run({ cmd: 'setFilter', sheet: 0, row: 0, col: 1, off: ['North', 'South', 'East'] }))
-      const hidden = Array.from({ length: 5000 }, (_, r) => r + 1).find((r) => !e.geometryOf(0).rowsShown(r, r + 1).length)
       const first = e.geometryOf(0).rowsShown(1, 5001)[0]
-      const kept = JSON.parse(e.doc.cell(0, hidden, 7)).input
+      // One the block would be on if it didn't skip any. Each row's order is its own.
+      const hidden = Array.from({ length: 999 }, (_, r) => first + 1 + r).find((r) => !e.geometryOf(0).rowsShown(r, r + 1).length)
+      const kept = JSON.parse(e.doc.cell(0, hidden, 8)).input
       const filteredPaste = await probe.measure(() => block && e.paste(block, false, { r0: first, c0: 7, r1: first, c1: 7 }, 0))
       // Builds before pasting past hidden rows wrote over them.
-      const skips = block && JSON.parse(e.doc.cell(0, hidden, 7)).input === kept
+      const skips = block && JSON.parse(e.doc.cell(0, hidden, 8)).input === kept
       for (let i = 0; i < 4; i++) e.run({ cmd: 'undo' })
       const format = await probe.measure(() => e.run({ cmd: 'format', sheet: 0, range: { r0: 0, c0: 4, r1: rows - 1, c1: 4 }, patch: { bold: true } }))
       return {
