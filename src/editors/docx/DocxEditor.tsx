@@ -549,7 +549,7 @@ function DocxWorkbench({
   const textItems = (): MenuEntry[] => {
     const editor = editorRef.current
     if (!editor) return []
-    const { hasSelection, link, table, headerFooter, note } = editor.state
+    const { hasSelection, link, table, headerFooter, note, drawing } = editor.state
     const act = (id: string) => () => void getEditor(tab.id)?.actions?.[id]?.()
     const inTable = (label: string, op: string, more?: Partial<MenuEntry>): MenuEntry => ({
       label,
@@ -561,7 +561,7 @@ function DocxWorkbench({
         ...(link ? [{ label: 'Open link', onSelect: () => void openExternal(link) }, { label: 'Edit link', onSelect: () => openLinkRef.current() }] : [{ label: 'Add link', shortcut: keysFor('docx.link'), disabled: !hasSelection, onSelect: act('docx.link') }]),
         ...(headerFooter || note !== null ? [] : [{ label: 'Add comment', shortcut: keysFor('docx.comment'), disabled: !hasSelection, onSelect: act('docx.comment') }]),
       ],
-      table
+      table && !drawing
         ? [
             inTable('Insert row above', 'insertRowAbove'),
             inTable('Insert row below', 'insertRowBelow'),

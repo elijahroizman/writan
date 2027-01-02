@@ -100,12 +100,16 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
       // On a Mac, macOS asks now whether Writan may reach the network, if it hasn't asked before.
       await askForNetwork()
       await share(tabId, who)
+      if (!useCollab.getState()[tabId]) setError('The document isn’t open yet. Try again in a moment.')
     } catch (err) {
       setError(String((err as Error)?.message ?? err))
     } finally {
       setBusy(false)
     }
   }
+
+  /** Closes the panel once the sharing it was about is over. */
+  const over = () => useCollab.getState()[tabId] || close()
 
   // Opening it shares the document, unless it's shared already or was until now.
   const starting = useRef(false)
@@ -187,7 +191,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
         </div>
         {(error || (state && !state.private)) && (
           <footer className="share-foot">
-            {state && !state.private && <Button onClick={() => stop(tabId)}>Close</Button>}
+            {state && !state.private && <Button onClick={() => (stop(tabId), over())}>Close</Button>}
             {error && (
               <Button variant="primary" onClick={() => void start()}>
                 Try again
@@ -310,7 +314,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
           </div>
         </div>
         <footer className="share-foot">
-          <button type="button" className="share-stop" onClick={() => void stopOnceDone(tabId)}>
+          <button type="button" className="share-stop" onClick={() => void stopOnceDone(tabId).then(over)}>
             {host ? <CircleStop size={15} /> : <LogOut size={15} />}
             {host ? 'Stop sharing' : 'Leave'}
           </button>

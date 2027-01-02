@@ -743,6 +743,10 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   }
 
   /** Pastes shapes from `copyFrames`, or says why they can't be. */
+  /** What was last copied as shapes, with the text that the clipboard got for it. For a browser, which
+   * gives a menu's Paste nothing but the text. */
+  copied: { frames: string; text: string } | null = null
+
   async pasteFrames(json: string) {
     if (!this.commandsHere && /"charts":\{|"animations":\[.|"clips":\[./.test(json)) {
       await this.loadCommands()

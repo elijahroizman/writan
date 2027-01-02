@@ -1765,10 +1765,13 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     const range = engine.range
     const { r0, c0, r1, c1 } = range
     const { sheet, csv } = engine.state
-    const { info } = engine.geometryOf(sheet)
+    const geometry = engine.geometryOf(sheet)
+    const { info } = geometry
     const wholeRows = c0 === 0 && c1 === info.cols - 1
     const wholeCols = r0 === 0 && r1 === info.rows - 1
-    const [tall, wide] = [r1 - r0 + 1, c1 - c0 + 1]
+    // As many as show: deleting leaves the rows a filter hides too.
+    const tall = geometry.hiddenRows && !wholeCols ? Math.max(1, geometry.rowsShown(r0, r1 + 1).length) : r1 - r0 + 1
+    const wide = c1 - c0 + 1
     // A row's own heading has nothing to do with columns, which would all be picked, and the other way around.
     const rowItems: MenuEntry[] = wholeCols
       ? []

@@ -41,15 +41,14 @@ export async function popUpMenu(items: readonly MenuEntry[], at: { x: number; y:
 
 /**
  * Paste, for a menu: in the focused field or document, with everything a paste from the keyboard
- * has. A browser only gives a page the text, which goes to `insert`.
+ * has. A browser only gives a page the text, which goes to `insert`, empty if there's none.
  */
 export async function pasteHere(insert: (text: string) => void): Promise<void> {
   if (isTauri) {
     const { invoke } = await import('@tauri-apps/api/core')
     if (await invoke<boolean | null>('paste_here')) return
   }
-  const text = await clipboardText()
-  if (text) insert(text)
+  insert(await clipboardText())
 }
 
 /** Copy or Cut, for a menu: the editor's hidden field gets the event that the keys would send it. */

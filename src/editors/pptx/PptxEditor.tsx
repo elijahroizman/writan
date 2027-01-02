@@ -821,7 +821,11 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         shortcut: 'Mod+V',
         onSelect: () => {
           field?.focus({ preventScroll: true })
-          void pasteHere((text) => engine.disposed || engine.run({ cmd: 'pasteText', text: text.replace(/\r\n?/g, '\n') }))
+          void pasteHere((text) => {
+            if (engine.disposed) return
+            if (!engine.state.editing && engine.copied?.text === text) void engine.pasteFrames(engine.copied.frames)
+            else if (text) engine.run({ cmd: 'pasteText', text: text.replace(/\r\n?/g, '\n') })
+          })
         },
       },
     ]

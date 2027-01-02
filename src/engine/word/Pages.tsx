@@ -610,7 +610,7 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
         shortcut: 'Mod+V',
         onSelect: () => {
           inputRef.current?.focus({ preventScroll: true })
-          void pasteHere((text) => engine.disposed || run({ cmd: 'paste', text, json: null }))
+          void pasteHere((text) => !text || engine.disposed || run({ cmd: 'paste', text, json: null }))
         },
       },
     ]
@@ -623,8 +623,11 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
     const at = pagePoint(x, y)
     const picture = pictureAt(x, y)
     const mark = picture.length ? null : spellingAt(engine, x, y)
-    // As in other apps, it moves the caret there, unless it's on what's selected.
-    if (!picture.length && !mark && !engine.doc.overDrawing(at.page, at.x, at.y) && !onSelection(x, y)) run({ cmd: 'click', page: at.page, x: at.x, y: at.y, extend: false, count: 1 }, false)
+    // As in other apps, it picks what's there, text or a shape, unless that's selected already.
+    const over = engine.doc.overDrawing(at.page, at.x, at.y)
+    const drawn = engine.overlay.drawing
+    const held = drawn?.[6].inside && drawn[0] === at.page && holds(boxOf(drawn), at, 4 / zoom, over === 2)
+    if (!picture.length && !mark && !held && (over === 1 || !onSelection(x, y))) run({ cmd: 'click', page: at.page, x: at.x, y: at.y, extend: false, count: 1 }, false)
     // The word is selected, so the correction replaces it.
     if (mark) run({ cmd: 'select', anchor: [mark.path, mark.start], focus: [mark.path, mark.end] }, false)
     const history = historyItem(engine, x, y)

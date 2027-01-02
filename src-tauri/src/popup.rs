@@ -76,23 +76,14 @@ pub async fn popup_menu<R: Runtime>(
     let (gone, closed) = oneshot::channel();
     let owner = window.clone();
     window
-        .run_on_main_thread(move || {
-            let shown = build(&items, number)
-                .map_err(|e| e.to_string())
-                .and_then(|menu| show(&owner, &menu, &rows(&items), x, y));
-            let _ = gone.send(shown);
+        .run_on_main_thread(move || match build(&items, number) {
+            Ok(menu) => show(&owner, menu, &rows(&items), x, y, gone),
+            Err(e) => drop(gone.send(Err(e.to_string()))),
         })
         .map_err(|e| e.to_string())?;
     let chose = closed.await.map_err(|e| e.to_string())??;
-    // What was clicked comes through the event loop, a moment after the menu goes. GTK doesn't say
-    // whether anything was.
-    let wait = if !chose {
-        Duration::ZERO
-    } else if cfg!(target_os = "linux") {
-        Duration::from_millis(150)
-    } else {
-        Duration::from_secs(2)
-    };
+    // What was clicked comes through the event loop, a moment after the menu goes.
+    let wait = Duration::from_secs(if chose { 2 } else { 0 });
     if let Ok(Ok(item)) = tokio::time::timeout(wait, picked).await {
         window
             .eval(format!("window.__menuPicked?.({item})"))
@@ -290,49 +281,118 @@ fn match_theme(dark: bool) {
     }
 }
 
-/// Shows it until it's gone. False when it's certain that nothing was picked.
+/// Shows it, and says when it's gone: false when it's certain that nothing was picked.
+#[cfg(not(target_os = "linux"))]
 fn show<R: Runtime>(
     window: &WebviewWindow<R>,
-    menu: &Menu,
-    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] keys: &[Option<&str>],
+    menu: Menu,
+    _keys: &[Option<&str>],
     x: f64,
     y: f64,
-) -> Result<bool, String> {
-    #[cfg(not(target_os = "macos"))]
-    let at = Some(muda::dpi::Position::Logical((x, y).into()));
+    gone: oneshot::Sender<Result<bool, String>>,
+) {
     #[cfg(target_os = "macos")]
-    {
-        let view = window.ns_view().map_err(|e| e.to_string())?;
+    let chose = window.ns_view().map(|view| {
         // A Mac puts the first row there, and the menu's edge above it, so the pointer would be on it.
-        let at = Some(muda::dpi::Position::Logical((x, y + 5.0).into()));
+        let at = muda::dpi::Position::Logical((x, y + 5.0).into());
         let held = objc2_app_kit::NSEvent::pressedMouseButtons();
-        let chose = unsafe { menu.show_context_menu_for_nsview(view, at) };
+        let chose = unsafe { menu.show_context_menu_for_nsview(view, Some(at)) };
         let_go(window, held);
-        Ok(chose)
-    }
+        chose
+    });
     #[cfg(windows)]
-    {
-        let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+    let chose = window.hwnd().map(|hwnd| {
+        let at = muda::dpi::Position::Logical((x, y).into());
         match_theme(window.theme().is_ok_and(|t| t == tauri::Theme::Dark));
-        Ok(unsafe { menu.show_context_menu_for_hwnd(hwnd.0 as isize, at) })
+        unsafe { menu.show_context_menu_for_hwnd(hwnd.0 as isize, Some(at)) }
+    });
+    let _ = gone.send(chose.map_err(|e| e.to_string()));
+}
+
+/// Shows it, and says when it's gone, and whether something was picked. muda's own way waits for that
+/// in a loop that never ends when GTK can't show the menu, such as while another app holds the pointer.
+#[cfg(target_os = "linux")]
+fn show<R: Runtime>(
+    window: &WebviewWindow<R>,
+    menu: Menu,
+    keys: &[Option<&str>],
+    x: f64,
+    y: f64,
+    gone: oneshot::Sender<Result<bool, String>>,
+) {
+    use gtk::glib::translate::ToGlibPtr;
+    use gtk::{gdk, glib, prelude::*};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    thread_local! {
+        /// The last one, kept until the next: a pick comes through it once it's gone.
+        static LAST_MENU: RefCell<Option<Menu>> = const { RefCell::new(None) };
     }
-    #[cfg(target_os = "linux")]
-    {
-        use gtk::prelude::*;
-        let window = window.gtk_window().map_err(|e| e.to_string())?;
-        // GTK leaves the keys out of a menu that isn't in the window's menu bar.
-        for (row, keys) in menu.gtk_context_menu().children().iter().zip(keys) {
-            let label = row
-                .downcast_ref::<gtk::Bin>()
-                .and_then(BinExt::child)
-                .and_then(|child| child.downcast::<gtk::AccelLabel>().ok());
-            if let (Some(label), Some(keys)) = (label, keys) {
-                let (key, held) = gtk::accelerator_parse(&gtk_keys(keys));
-                label.set_accel(key, held);
-            }
+
+    let gone = Rc::new(Cell::new(Some(gone)));
+    let answer = move |gone: &Cell<Option<oneshot::Sender<_>>>, with| {
+        if let Some(gone) = gone.take() {
+            let _ = gone.send(with);
         }
-        Ok(menu.show_context_menu_for_gtk_window(window.upcast_ref(), at))
+    };
+    let Some((parent, place)) = window
+        .gtk_window()
+        .ok()
+        .and_then(|w| w.window().map(|place| (w, place)))
+    else {
+        return answer(&gone, Err("The window is gone".into()));
+    };
+    let popup = menu.gtk_context_menu();
+    let picked = Rc::new(Cell::new(false));
+    for (row, keys) in popup.children().iter().zip(keys) {
+        let Some(row) = row.downcast_ref::<gtk::MenuItem>() else {
+            continue;
+        };
+        let was = picked.clone();
+        row.connect_activate(move |_| was.set(true));
+        // GTK leaves the keys out of a menu that isn't in the window's menu bar.
+        let label = row
+            .child()
+            .and_then(|c| c.downcast::<gtk::AccelLabel>().ok());
+        if let (Some(label), Some(keys)) = (label, keys) {
+            let (key, held) = gtk::accelerator_parse(&gtk_keys(keys));
+            label.set_accel(key, held);
+        }
     }
+    let done = gone.clone();
+    popup.connect_selection_done(move |_| answer(&done, Ok(picked.get())));
+    // It also goes with its window, and then that's all it says. Otherwise the pick comes after this.
+    let hidden = gone.clone();
+    popup.connect_hide(move |_| {
+        let hidden = hidden.clone();
+        glib::timeout_add_local_once(Duration::from_millis(500), move || {
+            answer(&hidden, Ok(false))
+        });
+    });
+    // Without a time, GTK takes the release of the button that opened the menu for a click outside it.
+    let mut press = gdk::Event::new(gdk::EventType::ButtonPress);
+    press.set_device(
+        place
+            .display()
+            .default_seat()
+            .and_then(|seat| seat.pointer())
+            .as_ref(),
+    );
+    let raw: *mut gdk::ffi::GdkEvent = press.to_glib_none().0;
+    unsafe { (*raw).button.time = (glib::monotonic_time() / 1000) as u32 };
+    popup.set_property("attach-widget", &parent);
+    popup.popup_at_rect(
+        &place,
+        &gdk::Rectangle::new(x as i32, y as i32, 0, 0),
+        gdk::Gravity::NorthWest,
+        gdk::Gravity::NorthWest,
+        Some(&press),
+    );
+    if !popup.is_visible() {
+        answer(&gone, Err("GTK couldn't show the menu".into()));
+    }
+    LAST_MENU.with(|last| last.replace(Some(menu)));
 }
 
 #[cfg(test)]
