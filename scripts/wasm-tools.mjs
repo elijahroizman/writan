@@ -301,3 +301,39 @@ export function splitModule({ first, second, split, tools, features }) {
   for (const [i, to] of [first, second].entries()) writeFileSync(to, withSection(halves[i], SPLIT_SECTION, id))
   rmSync(`${first}.split`)
 }
+
+/**
+ * Adds `__wbg_reset_state_async(canReset)` beside wasm-bindgen's synchronous `__wbg_reset_state`,
+ * using `WebAssembly.instantiate` instead of `new WebAssembly.Instance` so resetting a module over
+ * Chromium's 8 MB main-thread sync limit (such as local `wasm-fast` builds) succeeds and stays off
+ * the main thread. `canReset`, if given, runs after instantiation and aborts before swapping state.
+ */
+export function addAsyncReset(js, dts) {
+  const fnRe = /export function __wbg_reset_state\s*\(\)\s*\{([\s\S]*?)\r?\n\}/
+  const match = fnRe.exec(js)
+  if (!match) throw new Error('Expected wasm-bindgen __wbg_reset_state() in generated JS glue.')
+  const syncInst = 'wasmInstance = new WebAssembly.Instance(wasmModule, __wbg_get_imports());'
+  if (!match[1].includes(syncInst)) {
+    throw new Error('Expected synchronous WebAssembly.Instance inside __wbg_reset_state().')
+  }
+  const asyncBody = match[1].replace(syncInst, 'wasmInstance = instance;').replace(/^\r?\n/, '')
+  const asyncFn = [
+    '',
+    'export async function __wbg_reset_state_async (canReset) {',
+    '    const instance = await WebAssembly.instantiate(wasmModule, __wbg_get_imports());',
+    '    if (canReset && !canReset()) return false;',
+    asyncBody,
+    '    return true;',
+    '}',
+  ].join('\n')
+  const end = match.index + match[0].length
+  const nextJs = js.slice(0, end) + asyncFn + js.slice(end)
+
+  const dtsDecl = 'export function __wbg_reset_state(): void;'
+  if (!dts.includes(dtsDecl)) throw new Error('Expected __wbg_reset_state() declaration in generated .d.ts.')
+  const nextDts = dts.replace(
+    dtsDecl,
+    `${dtsDecl}\nexport function __wbg_reset_state_async(canReset?: () => boolean): Promise<boolean>;`,
+  )
+  return { js: nextJs, dts: nextDts }
+}

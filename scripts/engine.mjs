@@ -29,7 +29,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cacheFolder, keep, moduleKey, restore, toolsKey } from './engine-cache.mjs'
 import { EDITORS, engineId } from './engine-id.mjs'
-import { findExecutable, splitModule } from './wasm-tools.mjs'
+import { addAsyncReset, findExecutable, splitModule } from './wasm-tools.mjs'
 
 const script = fileURLToPath(import.meta.url)
 const part = process.argv.find((a) => a.startsWith('--part='))?.slice(7)
@@ -357,6 +357,13 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
     const inlining = job.optimize && profile === 'release' && wasmOptPath ? noInline.map((name) => `--no-inline=${name}`) : []
     const strip = inlining.length ? [] : ['--remove-name-section']
     await run('wasm-bindgen', ['--target', 'web', ...strip, ...job.flags, '--out-dir', stageDir, rawWasm])
+    if (job.flags.includes('--experimental-reset-state-function')) {
+      const jsPath = join(stageDir, `${job.name}.js`)
+      const dtsPath = join(stageDir, `${job.name}.d.ts`)
+      const patched = addAsyncReset(readFileSync(jsPath, 'utf8'), readFileSync(dtsPath, 'utf8'))
+      writeFileSync(jsPath, patched.js)
+      writeFileSync(dtsPath, patched.dts)
+    }
     let didWasmOpt = false
     if (job.optimize && profile === 'release') {
       if (wasmOptPath) {
