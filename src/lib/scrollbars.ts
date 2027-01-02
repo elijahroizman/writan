@@ -22,6 +22,9 @@ const CHECK = 100 // ms between looks at the boxes whose bars show
 /** Rows of buttons that scroll sideways when they don't fit. A bar would cover them. */
 const WITHOUT_BARS = '.tabs-scroll, .img-toolbar, .vp-tabs'
 
+/** How much of a box's bottom has something to click that stays there, in px (`data-bar-above`). Its bar goes above that. */
+const taken = (box: Element) => Number((box as HTMLElement).dataset?.barAbove) || 0
+
 type Axis = 'y' | 'x'
 
 interface Edges {
@@ -75,7 +78,7 @@ class Bar {
     const top = rect.top + box.clientTop
     this.place = y
       ? { x: left + box.clientWidth - HIT, y: top + INSET, w: HIT - EDGE, h: trackLength }
-      : { x: left + INSET, y: top + box.clientHeight - HIT, w: trackLength, h: HIT - EDGE }
+      : { x: left + INSET, y: top + box.clientHeight - HIT - taken(box), w: trackLength, h: HIT - EDGE }
     return true
   }
 
@@ -252,7 +255,7 @@ class Overlay {
       if (!scrollsY && !scrollsX) continue
       const rect = el.getBoundingClientRect()
       const right = rect.left + el.clientLeft + el.clientWidth
-      const bottom = rect.top + el.clientTop + el.clientHeight
+      const bottom = rect.top + el.clientTop + el.clientHeight - taken(el)
       const atY = scrollsY && e.clientX >= right - HIT && e.clientX <= right
       const atX = scrollsX && e.clientY >= bottom - HIT && e.clientY <= bottom
       if (!atY && !atX) continue

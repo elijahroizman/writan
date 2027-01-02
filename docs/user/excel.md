@@ -41,6 +41,8 @@ Drag the edge of a heading to resize it. Double-click a column's edge to fit it 
 
 Right-click the first cell that should scroll, such as B2, and pick **Freeze panes at B2**. The rows above it and the columns to its left stay in view. **Freeze panes** under **Rows and columns** can also freeze only the top row or first column.
 
+A table's [total row](excel-data.md#make-a-table) stays in view by itself.
+
 ## Copy and paste
 
 Copied cells keep their formulas, formats, merged cells, links, comments, sparklines, conditional formatting and data validation. A copied block repeats to fill a larger selection.

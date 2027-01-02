@@ -535,6 +535,9 @@ pub struct Grid {
     /// The sheet's filters: their header cells and rows.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub filters: Vec<FilterView>,
+    /// The total rows of the sheet's tables.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub totals: Vec<crate::tables::TotalRow>,
     /// The rows and columns someone has start a new page.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub row_breaks: Vec<u32>,
@@ -1673,6 +1676,7 @@ impl SheetsView {
             frozen,
             rtl: view_flag(s, "rightToLeft").unwrap_or(false),
             filters: filter::views(&self.doc, s),
+            totals: crate::tables::total_rows(&self.doc, s),
             row_breaks: origin.map_or(Vec::new(), |o| page_setup::breaks(o, "rowBreaks", rows)),
             col_breaks: origin.map_or(Vec::new(), |o| page_setup::breaks(o, "colBreaks", cols)),
             tables: table_look::read(&self.doc, s),

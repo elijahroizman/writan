@@ -97,6 +97,7 @@ const all = [
   ['tests/stress/ui/pdf-turned-fields.mjs', 3],
   ['tests/stress/ui/image-set.mjs', 3],
   ['tests/stress/ui/sheets-freeze.mjs', 3],
+  ['tests/stress/ui/sheets-total-row.mjs', 4],
   ['tests/stress/ui/pdf-notes-files-layers.mjs', 3],
   ['tests/stress/ui/join-version.mjs', 3],
   ['tests/stress/ui/join-waiting.mjs', 3],

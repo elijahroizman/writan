@@ -41,6 +41,8 @@ export interface GridInfo {
   rtl?: boolean
   /** The sheet's filters: its own and its tables'. */
   filters?: FilterView[]
+  /** The total rows of the sheet's tables. */
+  totals?: TotalRow[]
   /** The rows and columns someone has start a new page. */
   rowBreaks?: number[]
   colBreaks?: number[]
@@ -79,6 +81,27 @@ export interface FilterView {
   noButton?: number[]
   /** The column it was last sorted by, and whether from the last down. */
   sorted?: [number, boolean]
+}
+
+/** A table's total row: where it is, its columns, and the first of the rows it sums up (`tables::TotalRow` in Rust). */
+export interface TotalRow {
+  row: number
+  c0: number
+  c1: number
+  first: number
+}
+
+/** A total row that shows at the bottom of the view while its place is further down. Its sizes are in pixels as
+ * zoomed, from the top of the sheet. */
+export interface HeldTotal extends TotalRow {
+  /** Which of the sheet's it is. */
+  index: number
+  top: number
+  height: number
+  /** As high as it goes: under the first row it sums up. */
+  highest: number
+  /** The bottom of its own place. */
+  end: number
 }
 
 /** A condition on a filtered column (`filter::Condition` in Rust). */
@@ -342,6 +365,33 @@ export class Geometry {
       rows && this.y(rows) * zoom + HEAD_H + MIN_SCROLLED <= h ? rows : 0,
       cols && this.x(cols) * zoom + HEAD_W + MIN_SCROLLED <= w ? cols : 0,
     ]
+  }
+  /** The total rows that stay at the bottom of a view `h` pixels high, without its headings, that's scrolled to
+   * `top` and has `pinR` rows frozen: those further down, of tables whose rows are in view. None that would leave no
+   * room to scroll in. `keep` is a row that's held wherever the view is. */
+  heldTotals(top: number, h: number, zoom: number, pinR: number, keep: number | null = null): HeldTotal[] {
+    const out: HeldTotal[] = []
+    this.info.totals?.forEach((t, index) => {
+      const size = this.totalSize(t, h, zoom, pinR, t.row === keep)
+      if (!size) return
+      const { height, highest, end } = size
+      if (t.row !== keep && (end <= top + h + 0.5 || highest >= top + h)) return
+      out.push({ ...t, index, height, highest, end, top: Math.min(end - height, Math.max(highest, top + h - height)) })
+    })
+    return out
+  }
+  /** How much of the bottom of a view its table's total row takes once this cell is there. */
+  totalUnder(r: number, c: number, h: number, zoom: number, pinR: number) {
+    const t = this.info.totals?.find((t) => c >= t.c0 && c <= t.c1 && r >= t.first && r < t.row)
+    const size = t && this.totalSize(t, h, zoom, pinR)
+    return size && this.y(r + 1) * zoom > size.highest ? size.height : 0
+  }
+  private totalSize(t: TotalRow, h: number, zoom: number, pinR: number, keep = false) {
+    const first = this.shownRow(t.first, 1)
+    const [top, end] = [this.y(t.row) * zoom, this.y(t.row + 1) * zoom]
+    if (t.row < pinR || end === top || first === null || first >= t.row || this.x(t.c1 + 1) === this.x(t.c0)) return null
+    if (!keep && this.y(pinR) * zoom + end - top + MIN_SCROLLED > h) return null
+    return { height: end - top, highest: this.y(first + 1) * zoom, end }
   }
 }
 

@@ -122,6 +122,7 @@
 }
 
 .sg-body.filling,
+.sg-held.filling .sg-pane,
 .sg-pins.filling .sg-pane {
   cursor: crosshair;
 }
@@ -207,6 +208,59 @@
   border-inline-end-width: 1px;
 }
 
+/* A table's total row that shows at the bottom while its place is further down. It's under the frozen
+   parts, except over the columns frozen at the left. */
+.sg-held {
+  position: absolute;
+  inset-inline: 0;
+  display: grid;
+  grid-template: 100% / 100%;
+  pointer-events: none;
+}
+
+.sg-held > * {
+  grid-area: 1 / 1;
+  place-self: end start;
+  position: sticky;
+  bottom: 0;
+  pointer-events: auto;
+}
+
+.sg-pane.total {
+  z-index: 0;
+}
+
+.sg-pane.total.left {
+  z-index: 1;
+}
+
+.sg-pane.total::after {
+  border-width: 1px 0 0;
+}
+
+.sg-pane.total .sg-dropdown-list {
+  top: auto;
+  bottom: 100%;
+}
+
+/* What's drawn over the cells, in their coordinates. */
+.sg-over {
+  position: absolute;
+  pointer-events: none;
+}
+
+.sg-over > :is(.sg-fill-handle, .sg-dropdown, .sg-editor),
+.sg-over > .sg-rowhead {
+  pointer-events: auto;
+}
+
+.sg-over.tools {
+  inset-inline-start: 46px;
+  top: 22px;
+  z-index: 0;
+  overflow: hidden;
+}
+
 /* Dark pages in dark mode (src/engine/pageColors.ts): the cells' own colors are mapped where
    they're drawn, and a chart's in Chart.tsx. */
 .sg-body[data-page-colors],
@@ -215,12 +269,14 @@
 }
 
 .sg-body[data-page-colors] .sg-editor,
+.sg-over[data-page-colors] .sg-editor,
 .sg-pane[data-page-colors] .sg-editor {
   background: var(--page);
   color: var(--page-ink);
 }
 
 .sg-body[data-page-colors] .sg-fill-handle,
+.sg-over[data-page-colors] .sg-fill-handle,
 .sg-pane[data-page-colors] .sg-fill-handle {
   border-color: var(--page);
 }

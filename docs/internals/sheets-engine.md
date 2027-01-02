@@ -53,6 +53,12 @@ Excel repairs a file where a column's name and its header cell disagree. `record
 
 **A table grows in a change of its own,** right after the one that typed under it (`grow.rs`). So undo takes the growing back first, and a paste or typed text never depends on it.
 
+**A total row that's further down shows at the bottom of the grid** (`Geometry.heldTotals`). It's drawn from the real cells, over its table's columns only, so what's beside the table isn't covered.
+
+- Its place comes from `position: sticky`, so it doesn't lag behind scrolling. Never give something around it `overflow: hidden`.
+- On a sheet with a total row, what belongs to one cell, such as its editor, is in a layer over the cells. Otherwise the total row would cover an editor that grows.
+- While one of its cells is typed in, it stays where that began. Moving the editor to another part of the page would lose the caret and break an input method.
+
 Table styles are only drawn, never written into cells. Excel names its built-in ones without saying what they look like, so `table_look.rs` does.
 
 ## PivotTables and slicers

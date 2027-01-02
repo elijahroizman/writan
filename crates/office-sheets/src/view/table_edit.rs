@@ -379,6 +379,23 @@ mod tests {
     }
 
     #[test]
+    fn the_grid_says_where_total_rows_are() {
+        let mut v = sales();
+        let totals = |v: &mut SheetsView| v.grid(0).totals.iter().map(|t| (t.row, t.c0, t.c1, t.first)).collect::<Vec<_>>();
+        assert_eq!(totals(&mut v), []);
+        // A table without a style has one too.
+        set(&mut v, TablePatch { total: Some(true), style: Some(String::new()), ..Default::default() }).unwrap();
+        assert_eq!(totals(&mut v), [(4, 1, 2, 2)]);
+        v.shift_rows(0, 0, 3);
+        assert_eq!(totals(&mut v), [(7, 1, 2, 5)]);
+        v.undo();
+        set(&mut v, TablePatch { header: Some(false), ..Default::default() }).unwrap();
+        assert_eq!(totals(&mut v), [(4, 1, 2, 2)]);
+        set(&mut v, TablePatch { total: Some(false), ..Default::default() }).unwrap();
+        assert_eq!(totals(&mut v), []);
+    }
+
+    #[test]
     fn a_total_row_comes_back_as_it_was() {
         let mut v = sales();
         set(&mut v, TablePatch { total: Some(true), ..Default::default() }).unwrap();

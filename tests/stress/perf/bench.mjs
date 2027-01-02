@@ -1841,6 +1841,54 @@ try {
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }, null, 2))
+  } else if (type === 'xlsx-total-row') {
+    // Scrolling through a 1,000-row table with a total row, three rows at a time, and then a screen at a time.
+    await open(page, target ?? `${root}generated/normal-sheet.xlsx`)
+    await page.waitForFunction(() => window.__sheets)
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      await e.loadCommands()
+      const probe = window.__perfProbe
+      const at = e.sheets.length
+      e.run({ cmd: 'addSheet' })
+      const rows = ['Item\tPrice\tCount\tTotal', ...Array.from({ length: 1000 }, (_, r) => `Item ${r}\t${(r * 7) % 90}\t${r % 9}\t=B${r + 2}*C${r + 2}`)]
+      e.run({ cmd: 'paste', sheet: at, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, text: rows.join('\n') })
+      e.run({ cmd: 'createTable', sheet: at, range: { r0: 0, c0: 0, r1: 1000, c1: 3 } })
+      const why = e.changeTable(at, JSON.parse(e.doc.tables(at))[0].name, { total: true })
+      if (why) throw Error(why)
+      e.run({ cmd: 'select', sheet: at, anchor: [4, 1], focus: [4, 1] })
+      await new Promise((done) => requestAnimationFrame(() => setTimeout(done, 100)))
+      const box = document.querySelector('.view[data-active="true"] .sg-scroller')
+      const heads = box.querySelector('.sg-rowheads')
+      // From the frame the grid hears of a scroll in to when its rows are in the page and laid out.
+      const step = (top) => new Promise((resolve, reject) => {
+        let from = 0
+        const timeout = setTimeout(() => reject(Error(`The grid did not draw at ${top}`)), 5000)
+        const observer = new MutationObserver(() => {
+          observer.disconnect()
+          clearTimeout(timeout)
+          box.getBoundingClientRect()
+          const took = performance.now() - from
+          requestAnimationFrame(() => resolve(took))
+        })
+        observer.observe(heads, { childList: true })
+        requestAnimationFrame(() => {
+          from = performance.now()
+          box.scrollTop = top
+          box.dispatchEvent(new Event('scroll'))
+        })
+      })
+      const through = (n, by) => probe.measure(async () => {
+        const times = []
+        for (let i = 1; i <= n; i++) times.push(await step(i * by))
+        return times.sort((a, b) => a - b)[n >> 1]
+      })
+      const rowsPhase = await through(150, 60)
+      const screens = await through(20, 900)
+      return { scrollStepMs: rowsPhase.result, scrollScreenMs: screens.result, held: box.querySelectorAll('.sg-held').length, phases: { rows: rowsPhase.mainThread, screens: screens.mainThread } }
+    })
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }, null, 2))
   } else if (type === 'xlsx-slicers') {
     // Typing beside the slicers of a 5,000-row table, which are drawn again after each edit, and filtering it.
     await open(page, target ?? `${root}generated/slicers-sheet.xlsx`)
