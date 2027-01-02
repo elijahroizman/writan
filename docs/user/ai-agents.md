@@ -26,6 +26,8 @@ For any other agent, click **Copy address** and add it as a remote MCP server. P
 
 You can keep typing while an agent works. Agents are told to stay out of where others are working, but nothing stops them from editing there. The faces in the title bar show who's in the document.
 
+When an agent rewrites a paragraph in a Word document, only the words that differ change. The rest keeps its formatting, links, footnotes and comments, and you can keep typing elsewhere in the paragraph. With [**Track changes**](word-review.md#track-changes) on, you see which words it changed. If it can't tell where a footnote, picture, link or field belongs in the new text, it changes nothing and the agent is told why.
+
 If you [share the document](sharing.md), everyone sees your agent as yours, such as "Ada's Claude". When a guest's agent wants to join, the person sharing is asked to let it in.
 
 ## Undo an agent's edits

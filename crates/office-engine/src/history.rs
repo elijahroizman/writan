@@ -122,6 +122,8 @@ pub struct History<S, Sel> {
     mixed: u64,
     /// The last change was an undo.
     undid: bool,
+    /// See [`History::part`].
+    parted: bool,
 }
 
 impl<S: Step, Sel: Clone> Default for History<S, Sel> {
@@ -139,6 +141,7 @@ impl<S: Step, Sel: Clone> Default for History<S, Sel> {
             undo_bytes: 0,
             mixed: 0,
             undid: false,
+            parted: false,
         }
     }
 }
@@ -176,8 +179,9 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         // A new change: what was undone can't be redone on top of it.
         self.redo.clear();
         self.undid = false;
+        let parted = std::mem::take(&mut self.parted);
         if let Some(group) = &mut self.group {
-            push_steps(&mut group.steps, steps);
+            push_steps(&mut group.steps, steps, parted);
             group.after = after;
             return;
         }
@@ -185,7 +189,7 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
             if let Some(last) = self.undo.back_mut() {
                 if last.kind == kind {
                     let old_bytes = last.bytes;
-                    push_steps(&mut last.steps, steps);
+                    push_steps(&mut last.steps, steps, parted);
                     last.after = after;
                     last.version = self.next_version;
                     last.bytes = Entry::<S, Sel>::measure(&last.steps);
@@ -209,7 +213,7 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
     pub fn join(&mut self, steps: Vec<S>) {
         if let Some(e) = self.group.as_mut().or(self.undo.back_mut()) {
             self.undo_bytes = self.undo_bytes.saturating_sub(e.bytes);
-            push_steps(&mut e.steps, steps);
+            push_steps(&mut e.steps, steps, false);
             e.bytes = if e.version == 0 { 0 } else { Entry::<S, Sel>::measure(&e.steps) };
             self.undo_bytes = self.undo_bytes.saturating_add(e.bytes);
             // (Saved in between, it's changed again.)
@@ -234,6 +238,12 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         for e in self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.group) {
             e.steps.iter_mut().for_each(&mut *f);
         }
+    }
+
+    /// Keeps the next step apart from the one before it, though they change the same thing: two small
+    /// steps meet less of what someone else did there than one over both.
+    pub fn part(&mut self) {
+        self.parted = true;
     }
 
     /// Ends the current run of typing, so the next change is undone on its own.
@@ -399,12 +409,10 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
     }
 }
 
-fn push_steps<S: Step>(into: &mut Vec<S>, steps: Vec<S>) {
+fn push_steps<S: Step>(into: &mut Vec<S>, steps: Vec<S>, mut parted: bool) {
     for s in steps {
-        if let Some(last) = into.last_mut() {
-            if last.absorb(&s) {
-                continue;
-            }
+        if !std::mem::take(&mut parted) && into.last_mut().is_some_and(|last| last.absorb(&s)) {
+            continue;
         }
         into.push(s);
     }

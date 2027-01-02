@@ -418,6 +418,17 @@ on_demand! {
         }
     }
 
+    /// What rewriting paragraphs came to, or why it wasn't done ([`super::rewrite`]).
+    fn rewrite(view: &mut WordView, draft: &Value) -> Value, else Value::Null;
+    {
+        let Ok(draft) = serde::Deserialize::deserialize(draft) else { return Value::Null };
+        let said = match view.rewrite(&draft) {
+            Ok(done) => serde_json::to_value(done),
+            Err(why) => serde_json::to_value(why),
+        };
+        said.unwrap_or_default()
+    }
+
     /// Takes the math font. The app sends it once this code is here.
     fn math_font(bytes: Vec<u8>) -> bool, else false;
     {
@@ -443,6 +454,11 @@ impl WordView {
     pub fn paint_format(&mut self, look: &str, elsewhere: bool) -> bool {
         give_look(self, look, elsewhere)
     }
+}
+
+/// Makes paragraphs say something else, changing only what differs.
+pub fn rewrite_paragraphs(view: &mut WordView, draft: &Value) -> Value {
+    rewrite(view, draft)
 }
 
 /// The commands on styles, for the app, which loads this file before it sends one.

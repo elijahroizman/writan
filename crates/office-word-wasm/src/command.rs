@@ -89,6 +89,7 @@ fn commands() -> Vec<Value> {
         json!({ "cmd": "markSaved" }),
         json!({ "cmd": "insertParagraphs", "container": [], "index": 2, "like": [1], "paras": [{ "text": "a", "style": "Heading1" }, { "text": "b" }] }),
         json!({ "cmd": "deleteBlocks", "container": [3, 0, 1], "from": 0, "to": 2 }),
+        json!({ "cmd": "rewriteParagraphs", "draft": { "container": [], "from": 1, "to": 1, "shown": [["[footnote 1]"]], "lines": [{ "text": "a", "styled": false }] } }),
         json!({ "cmd": "select", "anchor": [[0], 4], "focus": [[2, 0, 0, 0], 7] }),
         json!({ "cmd": "clearFind" }),
         json!({ "cmd": "setMarks", "set": "comments", "marks": [["0", [1], 0, 5], ["1", [2, 0, 0, 1], 3, 9]] }),

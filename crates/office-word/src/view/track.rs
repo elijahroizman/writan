@@ -144,6 +144,11 @@ fn mark_changes(p: &Paragraph) -> (Option<Change>, Option<Change>) {
     (change("ins"), change("del"))
 }
 
+/// Whether a paragraph's mark is deleted, so that the next one reads on from it.
+pub(super) fn mark_deleted(p: &Paragraph) -> bool {
+    mark_changes(p).1.is_some()
+}
+
 /// Marks a paragraph's mark deleted, keeping another author's insertion of it.
 pub(super) fn delete_mark(p: &mut Paragraph, c: &Change) {
     let mut o = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));

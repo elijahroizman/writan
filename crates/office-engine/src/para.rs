@@ -2467,6 +2467,29 @@ pub fn word_move(text: &str, offset: u32, forward: bool) -> u32 {
     }
 }
 
+/// `text` in pieces that say something on their own: words and numbers, each run of spaces, and every other character as
+/// it shows. Scripts that don't put spaces between words come apart by character.
+pub fn words(text: &str) -> Vec<&str> {
+    let spaced = |c: char| !matches!(c as u32, 0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF | 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF);
+    let word = |c: char| in_word(c) && spaced(c);
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let digit = |i: usize| rest.as_bytes().get(i).is_some_and(u8::is_ascii_digit);
+        // (The point in 4.2 is part of the number.)
+        let point = |i: usize, c: char| matches!(c, '.' | ',' | ':') && i > 0 && digit(i - 1) && digit(i + 1);
+        let blank = |c: char| c == ' ' || c == '\u{A0}';
+        let end = rest
+            .char_indices()
+            .find(|&(i, c)| if word(first) { !word(c) && !point(i, c) } else { !blank(first) || !blank(c) } && i > 0)
+            .map_or(rest.len(), |(i, _)| i);
+        let end = whole(rest, end as u32) as usize;
+        out.push(&rest[..end]);
+        rest = &rest[end..];
+    }
+    out
+}
+
 /// A character that's part of a word: letters and digits, apostrophes, the marks written over
 /// and under letters (Hebrew points, Arabic vowels, accents), and Hebrew's geresh and gershayim
 /// (צה״ל).
@@ -2478,6 +2501,15 @@ fn in_word(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn text_comes_apart_in_words() {
+        let words = |t| super::words(t).join("|");
+        assert_eq!(words("It\u{2019}s 4.2%, or  10:30."), "It\u{2019}s| |4.2|%|,| |or|  |10:30|.");
+        assert_eq!(words("a\tb\n\nc"), "a|\t|b|\n|\n|c");
+        assert_eq!(words("\u{5408}\u{540C} v2"), "\u{5408}|\u{540C}| |v2");
+        assert_eq!(words("e\u{301}t\u{e9} \u{1F468}\u{200D}\u{1F469}!"), "e\u{301}t\u{e9}| |\u{1F468}\u{200D}\u{1F469}|!");
+    }
+
     use super::*;
     use crate::measure::FixedMeasurer;
     use office_core::drawing::{Rgb, Rgba};
