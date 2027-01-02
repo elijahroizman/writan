@@ -187,15 +187,18 @@ async function cellsShot(tab: string, shown: SheetsEngine, e: SheetsEngine, args
     const cells = areaOf(cellsEl)
     const z = cells.width / g.width
     const client = within(clientArea(scrollEl), windowArea())
-    // The headings hide the cells under them, and so do frozen rows and columns
+    // The headings hide the cells under them, and so do frozen rows and columns and a total row held at the bottom
     // (src/engine/sheets/Grid.tsx).
     const [rows, cols] = g.pinned(scrollEl.clientWidth, scrollEl.clientHeight, z)
     const open = { x: client.x + HEAD_W, y: client.y + HEAD_H, width: client.width - HEAD_W, height: client.height - HEAD_H }
     const [pinW, pinH] = [g.x(cols) * z, g.y(rows) * z]
-    /** Where a box in grid pixels shows, or null while some of it is scrolled under a frozen part. */
+    const totals = g.heldTotals({ top: scrollEl.scrollTop, left: Math.abs(scrollEl.scrollLeft), w: scrollEl.clientWidth - HEAD_W, h: scrollEl.clientHeight - HEAD_H }, z, [rows, cols])
+    const hidden = (x: number, y: number, w: number, h: number) =>
+      totals.some((t) => (y + h) * z > t.top + 0.5 && y * z < t.top + t.height && x + w > g.x(t.c0) && x < g.x(t.c1 + 1))
+    /** Where a box in grid pixels shows, or null while some of it is scrolled under a part that stays put. */
     const shownAt = (x: number, y: number, w: number, h: number): Area | null => {
       const [fixedX, fixedY] = [(x + w) * z <= pinW + 0.5, (y + h) * z <= pinH + 0.5]
-      if ((!fixedX && x * z < scrollEl.scrollLeft + pinW - 0.5 && scrollEl.scrollLeft > 0) || (!fixedY && y * z < scrollEl.scrollTop + pinH - 0.5 && scrollEl.scrollTop > 0)) return null
+      if ((!fixedX && x * z < scrollEl.scrollLeft + pinW - 0.5 && scrollEl.scrollLeft > 0) || (!fixedY && y * z < scrollEl.scrollTop + pinH - 0.5 && scrollEl.scrollTop > 0) || hidden(x, y, w, h)) return null
       return { x: (fixedX ? open.x : cells.x) + x * z, y: (fixedY ? open.y : cells.y) + y * z, width: w * z, height: h * z }
     }
     let area: Area | null
@@ -211,6 +214,7 @@ async function cellsShot(tab: string, shown: SheetsEngine, e: SheetsEngine, args
       what = `the cells on screen, about ${refName(r0, c0)}:${refName(r1, c1)}`
       const frozen = [rows && `the first ${rows === 1 ? 'row' : `${rows} rows`}`, cols && `the first ${cols === 1 ? 'column' : `${cols} columns`}`].filter(Boolean).join(' and ')
       if (frozen) what += `, and ${frozen}, which are frozen`
+      for (const t of totals) what += `, and the total row ${refName(t.row, t.c0)}:${refName(t.row, t.c1)} at the bottom`
       return { area, shows: `${tab} ${s} ${what}` }
     }
     return area && inside(area, open) ? { area, shows: `${tab} ${s}` } : null

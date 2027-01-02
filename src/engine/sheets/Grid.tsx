@@ -20,7 +20,7 @@ import type { ShapeWriting } from './ShapeText'
 import { useShapeDrags, type ShapeDrags } from './shapeDrags'
 import type { ShapePlace } from './shapes'
 import type { SlicerActions } from './Slicers'
-import type { ChartView, Geometry, GridCell, GridNode, PictureView, SheetsEngine } from './engine'
+import type { ChartView, Geometry, GridCell, GridNode, HeldTotal, PictureView, SheetsEngine } from './engine'
 import { columnName, HEAD_H, HEAD_W } from './engine'
 import { Outline, outlineRoom } from './Outline'
 import { EXCEL_LINK_CLIPBOARD, selectionToA1 } from '../../links/excelLinks'
@@ -219,14 +219,14 @@ function patchCell(engine: SheetsEngine, cell: GridCell, node?: Element) {
 type Dark = ReturnType<typeof useDarkPage>
 
 /** Keeps a block of cells painted in `ref`: `view` says which rows and columns show (ends
- * excluded), and `end` the last ones the block may reach. */
+ * excluded), and `end` the last ones the block may reach, and the first row if that's not the sheet's. */
 function usePaintedCells(
   ref: React.RefObject<HTMLDivElement | null>,
   engine: SheetsEngine,
   sheet: number,
   dark: Dark,
   g: Geometry,
-  end: { r: number; c: number },
+  end: { r: number; c: number; from?: number },
   view: (first: boolean) => CellRange,
 ) {
   const drawn = useRef<PaintedBlock | null>(null)
@@ -247,6 +247,7 @@ function usePaintedCells(
       r0 = Math.min(r0, g.rowAt(Math.max(0, g.y(v.r0) - pad)))
       r1 = Math.min(end.r, Math.max(r1, g.rowAt(g.y(v.r1) + pad)))
     }
+    r0 = Math.max(r0, end.from ?? 0)
     const c0 = Math.max(0, v.c0 - MARGIN_COLS)
     const c1 = Math.min(end.c, v.c1 + MARGIN_COLS)
     const nodes = patchGrid(el, engine, engine.paint(sheet, r0, r1, c0, c1), block, dark)
@@ -254,8 +255,8 @@ function usePaintedCells(
   })
 }
 
-/** The cells of a frozen part of the grid, in the same coordinates as the rest. */
-function PinnedCells({ engine, sheet, g, z, dark, end, view }: { engine: SheetsEngine; sheet: number; g: Geometry; z: number; dark: Dark; end: { r: number; c: number }; view: CellRange }) {
+/** The cells of a part of the grid that stays put, in the same coordinates as the rest. */
+function PinnedCells({ engine, sheet, g, z, dark, end, view }: { engine: SheetsEngine; sheet: number; g: Geometry; z: number; dark: Dark; end: { r: number; c: number; from?: number }; view: CellRange }) {
   const ref = useRef<HTMLDivElement>(null)
   usePaintedCells(ref, engine, sheet, dark, g, end, () => view)
   return <div className="sg-cells" ref={ref} style={{ width: g.width, height: g.height, transform: `scale(${z})` }} />
@@ -378,8 +379,10 @@ export const Grid = memo(function Grid({
   const [view, setView] = useState({ left: 0, top: 0, w: 800, h: 600 })
   const drag = useRef<
     | null
-    | { kind: 'cells' | 'cols' | 'rows' | 'point'; from: [number, number] }
-    | { kind: 'fill'; source: CellRange; startX: number; startY: number; moved: boolean }
+    // `on` is the cell that was pressed, which isn't where the selection starts with Shift. `held` is the total row
+    // it began in, when that's held at the bottom: it stays held until the drag ends.
+    | { kind: 'cells' | 'cols' | 'rows' | 'point'; from: [number, number]; on?: [number, number]; held?: number }
+    | { kind: 'fill'; source: CellRange; startX: number; startY: number; moved: boolean; held?: number }
     | { kind: 'resizeCol' | 'resizeRow'; index: number; start: number; size: number; now?: number }
     | { kind: 'chart'; index: number; handle: string; x: number; y: number; box: Box }
   >(null)
@@ -469,6 +472,20 @@ export const Grid = memo(function Grid({
   const r1 = Math.min(g.info.rows, g.rowAt((view.top + view.h) / z))
   const c0 = Math.max(0, g.colAt((view.left + pinW) / z))
   const c1 = Math.min(g.info.cols, g.colAt((view.left + view.w) / z))
+  // Total rows further down stay at the bottom, over their table's other rows. While a cell of one is typed in,
+  // it stays where that began, so that its editor does too.
+  const [fr, fc] = st.focus
+  const viewH = view.h - HEAD_H
+  const typedInHeld = useRef<boolean | null>(null)
+  const inTotal = (t: HeldTotal, r: number, c: number) => r === t.row && c >= t.c0 && c <= t.c1
+  const pressed = drag.current && 'held' in drag.current ? drag.current.held : undefined
+  let totals = g.heldTotals({ top: view.top, left: view.left, w: view.w - HEAD_W, h: viewH }, z, [pinR, pinC], editing !== null && editingHere && typedInHeld.current ? fr : pressed)
+  if (editing === null) typedInHeld.current = null
+  else if (editingHere) {
+    typedInHeld.current ??= totals.some((t) => inTotal(t, fr, fc))
+    if (!typedInHeld.current) totals = totals.filter((t) => !inTotal(t, fr, fc))
+  }
+  const totalAt = (r: number, c: number) => totals.find((t) => inTotal(t, r, c))
   // Dark pages in dark mode: the cells are drawn again in their colors when they change.
   const dark = useDarkPage()
   usePaintedCells(cellsRef, engine, sheet, dark, g, { r: g.info.rows, c: g.info.cols }, (first) => {
@@ -498,7 +515,6 @@ export const Grid = memo(function Grid({
   const selY = g.y(range.r0) * z
   const selW = (g.x(range.c1 + 1) - g.x(range.c0)) * z
   const selH = (g.y(range.r1 + 1) - g.y(range.r0)) * z
-  const [fr, fc] = st.focus
   const curX = g.x(fc) * z
   const curY = g.y(fr) * z
   const [lastR, lastC] = engine.cell?.reaches ?? [fr, fc]
@@ -520,14 +536,22 @@ export const Grid = memo(function Grid({
     if (r < pinR || only === 'col') {
       // So is a frozen row.
     } else if (y < el.scrollTop + pinH) el.scrollTop = y - pinH
-    else if (y + h > el.scrollTop + el.clientHeight - HEAD_H) el.scrollTop = y + h - el.clientHeight + HEAD_H
+    else {
+      const bottom = y + h + g.totalUnder(r, c, el.clientHeight - HEAD_H, z, pinR)
+      if (bottom > el.scrollTop + el.clientHeight - HEAD_H) el.scrollTop = bottom - el.clientHeight + HEAD_H
+    }
   }
 
-  // Enter and Tab put in what was typed and move on, so the cell they go to comes into view.
-  const wasEditing = useRef(false)
+  /** Going along a total row held at the bottom leaves it there. Coming to it from elsewhere goes to its place. */
+  const staysHeld = (r: number, c: number, from: number) => r === from && !!totalAt(r, c)
+
+  // Enter and Tab put in what was typed and move on, so the cell they go to comes into view. A click does that itself.
+  const wasEditing = useRef<'held' | 'cells' | null>(null)
+  const selected = useRef(false)
   useLayoutEffect(() => {
-    if (wasEditing.current && editing === null && st.anchor[0] === fr && st.anchor[1] === fc) reveal(fr, fc)
-    wasEditing.current = editing !== null
+    if (wasEditing.current && editing === null && !selected.current && st.anchor[0] === fr && st.anchor[1] === fc) reveal(fr, fc, wasEditing.current === 'held' && totalAt(fr, fc) ? 'col' : undefined)
+    wasEditing.current = editing === null ? null : typedInHeld.current ? 'held' : 'cells'
+    selected.current = false
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editing])
 
@@ -535,8 +559,13 @@ export const Grid = memo(function Grid({
     if (editing !== null) onCommit(editing, 'none')
     const clamp = (p: [number, number]): [number, number] => [Math.max(0, Math.min(g.info.rows - 1, p[0])), Math.max(0, Math.min(g.info.cols - 1, p[1]))]
     engine.run({ cmd: 'select', sheet, anchor: clamp(anchor), focus: clamp(focus) })
-    if (scroll) reveal(...clamp(focus), scroll === true ? undefined : scroll)
+    if (!scroll) return
+    selected.current = true
+    const to = clamp(focus)
+    reveal(...to, scroll === true ? (staysHeld(...to, fr) ? 'col' : undefined) : scroll)
   }
+  /** What to bring into view for a cell that was clicked: one in a held total row is. */
+  const clicked = (at: [number, number]) => (totalAt(...at) ? 'col' : true)
 
   // ── Pointer
   /** The point under the pointer, in unzoomed grid pixels from column A and row 1. A drag `from` a cell that scrolls
@@ -563,14 +592,25 @@ export const Grid = memo(function Grid({
     },
     !!onDropPictures,
   )
-  const cellAt = (e: { clientX: number; clientY: number }, from?: [number, number]): [number, number] => {
+  /** The same in the cells as they show, where a total row can be held over others. A drag that began in one stays in
+   * it until it's above it, and one from elsewhere goes on to the rows under it. */
+  const pointOn = (e: { clientX: number; clientY: number }, from?: [number, number]): [number, number] => {
     const [x, y] = pointAt(e, from)
+    if (!totals.length) return [x, y]
+    const sc = scroller.current!
+    const vy = e.clientY - sc.getBoundingClientRect().top - HEAD_H + sc.scrollTop
+    const c = g.colAt(x)
+    const t = totals.find((t) => vy >= t.top && (from ? from[0] === t.row : vy < t.top + t.height && x >= 0 && c >= t.c0 && c <= t.c1))
+    return t ? [x, Math.min(t.end - 1, t.end - t.height + vy - t.top) / z] : [x, y]
+  }
+  const cellAt = (e: { clientX: number; clientY: number }, from?: [number, number]): [number, number] => {
+    const [x, y] = pointOn(e, from)
     return [g.rowAt(y), g.colAt(x)]
   }
   const hover = (e: React.MouseEvent) => {
     const on = e.target as Element
     if (e.buttons || !on.closest('.sg-body, .sg-pane') || on.closest('.sg-chart, .sg-note, .sg-dropdown, .sg-shape.can, .sg-picture.can, .sg-frame')) return onHoverCell?.(null)
-    const [x, y] = pointAt(e)
+    const [x, y] = pointOn(e)
     onHoverCell?.([g.rowAt(y), g.colAt(x)], (r0, c0, r1, c1) => {
       const width = (g.x(c1 + 1) - g.x(c0)) * z
       const start = (x - g.x(c0)) * z
@@ -605,14 +645,14 @@ export const Grid = memo(function Grid({
     inputRef.current?.focus({ preventScroll: true })
     const at = cellAt(e)
     if (e.detail >= 2 && !isPainting(engine)) {
-      select(at, at)
+      select(at, at, clicked(at))
       if (!onOpenPivot?.(...at)) onEdit(engine.cell?.input ?? '')
       return
     }
     if ((isMac ? e.metaKey : e.ctrlKey) && !e.shiftKey && onOpenCell?.(...at)) return
-    if (e.shiftKey) select(st.anchor, at)
-    else select(at, at)
-    drag.current = { kind: 'cells', from: e.shiftKey ? st.anchor : at }
+    if (e.shiftKey) select(st.anchor, at, clicked(at))
+    else select(at, at, clicked(at))
+    drag.current = { kind: 'cells', from: e.shiftKey ? st.anchor : at, on: at, held: totalAt(...at)?.row }
   }
   const onColHeadDown = (e: React.MouseEvent, c: number) => {
     if (e.button !== 0) return keepKeys(e)
@@ -647,7 +687,7 @@ export const Grid = memo(function Grid({
       return
     }
     select([e.shiftKey ? st.anchor[0] : r, g.info.cols - 1], [r, 0], false)
-    drag.current = { kind: 'rows', from: [e.shiftKey ? st.anchor[0] : r, 0] }
+    drag.current = { kind: 'rows', from: [e.shiftKey ? st.anchor[0] : r, 0], on: [r, 0], held: totals.find((t) => t.row === r)?.row }
   }
   const onFillHandleDown = (e: React.MouseEvent) => {
     if (e.button !== 0 || engine.readOnly) return
@@ -667,7 +707,7 @@ export const Grid = memo(function Grid({
       }
       return
     }
-    drag.current = { kind: 'fill', source, startX: e.clientX, startY: e.clientY, moved: false }
+    drag.current = { kind: 'fill', source, startX: e.clientX, startY: e.clientY, moved: false, held: totalAt(source.r1, source.c1)?.row }
     fillTargetRef.current = null
     setFillTarget(null)
     setFilling(true)
@@ -691,7 +731,7 @@ export const Grid = memo(function Grid({
     if (c < source.c0) return { r0: source.r0, c0: c, r1: source.r1, c1: source.c1 }
     return null
   }
-  const dragCtx = { z, sheet, g, pinR, pinC, pinW, pinH, pointAt, cellAt, select, onPoint }
+  const dragCtx = { z, sheet, g, pinR, pinC, pinW, pinH, totals, pointAt, cellAt, clicked, select, onPoint }
   const dragCtxRef = useRef(dragCtx)
   dragCtxRef.current = dragCtx
   useEffect(() => {
@@ -711,6 +751,7 @@ export const Grid = memo(function Grid({
           if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < 4) return
           d.moved = true
         }
+        const total = pin.totals.find((t) => d.source.c1 >= t.c0 && d.source.c1 <= t.c1)
         let scrolled = false
         if (!fromUp) {
           const sc = scroller.current
@@ -719,7 +760,10 @@ export const Grid = memo(function Grid({
             const edge = 28
             let sy = 0
             let sx = 0
-            if (e.clientY > sr.bottom - edge) sy = Math.min(48, Math.max(6, (e.clientY - (sr.bottom - edge)) * 0.45))
+            // The view ends at a total row held at the bottom.
+            const low = sr.bottom - edge - (total?.height ?? 0)
+            if (d.held !== undefined) sy = 0
+            else if (e.clientY > low) sy = Math.min(48, Math.max(6, (e.clientY - low) * 0.45))
             else if (d.source.r0 >= pin.pinR && e.clientY < sr.top + HEAD_H + pin.pinH + edge) sy = -Math.min(48, Math.max(6, (sr.top + HEAD_H + pin.pinH + edge - e.clientY) * 0.45))
             // From the side column A is at.
             const px = curG.rtl ? sr.right - e.clientX : e.clientX - sr.left
@@ -737,7 +781,9 @@ export const Grid = memo(function Grid({
             }
           }
         }
-        const next = fillTargetAt(pin.pointAt(e, [d.source.r0, d.source.c0]), d.source, curG)
+        // From a held total row it only goes along it: the rows above it on the screen aren't the ones above it.
+        const [px, py] = pin.pointAt(e, [d.source.r0, d.source.c0])
+        const next = fillTargetAt([px, d.held === undefined ? py : curG.y(d.held)], d.source, curG)
         if (!sameRange(fillTargetRef.current, next)) {
           fillTargetRef.current = next
           setFillTarget(next)
@@ -785,12 +831,12 @@ export const Grid = memo(function Grid({
         return
       }
       if (d.kind !== 'cells' && d.kind !== 'cols' && d.kind !== 'rows') return
-      const at = curCellAt(e, d.from)
+      const at = curCellAt(e, d.on ?? d.from)
       if (lastCell && lastCell[0] === at[0] && lastCell[1] === at[1]) return
       lastCell = at
-      if (d.kind === 'cells') curSelect(d.from, at)
+      if (d.kind === 'cells') curSelect(d.from, at, at[0] === d.held ? 'col' : pin.clicked(at))
       else if (d.kind === 'cols') curSelect([curG.info.rows - 1, d.from[1]], [0, at[1]], 'col')
-      else curSelect([d.from[0], curG.info.cols - 1], [at[0], 0], 'row')
+      else curSelect([d.from[0], curG.info.cols - 1], [at[0], 0], !pin.totals.some((t) => t.row === at[0]) && 'row')
     }
     const move = (e: MouseEvent) => {
       if (!drag.current) return
@@ -901,6 +947,7 @@ export const Grid = memo(function Grid({
       if (e.shiftKey) select(st.anchor, next)
       else select(next, next)
     }
+    const page = Math.max(1, Math.floor((view.h - pinH - (totals.find((t) => c >= t.c0 && c <= t.c1)?.height ?? 0)) / z / g.info.defaultHeight) - 1)
     switch (e.key) {
       case 'ArrowUp':
         step(-1, 0)
@@ -934,10 +981,10 @@ export const Grid = memo(function Grid({
         step(0, e.shiftKey ? -1 : 1)
         break
       case 'PageDown':
-        step(Math.max(1, Math.floor((view.h - pinH) / z / g.info.defaultHeight) - 1), 0)
+        step(page, 0)
         break
       case 'PageUp':
-        step(-Math.max(1, Math.floor((view.h - pinH) / z / g.info.defaultHeight) - 1), 0)
+        step(-page, 0)
         break
       case 'Home':
         select([mod ? 0 : r, 0], [mod ? 0 : r, 0])
@@ -1265,14 +1312,9 @@ export const Grid = memo(function Grid({
         </button>
       )
     })
-  const marks = (part: Part, view: CellRange) => (
+  /** The selections, which show in every part of the grid that has some of their cells. */
+  const picked = (
     <>
-      {filters.length > 0 && filterButtons(view)}
-      {pivotMarks.length > 0 && pivotButtons(view)}
-      {ends?.rows.map((r) => r >= view.r0 && r <= view.r1 && <div key={`page${r}`} className="sg-break own" style={{ insetInlineStart: 0, top: g.y(r) * z - 1, width: g.width * z, borderTopWidth: 1 }} />)}
-      {ends?.cols.map((c) => c >= view.c0 && c <= view.c1 && <div key={`page-${c}`} className="sg-break own" style={{ insetInlineStart: g.x(c) * z - 1, top: 0, height: g.height * z, borderInlineStartWidth: 1 }} />)}
-      {g.info.rowBreaks?.map((r) => r >= view.r0 && r <= view.r1 && <div key={`row${r}`} className="sg-break" style={{ insetInlineStart: 0, top: g.y(r) * z - 1, width: g.width * z, borderTopWidth: 1.5 }} />)}
-      {g.info.colBreaks?.map((c) => c >= view.c0 && c <= view.c1 && <div key={`col${c}`} className="sg-break" style={{ insetInlineStart: g.x(c) * z - 1, top: 0, height: g.height * z, borderInlineStartWidth: 1.5 }} />)}
       <div className="sg-sel" style={{ insetInlineStart: selX, top: selY, width: selW, height: selH }} />
       <div className="sg-cur" style={{ insetInlineStart: curX, top: curY, width: curW, height: curH }} />
       {fillTarget && (
@@ -1309,6 +1351,17 @@ export const Grid = memo(function Grid({
           } as React.CSSProperties}
         />
       ))}
+    </>
+  )
+  const marks = (part: Part, view: CellRange) => (
+    <>
+      {filters.length > 0 && filterButtons(view)}
+      {pivotMarks.length > 0 && pivotButtons(view)}
+      {ends?.rows.map((r) => r >= view.r0 && r <= view.r1 && <div key={`page${r}`} className="sg-break own" style={{ insetInlineStart: 0, top: g.y(r) * z - 1, width: g.width * z, borderTopWidth: 1 }} />)}
+      {ends?.cols.map((c) => c >= view.c0 && c <= view.c1 && <div key={`page-${c}`} className="sg-break own" style={{ insetInlineStart: g.x(c) * z - 1, top: 0, height: g.height * z, borderInlineStartWidth: 1 }} />)}
+      {g.info.rowBreaks?.map((r) => r >= view.r0 && r <= view.r1 && <div key={`row${r}`} className="sg-break" style={{ insetInlineStart: 0, top: g.y(r) * z - 1, width: g.width * z, borderTopWidth: 1.5 }} />)}
+      {g.info.colBreaks?.map((c) => c >= view.c0 && c <= view.c1 && <div key={`col${c}`} className="sg-break" style={{ insetInlineStart: g.x(c) * z - 1, top: 0, height: g.height * z, borderInlineStartWidth: 1.5 }} />)}
+      {picked}
       {picturesIn(part, false)}
       {charts.map((c, i) => {
         const box = chartDrag?.index === i ? chartDrag.box : c
@@ -1384,9 +1437,15 @@ export const Grid = memo(function Grid({
       )}
     </>
   )
-  const cellTools = (part: Part) => (
+  // In a held total row they go up from the cell, as there's no room under it. Another one's leave it uncovered.
+  const cellTools = (part: Part, total?: HeldTotal) => {
+    const has = (r: number, c: number) => partOf(r, c) === part && totalAt(r, c) === total
+    const covered = (r: number, c: number) => !total && totals.some((t) => c >= t.c0 && c <= t.c1 && g.y(r + 1) * z > t.top && g.y(r) * z < t.top + t.height)
+    const under: React.CSSProperties = total ? { insetInlineStart: curX, bottom: g.height * z - curY + 4 } : { insetInlineStart: curX, top: curY + curH + 4 }
+    const idle = editing === null && !covered(fr, fc)
+    return (
     <>
-      {partOf(range.r1, range.c1) === part && editing === null && !engine.readOnly && selectedChart === null && !selectedShapes.length && (
+      {has(range.r1, range.c1) && !covered(range.r1, range.c1) && editing === null && !engine.readOnly && selectedChart === null && !selectedShapes.length && (
         <div
           className="sg-fill-handle"
           data-fill-handle=""
@@ -1398,20 +1457,20 @@ export const Grid = memo(function Grid({
           onMouseDown={onFillHandleDown}
         />
       )}
-      {partOf(fr, fc) === part && (
+      {has(fr, fc) && (
         <>
-          {editing === null && engine.cell?.kept && !engine.cell.validation?.prompt && (
-            <div className="sg-prompt sg-kept" role="tooltip" style={{ insetInlineStart: curX, top: curY + curH + 4 }}>
+          {idle && engine.cell?.kept && !engine.cell.validation?.prompt && (
+            <div className="sg-prompt sg-kept" role="tooltip" style={under}>
               <span>Not recalculated. Writan can’t work out this formula or one it depends on, so it shows the value saved in the file.</span>
             </div>
           )}
-          {editing === null && engine.cell?.validation?.prompt && (
-            <div className="sg-prompt" role="tooltip" style={{ insetInlineStart: curX, top: curY + curH + 4 }}>
+          {idle && engine.cell?.validation?.prompt && (
+            <div className="sg-prompt" role="tooltip" style={under}>
               {engine.cell.validation.promptTitle && <strong>{engine.cell.validation.promptTitle}</strong>}
               <span>{engine.cell.validation.prompt}</span>
             </div>
           )}
-          {editing === null && engine.cell?.validation?.list && (
+          {idle && engine.cell?.validation?.list && (
             <ValidationList
               key={engine.cell.address}
               items={engine.cell.validation.list}
@@ -1434,7 +1493,7 @@ export const Grid = memo(function Grid({
               family: (font) => engine.doc.cssFamily(font),
               px: (points) => Math.max(parts ? 6 : 11, points * (96 / 72) * z),
               // By side, as which way its text goes is its own.
-              style: { [g.rtl ? 'right' : 'left']: curX, top: curY, minWidth: curW, minHeight: curH },
+              style: { [g.rtl ? 'right' : 'left']: curX, ...(total ? { bottom: g.height * z - curY - curH } : { top: curY }), minWidth: curW, minHeight: curH },
               size: engine.cell?.size ?? 11,
               onChange: onEdit,
               onCommit: (move) => onCommit(editing, move),
@@ -1443,29 +1502,70 @@ export const Grid = memo(function Grid({
         </>
       )}
     </>
-  )
+    )
+  }
   const pane = (part: Exclude<Part, ''>, width: number, height: number, view: CellRange) => (
     <div className={`sg-pane ${part}`} data-page-colors={dark ? '' : undefined} style={{ width, height }} onMouseDown={onCellsDown}>
       <div className="sg-pane-clip">
         <PinnedCells engine={engine} sheet={sheet} g={g} z={z} dark={dark} end={{ r: part.includes('top') ? pinR : g.info.rows, c: part.includes('left') ? pinC : g.info.cols }} view={view} />
         {marks(part, view)}
       </div>
-      {cellTools(part)}
+      {!(g.info.totals && part === 'left') && cellTools(part)}
     </div>
   )
+
+  // A total row held at the bottom covers only its table's columns, so what's beside the table still shows. The
+  // wrapper reaches from as high as the row goes to its own place, and the row sticks to the bottom inside it.
+  const firstCol = g.shownCol(pinC ? 0 : c0, 1)
+  const held = totals.map((t) => {
+    const piece = (from: number, to: number, left: boolean) => {
+      const [width, typing] = [(g.x(to) - g.x(from)) * z, typedInHeld.current && inTotal(t, fr, fc)]
+      // The last column in view counts too, however much of it shows.
+      const seen = { c0: Math.max(from, left ? 0 : c0), c1: Math.min(to, left ? to : c1 + 1) }
+      if (width <= 0 || (seen.c0 >= seen.c1 && !typing)) return null
+      const all = { insetInlineStart: -g.x(from) * z, top: -g.y(t.row) * z, width: g.width * z, height: g.height * z }
+      const x = g.x(from) * z + HEAD_W
+      return (
+        <div className={`sg-pane total ${left ? 'left' : ''} ${left && to === pinC ? 'edge' : ''}`} data-page-colors={dark ? '' : undefined} style={{ width, height: t.height, marginInlineStart: x, insetInlineStart: left ? x : undefined }} onMouseDown={onCellsDown}>
+          <div className="sg-pane-clip">
+            <div className="sg-over" style={all}>
+              <PinnedCells engine={engine} sheet={sheet} g={g} z={z} dark={dark} end={{ r: t.row + 1, c: left ? pinC : g.info.cols, from: t.row }} view={{ r0: t.row, r1: t.row + 1, c0: seen.c0, c1: Math.max(seen.c0, seen.c1) }} />
+              {picked}
+            </div>
+          </div>
+          <div className="sg-over" style={all}>{cellTools(left ? 'left' : '', t)}</div>
+        </div>
+      )
+    }
+    return (
+      <div key={t.index} className={`sg-held${filling ? ' filling' : ''}`} style={{ top: HEAD_H + t.highest, height: t.end - t.highest }}>
+        {t.c1 >= pinC && piece(Math.max(t.c0, pinC), t.c1 + 1, false)}
+        {t.c0 < pinC && piece(t.c0, Math.min(t.c1 + 1, pinC), true)}
+        {firstCol !== null && firstCol >= t.c0 && firstCol <= t.c1 && (
+          <div className="sg-rowheads" style={{ height: t.height }}>
+            <div className="sg-over" style={{ insetInlineStart: 0, top: -g.y(t.row) * z }}>{rowHead(t.row)}</div>
+          </div>
+        )}
+      </div>
+    )
+  })
+  // The scrollbar would take the clicks on it.
+  const barAbove = Math.round(Math.max(0, ...totals.map((t) => view.top + viewH - t.top).filter((n, i) => n <= totals[i].height + 0.5))) || undefined
+  // With a total row to hold, they're over that too.
+  const tools = cellTools('')
 
   return (
     <>
     <Outline engine={engine} sheet={sheet} g={g} z={z} pinned={[pinR, pinC]} scroller={scroller} view={{ r0, r1, c0, c1 }} />
-    <div className={`sg-scroller ${usePainting(engine, !engine.readOnly)}`} dir={g.rtl ? 'rtl' : 'ltr'} style={outlineW || outlineH ? { insetInlineStart: outlineW, top: outlineH } : undefined} ref={scroller} onMouseMove={onHoverCell && hover} onMouseLeave={() => onHoverCell?.(null)} onScroll={() => onHoverCell?.(null)} onContextMenu={(e) => {
+    <div className={`sg-scroller ${usePainting(engine, !engine.readOnly)}`} dir={g.rtl ? 'rtl' : 'ltr'} data-bar-above={barAbove} style={outlineW || outlineH ? { insetInlineStart: outlineW, top: outlineH } : undefined} ref={scroller} onMouseMove={onHoverCell && hover} onMouseLeave={() => onHoverCell?.(null)} onScroll={() => onHoverCell?.(null)} onContextMenu={(e) => {
       // The cell being typed in keeps the web view's menu, with its spelling corrections.
       if ((e.target as Element).closest('.sg-editor')) return
       e.preventDefault()
       const at = cellAt(e)
-      if (!(inSel(at[0], range.r0, range.r1) && inSel(at[1], range.c0, range.c1))) select(at, at)
+      if (!(inSel(at[0], range.r0, range.r1) && inSel(at[1], range.c0, range.c1))) select(at, at, clicked(at))
       onContextMenu?.(e.clientX, e.clientY)
     }}>
-      <div className={`sg-space${pinR || pinC ? ' frozen' : ''}`} style={{ width: g.width * z + HEAD_W, height: g.height * z + HEAD_H }}>
+      <div className={`sg-space${pinR || pinC || g.info.totals ? ' frozen' : ''}`} style={{ width: g.width * z + HEAD_W, height: g.height * z + HEAD_H }}>
         <div className="sg-corner" onMouseDown={(e) => {
           if (e.button !== 0) return keepKeys(e)
           e.preventDefault()
@@ -1476,7 +1576,7 @@ export const Grid = memo(function Grid({
         <div className={`sg-body${filling ? ' filling' : ''}`} data-page-colors={dark ? '' : undefined} style={{ width: g.width * z, height: g.height * z }} onMouseDown={onCellsDown}>
           <div className="sg-cells" ref={cellsRef} style={{ width: g.width, height: g.height, transform: `scale(${z})` }} />
           {marks('', { r0, r1, c0, c1 })}
-          {cellTools('')}
+          {!g.info.totals && tools}
         </div>
         {(pinR > 0 || pinC > 0) && (
           <div className={`sg-pins${filling ? ' filling' : ''}`}>
@@ -1487,6 +1587,13 @@ export const Grid = memo(function Grid({
             {pinR > 0 && <div className="sg-rowheads" style={{ height: pinH }}>{Array.from({ length: pinR }, (_, r) => g.y(r + 1) > g.y(r) && rowHead(r))}</div>}
           </div>
         )}
+        {held}
+        {g.info.totals && <div className="sg-over tools" data-page-colors={dark ? '' : undefined} style={{ width: g.width * z, height: g.height * z }}>{tools}</div>}
+        {g.info.totals && pinC > 0 && (
+          <div className="sg-pins">
+            <div className="sg-over" data-page-colors={dark ? '' : undefined} style={{ width: pinW, height: g.height * z }}>{cellTools('left')}</div>
+          </div>
+        )}
         {/* Has the keyboard while a picture or shape is selected. */}
         <div ref={shapeKeys} className="sg-shape-keys" tabIndex={-1} role="group" aria-label={selectedShapes.length ? pictures.filter((p) => selectedShapes.includes(p.id)).map((p) => p.name ?? 'Shape').join(', ') : undefined} aria-hidden={!selectedShapes.length} onKeyDown={onShapeKey} onCopy={(e) => onCopyShapes(e, false)} onCut={(e) => onCopyShapes(e, true)} onPaste={(e) => void pasteShapes(e)} />
         <textarea
@@ -1494,8 +1601,8 @@ export const Grid = memo(function Grid({
           className="sg-input"
           data-engine-input=""
           aria-label="Cells"
-          // With a frozen cell it stays in view, so a key typed there doesn't scroll the grid to it.
-          style={{ insetInlineStart: curX + HEAD_W + (fc < pinC ? view.left : 0), top: curY + HEAD_H + (fr < pinR ? view.top : 0) }}
+          // With a cell that stays put it's in view too, so a key typed there doesn't scroll the grid to it.
+          style={{ insetInlineStart: curX + HEAD_W + (fc < pinC ? view.left : 0), top: (totalAt(fr, fc)?.top ?? curY + (fr < pinR ? view.top : 0)) + HEAD_H }}
           onKeyDown={onKeyDown}
           onKeyUp={endCutGesture}
           onBlur={endCutGesture}

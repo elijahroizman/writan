@@ -11,6 +11,8 @@ Sort and filter a list, turn it into a table, fold rows away, highlight cells, a
 
 With a cell of the table selected, the same section changes its name and style, and turns the header row, total row and bands on or off. The total row starts with a total for the last column. Type a formula in its other cells to add more.
 
+While you scroll through the table, its total row stays at the bottom of the grid. You can select and edit its cells there.
+
 To rename a column, type over its header. Formulas can [use the columns by name](excel-formulas.md#use-a-tables-columns-by-name).
 
 ### Add rows and columns

@@ -1,5 +1,5 @@
 use office_core::formats::common::rel_attr;
-use office_core::model::{CellRef, Range, Sheet};
+use office_core::model::{CellRef, Document, Range, Sheet};
 use office_core::opc::Package;
 use office_core::xml::{ns, Element};
 
@@ -28,6 +28,27 @@ pub(crate) fn placed(pkg: &Package, sheet: &Sheet) -> Vec<String> {
 
 pub(crate) fn range(el: &Element) -> Option<Range> {
     Range::parse(el.attr("ref")?).filter(|r| r.end.row < MAX_ROWS && r.end.col < MAX_COLS)
+}
+
+/// A table's total row: where it is, its columns, and the first of the rows it sums up.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct TotalRow {
+    pub row: u32,
+    pub c0: u32,
+    pub c1: u32,
+    pub first: u32,
+}
+
+pub(crate) fn total_rows(doc: &Document, sheet: &Sheet) -> Vec<TotalRow> {
+    let Some(pkg) = doc.package.as_ref() else { return Vec::new() };
+    let of = |part: &str| {
+        let xml = pkg.xml_shared(part).ok()?;
+        let count = |k: &str, or: u32| xml.root.attr(k).and_then(|n| n.parse::<u32>().ok()).unwrap_or(or);
+        let range = range(&xml.root).filter(|_| count("totalsRowCount", 0) > 0)?;
+        let first = range.start.row.saturating_add(count("headerRowCount", 1));
+        (first < range.end.row).then_some(TotalRow { row: range.end.row, c0: range.start.col, c1: range.end.col, first })
+    };
+    parts(pkg, sheet).iter().filter_map(|(_, part)| of(part)).collect()
 }
 
 #[derive(Clone, Debug)]
