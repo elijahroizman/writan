@@ -294,6 +294,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       markDirty(tab.id, true)
     },
     tab.loadId,
+    tab.id,
   )
   useEffect(() => {
     useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)

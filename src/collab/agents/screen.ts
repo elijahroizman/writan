@@ -19,12 +19,15 @@ import { findShape, slideIndex } from './slides'
 const PRESENCE = '.peer-caret, .peer-box, .peer-sel, .peer-tags, .peer-dots'
 
 /** Whether something of a document agents are kept out of is on screen: in front, beside it in split view, one of the
- * pictures its sidebar lists, or quoted in the corner, where changes of this person's that were lost show from any tab. */
+ * pictures its sidebar lists, or quoted in the corner, where changes of this person's that were lost show from any tab.
+ * A dialog or menu can be about another tab than the one in front, such as its version history, or list the open
+ * workbooks' cells to link to. So with one on screen, no such document may be open at all. */
 function keptOutShows(): boolean {
   const { activeId, split, tabs } = useWorkspace.getState()
   const group = tabs.find((t) => t.id === activeId)?.group
+  const over = !!document.querySelector('.modal-backdrop, .dialog-backdrop, .menu-backdrop, .crop-overlay')
   const quoted = (id: string) => !!useLost.getState()[id]?.length || !!useKept.getState()[id]?.length
-  return tabs.some((t) => (t.id === activeId || split?.includes(t.id) || (group && t.group === group) || quoted(t.id)) && isKeptOut(t))
+  return tabs.some((t) => (t.id === activeId || split?.includes(t.id) || (group && t.group === group) || over || quoted(t.id)) && isKeptOut(t))
 }
 
 /** How many pictures are being taken now. */
@@ -58,7 +61,7 @@ export async function withoutKeptOut<T>(take: () => Promise<T>): Promise<T | nul
     const { activeId, tabs } = useWorkspace.getState()
     if (shown || (!drawn && (activeId === HOME_TAB_ID || tabs.some(isKeptOut)))) return null
     const taken = await take()
-    return shown ? null : taken
+    return shown || keptOutShows() ? null : taken
   } finally {
     for (const stop of stops) stop()
     // Another agent's can still be on its way.

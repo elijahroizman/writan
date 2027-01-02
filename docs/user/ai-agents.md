@@ -27,17 +27,17 @@ For any other agent, click **Copy address** and add it as a remote MCP server. P
 Right-click the document's tab and click **Let agents in** to take the check mark away. From then on:
 
 - Agents can't read, change, open or save it through Writan. One that's working in it leaves.
-- Pictures agents take of Writan's window leave it out.
+- Agents get no picture of Writan's window while it can show there.
 - [Ask at the caret](#ask-at-the-caret) doesn't work in it, and it isn't [named](#names-for-new-documents) by your provider.
 - If you share it, nobody else's agents can join it either, and the others can't let them in.
 
-Writan remembers this on your computer, not in the file. It stays when you close the document, rename it in Writan or save it somewhere else. Copies and conversions you make from it in Writan start out the same way. Click **Let agents in** again to undo it.
+Writan remembers this on your computer, not in the file. It stays when you close the document, rename it in Writan or save it somewhere else. Copies and conversions you make from it in Writan start out the same way, and a [link to Excel](linked-excel.md) from it into a document that agents can read stops updating by itself. Click **Let agents in** again to undo it.
 
 It only covers what goes through Writan:
 
 - **An agent that can read your files can still read this one from the disk.** Don't give the agent access to its folder, or [set a password](file-types.md#passwords).
 - What an agent has already read, it keeps.
-- If you move or rename the file outside Writan, or open it through a link or on another computer, choose it again there.
+- If you move or rename the file outside Writan, open it through a link that has another name, or open it on another computer, choose it again there.
 - Agents can still see the document's name in the window.
 - People you share it with have a copy of their own, which they can give to an agent in another app. If their Writan is from before this was added, it can still give agents what they select for [Ask at the caret](#ask-at-the-caret) and pictures of its window. While it [has the document for you](sharing.md#close-a-document-you-share), it can let its own agents in.
 - A [changed interface](custom-interface.md) that an agent built can do anything Writan can, this included.

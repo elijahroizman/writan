@@ -87,6 +87,15 @@ test('a document without a file comes back by its tab or its session', () => {
   assert.equal(out(), 'a-again,b-again')
 })
 
+test('what a host says is still known beside what this person chose', () => {
+  now(tab('a'))
+  keepOut('a')
+  k.letAgentsIn(tabs[0], false, tabs, sessionOf, 'host')
+  assert.ok(k.isKeptOutByHost('a'))
+  k.letAgentsIn(tabs[0], true, tabs, sessionOf, 'host')
+  assert.ok(!k.isKeptOutByHost('a') && k.isKeptOut(tabs[0]))
+})
+
 test('let in again after its sharing broke off, it stays so once that goes on', () => {
   now(tab('a', '/a.docx'))
   sessions.a = 's1'

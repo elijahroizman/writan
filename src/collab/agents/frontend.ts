@@ -169,7 +169,7 @@ async function viewApp(): Promise<Answer> {
   // CSS pixels, at most 1600 wide: enough to read the interface, small enough for an agent.
   const { withoutKeptOut } = await import('./screen')
   const canvas = await withoutKeptOut(() => capture({ x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }, { scale: 1, maxWidth: 1600 }))
-  if (!canvas) throw new ToolError('Something from a document your person doesn’t let agents into is on screen. Ask them to switch to another tab first.')
+  if (!canvas) throw new ToolError('Something from a document your person doesn’t let agents into is on screen, or can be in the dialog or menu that’s open. Ask them to close that or switch to another tab first.')
   return {
     text: `Writan’s window, ${window.innerWidth} by ${window.innerHeight} pixels, in ${document.documentElement.dataset.theme ?? 'light'} mode. A screenshot of the page, so the system’s parts of the window (its buttons and any blur) aren’t in it.`,
     pictures: [await canvasPicture(canvas)],

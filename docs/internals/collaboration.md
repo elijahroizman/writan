@@ -123,7 +123,7 @@ JSON text frames at `/v1/<session>`, and binary envelopes for the opening bytes.
 - The relay answers a message it doesn't know with `bad-message`, which a copy ignores. So a copy has to know beforehand what it can send: `features` in `welcome` says what a relay does beyond version 1.
 - Only the host's page can send `end`, `pause`, `closing`, `hold`, `save` and `remove`.
 - Every `op` and `welcome` has `h`, the name of the last change, which a copy [comes back with](collaboration-connections.md#when-the-connection-drops).
-- `agents`, and the same field in the host's `hello` and in `welcome`, says whether the host lets agents in. The relay refuses them and the page of each guest keeps its own out (`src/state/keptOut.ts`). A relay that hasn't heard it from its host leaves it out, and then a guest goes on with what it heard last, as when someone else has the session for a moment.
+- `agents`, and the same field in the host's `hello` and in `welcome`, says whether the host lets agents in. The document's owner can send it too while someone else has the session. The relay refuses them and the page of each guest keeps its own out (`src/state/keptOut.ts`). A relay that hasn't heard it from its host leaves it out, and then a guest goes on with what it heard last, as when someone else has the session for a moment.
 - A client id belongs to whoever used it first, by a `clientKey`. The relay keeps that after they leave, so nobody can take over a guest's name on old changes.
 - A `join` for someone already here replaces what was known about them. That's how a rename travels.
 - Writan 1.1 and earlier send `say` and `listen`. The relay ignores both, and has to go on doing so.

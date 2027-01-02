@@ -10,6 +10,7 @@ import { markQuit, lastQuit } from '../lib/quitMark'
 import { closeFolderOnQuit, openFolderOf, useFolder } from './folder'
 import { kindEnabled, turnOnLatex } from './latex'
 import { useSettings } from './settings'
+import { findKeptOut } from '../lib/keptOutFile'
 import { copyKeptOut, followTabs, moveKeptOut, pruneKeptOut } from './keptOut'
 import { track } from './analytics'
 import { recordSave } from '../lib/starPrompt'
@@ -690,6 +691,8 @@ export const collabHooks = {
   /** The session a tab shares its document in, or for a guest's its document in Shared with me, and
    * whether what's kept of that on this computer has all of the document. Null when nothing is. */
   session: (_tabId: string): { id: string; all: boolean } | null => null,
+  /** The paused session whose version a tab offers to open, as its file has something else in it. */
+  offered: (_tabId: string): string | undefined => undefined,
   /** Such a guest's tab: has what the person sharing hasn't got yet on disk. */
   keepUnsent: async (_tabId: string): Promise<void> => {},
   /** Settles once such a tab has every change there was when it went on. */
@@ -1174,6 +1177,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             return { id: newId(), kind, title, path, bytes: null, deferred: true, loadId: 0, dirty: false }
           }
           try {
+            await findKeptOut(path)
             if (!deferInactive && isTemplate(path)) return fromTemplate(path, kind, await platform.readFile(path))
             const [bytes, paused] = await Promise.all([platform.readFile(path, { hold: true }), OFFICE.has(kind) && collabHooks.paused(path)])
             const id = newId()
@@ -1886,8 +1890,8 @@ function persistPanels() {
   localStorage.setItem(STORAGE.panels, JSON.stringify({ left: leftOpen, right: rightOpen }))
 }
 
-/** The session a tab's document is shared in, for finding it again. */
-export const sessionOf = (tabId: string) => collabHooks.session(tabId)?.id
+/** The session a tab's document is shared in, or can go on in, for finding it again. */
+export const sessionOf = (tabId: string) => collabHooks.session(tabId)?.id ?? collabHooks.offered(tabId)
 
 // Before anything else hears of a tab, so that no agent gets in first.
 useWorkspace.subscribe((s, prev) => s.tabs !== prev.tabs && followTabs(s.tabs, prev.tabs, sessionOf))

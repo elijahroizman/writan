@@ -190,7 +190,7 @@ interface Link {
   agent?: string
   owner?: string
   follows?: string
-  /** For whoever has the session: whether its relay lets agents in, as it was told last. */
+  /** For whoever has the session, and for the document's owner: whether the relay lets agents in, as it was told last. */
   agents?: boolean
   /** For a guest through iroh: what this app's agents join the same document with. */
   seat?: string
@@ -315,7 +315,7 @@ function letsAgentsIn(link: Link): boolean | undefined {
 // What the person chose for a document they share goes for everyone's agents in it.
 useKeptOut.subscribe(() => {
   for (const link of links.values()) {
-    if (link.role !== 'host' || link.agents === undefined || link.closed) continue
+    if ((link.role !== 'host' && !link.owns) || link.agents === undefined || link.closed) continue
     const on = letsAgentsIn(link)
     if (on === link.agents) continue
     link.agents = on
@@ -786,6 +786,11 @@ function handleMessage(
         update(link.tabId, { peers, you })
       }
       heardAgents(link, msg.agents)
+      if (link.owns) {
+        // Whoever has it for its owner may not have heard what they chose since.
+        link.agents = letsAgentsIn(link)
+        if (link.agents !== (msg.agents ?? true)) link.transport?.send(JSON.stringify({ t: 'agents', on: link.agents }))
+      }
       raw.forEach((p, i) => p.presence != null && place(link.tabId, peers[i], p.presence))
       // Who left before this copy came, for the changes they made (Writan after 0.15.3).
       if (Array.isArray(msg.gone)) for (const g of msg.gone as Record<string, unknown>[]) if (typeof g.client === 'string' && typeof g.name === 'string') link.gone.set(g.client, peerOf({ ...g, color: '' }))

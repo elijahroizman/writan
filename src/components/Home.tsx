@@ -1,6 +1,6 @@
 import { useDarkPreviews } from '../lib/previews/colors'
 import { usePreviews, type Shot } from '../lib/previews/usePreviews'
-import { isFileKeptOut, usePictured } from '../state/keptOut'
+import { mayBeKeptOut, usePictured } from '../state/keptOut'
 import './home.css'
 import { Folder, FolderOpen, Monitor, MoreHorizontal, Search, Users } from 'lucide-react'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
@@ -195,7 +195,7 @@ export const Home = memo(function Home() {
                     onClick={() => open(r)}
                   >
                     <span className="recent-thumb" aria-hidden>
-                      <Thumb kind={r.kind} shot={pictured && isFileKeptOut(r.path) ? undefined : shots.get(r.path)} dark={dark(r.kind)} />
+                      <Thumb kind={r.kind} shot={pictured && mayBeKeptOut(r.path) ? undefined : shots.get(r.path)} dark={dark(r.kind)} />
                     </span>
                     <span className="recent-info">
                       <span className="recent-icon">{r.kind === 'folder' ? <Folder size={13} strokeWidth={1.75} /> : <KindIcon kind={r.kind} size={13} />}</span>

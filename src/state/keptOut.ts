@@ -12,9 +12,14 @@ import type { DocTab } from './workspace'
 
 const KEY = 'workspace.agentsKeptOut'
 
-/** Who keeps them out: this person, or whoever shares the document with them. */
+/** Who keeps them out: this person, whoever shares the document with them, or both. */
 type Who = 'person' | 'host'
-type Kept = Record<string, Who>
+type Kept = Record<string, Who | 'both'>
+
+const together = (all: (Who | 'both' | undefined)[]): Who | 'both' | undefined => {
+  const by = (who: Who) => all.some((w) => w === who || w === 'both')
+  return by('person') ? (by('host') ? 'both' : 'person') : by('host') ? 'host' : undefined
+}
 
 const fileKey = (path: string) => `file:${path}`
 const tabKey = (id: string) => `tab:${id}`
@@ -23,7 +28,7 @@ const sessionKey = (id: string) => `session:${id}`
 function load(): Kept {
   try {
     const v: unknown = JSON.parse(localStorage.getItem(KEY) || '{}')
-    return v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([, who]) => who === 'person' || who === 'host')) : {}
+    return v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([, who]) => who === 'person' || who === 'host' || who === 'both')) : {}
   } catch {
     return {}
   }
@@ -54,8 +59,14 @@ export const isFileKeptOut = (path: string | null | undefined) => !!path && !!us
 export const isSessionKeptOut = (id: string | null | undefined) => !!id && !!useKeptOut.getState().kept[sessionKey(id)]
 export const isKeptOut = (tab: Tab) => !!useKeptOut.getState().kept[tabKey(tab.id)] || isFileKeptOut(tab.path)
 
-/** Whether whoever shares a tab's document keeps agents out of it, and not this person. */
-export const isKeptOutByHost = (id: string) => useKeptOut.getState().kept[tabKey(id)] === 'host'
+/** Whether whoever shares a tab's document keeps agents out of it, whatever this person chose. */
+export const isKeptOutByHost = (id: string) => ['host', 'both'].includes(useKeptOut.getState().kept[tabKey(id)])
+
+const nameOf = (path: string) => path.split(/[\\/]/).pop()!.toLowerCase()
+/** Those of `files` that have the name of the one at `path`, and can be that one under another path. */
+export const sameNamed = (path: string, files: string[]) => files.filter((f) => f !== path && nameOf(f) === nameOf(path))
+/** Whether the file at `path` is one agents are kept out of, or can be. */
+export const mayBeKeptOut = (path: string) => isFileKeptOut(path) || sameNamed(path, filesKeptOut()).length > 0
 
 /** The tabs agents are kept out of, also ones that closed. */
 export const tabsKeptOut = () => Object.keys(useKeptOut.getState().kept).flatMap((k) => (k.startsWith('tab:') ? k.slice(4) : []))
@@ -80,8 +91,10 @@ export function letAgentsIn(tab: Tab, on: boolean, tabs: Tab[], sessionOf: (tabI
   const all = [tab, ...same, ...tabs.filter((t) => same.some((s) => s.id === t.embeddedIn))]
   change((kept) => {
     for (const key of all.flatMap((t) => keysOf(t, sessionOf))) {
-      if (on && (who === 'person' || kept[key] === 'host')) delete kept[key]
-      else if (!on && kept[key] !== 'person') kept[key] = who
+      const was = kept[key]
+      if (!on) kept[key] = together([was, who])!
+      else if (who === 'host' && was !== 'host' && was) kept[key] = 'person'
+      else delete kept[key]
     }
   })
 }
@@ -96,8 +109,7 @@ export function followTabs(tabs: Tab[], before: Tab[], sessionOf: (tabId: string
     for (const tab of tabs) {
       const keys = keysOf(tab, sessionOf)
       const from = known.has(tab.id) ? [] : [...(tab.near ? [fileKey(tab.near)] : []), ...(tab.embeddedIn ? [tabKey(tab.embeddedIn)] : [])]
-      const whose = [...keys, ...from].map((k) => kept[k])
-      const who = whose.includes('person') ? 'person' : whose.find(Boolean)
+      const who = together([...keys, ...from].map((k) => kept[k]))
       if (who) for (const key of keys) kept[key] = who
     }
   })

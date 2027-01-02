@@ -339,6 +339,7 @@ function DocxWorkbench({
       markDirty(tab.id, true)
     },
     tab.loadId,
+    tab.id,
   )
   const excelLinksRef = useRef(excelLinks)
   excelLinksRef.current = excelLinks

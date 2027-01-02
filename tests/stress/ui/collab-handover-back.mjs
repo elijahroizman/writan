@@ -157,6 +157,22 @@ try {
   check('and it’s still Mia’s to change', (await item.getAttribute('aria-checked')) === 'false' && (await item.isEnabled()))
   await item.click()
   check('which everyone hears too', (await heard(tom, true)) && (await heard(lee, true)))
+
+  // Also while Tom has it with Mia in it, and when Mia chose it before coming back
+  await mia.page.keyboard.press('Escape')
+  await mia.close()
+  await settled(() => tabs(mia.page), (t) => !t.length)
+  await stoodIn(tom)
+  await whenAsked(mia, 'cannot')
+  await mia.page.evaluate(() => (window.__asked = 0))
+  await open(mia.page, plan)
+  await mia.ready()
+  await asked(mia)
+  await settled(() => mia.share(), (s) => s?.role === 'guest' && s.status === 'live')
+  await agents(false)
+  check('Mia’s word counts while Tom has it', (await mia.share()).role === 'guest' && (await heard(tom, false)) && (await heard(lee, false)))
+  await agents(true)
+  check('both ways', (await heard(tom, true)) && (await heard(lee, true)))
 } catch (err) {
   check('the run finished', false, String(err?.stack ?? err))
   if (process.env.SHOTS) for (const [i, p] of people.entries()) await p.page.screenshot({ path: `${process.env.SHOTS}/b${i}.png` })

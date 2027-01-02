@@ -164,10 +164,11 @@ export interface Share {
 export const useCollab = create<Record<string, Share>>(() => ({}))
 
 // A document without a file is found again by its session.
-useCollab.subscribe(() => {
+const follow = () => {
   const { tabs } = useWorkspace.getState()
   followTabs(tabs, tabs, sessionOf)
-})
+}
+useCollab.subscribe(follow)
 
 /** Someone arriving in or leaving a shared tab, for the note in the corner (Arrivals.tsx). */
 export interface Arrival {
@@ -374,6 +375,8 @@ collabHooks.pauses = (tabId) => collabHooks.hosting(tabId) && !useCollab.getStat
 /** Tabs that show a file something else changed while its sharing was paused, with the session that
  * has the shared version (`SharedVersion` in App.tsx). */
 export const usePausedOffers = create<Record<string, string>>(() => ({}))
+collabHooks.offered = (tabId) => usePausedOffers.getState()[tabId]
+usePausedOffers.subscribe(follow)
 
 if (isTauri) {
   collabHooks.paused = async (path) => {

@@ -1249,7 +1249,7 @@ impl Relay {
         out
     }
 
-    /// The host lets AI agents into the session or doesn't. Everyone hears it, since their own Writan can show
+    /// The host, or the document's owner while someone else has it, lets AI agents into the session or doesn't. Everyone hears it, since their own Writan can show
     /// one the document too. Agents that are in it go.
     fn let_agents_in(&mut self, session: &str, on: bool) -> Vec<Outgoing> {
         let Some(s) = self.sessions.get_mut(session) else {
@@ -1455,9 +1455,13 @@ impl Relay {
             },
             "agents" => match serde_json::from_str::<AgentsIn>(text) {
                 Ok(a) => {
-                    let (session, host) = self.place(conn);
-                    if host {
-                        self.let_agents_in(&session, a.on)
+                    let (id, host) = self.place(conn);
+                    let owner = self.sessions.get(&id).is_some_and(|s| {
+                        let m = s.members.iter().find(|m| m.conn == conn);
+                        m.is_some_and(|m| m.agent.is_none() && s.is_owner(m))
+                    });
+                    if host || owner {
+                        self.let_agents_in(&id, a.on)
                     } else {
                         vec![error(conn, "not-host", "Only the host lets agents in.")]
                     }
@@ -2724,6 +2728,18 @@ mod tests {
             for conn in [2, 4] {
                 assert_eq!(to(&out, conn)[0], json!({ "t": "agents", "on": false }));
             }
+            // So does the document's owner, where someone else has it, but not their agent.
+            r.sessions.get_mut(S).unwrap().owner = Some("s1".into());
+            let on = r#"{"t":"agents","on":true}"#;
+            assert_eq!(
+                to(&r.handle(2, on), 4)[0],
+                json!({ "t": "agents", "on": true })
+            );
+            r.connect_guest(9, S, Some("s1".into()));
+            r.handle(9, &hello_as("theirs", "Lee", Some("claude")));
+            assert_eq!(to(&r.handle(9, off), 9)[0]["code"], "not-host");
+            r.handle(2, off);
+            assert!(!r.is_connected(9));
             // None comes in, the host's own neither, and whoever joins hears it.
             r.connect_guest(5, S, Some("s2".into()));
             let out = r.handle(5, &hello_as("others", "Lee", Some("codex")));

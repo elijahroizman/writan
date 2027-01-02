@@ -6,6 +6,7 @@ import { isDevCopy, isLinux, isMac, isOmarchy, isTauri, isWindows, listen, revea
 import { focusActiveEditorIfIdle, isShown } from '../lib/editorFocus'
 import { keyLabel } from '../lib/keys'
 import { NARROW_TITLEBAR, useTileFit } from '../state/tileFit'
+import { alsoElsewhere } from '../lib/keptOutFile'
 import { displayPath, isRemotePath, isServerPath } from '../lib/remote'
 import { useAi } from '../state/ai'
 import { isKeptOut, letAgentsIn, useKeptOut } from '../state/keptOut'
@@ -117,7 +118,11 @@ function agentsItem(tabs: DocTab[]) {
       // Whoever shares it decides for everyone.
       disabled: shares.some((s) => s?.role === 'guest' && s.agents === false && (s.status === 'live' || s.status === 'connecting')),
       onSelect: () => {
-        for (const t of tabs) letAgentsIn(t, !on, useWorkspace.getState().tabs, sessionOf)
+        const open = () => useWorkspace.getState().tabs
+        for (const t of tabs) {
+          letAgentsIn(t, !on, open(), sessionOf)
+          if (t.path) void alsoElsewhere(t.path, !on, open, sessionOf)
+        }
       },
     },
   ]
