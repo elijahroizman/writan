@@ -1889,6 +1889,7 @@ impl SheetsView {
         let source = clipboard_bounds(self.over_merged(sheet, range));
         let Some(s) = self.sheets().get(sheet) else { return };
         let sheet_name = s.name.clone();
+        let gapped = self.gapped(sheet, source, &move_id);
         let mut cells = existing_cells(Some(s), source);
         let formulas = move_formula_edits(s, Some(source), None);
         cells.extend(formulas.keys().copied());
@@ -1900,6 +1901,7 @@ impl SheetsView {
             }
         });
         self.pending_cut = Some(PendingCut { id: move_id, sheet: sheet_name, source });
+        self.gapped_cut = gapped;
     }
 
     /// Pastes a range at `at`. A single cell fills the selection, and a block repeats over one
@@ -1918,7 +1920,7 @@ impl SheetsView {
         let rows: Vec<Vec<&str>> =
             text.trim_end_matches(['\n', '\r']).split('\n').map(|l| l.trim_end_matches('\r').split('\t').collect()).collect();
         let single = rows.len() == 1 && rows[0].len() == 1;
-        let landing = if single { Landing::default() } else { self.landing(sheet, at.start.row) };
+        let landing = if single { Some(Landing::default()) } else { self.text_landing(sheet, at.start, text) }?;
         let cells = if single {
             self.visible(sheet, at, all_cells(at, 20_000))
         } else {

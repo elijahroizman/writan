@@ -372,7 +372,9 @@ fn a_block_stops_at_the_sheets_last_row() {
 #[test]
 fn cut_rows_that_were_hidden_stay_with_the_others() {
     // The second as when someone else's change came in since, or it was pasted before.
-    for (way, kind) in [("values", PasteKind::Values), ("the cut is forgotten", PasteKind::All)] {
+    let ways =
+        [("values", PasteKind::Values), ("the cut is forgotten", PasteKind::All), ("text", PasteKind::Values), ("text", PasteKind::All)];
+    for (way, kind) in ways {
         let mut v = list();
         v.format(0, range("B2:B8"), &FormatPatch { bold: Some(true), ..Default::default() });
         let clipboard = cut(&mut v, "B2:B8");
@@ -382,6 +384,9 @@ fn cut_rows_that_were_hidden_stay_with_the_others() {
         let was = all(&v);
         let mut paste = |to: &str| {
             let (text, cells) = clipboard();
+            // As Windows has it, and as the page gives it once another app may have copied something.
+            let text = text.replace('\n', "\r\n");
+            let cells = cells.filter(|_| way != "text");
             let stop = v.paste_stops(0, range(to), &text, cells.as_ref(), kind);
             v.paste_as(0, range(to), &text, cells, kind);
             let now = (stop, all(&v) == was, column(&v, &to[..1]));
@@ -397,6 +402,20 @@ fn cut_rows_that_were_hidden_stay_with_the_others() {
             assert_eq!(paste(to), (None, false, "1,2,3,4,5,6,7,".into()), "{way} {to}");
         }
     }
+}
+
+/// Where other cells were cut, what's in the same place on another sheet isn't theirs.
+#[test]
+fn rows_cut_in_another_workbook_leave_what_empty_hidden_cells_have() {
+    let (mut from, mut to) = (list(), list());
+    let clipboard = cut(&mut from, "B2:B8");
+    to.clear(0, range("B2:B8"));
+    assert_eq!(stops(&mut to, "B2", &clipboard), None);
+    to.set_link(0, range("B3"), Some("https://a.example")).unwrap();
+    assert_eq!(stops(&mut to, "B2", &clipboard), Some(PasteStop::Filter));
+    // Text leaves it alone.
+    let (text, cells) = clipboard();
+    assert_eq!(to.paste_stops(0, range("B2"), &text, cells.as_ref(), PasteKind::Values), None);
 }
 
 #[test]

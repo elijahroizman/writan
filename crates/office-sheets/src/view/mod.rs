@@ -645,6 +645,8 @@ pub struct SheetsView {
     /// Rows made for cells where the file hides those it doesn't mention, until they're recorded.
     hidden_rows: Vec<(usize, u32, office_core::model::Origin)>,
     pending_cut: Option<commands::PendingCut>,
+    /// The last cut, if a filter hid some of its rows. It stays when `pending_cut` goes.
+    gapped_cut: Option<landing::GappedCut>,
     /// The folder the workbook is in, which its links to files count from.
     pub folder: Option<String>,
     /// The markup and merged cells whose comments the page has.
@@ -896,6 +898,7 @@ impl SheetsView {
             cf_cache: HashMap::new(),
             hidden_rows: Vec::new(),
             pending_cut: None,
+            gapped_cut: None,
             folder: None,
             comments_sent: None,
             now: None,
