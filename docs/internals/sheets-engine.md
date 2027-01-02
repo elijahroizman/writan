@@ -53,6 +53,8 @@ Excel repairs a file where a column's name and its header cell disagree. `record
 
 **A table grows in a change of its own,** right after the one that typed under it (`grow.rs`). So undo takes the growing back first, and a paste or typed text never depends on it.
 
+**On a protected sheet only Tab adds a row,** if the sheet allows putting in rows (`add_table_row`). The step says how its author's copy locked the new cells (`Growth::locks`). Other copies go by that and don't ask the protection, which someone may just have changed. One without it still leaves a protected table as it is.
+
 Table styles are only drawn, never written into cells. Excel names its built-in ones without saying what they look like, so `table_look.rs` does.
 
 ## PivotTables and slicers

@@ -40,6 +40,10 @@ pub struct Growth {
     pub(super) cols: Vec<(String, Option<HeaderFormula>)>,
     /// The ids of the columns that get a formula.
     pub(super) fills: Vec<String>,
+    /// For a row from [`SheetsView::add_table_row`], how its author's copy had each column's cells locked, by the columns'
+    /// ids. Without these the table of a protected sheet doesn't grow.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) locks: Vec<(String, Lock)>,
     /// Those steps take it back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) undone: bool,
@@ -66,9 +70,17 @@ pub(super) struct Put {
     formulas: HashMap<u32, Typed>,
     /// The rows that cells of each column look like.
     like: HashMap<u32, u32>,
+    /// How those that are empty are locked, by their columns, where that's not up to how they look.
+    pub locks: HashMap<u32, Lock>,
     /// The cells that get those: a formula only where they're empty.
     cells: Vec<CellRef>,
 }
+
+/// Whether a protected sheet keeps a cell from changing, and its formula from showing.
+pub(super) type Lock = (bool, bool);
+
+/// The formats of two cells, and how the second is to be locked.
+type Looks = (u32, u32, Option<Lock>);
 
 /// The last row a table had, and its range with the new ones.
 pub(super) type Rows = (u32, Range);
@@ -161,6 +173,9 @@ impl SheetsView {
             [at] if typed && has_formula(*at) => Some(*at),
             _ => None,
         };
+        if self.protection(sheet).is_some() {
+            return;
+        }
         let Some((part, xml, range, to)) = self.table_for(sheet, new) else { return };
         if to == range && formula.is_none() || new.iter().any(|at| self.spills(sheet, *at)) {
             return;
@@ -186,7 +201,14 @@ impl SheetsView {
         let new = columns[range.cols() as usize..].iter().zip(formulas);
         let cols = new.filter_map(|(c, f)| Some((c.attr("id")?.to_string(), f.map(|f| (f, named(c)))))).collect();
         let rows = to.rows() - range.rows();
-        let growth = Growth { part: part.clone(), rows, cols, fills: id.map(str::to_string).into_iter().collect(), undone: false };
+        let growth = Growth {
+            part: part.clone(),
+            rows,
+            cols,
+            fills: id.map(str::to_string).into_iter().collect(),
+            locks: Vec::new(),
+            undone: false,
+        };
         let mut steps = vec![CStep::Grow(growth), self.put_table(&part, &xml.to_bytes()), self.put_cells(sheet, put)];
         if rows > 0 {
             steps.push(self.lengthen_rules(sheet, (last, to)));
@@ -196,6 +218,64 @@ impl SheetsView {
         collab::stage(self);
         self.record(steps, self.sel);
         collab::stage(self);
+    }
+
+    /// Gives a table on a protected sheet that allows putting in rows one more, when `at` is its last cell that can be picked.
+    /// It has the formulas, formats and rules of the row over it, and is locked where that is. Gives whether it did.
+    pub fn add_table_row(&mut self, sheet: usize, at: CellRef) -> bool {
+        let Some(allows) = self.protection(sheet).map(|p| p.allows).filter(|a| a.contains(&"insertRows")) else { return false };
+        let Some((part, xml, range, _)) = self.table_for(sheet, &[at]).filter(|t| t.2 == t.3) else { return false };
+        let to = Range { end: CellRef::new(range.end.row + 1, range.end.col), ..range };
+        let (last, s) = (range.end.row, &self.sheets()[sheet]);
+        if !data_rows(&xml.root, range).contains(&last)
+            || at.row != last
+            || to.end.row >= s.size.map_or(crate::MAX_ROWS, |(rows, _)| rows)
+            || super::hide::row_hidden(s, to.end.row)
+            || !strips(range, to).all(|r| self.room(sheet, r, &HashSet::new()))
+        {
+            return false;
+        }
+        let Some(styles) = crate::excel(&self.doc).map(|x| &x.styles) else { return false };
+        let locked = self.locks(sheet);
+        let mut locks = HashMap::new();
+        for col in range.start.col..=range.end.col {
+            let (over, under) = (CellRef::new(last, col), CellRef::new(to.end.row, col));
+            // Someone gave it a format, and left it locked.
+            let kept = s.cell(under).and_then(|c| c.style).is_some_and(|own| !styles.same_format(own, 0));
+            if kept && locked(under) && !locked(over) {
+                return false;
+            }
+            locks.insert(col, (locked(over), styles.hides(super::lines::style_at(s, over))));
+        }
+        drop(locked);
+        let (any, open) = (allows.contains(&"selectLockedCells"), allows.contains(&"selectUnlockedCells"));
+        let picks = |col: &u32| (any || open && !locks[col].0) && !super::hide::column_hidden(s, *col);
+        if (at.col + 1..=range.end.col).any(|col| picks(&col)) {
+            return false;
+        }
+        let first = (range.start.col..=range.end.col).find(picks).unwrap_or(at.col);
+        let Some((xml, mut put)) = self.planned(sheet, (*xml).clone(), Wanted { to, fills: Vec::new(), names: None }) else {
+            return false;
+        };
+        let by_id = (range.start.col..).zip(columns(&xml.root)).map(|(col, c)| Some((c.attr("id")?.to_string(), *locks.get(&col)?)));
+        let Some(by_id) = by_id.collect::<Option<Vec<_>>>() else { return false };
+        put.locks = locks;
+        let growth = Growth { part: part.clone(), rows: 1, cols: Vec::new(), fills: Vec::new(), locks: by_id, undone: false };
+        let before = self.sel;
+        let steps = vec![
+            CStep::Grow(growth),
+            self.put_table(&part, &xml.to_bytes()),
+            self.put_cells(sheet, put),
+            self.lengthen_rules(sheet, (last, to)),
+        ];
+        // On to its first cell that can be picked.
+        self.select(sheet, (to.end.row, first), (to.end.row, first));
+        self.changed(None);
+        // Apart from what was typed, and from what's typed next.
+        collab::stage(self);
+        self.record(steps, before);
+        collab::stage(self);
+        true
     }
 
     /// Has formulas in `new`, cells just filled in by `step`, say which table they mean, when one takes them in next: outside
@@ -227,7 +307,6 @@ impl SheetsView {
         let queried = table.attr("tableType").is_some_and(|t| t != "worksheet");
         if from.start != to.start
             || !to.contains(from.end)
-            || self.protection(sheet).is_some()
             || (longer || wider) && count(table, "totalsRowCount", 0) > 0
             || wider && queried
             || strips(from, to).any(|r| !self.free_of_others(sheet, r))
@@ -307,7 +386,9 @@ impl SheetsView {
                 v.put_formula(sheet, at, &f);
             }
             if let Some(row) = put.like.get(&at.col) {
-                v.look_like(sheet, CellRef::new(*row, at.col), at, &mut looks);
+                // What someone put there stays locked as it is.
+                let lock = put.locks.get(&at.col).copied().filter(|_| blank);
+                v.look_like(sheet, CellRef::new(*row, at.col), at, lock, &mut looks);
             }
         });
         change.unwrap_or(CStep::Cells { sheet, cells: Vec::new() })
@@ -414,21 +495,29 @@ impl SheetsView {
     }
 
     /// Gives a cell the format of another, unless it has one of its own. A number that came with a format keeps that where
-    /// the other has none. `known` has what formats came to.
-    fn look_like(&mut self, sheet: usize, from: CellRef, at: CellRef, known: &mut HashMap<(u32, u32), Option<u32>>) {
+    /// the other has none. It's locked as `lock` says, if that's given, whichever format it has. `known` has what formats
+    /// came to.
+    fn look_like(&mut self, sheet: usize, from: CellRef, at: CellRef, lock: Option<Lock>, known: &mut HashMap<Looks, Option<u32>>) {
         let s = &self.sheets()[sheet];
         let (like, own) = (super::lines::style_at(s, from), super::lines::style_at(s, at));
-        if like == own {
+        let styles = &mut crate::excel_mut(&mut self.doc).styles;
+        if like == own && lock.is_none_or(|lock| lock == (styles.locks(own), styles.hides(own))) {
             return;
         }
-        let look = known.entry((like, own)).or_insert_with(|| {
-            let styles = &mut crate::excel_mut(&mut self.doc).styles;
-            let (mut look, now) = (styles.format(like), styles.format(own));
-            if (crate::CellFormat { number_format: "General".into(), ..now.clone() }) != styles.format(0) {
-                return None;
+        let look = known.entry((like, own, lock)).or_insert_with(|| {
+            let (mut look, now, usual) = (styles.format(like), styles.format(own), styles.format(0));
+            let mut plain = crate::CellFormat { number_format: "General".into(), ..now.clone() };
+            if lock.is_some() {
+                (plain.locked, plain.hidden) = (usual.locked, usual.hidden);
             }
-            if look.number_format == "General" {
+            if plain != usual {
+                lock?;
+                look = now;
+            } else if look.number_format == "General" {
                 look.number_format = now.number_format;
+            }
+            if let Some(lock) = lock {
+                (look.locked, look.hidden) = lock;
             }
             Some(styles.add(&look))
         });
@@ -554,8 +643,12 @@ pub(super) mod tests {
         cells.iter().map(|c| crate::display(v.doc(), 0, at(c))).collect()
     }
 
+    fn in_file(file: &[u8], name: &str) -> String {
+        String::from_utf8(Package::read(file).unwrap().part(name).unwrap().to_vec()).unwrap()
+    }
+
     fn part(v: &mut SheetsView, name: &str) -> String {
-        String::from_utf8(Package::read(&v.save().unwrap()).unwrap().part(name).unwrap().to_vec()).unwrap()
+        in_file(&v.save().unwrap(), name)
     }
 
     #[test]
@@ -722,6 +815,149 @@ pub(super) mod tests {
         v.set_input(0, at("D3"), "x");
         v.paste(0, Range::parse("D5:E5").unwrap(), "1\t2", None);
         assert_eq!(table(&v), "B2:D4");
+    }
+
+    /// [`sales`] with its total worked out, and only bags and prices to type on a protected sheet with what `allows` says.
+    pub(in crate::view) fn form(allows: &[&str]) -> SheetsView {
+        let mut v = sales();
+        v.set_input(0, at("D3"), "=[@Bags]*[@Price]");
+        v.format(0, Range::parse("B3:C4").unwrap(), &FormatPatch { locked: Some(false), ..Default::default() });
+        v.format(0, Range::parse("C3:D4").unwrap(), &FormatPatch { number_format: Some("0.00".into()), ..Default::default() });
+        v.format(0, Range::parse("D3:D4").unwrap(), &FormatPatch { hidden: Some(true), ..Default::default() });
+        protect(&mut v, allows);
+        v
+    }
+
+    pub(in crate::view) fn protect(v: &mut SheetsView, allows: &[&str]) {
+        let allows = allows.iter().map(|a| a.to_string()).collect();
+        v.protect(0, &crate::view::protect::ProtectionDraft { on: true, allows, ..Default::default() }).unwrap();
+    }
+
+    const ROWS: [&str; 3] = ["selectLockedCells", "selectUnlockedCells", "insertRows"];
+
+    fn locked(v: &SheetsView, cells: &str) -> Vec<bool> {
+        cells.split(' ').map(|c| v.locked_in(0, Range::parse(c).unwrap())).collect()
+    }
+
+    #[test]
+    fn a_protected_table_gets_a_row_that_is_locked_as_the_one_over_it() {
+        let mut v = form(&ROWS);
+        let list = r#"{ "kind": "list", "value1": "2,4,6" }"#;
+        v.set_validation(0, Range::parse("B3:B4").unwrap(), &serde_json::from_str(list).unwrap()).unwrap();
+        v.select(0, (3, 3), (3, 3));
+        assert!(v.add_table_row(0, at("D4")));
+        assert_eq!((table(&v).as_str(), v.selection().focus), ("B2:D5", (4, 1)));
+        assert_eq!(locked(&v, "B5 C5 D5 A5 E5 B6 D4"), [false, false, true, true, true, true, true]);
+        let info = v.cell_info(0, at("D5"));
+        assert!(info.formula_hidden && info.display == "0.00", "{info:?}");
+        assert!(crate::validation::at(&v.doc, 0, at("B5")).is_some());
+        v.set_input(0, at("B5"), "6");
+        v.set_input(0, at("C5"), "7");
+        assert_eq!(shows(&v, &["C5", "D5"]), ["7.00", "42.00"]);
+
+        // It's the same in the file, which takes another one.
+        let mut v = SheetsView::open(&v.save().unwrap(), "Book.xlsx").unwrap();
+        assert_eq!((table(&v).as_str(), locked(&v, "B5 C5 D5")), ("B2:D5", vec![false, false, true]));
+        assert!(v.add_table_row(0, at("D5")));
+        v.set_input(0, at("B6"), "1");
+        v.set_input(0, at("C6"), "3");
+        assert_eq!((table(&v).as_str(), shows(&v, &["D5", "D6"])), ("B2:D6", vec!["42.00".to_string(), "3.00".into()]));
+        v.protect(0, &Default::default()).unwrap();
+        assert_eq!(input(&v, &["D6"]), ["=[@Bags]*[@Price]"]);
+    }
+
+    #[test]
+    fn undo_takes_a_protected_tables_row_back_whole() {
+        let mut v = form(&ROWS);
+        let was = v.save().unwrap();
+        let was = [in_file(&was, "xl/tables/table1.xml"), in_file(&was, "xl/worksheets/sheet1.xml")];
+        v.select(0, (3, 3), (3, 3));
+        v.set_input(0, at("C4"), "9");
+        assert!(v.add_table_row(0, at("D4")));
+        v.undo();
+        assert_eq!((table(&v).as_str(), v.selection().focus), ("B2:D4", (3, 3)));
+        assert_eq!((locked(&v, "B5 C5 D5"), shows(&v, &["C4", "D5"])), (vec![true; 3], vec!["9.00".to_string(), String::new()]));
+        v.undo();
+        assert!(!v.can_undo());
+        let now = v.save().unwrap();
+        assert_eq!(was, [in_file(&now, "xl/tables/table1.xml"), in_file(&now, "xl/worksheets/sheet1.xml")]);
+        v.redo();
+        v.redo();
+        assert_eq!((table(&v).as_str(), locked(&v, "B5 C5 D5")), ("B2:D5", vec![false, false, true]));
+    }
+
+    #[test]
+    fn a_protected_table_stays_as_it_is_where_a_row_would_get_in_the_way() {
+        type Set = fn(&mut SheetsView);
+        let open = FormatPatch { locked: Some(false), ..Default::default() };
+        let cases: [(&str, Set); 9] = [
+            ("rows aren't allowed", |v| protect(v, &ROWS[..2])),
+            ("it isn't protected", |v| v.protect(0, &Default::default()).unwrap()),
+            ("something under it", |v| v.set_input(0, at("B5"), "note")),
+            ("a formula under it", |v| v.set_input(0, at("D5"), "=\"\"")),
+            ("merged cells under it", |v| v.toggle_merge(0, Range::parse("C5:C6").unwrap())),
+            ("another table under it", |v| _ = v.create_table(0, Range::parse("D5:E6").unwrap()).unwrap()),
+            ("a locked cell someone gave a format", |v| {
+                v.format(0, Range::parse("C5").unwrap(), &FormatPatch { fill: Some("FFFF00".into()), ..Default::default() })
+            }),
+            ("a filter", |v| v.set_filter(0, at("B2"), &["2".to_string()], None).unwrap()),
+            ("a hidden row", |v| v.hide_lines(0, true, 4..=4, true).unwrap()),
+        ];
+        for (what, set) in cases {
+            let mut v = form(&ROWS);
+            set(&mut v);
+            let (was, before) = (table(&v), v.history.version());
+            let saved = v.save().unwrap();
+            assert!(!v.add_table_row(0, at("D4")), "{what}");
+            assert_eq!((table(&v), v.history.version()), (was, before), "{what}");
+            assert!(saved == v.save().unwrap(), "{what}");
+        }
+        let mut v = form(&ROWS);
+        for cell in ["C4", "D3", "D2", "D5", "E4", "A1"] {
+            assert!(!v.add_table_row(0, at(cell)), "{cell}");
+        }
+        let total = TablePatch { total: Some(true), ..Default::default() };
+        crate::view::table_edit::answer(&mut v, Ask::Set { name: "Table1".into(), patch: total, trying: false }).unwrap();
+        assert!(!v.add_table_row(0, at("D4")) && !v.add_table_row(0, at("D5")));
+        // One that's open already, with a format of its own, keeps that. So does a locked one over which another is.
+        let mut v = form(&ROWS);
+        let yellow = FormatPatch { fill: Some("FFFF00".into()), ..Default::default() };
+        v.format(0, Range::parse("B5:D5").unwrap(), &yellow);
+        v.format(0, Range::parse("B5:D5").unwrap(), &open);
+        assert!(v.add_table_row(0, at("D4")));
+        assert_eq!(locked(&v, "B5 C5 D5"), [false, false, true]);
+        assert!(v.cell_info(0, at("D5")).hidden && v.cell_info(0, at("D5")).fill.is_some());
+    }
+
+    #[test]
+    fn the_last_cell_is_the_last_that_can_be_picked() {
+        let mut v = form(&ROWS[1..]);
+        assert!(!v.add_table_row(0, at("B4")));
+        assert!(v.add_table_row(0, at("C4")));
+        assert_eq!((table(&v).as_str(), v.selection().focus), ("B2:D5", (4, 1)));
+        // A hidden column isn't one to go to either.
+        let mut v = form(&ROWS);
+        v.hide_lines(0, false, 3..=3, true).unwrap();
+        v.hide_lines(0, false, 1..=1, true).unwrap();
+        assert!(v.add_table_row(0, at("C4")));
+        assert_eq!(v.selection().focus, (4, 2));
+    }
+
+    #[test]
+    fn a_new_row_is_open_where_a_range_or_column_over_it_is() {
+        let mut v = form(&ROWS);
+        v.change_rules(0, |root| {
+            let open = Element::new(ns::X, "protectedRange").with_attr("", "sqref", "D3:D4").with_attr("", "name", "Open");
+            root.place(Element::new(ns::X, "protectedRanges").with_child(open), crate::rules::WORKSHEET);
+            Ok(())
+        })
+        .unwrap();
+        let column = Range { start: at("C1"), end: CellRef::new(crate::MAX_ROWS - 1, 2) };
+        v.format(0, column, &FormatPatch { locked: Some(false), ..Default::default() });
+        assert!(v.add_table_row(0, at("D4")));
+        assert_eq!(locked(&v, "B5 C5 D5"), [false; 3]);
+        v.set_input(0, at("C5"), "3");
+        assert_eq!(shows(&v, &["C5"]), ["3.00"], "a column that's only open has the format too");
     }
 
     #[test]

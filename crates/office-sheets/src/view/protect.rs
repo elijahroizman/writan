@@ -94,7 +94,8 @@ impl SheetsView {
         Some(Protection { password: p.attr("password").or_else(|| p.attr("hashValue")).is_some(), allows })
     }
 
-    fn locks(&self, sheet: usize) -> impl Fn(CellRef) -> bool + '_ {
+    /// Whether each cell is locked, on a sheet that's protected.
+    pub(super) fn locks(&self, sheet: usize) -> impl Fn(CellRef) -> bool + '_ {
         let s = &self.sheets()[sheet];
         let open = open_ranges(s);
         let styles = crate::excel(&self.doc).map(|x| &x.styles);

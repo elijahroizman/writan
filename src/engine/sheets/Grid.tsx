@@ -931,6 +931,7 @@ export const Grid = memo(function Grid({
         step(e.shiftKey ? -1 : 1, 0)
         break
       case 'Tab':
+        if (!e.shiftKey && !mod && st.anchor[0] === r && st.anchor[1] === c && engine.addTableRow(sheet, r, c)) break
         step(0, e.shiftKey ? -1 : 1)
         break
       case 'PageDown':

@@ -2571,7 +2571,11 @@ impl SheetsView {
             let fills = columns.filter(|(_, c)| filled(c)).map(|(col, _)| col).collect();
             let to = Range { start: sent.start, end };
             let rows = super::grow::new_rows(&xml, to);
-            let (xml, put) = self.planned(self.table_sheet(&name)?, xml, Wanted { to, fills, names: Some(names) })?;
+            // (Whether a protected sheet lets it was up to its author's, as with what's typed.)
+            let sheet = self.table_sheet(&name).filter(|sheet| !growth.locks.is_empty() || self.protection(*sheet).is_none())?;
+            let (xml, mut put) = self.planned(sheet, xml, Wanted { to, fills, names: Some(names) })?;
+            let lock = |c: &Element| growth.locks.iter().find(|l| c.attr("id") == Some(&l.0)).map(|l| l.1);
+            put.locks = (to.start.col..).zip(headers::columns(&xml.root)).filter_map(|(col, c)| Some((col, lock(c)?))).collect();
             Some((xml.to_bytes(), put, rows))
         };
         let (after, put, rows) = planned().map_or((live, None, None), |(after, put, rows)| (after, Some(put), rows));
@@ -2935,8 +2939,16 @@ fn came_with_table(since: &[(bool, &CStep)], k: usize) -> bool {
 /// How many steps of `steps` from `at` have a table grow: none when that isn't what's there.
 fn growth_steps(steps: &[CStep], at: usize) -> usize {
     let Some(CStep::Grow(growth)) = steps.get(at).filter(|s| !matches!(s, CStep::Grow(growth) if growth.undone)) else { return 0 };
-    let rows = usize::from(matches!(steps.get(at + 2), Some(CStep::Rows { .. })));
-    3 + rows + usize::from(growth.rows > 0)
+    // (Redone, it's without those that did nothing.)
+    let mut n = 1;
+    let mut with = |is: fn(&CStep) -> bool| n += usize::from(steps.get(at + n).is_some_and(is));
+    with(|s| matches!(s, CStep::Part { .. }));
+    with(|s| matches!(s, CStep::Rows { .. }));
+    with(|s| matches!(s, CStep::Cells { .. }));
+    if growth.rows > 0 {
+        with(|s| matches!(s, CStep::Follow { .. }));
+    }
+    n
 }
 
 /// What others in `since` wrote in cells, names and parts, where it is now: past what they moved after it, and what the
@@ -8920,6 +8932,181 @@ mod tests {
             for l in lost.iter().flatten().filter(|_| round % 4 != 0) {
                 let CStep::Cells { cells, .. } = &l.steps[0] else { panic!("round {round}: {:?} was lost", l.steps[0]) };
                 assert!(cells.iter().any(|c| !room.views[0].sheets()[0].value(c.0).is_empty()), "round {round}: {cells:?} was lost");
+            }
+        });
+    }
+
+    #[test]
+    fn a_table_that_grows_again_goes_past_what_others_did_meanwhile() {
+        // It has no rules to go on to its new row.
+        let mut room = with_table(2);
+        room.views[0].set_input(0, at("C9"), "Ann");
+        room.sync();
+        room.views[0].undo();
+        room.sync();
+        room.views[0].redo();
+        set(&mut room, 1, "G1", "x");
+        assert_eq!((range_of(&room).as_str(), shows(&room.views[1], "C9").as_str()), ("C3:E9", "Ann"));
+    }
+
+    /// Copies of a protected sheet with a table of bags and prices to type in B2:D4 and a locked total of both.
+    fn protected(copies: usize) -> Room {
+        let allows = ["selectLockedCells", "selectUnlockedCells", "insertRows", "deleteRows"];
+        Room::new(&super::super::grow::tests::form(&allows).save().unwrap(), copies)
+    }
+
+    fn open_cells(v: &SheetsView, cells: &str) -> Vec<bool> {
+        cells.split(' ').map(|c| !v.locked_in(0, Range::parse(c).unwrap())).collect()
+    }
+
+    /// Whether the table is on no other table and no merged cells.
+    fn table_is_apart(room: &Room) {
+        let v = &room.views[0];
+        let tables: Vec<Range> = v.tables(0).iter().map(|t| Range::parse(&t.range).unwrap()).collect();
+        let on = |a: &Range, b: &Range| crate::view::commands::overlaps(a, b);
+        assert!(tables.iter().enumerate().all(|(i, a)| tables[..i].iter().all(|b| !on(a, b))), "{tables:?}");
+        assert!(v.sheets()[0].merges.iter().all(|m| tables.iter().all(|t| !on(m, t))), "{tables:?}");
+    }
+
+    #[test]
+    fn a_protected_tables_row_reaches_everyone_and_undo_takes_it_back() {
+        let mut room = protected(3);
+        assert!(room.views[1].add_table_row(0, at("D4")));
+        room.sync();
+        set(&mut room, 0, "B5", "6");
+        set(&mut room, 2, "C5", "7");
+        assert_eq!(range_of(&room), "B2:D5");
+        for v in &room.views {
+            assert_eq!((shows(v, "D5").as_str(), open_cells(v, "B5 C5 D5")), ("42", vec![true, true, false]));
+        }
+        // What others typed in it stays, and its author's undo takes the rest.
+        assert!(room.views[1].undo());
+        room.sync();
+        assert_eq!(range_of(&room), "B2:D4");
+        assert_eq!(["B5", "C5", "D5"].map(|c| shows(&room.views[0], c)), ["6", "7", ""]);
+        assert!(room.views[1].redo());
+        room.sync();
+        assert_eq!((range_of(&room).as_str(), shows(&room.views[0], "D5").as_str()), ("B2:D5", "42"));
+    }
+
+    #[test]
+    fn two_people_who_add_a_row_to_a_protected_table_at_once_get_one() {
+        for first in [0, 1] {
+            let mut room = protected(2);
+            for (who, cell) in [(0, "B5"), (1, "C5")] {
+                assert!(room.views[who].add_table_row(0, at("D4")));
+                room.views[who].set_input(0, at(cell), "6");
+                room.views[who].collab_stage();
+            }
+            room.send(first);
+            room.sync();
+            assert_eq!(range_of(&room), "B2:D5");
+            for v in &room.views {
+                assert_eq!(["B5", "C5", "D5"].map(|c| shows(v, c)), ["6", "6", "36"], "{first}");
+                assert_eq!((open_cells(v, "B5 C5 D5"), v.collab_lost()), (vec![true, true, false], json!([])));
+            }
+        }
+    }
+
+    /// The range of the table and what shows under it after one person adds a row, or redoes that, as another does
+    /// something else there, whichever comes first.
+    fn beside_a_row(other: fn(&mut SheetsView)) -> Vec<(String, [String; 3])> {
+        let mut out = Vec::new();
+        for (first, redone) in [(0, false), (1, false), (0, true), (1, true)] {
+            let mut room = protected(2);
+            if redone {
+                assert!(room.views[0].add_table_row(0, at("D4")));
+                room.views[0].undo();
+                room.sync();
+            }
+            other(&mut room.views[1]);
+            room.views[1].collab_stage();
+            if redone {
+                room.views[0].redo();
+            } else {
+                assert!(room.views[0].add_table_row(0, at("D4")));
+            }
+            room.send(first);
+            room.sync();
+            table_is_apart(&room);
+            out.push((range_of(&room), ["B5", "C5", "D5"].map(|c| shows(&room.views[0], c))));
+        }
+        out
+    }
+
+    #[test]
+    fn a_protected_table_gets_no_row_over_what_someone_else_just_put_there() {
+        let says = |range: &str, cells: [&str; 3]| (range.to_string(), cells.map(String::from));
+        // First or second, and the same when it's redone.
+        let twice = |first: (String, [String; 3]), second: (String, [String; 3])| vec![first.clone(), second.clone(), first, second];
+        let row = says("B2:D5", ["", "", "0"]);
+        let out = beside_a_row(|v| _ = v.create_table(0, Range::parse("D5:E6").unwrap()).unwrap());
+        assert_eq!(out, twice(row.clone(), says("B2:D4", ["", "", "Column1"])));
+        let out = beside_a_row(|v| v.toggle_merge(0, Range::parse("C5:D5").unwrap()));
+        assert_eq!(out, twice(row, says("B2:D4", ["", "", ""])));
+        let typed = says("B2:D5", ["", "", "theirs"]);
+        assert_eq!(beside_a_row(|v| v.set_input(0, at("D5"), "theirs")), twice(typed.clone(), typed));
+        let lower = says("B2:D6", ["4", "5", "20"]);
+        assert_eq!(beside_a_row(|v| v.shift_rows(0, 3, 1)), twice(lower.clone(), lower));
+    }
+
+    #[test]
+    fn a_protected_table_has_the_row_others_still_use_after_an_undo() {
+        let mut room = protected(2);
+        assert!(room.views[0].add_table_row(0, at("D4")));
+        room.sync();
+        assert!(room.views[1].add_table_row(0, at("D5")));
+        set(&mut room, 1, "B6", "1");
+        room.views[0].undo();
+        room.sync();
+        assert_eq!(range_of(&room), "B2:D6");
+        assert_eq!(["D5", "D6"].map(|c| room.views[0].cell_info(0, at(c)).display), ["0.00", "0.00"]);
+        assert_eq!(open_cells(&room.views[0], "B5 C5 D5 B6 C6 D6"), [true, true, false, true, true, false]);
+    }
+
+    /// Three people add rows to a protected table, fill them in, put rows in and take their changes back.
+    #[test]
+    fn random_rows_of_a_protected_table_agree() {
+        each_case(0..u64::from(rounds()), |round| {
+            let mut seed = (round + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let mut next = |n: u32| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed % u64::from(n)) as u32
+            };
+            let mut room = protected(3);
+            for step in 0..20 {
+                let who = next(3) as usize;
+                let v = &mut room.views[who];
+                let range = Range::parse(&v.tables(0)[0].range).unwrap();
+                match next(8) {
+                    0..3 => _ = v.add_table_row(0, range.end),
+                    3 | 4 => {
+                        let cell = CellRef::new(range.end.row - next(2), 1 + next(2));
+                        if !v.locked_in(0, Range { start: cell, end: cell }) {
+                            v.set_input(0, cell, &step.to_string());
+                        }
+                    }
+                    5 if round % 2 == 0 => v.shift_rows(0, next(range.end.row + 2), 1),
+                    5 => v.toggle_merge(0, Range { start: CellRef::new(range.end.row + 1, 2), end: CellRef::new(range.end.row + 1, 3) }),
+                    6 => _ = v.undo(),
+                    _ => _ = v.redo(),
+                }
+                room.views[who].collab_stage();
+                match next(4) {
+                    0 | 1 => {}
+                    2 => room.send(who),
+                    _ => room.sync(),
+                }
+            }
+            room.sync();
+            range_of(&room);
+            table_is_apart(&room);
+            // No formula someone could write over, nor a cell to fill in that can't be.
+            let rows = room.views[0].sheets()[0].rows.iter().flat_map(|r| r.cells.iter().map(|c| (CellRef::new(r.index, c.col), c)));
+            for (at, _) in rows.filter(|(at, c)| at.row > 1 && c.formula.is_some()) {
+                assert!(room.views.iter().all(|v| v.locked_in(0, Range { start: at, end: at })), "round {round}: {at}");
             }
         });
     }

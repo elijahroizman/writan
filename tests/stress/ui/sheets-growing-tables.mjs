@@ -54,6 +54,41 @@ try {
     return `${t.range} ${input}`
   })
   check('the saved file has the table like that', saved === 'A1:D5 =[@Price]*2', saved)
+
+  // On a protected sheet it's Tab in the last cell that adds a row, if the sheet allows rows.
+  const protect = (allows) => page.evaluate((allows) => window.__sheets.run({ cmd: 'protect', sheet: 0, draft: { on: true, allows } }), allows)
+  const focus = () => page.evaluate(() => window.__sheets.state.focus.join())
+  const cell = (r, c) => page.evaluate(([r, c]) => JSON.parse(window.__sheets.doc.cell(0, r, c)), [r, c])
+  await run({ cmd: 'format', range: { r0: 1, c0: 0, r1: 4, c1: 1 }, patch: { locked: false } })
+  await run({ cmd: 'format', range: { r0: 1, c0: 3, r1: 4, c1: 3 }, patch: { locked: false } })
+  await protect(['selectLockedCells', 'selectUnlockedCells'])
+  await select(4, 3)
+  await grid.focus()
+  await page.keyboard.press('Tab')
+  check('Tab only goes on where the sheet allows no rows', (await settled(focus, (f) => f === '4,4')) === '4,4' && (await table()) === 'A1:D5', `${await focus()} ${await table()}`)
+  await protect(['selectLockedCells', 'selectUnlockedCells', 'insertRows'])
+  await select(4, 3)
+  await grid.focus()
+  await page.keyboard.type('last')
+  await page.keyboard.press('Tab')
+  const more = await settled(table, (r) => r === 'A1:D6')
+  check('Tab after typing in the last cell adds a row and goes to its first cell', more === 'A1:D6' && (await shows(4, 3)) === 'last' && (await focus()) === '5,0', `${more} ${await focus()}`)
+  await page.keyboard.type('Hat')
+  await page.keyboard.press('Tab')
+  await page.keyboard.type('7')
+  await page.keyboard.press('Tab')
+  check('the row can be filled in, and works out its formula', (await settled(() => shows(5, 2), (v) => v === '14.00')) === '14.00', await shows(5, 2))
+  check('its formula is locked, and the rest isn’t', (await cell(5, 2)).locked && !(await cell(5, 0)).locked && !(await cell(5, 1)).locked && !(await cell(5, 3)).locked)
+  if (shots) for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: scheme })
+    await shot(page, `${shots}/protected-${scheme}.png`)
+  }
+  await select(5, 3)
+  await grid.focus()
+  await page.keyboard.press('Tab')
+  check('so does Tab without typing', (await settled(table, (r) => r === 'A1:D7')) === 'A1:D7' && (await focus()) === '6,0', `${await table()} ${await focus()}`)
+  await page.keyboard.press('ControlOrMeta+z')
+  check('undo takes that row back whole', (await settled(table, (r) => r === 'A1:D6')) === 'A1:D6' && (await cell(6, 0)).locked && (await cell(6, 2)).input === '', await table())
 } finally {
   await done(browser, logs)
 }

@@ -47,6 +47,19 @@ pub(super) fn rest_hidden(s: &Sheet) -> bool {
     format.and_then(|f| f.attr("zeroHeight")).and_then(parse_bool) == Some(true)
 }
 
+/// Whether a row doesn't show, whatever hides it.
+pub(super) fn row_hidden(s: &Sheet, row: u32) -> bool {
+    let at = s.rows.binary_search_by_key(&row, |r| r.index);
+    at.map_or_else(|_| rest_hidden(s), |i| s.rows[i].origin.get().is_some_and(|o| is_hidden(o, &SIZE_OF_ROW)))
+}
+
+pub(super) fn column_hidden(s: &Sheet, col: u32) -> bool {
+    let cols = s.origin.get().and_then(|o| o.child(ns::X, "cols"));
+    let n = |c: &Element, k: &str| c.attr(k).and_then(|v| v.parse::<u32>().ok());
+    let on = |c: &&Element| n(c, "min").zip(n(c, "max")).is_some_and(|(a, b)| (a..=b).contains(&(col + 1)));
+    cols.into_iter().flat_map(|cols| cols.children_named(ns::X, "col")).filter(on).any(|c| is_hidden(c, &SIZE_OF_COLUMN))
+}
+
 /// The usual height of a sheet's rows, as its markup says it.
 fn usual_height(s: &Sheet) -> String {
     let format = s.origin.get().and_then(|o| o.child(ns::X, "sheetFormatPr"));
