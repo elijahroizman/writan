@@ -32,6 +32,7 @@ mod painter_cells;
 mod painter_shapes;
 mod para_make;
 pub mod parts;
+pub mod reading;
 mod refs;
 mod resolve;
 mod restrict;

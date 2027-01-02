@@ -48,8 +48,16 @@ A right-click also has links, comments and, in a table, its rows and columns.
 
 Type Hebrew or Arabic into an empty paragraph and it runs right to left by itself. The two paragraph buttons after the alignment ones switch a paragraph's direction. Indents, tabs, list numbers and table columns follow it.
 
+## Use a screen reader
+
+There's nothing to turn on. With the caret in the document, a screen reader reads the letter, word, line or paragraph you move to, what you select, and what you type and delete. It can also say when you're in a heading, a list, a link or a table cell, and read a picture's [description](alt-text.md).
+
+Use it in focus mode, the one for typing. In browse mode there's only the text around the caret. To get to the rest, move the caret, or click a heading in the sidebar.
+
 ## Limits
 
 - Line and page breaks can differ from Word's, most often when a [font](fonts-and-spelling.md) isn't on your computer.
 - SmartArt shows but can't be edited. If the app that made the file saved no picture of the diagram, its text shows in a plain row of boxes.
 - Charts and embedded objects can be moved, sized and deleted, but not made or recolored. For a chart, use [linked Excel](linked-excel.md).
+- A screen reader doesn't say where comments and tracked changes are, and reads deleted text that still shows like any other. Ones that have a look at the whole page at once find only the text around the caret.
+- On Linux, Orca doesn't say that something is a heading, a list item, a link or a table. It reads each cell as a line of its own.

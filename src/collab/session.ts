@@ -11,6 +11,7 @@
 // (transport.ts). Nothing here depends on which: a cloud relay speaking the same messages only
 // changes the invite's address.
 
+import { focusInPlace } from '../lib/inPlace'
 import { stripExtension } from '../lib/kinds'
 import { base64ToBytes, bytesToBase64 } from '../lib/base64'
 import { convertedFrom } from '../lib/oldFormats'
@@ -2385,9 +2386,9 @@ collabRuntime.attach = attach
 export function finishTyping(tabId: string) {
   const { activeId, split } = useWorkspace.getState()
   const field = document.activeElement
-  if ((activeId === tabId || split?.includes(tabId)) && field instanceof HTMLElement && field.matches('input, textarea') && !field.closest('[role=dialog], [role=alertdialog]')) {
+  if ((activeId === tabId || split?.includes(tabId)) && field instanceof HTMLElement && field.matches('input, textarea, [data-engine-input]') && !field.closest('[role=dialog], [role=alertdialog]')) {
     field.blur()
-    if (field.isConnected) field.focus({ preventScroll: true })
+    if (field.isConnected) focusInPlace(field)
   }
   putIn(tabId)
 }

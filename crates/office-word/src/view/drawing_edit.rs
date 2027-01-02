@@ -144,13 +144,18 @@ fn drawing_alt(el: &Element) -> AltText {
     }
 }
 
+/// The descriptions of the drawings in some markup.
+pub(super) fn alts_in(xml: &Element) -> Vec<AltText> {
+    places_in(xml).iter().filter_map(|place| shown(drawing_alt(at(xml, &place.at)?))).collect()
+}
+
 /// What Word's Table Properties call its description. It can't be decorative.
 fn table_alt(t: &office_core::model::Table) -> AltText {
     AltText::new(super::commands::table_link_tag(t).as_deref(), false)
 }
 
 /// Alt text, unless it's a tag that says what Writan made the object from.
-fn shown(alt: AltText) -> Option<AltText> {
+pub(super) fn shown(alt: AltText) -> Option<AltText> {
     let own = [super::EXCEL_LINK_PREFIX, super::LATEX_MATH_PREFIX].iter().any(|tag| alt.text.starts_with(tag));
     (!own).then_some(alt)
 }

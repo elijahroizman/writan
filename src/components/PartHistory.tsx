@@ -13,6 +13,7 @@ import type { SlidesEngine } from '../engine/slides/engine'
 import { SlideImage } from '../engine/slides/SlideImage'
 import type { WordEngine } from '../engine/word/engine'
 import { holdEngine, loadEngine } from '../engine/load'
+import { focusInPlace } from '../lib/inPlace'
 import { partChanges, partKey, whoName, type Part, type PartChange } from '../lib/partHistory'
 import type { FileVersion } from '../lib/platform'
 import { readVersion } from '../lib/protection'
@@ -129,7 +130,7 @@ export default function PartHistory({ tab }: { tab: DocTab }) {
     const bench = root.current?.closest('.workbench')
     // A workbook's grid, not its formula bar, which comes first.
     const input = bench?.querySelector<HTMLElement>('.canvas .sg-input') ?? bench?.querySelector<HTMLElement>('.canvas [data-engine-input]')
-    input?.focus({ preventScroll: true })
+    if (input) focusInPlace(input)
   }, [])
 
   const close = useCallback(() => {

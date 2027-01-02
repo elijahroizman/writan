@@ -165,32 +165,50 @@
 }
 
 /* The text field that takes the keyboard sits at the caret, invisible, except while an input
-   method composes (Japanese, Chinese, Korean), when the composition shows there. */
-.wp-input {
+   method composes (Japanese, Chinese, Korean), when the composition shows there. It has the text
+   around the caret for screen readers (reading.ts), which goes past this box. */
+.wp-field {
   position: absolute;
   width: 2px;
-  padding: 0;
-  border: 0;
-  margin: 0;
-  outline: none;
-  resize: none;
-  overflow: hidden;
+  overflow: clip;
+  contain: layout style;
   opacity: 0;
-  background: transparent;
-  color: transparent;
-  caret-color: transparent;
-  white-space: pre;
   z-index: 2;
 }
 
-.wp-input.composing {
-  width: auto;
+.wp-input {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 2px;
+  height: 100%;
+  outline: none;
+  color: transparent;
+  caret-color: transparent;
+  cursor: inherit;
+}
+
+/* So narrow that it breaks between the lines, which are kept whole: as on the page. */
+.wp-input * {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font: inherit;
+}
+
+.wp-line {
+  white-space: pre;
+}
+
+.wp-field.composing {
   min-width: 2px;
   opacity: 1;
-  color: #111;
   background: #fff;
   box-shadow: 0 1px 0 var(--ws-accent, #4f8cff);
-  field-sizing: content;
+}
+
+.wp-field.composing .wp-input {
+  color: #111;
 }
 
 /* A selected picture: its frame and corner handles. */
@@ -373,9 +391,12 @@
   box-shadow: 0 0 0 100000px color-mix(in srgb, var(--page) 70%, transparent);
 }
 
-[data-page-colors] .wp-input.composing {
-  color: var(--page-ink);
+[data-page-colors] .wp-field.composing {
   background: var(--page);
+}
+
+[data-page-colors] .wp-field.composing .wp-input {
+  color: var(--page-ink);
 }
 
 [data-page-colors] .docx-page-content .im.missing {
@@ -392,7 +413,7 @@
   }
   .docx-page-shadow,
   .docx-overlay,
-  .wp-input,
+  .wp-field,
   .wp-image-frame,
   .wp-control-open,
   .wp-drawing-frame {

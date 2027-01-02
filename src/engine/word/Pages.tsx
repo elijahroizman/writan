@@ -1,6 +1,7 @@
 // The Word page view: pages stacked in a scrolling column, drawn from the engine's display lists
 // only while they're near the screen, with the caret and selection over them and a hidden text
-// field taking the keyboard (and the input method's composition, which shows at the caret).
+// field taking the keyboard (and the input method's composition, which shows at the caret). A screen
+// reader reads the field: it has the text around the caret (reading.ts).
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MenuEntry } from '../../components/ui'
@@ -27,6 +28,7 @@ import { pageWindow } from './pageWindow'
 import { useDarkPage } from '../pageColors'
 import { useCaretBlink } from '../caretBlink'
 import { usePageShadow } from './pageShadow'
+import { ReadingField, type Reading } from './reading'
 import { paintSelection, usePainting } from '../painter'
 import { cursorFor, handlePlace, HANDLES, resized, turnedTo, type FrameBox, type HandleName } from '../frame'
 
@@ -119,7 +121,8 @@ interface Props {
 
 export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props) {
   const mountRef = useRef<HTMLDivElement>(null)
-  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const inputRef = useRef<HTMLDivElement>(null)
+  const readingRef = useRef<ReadingField>(null)
   const caretRef = useRef<HTMLDivElement>(null)
   const painted = useRef(new Map<number, string>())
   const pageContentEls = useRef(new Map<number, HTMLDivElement>())
@@ -261,6 +264,26 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
 
   useCaretBlink(caretRef, inputRef, engine.tick)
 
+  // What a screen reader reads follows the document while the field has the keyboard.
+  const settling = useRef(false)
+  const read = () => {
+    const input = inputRef.current
+    if (!input || composing.current || engine.disposed || document.activeElement !== input) return
+    const reading = JSON.parse(engine.doc.reading()) as Reading | null
+    if (reading) (readingRef.current ??= new ReadingField(input)).show(reading)
+  }
+  /** The browser puts the selection somewhere itself after the field gets the keyboard or an input method is done. */
+  const readAgain = () => {
+    settling.current = true
+    read()
+    requestAnimationFrame(() => {
+      if (!composing.current && document.activeElement === inputRef.current) readingRef.current?.place()
+      settling.current = false
+    })
+  }
+  useLayoutEffect(() => () => readingRef.current?.reset(), [engine])
+  useLayoutEffect(read, [engine, engine.tick, engine.revision])
+
   // Listeners are added once and call the latest render's functions through these refs, so
   // a keystroke doesn't tear down and re-add them (and ResizeObserver's first call doesn't
   // trigger another draw).
@@ -318,15 +341,27 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
 
   /** The text field sits at the caret, so an input method's window opens there. */
   const placeInput = () => {
-    const input = inputRef.current
-    if (!input) return
+    const box = inputRef.current?.parentElement
+    if (!box) return
     const c = engine.overlay.caret
     if (!c || !sizes[c[0]]) return
     const [page, x, cy, h] = c
-    input.style.left = pageX(page, x)
-    input.style.top = `${(tops[page] ?? 0) + cy * zoom}px`
-    input.style.height = `${h * zoom}px`
-    input.style.fontSize = `${Math.max(10, h * zoom * 0.75)}px`
+    box.style.left = pageX(page, x)
+    box.style.top = `${(tops[page] ?? 0) + cy * zoom}px`
+    box.style.height = `${h * zoom}px`
+    box.style.fontSize = `${Math.max(10, h * zoom * 0.75)}px`
+  }
+
+  /** Moves the field's text so that what's being composed is at the caret, which is all of it that shows then. */
+  const showComposed = (length: number) => {
+    const input = inputRef.current!
+    const box = input.parentElement!
+    const at = readingRef.current?.composed(length)
+    if (!at?.height) return
+    const [from, was] = [box.getBoundingClientRect(), input.getBoundingClientRect()]
+    input.style.left = `${was.left - at.left}px`
+    input.style.top = `${was.top - at.top + (from.height - at.height) / 2}px`
+    box.style.width = length ? `${at.width}px` : ''
   }
 
   /** Scrolls the caret into view. */
@@ -386,7 +421,7 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
       }
     }
     e.preventDefault()
-    inputRef.current?.focus({ preventScroll: true })
+    engine.focus()
     const handle = target.closest<HTMLElement>('.wp-handle')
     if (handle && engine.state.image) {
       const img = engine.state.image
@@ -599,17 +634,23 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
       return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
     })
 
+  const copyHere = (how: 'copy' | 'cut') => {
+    if (!inputRef.current) return
+    copyFrom(inputRef.current, how)
+    readingRef.current?.place()
+  }
+
   const clipboardItems = (): MenuEntry[] => {
     const { hasSelection, image, drawing } = engine.state
     const disabled = !hasSelection && !image && !drawing
     return [
-      { label: 'Cut', shortcut: 'Mod+X', disabled, onSelect: () => inputRef.current && copyFrom(inputRef.current, 'cut') },
-      { label: 'Copy', shortcut: 'Mod+C', disabled, onSelect: () => inputRef.current && copyFrom(inputRef.current, 'copy') },
+      { label: 'Cut', shortcut: 'Mod+X', disabled, onSelect: () => copyHere('cut') },
+      { label: 'Copy', shortcut: 'Mod+C', disabled, onSelect: () => copyHere('copy') },
       {
         label: 'Paste',
         shortcut: 'Mod+V',
         onSelect: () => {
-          inputRef.current?.focus({ preventScroll: true })
+          engine.focus()
           void pasteHere((text) => !text || engine.disposed || run({ cmd: 'paste', text, json: null }))
         },
       },
@@ -676,7 +717,7 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
   useEffect(() => () => cancelAnimationFrame(hover.current), [])
 
   // ── Keyboard and text
-  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (composing.current || e.nativeEvent.isComposing) return
     const mod = isMac ? e.metaKey : e.ctrlKey
     // As on a slide: the arrows move a selected drawing, and Escape goes back to the text it's in.
@@ -765,13 +806,19 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
   // cancelled. React's onBeforeInput comes from textInput and keypress and has no inputType,
   // so this is a native listener (attached below).
   const onBeforeInput = (ev: InputEvent) => {
+    if (readingRef.current?.changing) return
     switch (ev.inputType) {
       case 'insertText':
       case 'insertReplacementText': {
         if (composing.current || ev.isComposing) return
         const text = ev.data ?? ev.dataTransfer?.getData('text/plain') ?? ''
         ev.preventDefault()
+        // The system has selected what it replaces, such as the letter that gets an accent, or a correction says it.
+        // (For a typed letter that isn't to be trusted: WebKit says the end of a line for the start of the next.)
+        const replaces = ev.inputType === 'insertReplacementText'
+        const picked = followSelection(replaces ? ev.getTargetRanges()[0] : undefined, replaces)
         if (text) run({ cmd: 'insertText', text })
+        else if (picked || (replaces && engine.state.hasSelection)) run({ cmd: 'backspace', word: false })
         break
       }
       case 'historyUndo':
@@ -782,10 +829,16 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
         ev.preventDefault()
         run({ cmd: 'redo' })
         break
-      case 'insertParagraph':
-      case 'insertLineBreak':
-        ev.preventDefault()
+      case 'insertCompositionText':
+      case 'insertFromComposition':
+      case 'deleteCompositionText':
+      case 'deleteByComposition':
+        // At the caret, or the browser scrolls to where it puts the text.
+        if (!composing.current) showComposed(0)
         break
+      default:
+        // Nothing else changes what's in the field. It's only a copy.
+        if (!ev.isComposing) ev.preventDefault()
     }
   }
   const beforeInputRef = useRef(onBeforeInput)
@@ -798,26 +851,51 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
     return () => input.removeEventListener('beforeinput', listener)
   }, [])
 
+  /** Takes the selection to where a screen reader, a braille display or a menu put it in the field. */
+  const followSelection = (target?: StaticRange, replaces = false): boolean => {
+    if (composing.current || (settling.current && !replaces) || readingRef.current?.changing || document.activeElement !== inputRef.current) return false
+    const to = readingRef.current?.moved(target)
+    if (to) run(to === 'all' ? { cmd: 'selectAll' } : { cmd: 'select', ...to }, to !== 'all')
+    return !!to
+  }
+  const followRef = useRef(followSelection)
+  followRef.current = followSelection
+  useEffect(() => {
+    const follow = () => void followRef.current()
+    document.addEventListener('selectionchange', follow)
+    return () => document.removeEventListener('selectionchange', follow)
+  }, [])
+
   const onCompositionStart = () => {
+    followSelection()
     composing.current = true
-    inputRef.current?.classList.add('composing')
+    composedLength.current = 0
+    showComposed(0)
+    inputRef.current!.parentElement!.classList.add('composing')
   }
-  const onCompositionEnd = (e: React.CompositionEvent<HTMLTextAreaElement>) => {
-    composing.current = false
-    const input = inputRef.current!
-    input.classList.remove('composing')
-    const text = e.data || input.value
-    input.value = ''
+  const composedLength = useRef(0)
+  /** Puts what the browser wrote in the field in the document instead. */
+  const takeTyped = (data: string | null) => {
+    const { text, over, gone } = readingRef.current?.typed(data) ?? { text: data ?? inputRef.current!.textContent ?? '' }
+    readingRef.current?.reset()
+    const box = inputRef.current!.parentElement!
+    box.classList.remove('composing')
+    box.style.width = inputRef.current!.style.left = inputRef.current!.style.top = ''
+    if (over) run({ cmd: 'select', ...over })
     if (text) run({ cmd: 'insertText', text })
+    else if (over || gone) run({ cmd: 'backspace', word: false })
+    readAgain()
   }
-  const onInput = (e: React.FormEvent<HTMLTextAreaElement>) => {
+  const onCompositionEnd = (e: React.CompositionEvent<HTMLDivElement>) => {
+    composing.current = false
+    takeTyped(e.data)
+  }
+  const onInput = (e: React.FormEvent<HTMLDivElement>) => {
     // Anything that got into the field outside a composition was typed: take it as text. WebKitGTK
     // sends an emoji as a composition that ends without having started: onCompositionEnd takes it.
-    const input = inputRef.current!
-    if (composing.current || (e.nativeEvent as InputEvent).isComposing || !input.value) return
-    const text = input.value
-    input.value = ''
-    run({ cmd: 'insertText', text })
+    if (readingRef.current?.changing) return
+    if (composing.current) showComposed(composedLength.current)
+    else if (!(e.nativeEvent as InputEvent).isComposing) takeTyped(null)
   }
 
   const onCopy = (e: React.ClipboardEvent, cut: boolean) => {
@@ -929,7 +1007,8 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
         lastChangeTip.onMove(e)
         onHover(e)
       }} onMouseLeave={lastChangeTip.hide} onContextMenu={onContextMenu}>
-      <div className="docx-pages">
+      {/* A screen reader has the field below, which says what's a heading, a list or a table. */}
+      <div className="docx-pages" aria-hidden>
         {/* Only the pages near the screen have frames: a 500-page document doesn't keep 500
             page boxes in the DOM. The window follows scrolling (see draw). */}
         {sizes.slice(winStart, winEnd + 1).map(([w, h], k) => {
@@ -1017,23 +1096,31 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
           {!overlay.drawing?.[6].inside && <div className="wp-rotate" data-grip="rot" />}
         </div>
       )}
-      <textarea
-        ref={inputRef}
-        className="wp-input"
-        data-engine-input=""
-        aria-label="Document"
-        autoCapitalize="off"
-        autoComplete="off"
-        autoCorrect="off"
-        spellCheck={false}
-        onKeyDown={onKeyDown}
-        onInput={onInput}
-        onCompositionStart={onCompositionStart}
-        onCompositionEnd={onCompositionEnd}
-        onCopy={(e) => onCopy(e, false)}
-        onCut={(e) => onCopy(e, true)}
-        onPaste={(e) => void onPaste(e)}
-      />
+      <div className="wp-field">
+        <div
+          ref={inputRef}
+          className="wp-input"
+          data-engine-input=""
+          contentEditable
+          suppressContentEditableWarning
+          role="textbox"
+          aria-multiline
+          aria-label="Document"
+          tabIndex={0}
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          onFocus={readAgain}
+          onKeyDown={onKeyDown}
+          onInput={onInput}
+          onCompositionStart={onCompositionStart}
+          onCompositionUpdate={(e) => (composedLength.current = e.data.length)}
+          onCompositionEnd={onCompositionEnd}
+          onCopy={(e) => onCopy(e, false)}
+          onCut={(e) => onCopy(e, true)}
+          onPaste={(e) => void onPaste(e)}
+        />
+      </div>
       {lastChangeTip.tip && (
         <div className="ph-hover" role="tooltip" style={{ left: lastChangeTip.tip.x, top: lastChangeTip.tip.y }}>
           {lastChangeTip.tip.text}
