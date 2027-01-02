@@ -389,6 +389,8 @@ export function startAppearance() {
     if (s.light === prev.light && s.dark === prev.dark && s.custom === prev.custom && s.preview === prev.preview && s.published === prev.published && s.omarchy === prev.omarchy && s.corners === prev.corners) return
     apply()
   })
+  // On Linux, tao puts the system's over the one chosen here when the system changes, or another window opens.
+  if (isTauri) matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => useWorkspace.getState().themeMode !== 'system' && void syncWindowTheme())
   void refreshPublished()
   void listen('themes-changed', () => void refreshPublished())
 }
