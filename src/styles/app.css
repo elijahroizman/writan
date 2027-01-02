@@ -30,6 +30,13 @@
   --success: #3ecf8e;
 }
 
+/* On Omarchy, one monospace font for everything, whatever the theme. Its letters are wide, so the
+   inspector is too (`DEFAULT_WIDTHS` in components/Workbench.tsx). Hyprland's corners are in lib/omarchy.ts. */
+:root[data-omarchy] {
+  --font-ui: monospace, monospace;
+  --right-w: 312px;
+}
+
 :root[data-theme='dark'] {
   color-scheme: dark;
   --chrome: #000000;
