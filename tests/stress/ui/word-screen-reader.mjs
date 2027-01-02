@@ -105,6 +105,36 @@ try {
   check('Down goes to the next paragraph’s first line', first.line.startsWith('The quick') && first.line.length < LONG_LINE.length && first.next === 'T', JSON.stringify(first))
   const second = await press('ArrowDown')
   check('Down goes to its second line', LONG_LINE === `${first.line} ${second.line}` && second.next === second.line[0], JSON.stringify(second))
+  // (WebKit takes the start of a line for the end of the one before, ahead of the space that it broke at.)
+  const wrapped = async () => (await text())[1]
+  await page.keyboard.type('hi')
+  check('typing at the start of a line goes there', (await wrapped()) === `${first.line} hi${second.line}`, await wrapped())
+  await press('Backspace', 'Backspace')
+  check('and is deleted from there', (await wrapped()) === LONG_LINE, await wrapped())
+  /** What WebKit says of the word at the start of the line: that it starts ahead of the space. */
+  const early = (type, data) =>
+    page.evaluate(([type, data]) => {
+      const node = getSelection().focusNode
+      const before = node.parentElement.previousSibling.previousSibling.firstChild
+      const word = node.data.indexOf(' ')
+      if (type === 'replace') {
+        const event = new InputEvent('beforeinput', { inputType: 'insertReplacementText', data, bubbles: true, cancelable: true })
+        event.getTargetRanges = () => [new StaticRange({ startContainer: before, startOffset: before.length, endContainer: node, endOffset: word })]
+        document.activeElement.dispatchEvent(event)
+      } else {
+        // An emoji on Linux, or Korean: the text goes in the field, and then there's word of it.
+        before.appendData(data)
+        document.activeElement.dispatchEvent(new CompositionEvent('compositionend', { data, bubbles: true }))
+      }
+    }, [type, data])
+  await early('write', '한')
+  check('so does what an input method writes', (await wrapped()) === `${first.line} 한${second.line}`, await wrapped())
+  await press('Backspace')
+  await early('replace', 'Word')
+  check('a corrected word keeps the space before it', (await wrapped()) === `${first.line} ${second.line.replace(/^\S+/, 'Word')}`, await wrapped())
+  await press('Control+z', 'Home')
+  check('undo takes the correction back', (await wrapped()) === LONG_LINE, await wrapped())
+
   check('End goes to the end of the line', ...said(await press('End'), { line: second.line, next: '' }))
   check('Up goes back to the first', (await press('Home', 'ArrowUp')).line === first.line)
   check('Shift+Right selects', ...said(await press('Shift+ArrowRight', 'Shift+ArrowRight'), { selected: 'Th' }))

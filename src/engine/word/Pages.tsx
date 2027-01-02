@@ -813,9 +813,10 @@ export function Pages({ engine, zoom, scroller, pictureItems, textItems }: Props
         if (composing.current || ev.isComposing) return
         const text = ev.data ?? ev.dataTransfer?.getData('text/plain') ?? ''
         ev.preventDefault()
-        // The system says or has selected what it replaces, such as the letter that gets an accent.
+        // The system has selected what it replaces, such as the letter that gets an accent, or a correction says it.
+        // (For a typed letter that isn't to be trusted: WebKit says the end of a line for the start of the next.)
         const replaces = ev.inputType === 'insertReplacementText'
-        const picked = followSelection(ev.getTargetRanges()[0], replaces)
+        const picked = followSelection(replaces ? ev.getTargetRanges()[0] : undefined, replaces)
         if (text) run({ cmd: 'insertText', text })
         else if (picked || (replaces && engine.state.hasSelection)) run({ cmd: 'backspace', word: false })
         break

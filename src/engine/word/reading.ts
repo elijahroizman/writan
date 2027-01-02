@@ -318,8 +318,10 @@ export class ReadingField {
    * what an edit by the system is to replace, if that isn't what's selected.
    */
   moved(target?: StaticRange): Ends | 'all' | null {
+    if (target?.collapsed) return null
     const ends = this.ends(target)
     if (!ends || JSON.stringify(ends) === this.put) return null
+    if (target && this.isBreak(ends.anchor)) ends.anchor[1]++
     if (target) return JSON.stringify({ anchor: ends.focus, focus: ends.anchor }) === this.put ? null : ends
     const [first, last] = [this.places[0], this.places.at(-1)!]
     const whole = (end: Ends['anchor'], { of }: Item, offset: number) => end[0] === this.reading!.paragraphs[of!.para].path && end[1] === offset
@@ -342,6 +344,11 @@ export class ReadingField {
     if (now === was.slice(0, from) + text + was.slice(to)) return { text, gone: data === null && !text }
     // Writing that goes on from a word, or corrects it.
     const done = change(was, now)
+    // Or that's at the start of a line, which WebKit takes for the end of the one before.
+    if (done.text === data && done.from === from - 1 && done.to === (from === to ? done.from : to)) {
+      const start = this.atText(done.from, false)
+      if (start && this.isBreak(start)) return { text: data }
+    }
     const [anchor, focus] = [this.atText(done.from, true), this.atText(done.to, false)]
     return now === was || !anchor || !focus ? { text: data ?? '' } : { text: done.text, over: { anchor, focus } }
   }
@@ -396,6 +403,11 @@ export class ReadingField {
       : [selection?.anchorNode, selection?.anchorOffset ?? 0, selection?.focusNode, selection?.focusOffset ?? 0]
     if (!anchor || !focus || !this.places.length || !this.field.contains(anchor) || !this.field.contains(focus)) return null
     return { anchor: this.offset(anchor, from), focus: this.offset(focus, to) }
+  }
+
+  /** Whether a place is right before the space that a line breaks at. */
+  private isBreak([path, offset]: Ends['anchor']): boolean {
+    return this.places.some(({ of, text, node }) => text === ' ' && of!.at === offset && this.reading!.paragraphs[of!.para].path.join() === path.join() && !(node!.parentNode as Element).closest('.wp-line'))
   }
 
   /** The other way round from `point`. */
