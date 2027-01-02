@@ -372,7 +372,9 @@ impl SheetsView {
             let called = xml.root.attr("displayName").unwrap_or_default();
             let (f, from) = self.column_formula(sheet, column, called, at.col, &data_rows(&xml.root, range))?;
             let f = shift(&f, i64::from(at.row) - i64::from(from.row), 0).ok()?;
-            Some(format!("={}", crate::formula::display_text(&f)))
+            // As it shows once it's in the table.
+            let shown = crate::formula::with_at(&crate::formula::display_text(&f), |name| name.eq_ignore_ascii_case(called));
+            Some(format!("={shown}"))
         })
     }
 
