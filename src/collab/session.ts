@@ -2353,29 +2353,39 @@ function catchUp(link: Link, unsent: Unsent | null) {
   })
 }
 
-/** Undo histories on their way to the same document opened again, by tab, and what keeps the memory they're in. */
-const pasts = new Map<string, { past: Past; release: () => void }>()
+/** Undo histories on their way to the same document opened again, by tab: the load they're for, and what keeps the memory
+ * they're in. */
+const pasts = new Map<string, { past: Past; loadId: number; release: () => void }>()
 
-/** Takes the undo history of a tab that's about to load its own bytes again. */
+const tabOf = (tabId: string) => useWorkspace.getState().tabs.find((t) => t.id === tabId)
+
+/** Takes the undo history of a tab that loads its own bytes again next. */
 function takeHistory(tabId: string) {
   const engine = tabEngines.get(tabId)
-  if (!engine) return
-  pasts.set(tabId, { past: engine.doc.historyOut(), release: holdEngine(engine.kind) })
-  // The tab can close before it's open again.
-  const stop = useWorkspace.subscribe(({ tabs }) => {
+  const tab = tabOf(tabId)
+  if (!engine || !tab) return
+  dropHistory(tabId)
+  pasts.set(tabId, { past: engine.doc.historyOut(), loadId: tab.loadId + 1, release: holdEngine(engine.kind) })
+  // The tab can close before it's open again, or load something else.
+  const stop = useWorkspace.subscribe(() => {
     const kept = pasts.get(tabId)
-    if (kept && tabs.some((t) => t.id === tabId)) return
+    if (kept && (tabOf(tabId)?.loadId ?? Infinity) <= kept.loadId) return
     stop()
-    pasts.delete(tabId)
-    kept?.past.free()
-    kept?.release()
+    dropHistory(tabId)
   })
+}
+
+function dropHistory(tabId: string) {
+  const kept = pasts.get(tabId)
+  pasts.delete(tabId)
+  kept?.past.free()
+  kept?.release()
 }
 
 /** Goes on with the undo history in the tab's new engine, also when sharing it has failed meanwhile. */
 function giveHistory(tabId: string, engine: CollabEngine) {
   const kept = pasts.get(tabId)
-  if (!kept) return
+  if (!kept || tabOf(tabId)?.loadId !== kept.loadId) return
   pasts.delete(tabId)
   try {
     engine.doc.historyIn(kept.past)

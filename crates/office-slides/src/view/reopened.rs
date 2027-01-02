@@ -296,7 +296,7 @@ impl Reopened<'_> {
                 let index = at.place(i);
                 let (was, now) = &mut at.slides[i];
                 if *named {
-                    Arc::make_mut(was).part = None;
+                    Arc::make_mut(was).part = if done { None } else { part.clone() };
                 }
                 let part = now.as_ref()?.part.clone()?;
                 let (from, to) = if done { (after, before) } else { (before, after) };

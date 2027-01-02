@@ -92,7 +92,8 @@ The host's tab opens the session's bytes again, and a document that was saved sa
 
 - **Each step is changed on both sides:** what it made to how the document now says that, and what it puts back to the same change made to that. The walk then goes on from what it puts back.
 - **What someone changed since isn't in the step.** The parts they left alone follow the document, so undoing it still merges with theirs, as above.
-- **Saving leaves out what nothing shows**, so undo can need what the file no longer has. Pictures and notes come along, and a picture is sent only once undo shows it. An entry that needs another part is marked `stuck` and passed over, never half done.
+- **Saving leaves out what nothing shows**, so undo can need what the file no longer has. Pictures, notes and comments come along. An entry that needs another part is marked `stuck` and passed over, never half done. The steps before it are changed as if what it can't bring back was never there.
+- **Nobody gets what was deleted before they joined.** It's held here, and sent with the change that brings it back (`hold`, `hold_note` and `hold_comment`).
 - **A mistake here can only make a wrong undo**, never copies that differ: what undo does still goes to everyone as an ordinary change.
 
 A new kind of step needs a case there if it holds anything saving rewrites.

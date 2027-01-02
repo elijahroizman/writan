@@ -3,7 +3,6 @@
 //!
 //! Blocks are followed by their paragraphs' ids, which saving keeps.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -19,6 +18,7 @@ use serde_json::{json, Value};
 
 use super::collab::story_name;
 use super::history::{for_each_para_ref, para_id};
+use super::notes::referenced;
 use super::{StoryId, WStep, WordView};
 use crate::stories::{self, Note};
 use crate::{word, NoteKind};
@@ -125,8 +125,8 @@ fn says(blocks: &[Block]) -> Vec<String> {
     out
 }
 
-/// Whether every note `el` refers to is in `doc`, or else among `notes`: those go in `missing`.
-fn has_notes(doc: &Document, el: &Element, notes: &[Note], missing: &RefCell<Vec<Note>>) -> bool {
+/// Whether every note `el` refers to is in `doc` as it was among `notes`.
+fn has_notes(doc: &Document, el: &Element, notes: &[Note]) -> bool {
     let kind = match el.local.as_str() {
         "footnoteReference" => Some(NoteKind::Footnote),
         "endnoteReference" => Some(NoteKind::Endnote),
@@ -134,18 +134,10 @@ fn has_notes(doc: &Document, el: &Element, notes: &[Note], missing: &RefCell<Vec
     };
     let there = kind.zip(el.attr_ns(ns::W, "id")).is_none_or(|(kind, id)| {
         let is = |n: &&Note| n.kind == kind && n.id == id;
-        let Some(was) = notes.iter().find(is) else { return false };
-        match word(doc).and_then(|w| w.notes.iter().find(is)) {
-            Some(now) => says(&now.blocks) == says(&was.blocks),
-            None => {
-                if !missing.borrow().iter().any(|n| is(&n)) {
-                    missing.borrow_mut().push(was.clone());
-                }
-                true
-            }
-        }
+        let now = word(doc).and_then(|w| w.notes.iter().find(is));
+        now.zip(notes.iter().find(is)).is_some_and(|(now, was)| says(&now.blocks) == says(&was.blocks))
     });
-    there && el.elements().all(|e| has_notes(doc, e, notes, missing))
+    there && el.elements().all(|e| has_notes(doc, e, notes))
 }
 
 /// The comments that undoing or redoing what the page did to one is about.
@@ -171,6 +163,10 @@ impl WordView {
     /// Takes the undo history out, for this document opened again from the bytes it was just saved as.
     pub fn history_out(&mut self) -> Past {
         let mut history = self.history.take();
+        if !history.can_undo() && !history.can_redo() {
+            let before = Before::of(&self.doc);
+            return Past { history, before, stories: HashMap::new(), notes: Vec::new(), comments: Vec::new(), blocks: HashMap::new() };
+        }
         let mut keys = HashSet::new();
         history.from_here(|e, _| {
             for s in &e.steps {
@@ -187,12 +183,57 @@ impl WordView {
         }
         let blocks = blocks.into_iter().map(|(k, b)| (k, b.clone())).collect();
         let notes = word(&self.doc).map(|w| w.notes.clone()).unwrap_or_default();
-        let comments = self.comments().and_then(|c| c.as_array().cloned()).unwrap_or_default();
+        let mut comments = self.comments().and_then(|c| c.as_array().cloned()).unwrap_or_default();
+        for c in comments.iter_mut().filter(|c| c["note"]["text"].is_string()) {
+            // Where it is as a new one would say it, which still finds it once the text has changed.
+            let at = |a: &Value| json!({ "path": a[0], "start": a[1], "end": a[2] });
+            let Some((first, last)) = c["at"].as_array().and_then(|a| Some((a.first()?, a[1..].last()))) else { continue };
+            let mut place = at(first);
+            if let Some(last) = last {
+                place["last"] = at(last);
+            }
+            if self.place_comment(&mut place) {
+                c["place"] = place;
+            }
+        }
         Past { history, before: Before::of(&self.doc), stories, notes, comments, blocks }
     }
 
+    /// Keeps the notes the history's steps refer to that saving left out. One that needs more than that stays out. Each
+    /// one's place among the notes, as it was and is.
+    fn notes_back(
+        &mut self,
+        history: &mut History<WStep, (StoryId, Selection)>,
+        notes: &[Note],
+        stories: &HashMap<StoryId, (String, String)>,
+        (before, tag): (&mut Before, &str),
+    ) -> Vec<(usize, usize)> {
+        let mut asked = HashSet::new();
+        history.from_here(|e, _| {
+            for s in &e.steps {
+                let WStep::Text(_, s) = s else { continue };
+                for kind in [NoteKind::Footnote, NoteKind::Endnote] {
+                    asked.extend([&s.removed, &s.inserted].into_iter().flat_map(|b| referenced(b, kind)).map(|id| (kind, id)));
+                }
+            }
+            true
+        });
+        let mut held = Vec::new();
+        for (i, n) in notes.iter().enumerate() {
+            if !asked.contains(&(n.kind, n.id.clone())) || self.note_index(n.kind, &n.id).is_some() {
+                continue;
+            }
+            let part = stories.get(&StoryId::Note(i)).map_or("", |s| &*s.1);
+            let now = |b| onto(None, b, Here { before, doc: &mut self.doc, tag, part: (part, part), there: &|_, _| true });
+            if let Some(blocks) = n.blocks.iter().map(now).collect() {
+                held.push((i, self.hold_note(n.kind, &n.id, blocks)));
+            }
+        }
+        held
+    }
+
     /// What the comments the history's steps are about are called here, by what they were: a new one has a number in
-    /// the file. One made and deleted since the file was opened isn't in it, so it's made and deleted again. One
+    /// the file. One made and deleted since the file was opened isn't in it, so it's held here until undo brings it back. One
     /// of the file's own that was deleted has no name here, as what it said is gone.
     fn comments_back(&mut self, history: &mut History<WStep, (StoryId, Selection)>, comments: &[Value]) -> HashMap<String, String> {
         let mut asked = HashSet::new();
@@ -211,7 +252,6 @@ impl WordView {
             let name = if c["note"].is_null() { &c["id"] } else { &c["number"] };
             called.extend(c["id"].as_str().zip(name.as_str()).map(|(id, name)| (id.to_string(), name.to_string())));
         }
-        let mut deleted = Vec::new();
         for c in comments.iter().filter(|c| gone(c) && !c["note"].is_null()) {
             let (Some(id), note) = (c["id"].as_str(), &c["note"]) else { continue };
             let thread = note["root"].as_str();
@@ -224,23 +264,12 @@ impl WordView {
                     let Some(root) = called.get(root) else { continue };
                     op["root"] = json!(root);
                 }
-                None => {
-                    let at = |a: &Value| json!({ "path": a[0], "start": a[1], "end": a[2] });
-                    let Some(parts) = c["at"].as_array().filter(|a| !a.is_empty()) else { continue };
-                    op["at"] = at(&parts[0]);
-                    if parts.len() > 1 {
-                        op["at"]["last"] = at(&parts[parts.len() - 1]);
-                    }
-                }
+                None if c["place"].is_null() => continue,
+                None => op["at"] = c["place"].clone(),
             }
-            let Some(now) = self.comment(op) else { continue };
-            if c["deleted"] == true {
-                deleted.push(now.clone());
+            if let Some(now) = self.hold_comment(op, c["deleted"] == true) {
+                called.insert(id.to_string(), now);
             }
-            called.insert(id.to_string(), now);
-        }
-        for id in deleted {
-            self.comment(json!({ "do": "delete", "id": id }));
         }
         called
     }
@@ -252,6 +281,8 @@ impl WordView {
         }
         let Past { mut history, mut before, stories, notes, comments, blocks: was } = past;
         let called = self.comments_back(&mut history, &comments);
+        let tag = self.replica.as_ref().map_or_else(|| "new".to_string(), |r| r.tag());
+        let held = self.notes_back(&mut history, &notes, &stories, (&mut before, &tag));
         // The stories as they are here.
         let mut named: HashMap<String, StoryId> = HashMap::new();
         for story in self.stories() {
@@ -267,11 +298,14 @@ impl WordView {
         let now: HashMap<&Key, Block> =
             was.keys().filter_map(|k| Some((k, (*there.get(&(*here.get(&k.0)?, k.1.clone()))?).clone()))).collect();
         let parts: HashMap<StoryId, String> = here.iter().map(|(was, now)| (*was, part_of(&self.doc, *now))).collect();
-        let tag = self.replica.as_ref().map_or_else(|| "new".to_string(), |r| r.tag());
-        let missing = RefCell::new(Vec::new());
-        let also = |doc: &Document, el: &Element| has_notes(doc, el, &notes, &missing);
+        let also = |doc: &Document, el: &Element| has_notes(doc, el, &notes);
 
-        let end: At = was.iter().filter_map(|(k, b)| Some((k.clone(), Rc::new((b.clone(), now.get(k)?.clone()))))).collect();
+        let mut end: At = was.iter().filter_map(|(k, b)| Some((k.clone(), Rc::new((b.clone(), now.get(k)?.clone()))))).collect();
+        // (Their paragraphs have other ids here.)
+        for (i, now) in held {
+            let (story, now) = (StoryId::Note(i), self.blocks(StoryId::Note(now)));
+            notes[i].blocks.iter().zip(now).for_each(|(was, now)| follow(&mut end, story, was, now));
+        }
         let (mut at, mut undoing) = (end.clone(), true);
         history.from_here(|e, done| {
             if undoing && !done {
@@ -280,7 +314,6 @@ impl WordView {
             for sel in [&mut e.before, &mut e.after] {
                 sel.0 = here.get(&sel.0).copied().unwrap_or(StoryId::Body);
             }
-            let (mut then, mut steps) = (at.clone(), e.steps.clone());
             let mut step = |s: &mut WStep| {
                 let (story, s) = match s {
                     WStep::Text(story, s) => (story, s),
@@ -300,7 +333,7 @@ impl WordView {
                 // What's there, which someone may have changed since: what they left alone is as it is now.
                 let mut there = Vec::with_capacity(from.len());
                 for (k, b) in from_keys.iter().zip(from) {
-                    let pair = k.as_ref().and_then(|k| then.get(k));
+                    let pair = k.as_ref().and_then(|k| at.get(k));
                     there.push(pair.and_then(|p| made_of(Some((&p.0, &p.1)), b)).unwrap_or_else(|| b.clone()));
                 }
                 let mut back = Vec::with_capacity(to.len());
@@ -308,29 +341,22 @@ impl WordView {
                     let i = from_keys.iter().position(|f| f.is_some() && f == k);
                     back.push(made_of(i.map(|i| (&from[i], &there[i])), b)?);
                 }
-                in_tables(&mut then, *story, s, done, (&from_keys, &there, &back));
-                from_keys.iter().flatten().for_each(|k| _ = then.remove(k));
-                to.iter().zip(&back).for_each(|(was, now)| follow(&mut then, *story, was, now));
+                in_tables(&mut at, *story, s, done, (&from_keys, &there, &back));
+                from_keys.iter().flatten().for_each(|k| _ = at.remove(k));
+                to.iter().zip(&back).for_each(|(was, now)| follow(&mut at, *story, was, now));
                 let (removed, inserted) = if done { (back, there) } else { (there, back) };
                 (s.removed, s.inserted) = (removed, inserted);
                 *story = *here.get(story)?;
                 Some(())
             };
-            let mut fits = !steps.is_empty();
-            for i in 0..steps.len() {
-                let i = if done { steps.len() - 1 - i } else { i };
+            let mut fits = !e.steps.is_empty();
+            for i in 0..e.steps.len() {
+                let i = if done { e.steps.len() - 1 - i } else { i };
                 // All of them, as those before it were made on what each left.
-                fits &= step(&mut steps[i]).is_some();
-            }
-            at = then;
-            if fits {
-                e.steps = steps;
+                fits &= step(&mut e.steps[i]).is_some();
             }
             fits
         });
-        for n in missing.into_inner() {
-            self.bring_note(n);
-        }
         if let Some(r) = &mut self.replica {
             r.hold(before.added());
         }

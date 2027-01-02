@@ -456,6 +456,8 @@ pub struct WordView {
     pub(crate) comments: Option<Box<comments::Comments>>,
     /// Host-owned steps returned by the latest undo/redo, in the order the host should apply them.
     pub(crate) external_steps: Vec<String>,
+    /// Notes only this copy's undo history refers to ([`WordView::hold_note`]).
+    held_notes: Vec<(crate::NoteKind, String)>,
     /// Whose edits these are, for the tracked changes they make (see `track`).
     pub(crate) author: String,
     /// The tracked changes made here with no name to sign them, by id, lowest first, until there's
@@ -1044,6 +1046,7 @@ impl WordView {
             collab_extra: Vec::new(),
             comments: None,
             external_steps: Vec::new(),
+            held_notes: Vec::new(),
             author: String::new(),
             unsigned: Default::default(),
             now: None,

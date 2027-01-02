@@ -362,6 +362,53 @@ fn what_needs_a_part_that_is_gone_is_passed_over() {
     assert!(!room.views[0].undo());
 }
 
+/// The file keeps the chart while its slide is there.
+#[test]
+fn a_chart_deleted_from_a_slide_comes_back() {
+    let mut v = deck();
+    v.set_active(1);
+    let chart = v.insert_chart(ChartKind::Column, ChartGrouping::Standard);
+    let mut v = SlidesView::open(&v.save().unwrap()).unwrap();
+    let was = looks(&v);
+    let [a, b] = ids(&v);
+    put(&mut v, 1, a, 5, " mine");
+    v.move_frames(&mut FixedMeasurer::default(), &[chart], 9.0, 9.0);
+    v.move_slide(1, 2);
+    v.set_active(2);
+    v.select_frames(vec![chart]);
+    v.delete_frames();
+    put(&mut v, 2, b, 5, " too");
+    let mut room = share(v, 2);
+    assert!(undo_all(&mut room) >= 4);
+    for v in &mut room.views {
+        alike(&looks(v), &was, "undone");
+        alike(&looks(&SlidesView::open(&v.save().unwrap()).unwrap()), &was, "saved");
+    }
+}
+
+/// A new slide's notes name its part, which what's done to it after goes by.
+#[test]
+fn changes_after_a_new_slides_notes_can_be_redone() {
+    let mut v = deck();
+    v.add_slide(0, None);
+    v.set_notes(1, "New");
+    text_box(&mut v, 1, "Here");
+    v.toggle_hidden(&[1]);
+    let made = looks(&v);
+    let mut n = 0;
+    while v.undo() {
+        n += 1;
+    }
+    let mut room = share(v, 2);
+    for _ in 0..n {
+        assert!(room.views[0].redo());
+        assert_eq!(room.views[0].undo_stays(), Stays::Nothing);
+        room.sync();
+        agree(&room);
+    }
+    alike(&looks(&room.views[1]), &made, "redone");
+}
+
 /// The steps before it say where slides were with it there.
 #[test]
 fn passing_one_over_keeps_the_places_of_what_came_before() {

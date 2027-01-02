@@ -179,7 +179,8 @@ try {
   const undone = await all(deck, 'undo')
   check('in a presentation the person’s slide and shapes go back, and the agent’s slide stays', undone >= 3 && (await slides()).length === first.length + 1 && (await slides())[0] === first[0], JSON.stringify([undone, first, made, await slides()]))
   await all(deck, 'redo')
-  check('and come again', (await slides()).length === made.length + 1 && made.every((n, i) => n === made[i]), JSON.stringify(await slides()))
+  const again = await slides()
+  check('and come again', again.length === made.length + 1 && made.every((n, i) => n === again[i]), JSON.stringify([made, again]))
 
   // ── A workbook
   await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('xlsx'))

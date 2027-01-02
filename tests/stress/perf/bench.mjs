@@ -682,7 +682,7 @@ try {
     })
     const { mainThread, ...rest } = stats
     console.log(JSON.stringify({ type, file, appMs, ...rest, mainThread: summarizeMainThread({ total: mainThread }), errors: logs, failures }, null, 2))
-  } else if (type === 'join') {
+  } else if (type === 'agent-join') {
     // The first agent joining a document someone has worked in: it's opened again from its own bytes, as every
     // copy opens it, and takes their undo history along. Builds from before that start without it, and
     // `undone` says how much of it is there.

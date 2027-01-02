@@ -715,7 +715,7 @@ pub fn take<V: Shared>(v: &mut V) -> Option<Value> {
         let Some(p) = r.pending.front_mut() else { break };
         let steps = p.applied.as_deref().unwrap_or_default();
         let steps: Vec<Value> = steps.iter().map(|s| v.send_step(s)).collect();
-        r.held = still_held(&r.held, &steps);
+        r.held = still_held(&r.held, steps.iter().chain([&p.extra]));
         r.media.extend(r.held.iter().cloned());
         let media = send_media(v.doc(), &mut r.media, None);
         r.media.retain(|id| !r.held.contains(id));
@@ -794,7 +794,7 @@ pub fn unsent<V: Shared>(v: &mut V) -> Value {
     let mut known = r.media.clone();
     if !r.held.is_empty() {
         let waiting: Vec<Value> = r.pending.iter().flat_map(|p| p.applied.iter().flatten()).map(|s| v.send_step(s)).collect();
-        known.extend(still_held(&r.held, &waiting));
+        known.extend(still_held(&r.held, waiting.iter().chain(r.pending.iter().map(|p| &p.extra))));
     }
     let mut media = send_media(v.doc(), &mut known, None);
     let mut out = Vec::new();
@@ -2119,12 +2119,12 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:016x}", std::hash::Hasher::finish(&hash))
 }
 
-/// The pictures `held` that none of `steps`, as sent, shows.
-fn still_held(held: &HashSet<String>, steps: &[Value]) -> HashSet<String> {
+/// The pictures `held` that nothing of what's `sent` shows.
+fn still_held<'a>(held: &HashSet<String>, sent: impl Iterator<Item = &'a Value>) -> HashSet<String> {
     if held.is_empty() {
         return HashSet::new();
     }
-    let sent: Vec<String> = steps.iter().map(Value::to_string).collect();
+    let sent: Vec<String> = sent.map(Value::to_string).collect();
     held.iter().filter(|id| !sent.iter().any(|s| s.contains(*id))).cloned().collect()
 }
 

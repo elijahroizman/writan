@@ -760,6 +760,11 @@ impl WordView {
     fn step_back(&mut self, undo: bool) -> Option<bool> {
         self.caret_near = None;
         let e = if undo { self.history.undo() } else { self.history.redo() }?;
+        if e.stuck {
+            self.undo_stays = Stays::Unable;
+            self.history.undone_or_redone(undo, Vec::new());
+            return Some(false);
+        }
         let (outside, mut steps): (Vec<WStep>, Vec<WStep>) = e.steps.iter().cloned().partition(|s| matches!(s, WStep::External(_)));
         if undo {
             steps = steps.iter().rev().map(WStep::inverse).collect();
@@ -769,10 +774,6 @@ impl WordView {
         if self.replica.is_some() || self.history.is_mixed(&e) {
             if !steps.is_empty() {
                 let whole = e.undoes.is_some();
-                if e.stuck {
-                    self.undo_stays = Stays::Unable;
-                    steps.clear();
-                }
                 let done = collab::undoing(self, e.undoes.clone(), |v| v.shared_replay(steps.clone(), whole));
                 let same = |(a, b): (&WStep, &WStep)| matches!((a, b), (WStep::Text(_, a), WStep::Text(_, b)) if a.container == b.container && a.index == b.index && a.inserted == b.inserted);
                 if done.iter().any(super::drawing_edit::restores_picture) {

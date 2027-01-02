@@ -470,6 +470,91 @@ fn what_goes_back_fits_offices_formats() {
     office_engine::testing::fits_office("redone.docx", &room.views[1].save().unwrap());
 }
 
+/// Nobody gets to see a comment that was deleted before they joined, unless undo brings it back.
+#[test]
+fn a_deleted_comment_is_sent_only_once_it_is_back() {
+    let mut v = document(&["One two three", "Second"]);
+    let add = |v: &mut WordView, on: serde_json::Value, text: &str| {
+        let mut op = serde_json::json!({ "do": "add", "author": "Ada", "date": "2027-01-01T00:00:00Z", "text": text });
+        op.as_object_mut().unwrap().extend(on.as_object().unwrap().clone());
+        on_comment(v, op, "delete")
+    };
+    let id = add(&mut v, serde_json::json!({ "at": { "path": [0], "start": 4, "end": 7 } }), "SECRET");
+    add(&mut v, serde_json::json!({ "root": id }), "ANSWER");
+    on_comment(&mut v, serde_json::json!({ "do": "delete", "id": id }), "restore");
+    let mut room = share(v, 2);
+    room.sync();
+    // Its text moves meanwhile.
+    put(&mut room.views[1], 0, 0, "Well, ");
+    room.sync();
+    assert!(!serde_json::to_string(&room.had).unwrap().contains("SECRET"));
+    assert!(!room.views[0].collab_unsent().to_string().contains("SECRET"));
+    assert!(remarks(&room.views[1]).is_empty());
+    assert!(step(&mut room, true));
+    assert_eq!(remarks(&room.views[1]), ["SECRET", "ANSWER"]);
+    let on = |v: &WordView| v.comments().unwrap()[0]["text"].clone();
+    assert_eq!((on(&room.views[0]), on(&room.views[1])), ("two".into(), "two".into()));
+    assert!(step(&mut room, true));
+    assert_eq!(remarks(&room.views[1]), ["SECRET"]);
+    assert!(step(&mut room, true));
+    assert!(remarks(&room.views[1]).is_empty());
+    while step(&mut room, false) {}
+    assert!(remarks(&room.views[1]).is_empty());
+}
+
+/// What the file's own comment said is gone with it, so undoing its deletion goes on to the change before.
+#[test]
+fn a_files_comment_that_was_deleted_is_passed_over() {
+    let mut v = document(&["One", "Two"]);
+    put(&mut v, 0, 3, " mine");
+    v.record_external(serde_json::json!({ "undo": { "do": "restore", "id": "0" }, "redo": { "do": "delete", "id": "0" } }).to_string());
+    let mut room = share(v, 2);
+    assert!(step(&mut room, true));
+    assert_eq!(room.views[0].undo_stays(), Stays::Unable);
+    assert!(room.views[0].take_external_steps().is_empty());
+    assert_eq!(agree(&room), ["One", "Two"]);
+    assert!(!room.views[0].undo());
+}
+
+/// The others get a note that was deleted before they joined only with the text that refers to it, and with its picture.
+#[test]
+fn a_deleted_note_is_sent_only_once_it_is_back() {
+    let mut host = office_engine::measure::FixedMeasurer::default();
+    let mut v = document(&["One two", "Three"]);
+    select(&mut v, 0, 3, 3);
+    v.insert_note(&mut host, NoteKind::Footnote);
+    v.insert_text("SECRET");
+    v.insert_image(PNG.to_vec(), "image/png", 10.0, 10.0);
+    v.exit_header_footer();
+    v.delete_blocks(&[], 0, 0).unwrap();
+    let mut room = share(v, 2);
+    put(&mut room.views[0], 0, 5, " four");
+    room.sync();
+    assert!(!serde_json::to_string(&room.had).unwrap().contains("SECRET"));
+    while !says(&room.views[0])[0].starts_with("One") {
+        assert!(room.views[0].undo());
+    }
+    room.sync();
+    agree(&room);
+    assert!(serde_json::to_string(&room.had).unwrap().contains("SECRET"));
+    for v in &mut room.views {
+        let back = WordView::open(&v.save().unwrap()).unwrap();
+        let note = back.stories().find(|s| matches!(s, StoryId::Note(_))).unwrap();
+        let Block::Paragraph(p) = &back.blocks(note)[0] else { panic!() };
+        assert!(text::flat(p).text.contains("SECRET"));
+        let image = p.content.iter().find_map(|i| if let office_core::model::Inline::Image(i) = i { Some(i) } else { None }).unwrap();
+        assert_eq!(&*back.doc.media_bytes(&image.media).unwrap(), PNG);
+    }
+    undo_all(&mut room);
+    assert_eq!(agree(&room), ["One two", "Three"]);
+    while room.views[0].redo() {
+        assert_eq!(room.views[0].undo_stays(), Stays::Nothing);
+        room.sync();
+        agree(&room);
+    }
+    assert_eq!(agree(&room), ["Three four"]);
+}
+
 /// Whatever a person did before, and whoever does what after, undoing and redoing all of it leaves every copy alike, every word
 /// the others wrote, and none of the person's that it doesn't say stays.
 #[test]

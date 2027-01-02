@@ -333,6 +333,142 @@ fn charts_and_pictures_go_back() {
     assert_eq!((looks(&room.views[1]), places(&room.views[1]), chart(&room.views[1])), made);
 }
 
+/// A workbook whose file has three charts.
+fn charted() -> SheetsView {
+    let mut v = book();
+    for kind in [ChartKind::Column, ChartKind::Line, ChartKind::Pie] {
+        v.add_chart(0, range("A1:A2"), kind).unwrap();
+    }
+    open(&mut v)
+}
+
+/// What every chart refers to, in the file too, and where it is.
+fn chart_refs(v: &SheetsView) -> Vec<String> {
+    let charts = v.sheets().iter().flat_map(|s| &s.charts);
+    charts.map(|c| format!("{:?} {:?} {:?}", c.kind, c.anchor.from, c.refs().collect::<std::collections::BTreeSet<_>>())).collect()
+}
+
+/// Rows and columns that came or went on a sheet with charts, which refer to their cells.
+#[test]
+fn rows_go_back_beside_charts() {
+    let row_in = |v: &mut SheetsView| v.shift_rows(0, 0, 1);
+    let row_out = |v: &mut SheetsView| v.shift_rows(0, 1, -1);
+    let col_in = |v: &mut SheetsView| v.shift_cols(0, 0, 1);
+    let new_chart = |v: &mut SheetsView| {
+        v.add_chart(0, range("A1:A2"), ChartKind::Column).unwrap();
+        v.shift_rows(0, 0, 1);
+        v.move_chart(0, 0, 50.0, 60.0, 300.0, 200.0);
+    };
+    let both = |v: &mut SheetsView| {
+        v.move_chart(0, 1, 50.0, 60.0, 300.0, 200.0);
+        v.shift_rows(0, 0, 2);
+        v.shift_rows(0, 3, -1);
+    };
+    type Case<'a> = (&'a str, fn() -> SheetsView, &'a dyn Fn(&mut SheetsView));
+    let cases: [Case; 6] = [
+        ("a row in", charted, &row_in),
+        ("a row out", charted, &row_out),
+        ("a column in", charted, &col_in),
+        ("a new chart, then a row", book, &new_chart),
+        ("a chart moved, then rows", charted, &both),
+        ("pictures too", || drawn().0, &row_in),
+    ];
+    for (name, make, edit) in cases {
+        let mut v = make();
+        let was = (looks(&v), chart_refs(&v));
+        edit(&mut v);
+        let made = (looks(&v), chart_refs(&v));
+        let mut room = share(v, 2);
+        assert!(undo_all(&mut room, name) > 0, "{name}");
+        for v in &mut room.views {
+            assert_eq!((looks(v), chart_refs(v)), was, "{name}");
+            let back = open(v);
+            assert_eq!((looks(&back), chart_refs(&back)), was, "{name}, saved");
+        }
+        while room.views[0].redo() {}
+        room.sync();
+        agree(&room);
+        for v in &mut room.views {
+            assert_eq!(looks(v), made.0, "{name}");
+            assert_eq!(chart_refs(&open(v)).len(), made.1.len(), "{name}, saved");
+        }
+    }
+}
+
+/// Only the deletion stays: what was done before it, also to the chart that's gone, is passed over or goes back.
+#[test]
+fn a_deleted_chart_stops_nothing_else() {
+    let mut v = charted();
+    v.set_input(0, at("D1"), "first");
+    v.move_chart(0, 2, 50.0, 60.0, 300.0, 200.0);
+    v.shift_rows(0, 0, 1);
+    v.move_chart(0, 0, 70.0, 60.0, 300.0, 200.0);
+    v.delete_chart(0, 0);
+    v.set_input(0, at("D2"), "last");
+    let was = charted();
+    let mut room = share(v, 2);
+    let mut unable = 0;
+    while room.views[0].undo() {
+        assert_ne!(room.views[0].undo_stays(), Stays::All);
+        unable += usize::from(room.views[0].undo_stays() == Stays::Unable);
+        room.sync();
+        agree(&room);
+    }
+    assert_eq!(unable, 1);
+    for v in &room.views {
+        assert_eq!(chart_refs(v), chart_refs(&was)[1..]);
+        assert!(!looks(v).concat().contains("first") && !looks(v).concat().contains("last"));
+    }
+}
+
+/// Rows that a table or another sheet's formula is about, there and back again, when nobody has changed anything since.
+#[test]
+fn rows_in_tables_and_formulas_come_again() {
+    let tabled = || {
+        let mut v = book();
+        v.create_table(0, range("A1:B3")).unwrap();
+        open(&mut v)
+    };
+    let referred = || {
+        let mut v = book();
+        v.add_sheet();
+        v.set_input(1, at("A1"), "=Sheet1!A2");
+        open(&mut v)
+    };
+    for (name, make) in [("table", &tabled as &dyn Fn() -> SheetsView), ("formula", &referred)] {
+        for (at, n) in [(1, 1), (1, -1), (0, 1)] {
+            let mut v = make();
+            let was = looks(&v);
+            v.shift_rows(0, at, n);
+            let made = looks(&v);
+            let mut room = share(v, 2);
+            undo_all(&mut room, name);
+            assert_eq!(agree(&room), was, "{name} {at} {n}");
+            assert!(room.views[0].redo(), "{name} {at} {n}: {:?}", room.views[0].undo_stays());
+            room.sync();
+            assert_eq!(agree(&room), made, "{name} {at} {n}");
+        }
+    }
+}
+
+/// The one who joined changed nothing and left again, so it all goes back as if nobody had come.
+#[test]
+fn it_goes_back_alone_after_sharing_ends() {
+    for (name, edit) in EDITS {
+        let mut v = book();
+        let was = looks(&v);
+        edit(&mut v);
+        let made = looks(&v);
+        let mut v = share(v, 2).views.remove(0);
+        v.collab_stop();
+        while v.undo() {}
+        assert_eq!((looks(&v), v.undo_stays()), (was.clone(), Stays::Nothing), "{name}");
+        assert_eq!(looks(&open(&mut v)), was, "{name}");
+        while v.redo() {}
+        assert_eq!(looks(&v), made, "{name}");
+    }
+}
+
 /// Saving without it takes all of a file's chart that Writan doesn't read away.
 #[test]
 fn a_files_chart_that_was_deleted_stays_deleted() {

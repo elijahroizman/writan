@@ -439,6 +439,7 @@ impl WordView {
             self.undo_stays = self.undo_stays.max(if done.is_empty() { Stays::All } else { Stays::Some });
         }
         if !done.is_empty() {
+            self.send_held_notes(&done);
             self.shared_made(&done);
             self.undid();
         }
