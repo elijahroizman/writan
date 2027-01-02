@@ -12,6 +12,11 @@ const DRAW_MS = 100
 /** By version id, whether it has the text, or null for one that couldn't be read. */
 type Found = Map<string, boolean | null>
 
+async function look(path: string, id: string, query: string, signal: AbortSignal) {
+  const { versionHas } = await import('../engine/word/versions')
+  return versionHas(await readVersion(path, id), query, signal)
+}
+
 /**
  * Looks for `query` in `versions`, newest first, one file in memory at a time. It stops when the
  * text changes or the panel closes. A version added or renamed meanwhile doesn't start it over.
@@ -22,7 +27,13 @@ export function useVersionSearch(path: string | null, versions: FileVersion[] | 
   const known = useRef(shown)
 
   useEffect(() => {
-    if (!path || !versions || !query) return
+    if (!path || !versions) return
+    // The same text typed again after is a new search.
+    if (!query) {
+      known.current = { query, found: new Map() }
+      setShown(known.current)
+      return
+    }
     const again = known.current.query === query
     if (!again) known.current = { query, found: new Map() }
     const { found } = known.current
@@ -31,24 +42,24 @@ export function useVersionSearch(path: string | null, versions: FileVersion[] | 
     if (!left.length) return draw()
     const stop = new AbortController()
     const search = async () => {
-      const { versionHas } = await import('../engine/word/versions')
       let any = [...found.values()].includes(true)
-      let drawn = 0
+      let undrawn = false
+      let drawn = -Infinity
       for (const v of left) {
-        const has = await readVersion(path, v.id)
-          .then((bytes) => versionHas(bytes, query, stop.signal))
-          .catch((err) => {
-            if (!stop.signal.aborted) console.warn('version search', err)
-            return null
-          })
+        const has = await look(path, v.id, query, stop.signal).catch((err) => {
+          if (!stop.signal.aborted) console.warn('version search', err)
+          return null
+        })
         if (stop.signal.aborted) return
         found.set(v.id, has)
         if (has && !any) onNewest(v.id)
-        if (v === left[left.length - 1] || (has && (!any || performance.now() - drawn > DRAW_MS))) {
+        any ||= !!has
+        undrawn ||= !!has
+        if (v === left[left.length - 1] || (undrawn && performance.now() - drawn > DRAW_MS)) {
+          undrawn = false
           drawn = performance.now()
           draw()
         }
-        any ||= !!has
       }
     }
     const timer = setTimeout(() => void search(), again ? 0 : TYPING_MS)

@@ -42,7 +42,7 @@ export function VersionHistory() {
   const versionOf = useRef(new WeakMap<Uint8Array, string>())
   const dialogRef = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
-  // Another version was picked, or one is being named, since the text was typed: a search leaves it there.
+  // A version was picked, or something is being done with it, since the text was typed: a search leaves it there.
   const stay = useRef(false)
   const path = tab?.path ?? null
 
@@ -68,8 +68,8 @@ export function VersionHistory() {
   }, [tabId, tab, close])
 
   useEffect(() => {
-    if (renaming) stay.current = true
-  }, [renaming])
+    if (renaming || menu) stay.current = true
+  }, [renaming, menu])
 
   const jump = useCallback((id: string) => {
     if (!stay.current) setSelected(id)
@@ -163,6 +163,7 @@ export function VersionHistory() {
 
   const restore = async () => {
     if (!version) return
+    stay.current = true
     const bytes = await readVersion(path, version.id).catch((err) => platform.showError(String((err as Error)?.message ?? err), 'Couldn’t read this version'))
     if (!bytes) return
     if (await losesMacros(bytes, path)) {

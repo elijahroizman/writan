@@ -824,4 +824,34 @@ mod tests {
         }
         assert!(!version_has(&saved, "in a comment").unwrap());
     }
+
+    #[test]
+    fn searching_a_version_leaves_out_what_it_doesnt_show() {
+        let bytes = doc(&para("In the body"), &para("In the header"));
+        let mut host = FixedMeasurer::default();
+        let mut v = WordView::open(&bytes).unwrap();
+        v.layout(&mut host);
+        select(&mut v, 0, 11, 11);
+        assert!(v.insert_note(&mut host, NoteKind::Footnote));
+        v.insert_text("In a note");
+        let saved = v.save().unwrap();
+        assert!(version_has(&saved, "in a note").unwrap());
+        // The file keeps a note it was opened with after the note's reference is deleted.
+        let mut v = WordView::open(&saved).unwrap();
+        select(&mut v, 0, 11, 14);
+        v.backspace(false);
+        let saved = v.save().unwrap();
+        let pkg = office_core::opc::Package::read(&saved).unwrap();
+        assert!(String::from_utf8_lossy(pkg.part("word/footnotes.xml").unwrap()).contains("In a note"));
+        assert!(!version_has(&saved, "in a note").unwrap());
+
+        // It keeps headers it has no pages for too.
+        assert!(version_has(&bytes, "in the header").unwrap());
+        for slot in ["first", "even"] {
+            let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+            let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+            pkg.replace("word/document.xml", xml.replace(r#"w:type="default""#, &format!(r#"w:type="{slot}""#)).into_bytes()).unwrap();
+            assert!(!version_has(&pkg.to_bytes().unwrap(), "in the header").unwrap(), "{slot}");
+        }
+    }
 }

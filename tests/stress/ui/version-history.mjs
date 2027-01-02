@@ -196,8 +196,28 @@ try {
   await find.fill('no such words')
   await says('Not in any version. 1 couldn’t be read.')
   assert.deepEqual(await marked(), [])
+  // In the smallest window too, the note fits.
+  await page.setViewportSize({ width: 480, height: 360 })
+  const [needs, has] = await dialog.locator('.vh-head').evaluate((el) => [el.scrollWidth, el.clientWidth])
+  assert.ok(needs <= has, `the header is ${needs - has} px too wide`)
+  await page.setViewportSize({ width: 1400, height: 900 })
   await find.fill('')
   await page.waitForFunction(() => document.querySelector('.vh-found').textContent === '')
+
+  // The same text again is a new search.
+  await find.fill('budget')
+  await says('In 2 versions')
+  assert.equal(await at(), '3')
+  await slider.focus()
+  await page.keyboard.press('Home')
+  assert.equal(await at(), '1')
+  await find.fill('')
+  await find.fill('budget')
+  await page.waitForFunction(() => document.querySelector('[role=slider]').getAttribute('aria-valuenow') === '3')
+  await says('In 2 versions')
+  await find.fill('')
+  await slider.focus()
+  await page.keyboard.press('End')
 
   // Other text stops the search for the last, results show as they come, and picking a version
   // meanwhile keeps the timeline there.
@@ -211,6 +231,16 @@ try {
   assert.equal(await note.textContent(), 'Searching…')
   await says('In 2 versions. 1 couldn’t be read.')
   assert.equal(await at(), '6')
+
+  // So does opening a version's menu, whose commands are for that version.
+  await find.fill('')
+  await find.fill('budget')
+  await dialog.getByRole('button', { name: 'More' }).click()
+  await says('In 2 versions. 1 couldn’t be read.')
+  assert.equal(await at(), '6')
+  await page.keyboard.press('Escape')
+  await page.getByRole('menu').waitFor({ state: 'detached' })
+
   const reads = () => page.evaluate(() => window.__history.reads)
   const before = await reads()
   await find.fill('draft')

@@ -20,7 +20,7 @@ use super::resolve::emu_px;
 use super::section_edit::{ends_section, set_section_end};
 use super::state::ImageState;
 use super::{StoryId, WStep, WordView};
-use crate::{word, word_mut, ListKind, StoryKind};
+use crate::{word, word_mut, ListKind, NoteKind, StoryKind};
 
 /// The resolver also removes move boundaries and repairs table spans. Neither appears
 /// in the list of revisions. Keep those blocks in its input even at the edges of a story.
@@ -2279,11 +2279,43 @@ impl WordView {
         out
     }
 
+    /// The body, and the headers, footers and notes it shows. A file also keeps ones nothing uses any
+    /// more, such as a note whose reference was deleted.
+    fn shown_stories(&self) -> Vec<StoryId> {
+        let mut out = vec![StoryId::Body];
+        let sections = crate::sections(&self.doc);
+        for kind in [StoryKind::Header, StoryKind::Footer] {
+            // A section without its own uses those of the one before it.
+            let mut linked: Vec<(String, usize)> = Vec::new();
+            for s in &sections {
+                for (slot, i) in super::paginate::section_stories(&self.doc, s, kind) {
+                    linked.retain(|(other, _)| *other != slot);
+                    linked.push((slot, i));
+                }
+                for (slot, i) in &linked {
+                    let used = match slot.as_str() {
+                        "first" => s.title_page,
+                        "even" => self.extras.even_headers,
+                        _ => true,
+                    };
+                    if used && !out.contains(&StoryId::Story(*i)) {
+                        out.push(StoryId::Story(*i));
+                    }
+                }
+            }
+        }
+        for kind in [NoteKind::Footnote, NoteKind::Endnote] {
+            let ids = super::notes::referenced(self.blocks(StoryId::Body), kind);
+            out.extend(ids.iter().filter_map(|id| self.note_index(kind, id)).map(StoryId::Note));
+        }
+        out
+    }
+
     /// Whether [`WordView::find`] would come upon `query` in any part of the document: the body, a
     /// header, footer or note, or a text box in one of them.
     pub fn has_text(&mut self, query: &str) -> bool {
         let has = |blocks: &[Block]| super::history::body_paras(blocks).iter().any(|(_, p)| !matches_in(p, query, false, false).is_empty());
-        let stories: Vec<StoryId> = self.stories().collect();
+        let stories = self.shown_stories();
         if stories.iter().any(|&story| has(self.blocks(story))) {
             return true;
         }
