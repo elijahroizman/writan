@@ -18,7 +18,9 @@ fn range(cells: &str) -> Range {
 
 /// A list with one rule on `on`.
 fn rule(on: &str, rank: i64, kind: &str, dxf: usize, inside: &str) -> String {
-    format!(r#"<conditionalFormatting sqref="{on}"><cfRule type="{kind}" dxfId="{dxf}" priority="{rank}">{inside}</cfRule></conditionalFormatting>"#)
+    format!(
+        r#"<conditionalFormatting sqref="{on}"><cfRule type="{kind}" dxfId="{dxf}" priority="{rank}">{inside}</cfRule></conditionalFormatting>"#
+    )
 }
 
 /// A rule with a formula.
@@ -330,10 +332,11 @@ fn random_joins_change_no_cells_look() {
 
 /// Two copies of a rule in three pieces, of which the first joins them while the second does something.
 fn both(meanwhile: impl Fn(&mut SheetsView), check: impl Fn(&[SheetsView], usize)) {
-    let bytes = book(&(when("A1:D4", 1, 0, "A1>$B1") + &when("A5:D5", 2, 2, "A5>$B5") + &when("A6:D9", 4, 0, "A6>$B6")
-        + &above("F1:F12", 3, 1, 3)))
-        .save()
-        .unwrap();
+    let bytes = book(
+        &(when("A1:D4", 1, 0, "A1>$B1") + &when("A5:D5", 2, 2, "A5>$B5") + &when("A6:D9", 4, 0, "A6>$B6") + &above("F1:F12", 3, 1, 3)),
+    )
+    .save()
+    .unwrap();
     for first in [0, 1] {
         let mut room = TestRoom::from_views((0..2).map(|_| SheetsView::open(&bytes, "Book.xlsx").unwrap()).collect());
         assert_eq!(join_all(&mut room.views[0]), 1);
