@@ -693,9 +693,15 @@ impl SheetsDoc {
         json(&self.view.cell_info(sheet, CellRef::new(row, col)))
     }
 
-    /// For the layout check: `{ numbers, broken }` on a sheet, each `[[row, col, text], …]`:
-    /// text that reads as a number, and formulas that refer to a cell that's gone. At most
-    /// `limit` of each.
+    /// The formula a table that ends right above `first` puts in a cell as it takes in the rows from there to it, if it does.
+    #[wasm_bindgen(js_name = formulaUnder)]
+    pub fn formula_under(&self, sheet: usize, row: u32, col: u32, first: u32) -> Option<String> {
+        self.view.formula_under(sheet, CellRef::new(row, col), first)
+    }
+
+    /// For the layout check: `{ numbers, broken, typed }` on a sheet, each `[[row, col, text], …]`:
+    /// text that reads as a number, formulas that refer to a cell that's gone, and numbers typed in
+    /// among matching formulas, which also have the formula that would be there. At most `limit` of each.
     #[wasm_bindgen(js_name = checkCells)]
     pub fn check_cells(&self, sheet: usize, limit: usize) -> String {
         json(&self.view.check_cells(sheet, limit))

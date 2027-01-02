@@ -28,6 +28,8 @@ You can keep typing while an agent works. Agents are told to stay out of where o
 
 If you [share the document](sharing.md), everyone sees your agent as yours, such as "Ada's Claude". When a guest's agent wants to join, the person sharing is asked to let it in.
 
+In a workbook, an agent can't type a value over a formula by accident. Writan refuses, tells it which formulas it would replace, and lets it through only if it confirms.
+
 ## Undo an agent's edits
 
 Your own undo doesn't touch an agent's edits. Once an agent has changed something, an undo button appears in the title bar:

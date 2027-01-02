@@ -15,6 +15,7 @@ export type ProblemKind =
   | 'empty-heading'
   | 'number-as-text'
   | 'broken-reference'
+  | 'typed-number'
   | 'title-style'
   | 'covered-cells'
 

@@ -1534,6 +1534,39 @@ try {
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
+  } else if (type === 'xlsx-check') {
+    // The layout check of a sales list: the first one, from the click to what it found, and then
+    // what looking through the cells takes, as the list does again after each edit.
+    await open(page, target ?? `${root}generated/excel-sheet.xlsx`)
+    await page.waitForSelector('.sg-cells > *')
+    const section = page.locator('.view[data-active=true] section').filter({ has: page.locator('.section-title', { hasText: /^Check$/ }) })
+    await section.scrollIntoViewIfNeeded()
+    await resetProbe(page)
+    const listMs = await section.evaluate((el) => new Promise((resolve) => {
+      const button = [...el.querySelectorAll('button')].find((b) => b.textContent.includes('Check layout'))
+      const t = performance.now()
+      new MutationObserver((_, seen) => {
+        if (!el.querySelector('.check-list, .ed-empty')) return
+        seen.disconnect()
+        resolve(performance.now() - t)
+      }).observe(el, { childList: true, subtree: true })
+      button.click()
+    }))
+    const list = await finishProbe(page)
+    const cells = await page.evaluate(async () => {
+      const e = window.__sheets
+      return window.__perfProbe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 15; i++) {
+          const t = performance.now()
+          e.sheets.forEach((_, s) => e.doc.checkCells(s, 50))
+          runs.push(performance.now() - t)
+          await new Promise((r) => setTimeout(r, 0))
+        }
+        return runs.sort((a, b) => a - b)[7]
+      })
+    })
+    console.log(JSON.stringify({ type, listMs, cellsMs: cells.result, mainThread: summarizeMainThread({ list, cells: cells.mainThread }), errors: logs, failures }))
   } else if (type === 'xlsx-arrays') {
     // Formulas typed beside a list that fill as many cells as they need: sorted, filtered, its
     // different values and a total for each. Then an edit to the list, which each works out

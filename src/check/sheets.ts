@@ -1,6 +1,6 @@
 // The layout check for a workbook: numbers stored as text, which sums and sorting skip,
-// formulas that refer to a cell that's gone (#REF!), and charts on top of filled cells. The engine
-// finds them.
+// formulas that refer to a cell that's gone (#REF!), numbers typed in among matching formulas, and
+// charts on top of filled cells. The engine finds them.
 
 import { columnName, type SheetsEngine } from '../engine/sheets/engine'
 import type { Problem } from './types'
@@ -12,7 +12,7 @@ export function checkSheets(e: SheetsEngine): Problem[] {
   const problems: Problem[] = []
   e.sheets.forEach((sheet, s) => {
     if (sheet.hidden) return
-    const found = JSON.parse(e.doc.checkCells(s, LIMIT)) as { numbers: [number, number, string][]; broken: [number, number, string][] }
+    const found = JSON.parse(e.doc.checkCells(s, LIMIT)) as { numbers: [number, number, string][]; broken: [number, number, string][]; typed: [number, number, string, string][] }
     const where = (row: number, col: number) => `${/^[A-Za-z_][\w.]*$/.test(sheet.name) ? sheet.name : `'${sheet.name.replace(/'/g, "''")}'`}!${columnName(col)}${row + 1}`
     for (const [row, col, text] of found.numbers) {
       problems.push({
@@ -36,6 +36,15 @@ export function checkSheets(e: SheetsEngine): Problem[] {
         kind: 'broken-reference',
         where: where(row, col),
         text: `${formula} refers to a cell that was deleted, so it shows #REF!. Point it at the cell it should use.`,
+        place: { sheet: s, row, col },
+      })
+    }
+    for (const [row, col, shown, formula] of found.typed) {
+      problems.push({
+        id: `typed-number:${s + 1}:${columnName(col)}${row + 1}`,
+        kind: 'typed-number',
+        where: where(row, col),
+        text: `${shown.trim()} is typed in among matching formulas, so it won’t update. Theirs would be ${formula} here.`,
         place: { sheet: s, row, col },
       })
     }
