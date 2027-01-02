@@ -367,15 +367,16 @@ export class Geometry {
     ]
   }
   /** The total rows that stay at the bottom of a view `h` pixels high, without its headings, that's scrolled to
-   * `top` and has `pinR` rows frozen: those further down, of tables whose rows are in view. None that would leave no
-   * room to scroll in. `keep` is a row that's held wherever the view is. */
-  heldTotals(top: number, h: number, zoom: number, pinR: number, keep: number | null = null): HeldTotal[] {
+   * `top` and `left` with some rows and columns frozen: those further down, of tables whose cells are in view. None
+   * that would leave no room to scroll in. `keep` is a row that's held wherever the view is. */
+  heldTotals({ top, left, w, h }: { top: number; left: number; w: number; h: number }, zoom: number, [pinR, pinC]: [number, number], keep: number | null = null): HeldTotal[] {
     const out: HeldTotal[] = []
     this.info.totals?.forEach((t, index) => {
       const size = this.totalSize(t, h, zoom, pinR, t.row === keep)
       if (!size) return
       const { height, highest, end } = size
-      if (t.row !== keep && (end <= top + h + 0.5 || highest >= top + h)) return
+      const seen = this.x(Math.min(t.c1 + 1, pinC)) > this.x(t.c0) || (this.x(t.c1 + 1) * zoom > left + this.x(pinC) * zoom && this.x(Math.max(t.c0, pinC)) * zoom < left + w)
+      if (t.row !== keep && (!seen || end <= top + h + 0.5 || highest >= top + h)) return
       out.push({ ...t, index, height, highest, end, top: Math.min(end - height, Math.max(highest, top + h - height)) })
     })
     return out

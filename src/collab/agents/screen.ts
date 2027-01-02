@@ -192,7 +192,7 @@ async function cellsShot(tab: string, shown: SheetsEngine, e: SheetsEngine, args
     const [rows, cols] = g.pinned(scrollEl.clientWidth, scrollEl.clientHeight, z)
     const open = { x: client.x + HEAD_W, y: client.y + HEAD_H, width: client.width - HEAD_W, height: client.height - HEAD_H }
     const [pinW, pinH] = [g.x(cols) * z, g.y(rows) * z]
-    const totals = g.heldTotals(scrollEl.scrollTop, scrollEl.clientHeight - HEAD_H, z, rows)
+    const totals = g.heldTotals({ top: scrollEl.scrollTop, left: Math.abs(scrollEl.scrollLeft), w: scrollEl.clientWidth - HEAD_W, h: scrollEl.clientHeight - HEAD_H }, z, [rows, cols])
     const hidden = (x: number, y: number, w: number, h: number) =>
       totals.some((t) => (y + h) * z > t.top + 0.5 && y * z < t.top + t.height && x + w > g.x(t.c0) && x < g.x(t.c1 + 1))
     /** Where a box in grid pixels shows, or null while some of it is scrolled under a part that stays put. */

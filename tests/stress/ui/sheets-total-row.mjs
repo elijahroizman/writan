@@ -176,6 +176,55 @@ try {
   await settled(() => input(TOTAL, 2), (t) => t.startsWith('='))
   check('filling from it fills the real cells and keeps the view', (await input(TOTAL, 2)).startsWith('=') && (await scrolled()) === 1000, await input(TOTAL, 2))
 
+  // From rows and the total together it goes sideways only, and not up over the rows on the screen.
+  await run({ cmd: 'select', sheet: 0, anchor: [TOTAL - 4, 3], focus: [TOTAL, 3] })
+  await scrollTo(1000)
+  const corner = await strip.locator('.sg-fill-handle').boundingBox()
+  await page.mouse.move(corner.x + 2, corner.y + 2)
+  await page.mouse.down()
+  await page.mouse.move(corner.x + 20, corner.y - 60, { steps: 6 })
+  await frames()
+  const preview = await strip.locator('.sg-fill-preview').boundingBox()
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  check('a fill from it never goes up', preview && preview.height < 20 * 6, JSON.stringify(preview))
+
+  // Shift-click takes in all down to it, also when the pointer moves a little.
+  await select(60, 4)
+  await scrollTo(1000)
+  const last = await cellAt(TOTAL, 4, true)
+  await page.keyboard.down('Shift')
+  await page.mouse.move(last.x, last.y)
+  await page.mouse.down()
+  await page.mouse.move(last.x + 2, last.y)
+  await frames()
+  await page.mouse.up()
+  await page.keyboard.up('Shift')
+  const all = await page.evaluate(() => { const r = window.__sheets.range; return [r.r0, r.r1].join() })
+  check('Shift-click selects down to it', all === `60,${TOTAL}` && (await scrolled()) === 1000, `${all} ${await scrolled()}`)
+
+  // Clicking it puts in what's typed elsewhere.
+  await select(60, 2)
+  await page.keyboard.type('West')
+  await click(TOTAL, 4, true)
+  await frames()
+  check('a click on it ends typing elsewhere and keeps the view', (await input(60, 2)) === 'West' && (await focus()) === `${TOTAL},4` && (await scrolled()) === 1000, `${await focus()} ${await scrolled()}`)
+  await run({ cmd: 'undo' })
+
+  // The scrollbar is right above it, and at the edge again once it's in its place with its editor.
+  const bar = () => page.evaluate(() => document.querySelector('.overlay-scrollbar-x[data-shown]')?.getBoundingClientRect().bottom ?? null)
+  await scrollTo(1010)
+  await settled(bar, (b) => b !== null)
+  const above = await bar()
+  check('the scrollbar is above it', above !== null && above <= (await stripTop()) && above > (await stripTop()) - 12, `${above}`)
+  await click(TOTAL, 4, true, { clickCount: 2 })
+  await scrollTo(100000)
+  await settled(bar, (b) => b !== null)
+  const atEdge = await bar()
+  check('and at the edge when it isn’t held', atEdge !== null && atEdge > (await bottom()) - 12 && atEdge <= (await bottom()), `${atEdge} ${await bottom()}`)
+  await page.keyboard.press('Escape')
+  await scrollTo(1000)
+
   // Filtered: it's held over the rows that are left, and not when they all fit.
   await run({ cmd: 'setFilter', sheet: 0, row: 2, col: 2, off: ['North'] })
   await frames()
@@ -198,6 +247,13 @@ try {
   await frames()
   check('and the arrows go on into the other', (await focus()) === `${TOTAL},2` && (await scrolled()) === 1000, await focus())
   if (shots) await page.screenshot({ path: `${shots}/frozen.png` })
+  const low = await page.evaluate(([top, h]) => window.__sheets.geometryOf(0).rowAt(top + h - 10), [1000, height])
+  await select(low, 1)
+  await page.keyboard.type('over')
+  await frames()
+  const frozenEditor = await view.locator('.sg-editor').boundingBox()
+  check('a frozen cell typed in is over it too', await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest('.sg-editor'), [frozenEditor.x + 8, frozenEditor.y + frozenEditor.height / 2]))
+  await page.keyboard.press('Escape')
 
   // Zoomed, and in a window with no room for it.
   for (const way of ['in', 'out', 'out', 'out']) await view.getByRole('button', { name: new RegExp(`^Zoom ${way}`) }).click()
@@ -212,5 +268,10 @@ try {
   await scrollTo(700)
   check('a small window has it', (await strip.count()) === 1)
   if (shots) await page.screenshot({ path: `${shots}/small.png` })
+  await run({ cmd: 'columnWidth', sheet: 0, col: 1, px: 1200 })
+  await scrollTo(700, 100)
+  check('also when one column fills it', (await strip.count()) === 1 && (await strip.innerText()).includes('Total'))
+  await scrollTo(700, 100000)
+  check('and it’s gone once the table is out of view', (await strip.count()) === 0 && (await scroller.getAttribute('data-bar-above')) === null)
 
 } finally { await done(browser, logs) }

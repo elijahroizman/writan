@@ -238,6 +238,10 @@
   border-width: 1px 0 0;
 }
 
+.sg-pane.total.edge::after {
+  border-inline-end-width: 1px;
+}
+
 .sg-pane.total .sg-dropdown-list {
   top: auto;
   bottom: 100%;
@@ -252,6 +256,14 @@
 .sg-over > :is(.sg-fill-handle, .sg-dropdown, .sg-editor),
 .sg-over > .sg-rowhead {
   pointer-events: auto;
+}
+
+/* Over the columns frozen at the left. */
+.sg-pins > .sg-over {
+  position: sticky;
+  inset-inline-start: 46px;
+  z-index: 1;
+  pointer-events: none;
 }
 
 .sg-over.tools {

@@ -1872,11 +1872,10 @@ try {
           requestAnimationFrame(() => resolve(took))
         })
         observer.observe(heads, { childList: true })
-        requestAnimationFrame(() => {
-          from = performance.now()
-          box.scrollTop = top
-          box.dispatchEvent(new Event('scroll'))
-        })
+        // The grid answers a scroll in the frame after it, so this runs right before it does.
+        requestAnimationFrame(() => (from = performance.now()))
+        box.scrollTop = top
+        box.dispatchEvent(new Event('scroll'))
       })
       const through = (n, by) => probe.measure(async () => {
         const times = []
@@ -1885,7 +1884,10 @@ try {
       })
       const rowsPhase = await through(150, 60)
       const screens = await through(20, 900)
-      return { scrollStepMs: rowsPhase.result, scrollScreenMs: screens.result, held: box.querySelectorAll('.sg-held').length, phases: { rows: rowsPhase.mainThread, screens: screens.mainThread } }
+      // A build from before total rows were held has none.
+      const held = box.querySelectorAll('.sg-held').length
+      if (e.geometryOf(at).heldTotals && !held) throw Error('The total row isn’t held at the bottom')
+      return { scrollStepMs: rowsPhase.result, scrollScreenMs: screens.result, held, phases: { rows: rowsPhase.mainThread, screens: screens.mainThread } }
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }, null, 2))
