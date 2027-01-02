@@ -234,6 +234,11 @@ pub fn paragraph_text(bytes: &[u8], id: &str) -> office_core::Result<Option<Stri
     Ok(paragraph_in(bytes, id)?.and_then(|(v, path)| pos::para(v.blocks(StoryId::Body), &path).map(|p| text::flat(p).text)))
 }
 
+/// Whether the Word file `bytes` has `query` in it, as [`WordView::has_text`] looks for it.
+pub fn version_has(bytes: &[u8], query: &str) -> office_core::Result<bool> {
+    Ok(WordView::open(bytes)?.has_text(query))
+}
+
 /// Why a paragraph couldn't be restored.
 #[derive(Debug, PartialEq)]
 pub enum RestoreError {
@@ -628,10 +633,12 @@ fn for_each_para(blocks: &mut [Block], f: &mut dyn FnMut(&mut Paragraph)) {
 mod tests {
     use office_core::model::{Block, Body, Document, Paragraph};
     use office_core::{Compiler, Kind};
+    use office_engine::measure::FixedMeasurer;
     use office_engine::pos::{Path, Pos, Selection};
 
+    use super::super::drawing_tests::{anchored, at, boxed, doc, para, shape, BOX, OVER};
     use super::*;
-    use crate::Words;
+    use crate::{NoteKind, Words};
 
     fn doc_bytes(paras: &[&str]) -> Vec<u8> {
         let mut doc = Document::new(Kind::Word);
@@ -777,5 +784,44 @@ mod tests {
         set_id(p, &id);
         assert_eq!(now.restore_paragraph(&first, &id), Ok(true));
         assert_eq!(texts(&now), ["old"]);
+    }
+
+    #[test]
+    fn searching_a_version_matches_as_find_does() {
+        let (_, first, second, _) = two_versions();
+        assert!(version_has(&first, "open in MAY").unwrap());
+        assert!(!version_has(&second, "May").unwrap());
+        assert!(!version_has(&first, "").unwrap());
+        // Text runs over no paragraph's end, and a word can be part of another.
+        assert!(!version_has(&first, "Plan We").unwrap());
+        assert!(version_has(&first, "snack").unwrap());
+        assert!(version_has(b"not a Word file", "snack").is_err());
+
+        // Text struck out with tracking on isn't there to find.
+        let mut v = WordView::open(&first).unwrap();
+        v.set_tracking(true);
+        select(&mut v, 1, 0, 15);
+        v.backspace(false);
+        assert!(!version_has(&v.save().unwrap(), "May").unwrap());
+    }
+
+    #[test]
+    fn searching_a_version_looks_in_every_part_of_it() {
+        let text_box = anchored(OVER, &at(("column", 0), ("paragraph", 0)), (100, 50), &shape(BOX, &boxed(&para("In a box")), ""));
+        let mut v = WordView::open(&doc(&format!("{}{text_box}", para("In the body")), &para("In the header"))).unwrap();
+        let mut host = FixedMeasurer::default();
+        v.layout(&mut host);
+        v.set_selection(Selection::caret(Pos::new(Path::top(0), 11)));
+        assert!(v.insert_note(&mut host, NoteKind::Footnote));
+        v.insert_text("In a note");
+        v.exit_header_footer();
+        v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+        v.insert_table(2, 2);
+        v.insert_text("In a cell");
+        let saved = v.save().unwrap();
+        for text in ["in the body", "in the header", "in a note", "in a cell", "in a box"] {
+            assert!(version_has(&saved, text).unwrap(), "{text}");
+        }
+        assert!(!version_has(&saved, "in a comment").unwrap());
     }
 }

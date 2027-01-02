@@ -1,5 +1,5 @@
 import './version-history.css'
-import { MoreHorizontal, Pencil, X } from 'lucide-react'
+import { MoreHorizontal, Pencil, Search, X } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import type { FileVersion } from '../lib/platform'
 import { losesMacros } from '../lib/officeTypes'
@@ -8,6 +8,7 @@ import { formatVersionSize as formatSize, showVersionHistory, useVersionHistory 
 import { readVersion } from '../lib/protection'
 import { useWorkspace } from '../state/workspace'
 import { Button, EmptyState, IconButton, Modal, PopoverMenu, Spinner, TextField } from './ui'
+import { useVersionSearch } from './useVersionSearch'
 import { dayName, timeOf, Timeline, whenOf } from './VersionTimeline'
 
 export { formatSize, showVersionHistory, useVersionHistory }
@@ -16,6 +17,13 @@ export { formatSize, showVersionHistory, useVersionHistory }
 const VersionPreview = lazy(() => import('./VersionPreview'))
 
 const sourceNote = (v: FileVersion) => (v.source === 'original' ? 'Before Writan first saved it' : v.source === 'outside' ? 'Changed in another app' : null)
+
+/** What a search came to, in a few words. */
+function foundNote({ has, unread, searching }: NonNullable<ReturnType<typeof useVersionSearch>>) {
+  if (searching) return 'Searching…'
+  const where = has.size ? `In ${has.size} ${has.size === 1 ? 'version' : 'versions'}` : 'Not in any version'
+  return unread ? `${where}. ${unread} couldn’t be read.` : where
+}
 
 export function VersionHistory() {
   const tabId = useVersionHistory((s) => s.tabId)
@@ -33,6 +41,9 @@ export function VersionHistory() {
   const reads = useRef(new Map<string, Promise<Uint8Array>>())
   const versionOf = useRef(new WeakMap<Uint8Array, string>())
   const dialogRef = useRef<HTMLDivElement>(null)
+  const [query, setQuery] = useState('')
+  // Another version was picked, or one is being named, since the text was typed: a search leaves it there.
+  const stay = useRef(false)
   const path = tab?.path ?? null
 
   const refresh = useCallback(async () => {
@@ -55,6 +66,15 @@ export function VersionHistory() {
   useEffect(() => {
     if (tabId && !tab) close()
   }, [tabId, tab, close])
+
+  useEffect(() => {
+    if (renaming) stay.current = true
+  }, [renaming])
+
+  const jump = useCallback((id: string) => {
+    if (!stay.current) setSelected(id)
+  }, [])
+  const search = useVersionSearch(path, versions, query, jump)
 
   const version = versions?.find((v) => v.id === selected) ?? null
   const index = versions && version ? versions.indexOf(version) : -1
@@ -96,6 +116,7 @@ export function VersionHistory() {
   const step = useCallback(
     (to: number) => {
       if (!versions?.length) return
+      stay.current = true
       setSelected(versions[Math.max(0, Math.min(versions.length - 1, to))].id)
       setRenaming(false)
     },
@@ -255,6 +276,23 @@ export function VersionHistory() {
                 </p>
               )}
             </div>
+            {tab.kind === 'docx' && !!versions?.length && (
+              <div className="vh-search">
+                <span className="vh-found" role="status" aria-busy={search?.searching}>
+                  {search && foundNote(search)}
+                </span>
+                <TextField
+                  icon={<Search size={13} className="faint" />}
+                  aria-label="Find text in versions"
+                  placeholder="Find text in versions"
+                  value={query}
+                  onChange={(e) => {
+                    stay.current = false
+                    setQuery(e.currentTarget.value)
+                  }}
+                />
+              </div>
+            )}
             <div className="vh-actions">
               {version && (
                 <>
@@ -286,7 +324,7 @@ export function VersionHistory() {
 
           {(!!versions?.length || tab.dirty) && (
             <footer className="vh-foot">
-              {!!versions?.length && <Timeline versions={versions} index={index} onPick={step} />}
+              {!!versions?.length && <Timeline versions={versions} index={index} onPick={step} found={search?.has} />}
               {tab.dirty && (
                 <Button className="vh-save" onClick={() => void saveNow()} title="Save the document now, as a new version">
                   Save version

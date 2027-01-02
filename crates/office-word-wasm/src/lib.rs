@@ -1514,6 +1514,13 @@ pub fn paragraph_text(bytes: &[u8], id: &str) -> Result<Option<String>, JsError>
     office_word::view::history::paragraph_text(bytes, id).map_err(err)
 }
 
+/// Whether a saved version's bytes have `query` in them, as find would find it: for searching
+/// version history.
+#[wasm_bindgen(js_name = versionHas)]
+pub fn version_has(bytes: &[u8], query: &str) -> Result<bool, JsError> {
+    office_word::view::history::version_has(bytes, query).map_err(err)
+}
+
 fn states_json(states: Vec<(String, u64)>) -> String {
     let map: serde_json::Map<String, serde_json::Value> =
         states.into_iter().map(|(id, h)| (id, serde_json::Value::String(format!("{h:016x}")))).collect();

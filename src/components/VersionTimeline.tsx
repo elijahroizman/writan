@@ -27,9 +27,9 @@ export const whenOf = (time: number) => `${dayName(time)} at ${timeOf(time)}`
 
 /**
  * Every version on one line, oldest on the left, grouped by day. Click or drag along it to scrub
- * through them; the arrow keys step one at a time.
+ * through them; the arrow keys step one at a time. Those in `found` are marked.
  */
-export function Timeline({ versions, index, onPick, label = 'Versions, oldest to newest' }: { versions: FileVersion[]; index: number; onPick: (index: number) => void; label?: string }) {
+export function Timeline({ versions, index, onPick, found, label = 'Versions, oldest to newest' }: { versions: FileVersion[]; index: number; onPick: (index: number) => void; found?: ReadonlySet<string>; label?: string }) {
   const track = useRef<HTMLDivElement>(null)
   const [hover, setHover] = useState<number | null>(null)
   const n = versions.length
@@ -96,7 +96,7 @@ export function Timeline({ versions, index, onPick, label = 'Versions, oldest to
         aria-valuemin={1}
         aria-valuemax={n}
         aria-valuenow={pos + 1}
-        aria-valuetext={v ? `${whenOf(v.time)}${v.label ? `, ${v.label}` : ''}` : undefined}
+        aria-valuetext={v ? `${whenOf(v.time)}${v.label ? `, ${v.label}` : ''}${found?.has(v.id) ? ', has the text' : ''}` : undefined}
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId)
           e.currentTarget.focus()
@@ -128,7 +128,7 @@ export function Timeline({ versions, index, onPick, label = 'Versions, oldest to
             <div className="vh-ticks">
               {d.items.map((item, j) => {
                 const i = n - 1 - (d.from + j)
-                return <span key={item.id} className="vh-tick" data-on={i === index || undefined} data-named={!!item.label || undefined} />
+                return <span key={item.id} className="vh-tick" data-on={i === index || undefined} data-named={!!item.label || undefined} data-found={found?.has(item.id) || undefined} />
               })}
             </div>
             <span className="vh-daylabel" data-short={/\d/.test(d.label) ? new Date(d.items[0].time).getDate() : d.label}>
