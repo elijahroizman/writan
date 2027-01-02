@@ -48,6 +48,7 @@ Writan is a [Tauri](https://tauri.app) app: a Rust process that owns files and c
 ## Where to look
 
 - **Controls:** `src/components/ui.tsx` is the design system. `src/state/settings.ts` says which inspector blocks each editor has, and which start hidden. With the tabs from **Settings › Labs**, the Office editors have the blocks in `TABBED_BLOCKS`, drawn by each one's `TabbedInspector.tsx`.
+- **Menus and questions:** `PopoverMenu` in `src/components/ui.tsx` and `showDialog` in `src/lib/dialogs.ts` show the system's own (`src-tauri/src/popup.rs`, `message_box.rs`), and draw them only where there's none: in a browser, and in the browser tests. A dialog with something to fill in uses `src/components/Dialog.tsx`.
 - **Commands and keys:** `src/state/shortcuts.ts` lists every one. On a Mac, an app-wide shortcut also needs its item in the native menu (`src-tauri/src/menu.rs`), or it does nothing.
 - **Anything that asks an AI provider:** `askModel` in `src/state/provider.ts` for an answer, and `src/collab/agents/ask.ts` for an agent in the document. Both end in `src-tauri/src/agent_launch.rs`, the only code that runs a provider's command. It has each provider's model, to update when a new one comes out, and says how that stays within their terms. A job Writan has trained a model for uses that one instead.
 - **What agents can do:** the tools are in `src/collab/agents/`, and the instructions they get are `INSTRUCTIONS` in `src-tauri/server/src/mcp.rs`.

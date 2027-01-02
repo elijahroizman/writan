@@ -22,9 +22,7 @@ const bodyText = (page) => page.locator('.docx-pages').innerText()
 
 async function shareActive(page, name) {
   await page.getByRole('button', { name: 'Share on your network' }).click()
-  const panel = page.getByRole('dialog', { name: 'Share on your network' })
-  // A document that isn't saved is saved first: the button says so.
-  await panel.getByRole('button', { name: /^(Save and )?Share$/ }).click()
+  // A document that isn't saved is saved first.
   await giveName(page, name)
   const invite = page.getByLabel('Invite link', { exact: true })
   await invite.waitFor()

@@ -29,7 +29,7 @@ try {
   const wordPreviewSvg = await page.locator('[data-testid="latex-math-preview"] svg').count()
   check('Word modal renders live SVG preview', wordPreviewSvg === 1, `svg count=${wordPreviewSvg}`)
 
-  await page.getByRole('button', { name: 'Insert equation' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Insert', exact: true }).click()
   await page.waitForSelector('#writan-latex-input', { state: 'detached', timeout: 10000 })
 
   // Select the inserted inline equation (offset 0..3 for U+FFFC) and verify mathTag + inspector UI.
@@ -45,7 +45,7 @@ try {
   await wordEditBtn.click()
   await page.waitForSelector('#writan-latex-input', { timeout: 10000 })
   await page.locator('#writan-latex-input').fill('E = mc^2')
-  await page.getByRole('button', { name: 'Update equation' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click()
   await page.waitForSelector('#writan-latex-input', { state: 'detached', timeout: 10000 })
 
   const wordTag2 = await page.evaluate(() => window.__docxEditor.state.mathTag ?? null)
@@ -71,7 +71,7 @@ try {
   const slidesPreviewSvg = await page.locator('[data-testid="latex-math-preview"] svg').count()
   check('Slides modal renders live SVG preview', slidesPreviewSvg === 1, `svg count=${slidesPreviewSvg}`)
 
-  await page.getByRole('button', { name: 'Insert equation' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Insert', exact: true }).click()
   await page.waitForSelector('#writan-latex-input', { state: 'detached', timeout: 10000 })
 
   const slideMathEl1 = await page.evaluate(() => window.__slides.elements.find((e) => e.mathTag) ?? null)
@@ -83,7 +83,7 @@ try {
   await slidesEditBtn.click()
   await page.waitForSelector('#writan-latex-input', { timeout: 10000 })
   await page.locator('#writan-latex-input').fill('a^2 + b^2 = c^2')
-  await page.getByRole('button', { name: 'Update equation' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click()
   await page.waitForSelector('#writan-latex-input', { state: 'detached', timeout: 10000 })
 
   const slideMathEl2 = await page.evaluate(() => window.__slides.elements.find((e) => e.mathTag) ?? null)
@@ -118,7 +118,7 @@ try {
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/equation-open.png` })
   await input.fill('\\frac{a}{c}')
   await page.locator('[data-testid="latex-math-preview"] svg').waitFor()
-  await page.getByRole('button', { name: 'Update equation' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click()
   await input.waitFor({ state: 'detached' })
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/equation-after.png` })
   const saved = await page.evaluate(() => {

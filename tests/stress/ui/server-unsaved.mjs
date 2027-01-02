@@ -866,7 +866,7 @@ try {
     if (closed) await page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab())
     else await page.evaluate(() => window.__fake.emit('menu', 'quit'))
     await dialog().waitFor()
-    await dialog().getByRole('button', { name: /Don.t Save/ }).click()
+    await dialog().getByRole('button', { name: /Don.t save/ }).click()
     if (closed) {
       await page.waitForFunction(() => !window.__workspace.useWorkspace.getState().tabs.length)
       await page.evaluate(() => window.__fake.emit('menu', 'quit'))

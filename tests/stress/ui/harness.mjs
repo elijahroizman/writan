@@ -734,6 +734,8 @@ export const dialogText = (page) => page.evaluate(() => document.querySelector('
 /** Answers the question for the person's name, which the first click that needs it asks; nothing if they've given one. */
 export async function giveName(page, name) {
   const ask = page.getByRole('dialog', { name: 'What’s your name?' })
+  // Sharing asks a moment after its panel opens, and only the first time.
+  await ask.waitFor({ timeout: 1500 }).catch(() => {})
   if (!(await ask.count())) return
   await ask.getByLabel('Your name').fill(name)
   await ask.getByRole('button', { name: 'Continue' }).click()

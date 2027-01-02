@@ -40,8 +40,6 @@ const bodyText = (page) => page.locator('.docx-pages').innerText()
 
 async function shareActive(page, name) {
   await page.getByRole('button', { name: 'Share on your network' }).click()
-  const panel = page.getByRole('dialog', { name: 'Share on your network' })
-  await panel.getByRole('button', { name: /^(Save and )?Share$/ }).click()
   await giveName(page, name)
   const invite = page.getByRole('textbox', { name: 'Invite link' })
   await invite.waitFor()

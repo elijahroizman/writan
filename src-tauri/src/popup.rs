@@ -218,6 +218,78 @@ fn gtk_keys(keys: &str) -> String {
     format!("{held}{key}")
 }
 
+/// Tells the page that the button it saw go down came up. The menu took that, and WebKit ignores the
+/// next click while it thinks one is down. It's outside the window, so it clicks nothing.
+#[cfg(target_os = "macos")]
+fn let_go<R: Runtime>(window: &WebviewWindow<R>, held: usize) {
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSWindow};
+    let kind = match held {
+        0 => return,
+        b if b & 2 != 0 => NSEventType::RightMouseUp,
+        b if b & 1 != 0 => NSEventType::LeftMouseUp,
+        _ => return,
+    };
+    let Ok(window) = window.ns_window() else {
+        return;
+    };
+    let window = unsafe { &*window.cast::<NSWindow>() };
+    let up = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        kind,
+        objc2_foundation::NSPoint::new(-1.0, -1.0),
+        NSEventModifierFlags::empty(),
+        objc2_foundation::NSProcessInfo::processInfo().systemUptime(),
+        window.windowNumber(),
+        None,
+        0,
+        1,
+        0.0,
+    );
+    if let Some(up) = up {
+        window.sendEvent(&up);
+    }
+}
+
+/// Draws menus dark or light as Writan is. Windows only asks what the system is, and has no public call
+/// for anything else: these two are the ones its own apps use. Before Windows 10 1903 they're missing
+/// or do something else, and menus there are light.
+#[cfg(windows)]
+fn match_theme(dark: bool) {
+    use std::sync::LazyLock;
+    use windows::Wdk::System::SystemServices::RtlGetVersion;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+    use windows_core::{w, PCSTR};
+    type SetPreferredAppMode = unsafe extern "system" fn(i32) -> i32;
+    type FlushMenuThemes = unsafe extern "system" fn();
+    static THEMES: LazyLock<Option<(SetPreferredAppMode, FlushMenuThemes)>> =
+        LazyLock::new(|| unsafe {
+            let mut version = OSVERSIONINFOW {
+                dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+                ..Default::default()
+            };
+            if RtlGetVersion(&mut version).is_err() || version.dwBuildNumber < 18362 {
+                return None;
+            }
+            let uxtheme = LoadLibraryW(w!("uxtheme.dll")).ok()?;
+            let set = GetProcAddress(uxtheme, PCSTR(135 as *const u8))?;
+            let flush = GetProcAddress(uxtheme, PCSTR(136 as *const u8))?;
+            Some((
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, SetPreferredAppMode>(
+                    set,
+                ),
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, FlushMenuThemes>(flush),
+            ))
+        });
+    const DARK: i32 = 2;
+    const LIGHT: i32 = 3;
+    if let Some((set, flush)) = *THEMES {
+        unsafe {
+            set(if dark { DARK } else { LIGHT });
+            flush();
+        }
+    }
+}
+
 /// Shows it until it's gone. False when it's certain that nothing was picked.
 fn show<R: Runtime>(
     window: &WebviewWindow<R>,
@@ -226,15 +298,22 @@ fn show<R: Runtime>(
     x: f64,
     y: f64,
 ) -> Result<bool, String> {
+    #[cfg(not(target_os = "macos"))]
     let at = Some(muda::dpi::Position::Logical((x, y).into()));
     #[cfg(target_os = "macos")]
     {
         let view = window.ns_view().map_err(|e| e.to_string())?;
-        Ok(unsafe { menu.show_context_menu_for_nsview(view, at) })
+        // A Mac puts the first row there, and the menu's edge above it, so the pointer would be on it.
+        let at = Some(muda::dpi::Position::Logical((x, y + 5.0).into()));
+        let held = objc2_app_kit::NSEvent::pressedMouseButtons();
+        let chose = unsafe { menu.show_context_menu_for_nsview(view, at) };
+        let_go(window, held);
+        Ok(chose)
     }
     #[cfg(windows)]
     {
         let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+        match_theme(window.theme().is_ok_and(|t| t == tauri::Theme::Dark));
         Ok(unsafe { menu.show_context_menu_for_hwnd(hwnd.0 as isize, at) })
     }
     #[cfg(target_os = "linux")]

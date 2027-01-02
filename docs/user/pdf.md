@@ -12,7 +12,7 @@ A PDF with a password asks for it when it opens. If a file is damaged or was cut
 
 ## Select and copy text
 
-Drag over text to select it. The selection follows reading order, down one column and then the next, and can run on to the next page. Copied text comes without the line breaks inside a paragraph.
+Drag over text to select it. The selection follows reading order, down one column and then the next, and can run on to the next page. Copied text comes without the line breaks inside a paragraph. Right-click it to highlight it or comment on it.
 
 **Find** (⌘F) searches the whole document. It also finds words on scanned pages, once Writan has [read them](text-recognition.md).
 

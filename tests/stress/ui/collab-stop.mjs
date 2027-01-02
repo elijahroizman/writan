@@ -35,7 +35,6 @@ async function shared(make) {
   await start(b.page)
   await make(a.page)
   await a.page.getByRole('button', { name: 'Share on your network' }).click()
-  await a.page.getByRole('dialog', { name: 'Share on your network' }).getByRole('button', { name: /^(Save and )?Share$/ }).click()
   await giveName(a.page, 'Ada')
   const invite = await a.page.getByLabel('Invite link', { exact: true }).inputValue()
   await b.page.getByRole('tab', { name: 'Home' }).click()

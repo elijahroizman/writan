@@ -70,7 +70,7 @@ try {
 
   // Insert linked chart via UI modal
   await activeExcelBtn().click()
-  await page.locator('[data-testid="excel-link-kind-chart"]').click()
+  await page.getByRole('dialog').getByRole('radio', { name: 'Chart' }).click()
   await page.locator('.dialog-actions .primary').click()
   await page.waitForFunction(() => window.__docxLinks.links.length === 2, null, { timeout: 15000 })
 
@@ -91,7 +91,7 @@ try {
   await page.waitForFunction(() => window.__slidesLinks.links.length === 1, null, { timeout: 15000 })
 
   await activeExcelBtn().click()
-  await page.locator('[data-testid="excel-link-kind-chart"]').click()
+  await page.getByRole('dialog').getByRole('radio', { name: 'Chart' }).click()
   await page.locator('.dialog-actions .primary').click()
   await page.waitForFunction(() => window.__slidesLinks.links.length === 2, null, { timeout: 15000 })
 

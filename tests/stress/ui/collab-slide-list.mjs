@@ -53,7 +53,6 @@ try {
   await run(a.page, { cmd: 'duplicateSlides', indexes: [1] }, { cmd: 'duplicateSlides', indexes: [1] })
   await run(a.page, ...[1, 2, 3, 4, 5].map((n) => ({ cmd: 'notes', index: n - 1, text: `s${n}` })))
   await a.page.getByRole('button', { name: 'Share on your network' }).click()
-  await a.page.getByRole('dialog', { name: 'Share on your network' }).getByRole('button', { name: /^(Save and )?Share$/ }).click()
   await giveName(a.page, 'Ada')
   const invite = a.page.getByLabel('Invite link', { exact: true })
   await invite.waitFor()

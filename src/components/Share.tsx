@@ -13,7 +13,7 @@ import { AGENTS, type AgentId } from '../collab/agents/identity'
 import { askForNetwork, NETWORK_ASK, NETWORK_DENIED, openNetworkSettings, whileNetworkAllowed } from '../collab/network'
 import { OtherVersion } from '../collab/version'
 import { webLink } from '../collab/webLink'
-import { hasOpenModal } from '../lib/editorFocus'
+import { focusActiveEditorIfIdle, hasOpenModal } from '../lib/editorFocus'
 import { confirmDialog, isDevCopy, isMac, isTauri, openExternal } from '../lib/platform'
 import { askName, useName } from '../state/name'
 import { useSharePanel } from '../state/modals'
@@ -86,6 +86,8 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
     return () => {
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('pointerdown', onDown, true)
+      // Back to the document, unless a click has put the focus elsewhere by then.
+      requestAnimationFrame(focusActiveEditorIfIdle)
     }
   }, [anchor])
 

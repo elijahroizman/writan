@@ -4,10 +4,10 @@ Edit a Word document, presentation or workbook with other people at the same tim
 
 ## Share a document
 
-1. Click **Share** in the title bar, then **Share** in the panel. You don't have to save it first.
+1. Click **Share** in the title bar. You don't have to save the document first.
 2. The first time, type the name the others will see. On a Mac, choose **Allow** if macOS asks about your local network.
 3. Give people the six-digit code. For someone without Writan, use **Copy link** instead.
-4. When someone asks to join, click **Let in**, or **Deny** if you don't know them. The code alone lets nobody in.
+4. When someone asks to join, click **Let in**, or **Deny** if you don't know them. The code alone lets nobody in. If you're in another app, a notification tells you.
 
 The code works while you have the document open. **New code** replaces it, and people who are already in stay.
 

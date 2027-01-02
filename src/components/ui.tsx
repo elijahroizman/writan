@@ -736,7 +736,7 @@ function DrawnMenu({ anchor, items, onClose, opener, columns, named, stays }: Po
               }
               onClick={() => {
                 clearIntent()
-                if (!stays) onClose()
+                if (!stays || item.checked === undefined) onClose()
                 item.onSelect()
               }}
             >

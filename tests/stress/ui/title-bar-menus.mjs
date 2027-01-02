@@ -32,7 +32,7 @@ try {
   await page.keyboard.press('Escape')
   await focusIs('Esc again goes back to the document', 'document')
   await page.keyboard.press('Alt+h')
-  check('Alt+H opens Help', /Join a Shared Document/.test(await menu()), await menu())
+  check('Alt+H opens Help', /Join a shared document/.test(await menu()), await menu())
   await page.keyboard.press('Escape')
   await focusIs('and Esc goes straight back to the document', 'document')
   await page.keyboard.press('Alt')

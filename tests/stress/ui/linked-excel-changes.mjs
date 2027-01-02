@@ -60,7 +60,7 @@ try {
     await modal.waitFor({ state: 'detached' })
     await insert.click()
     await pick()
-    await modal.locator('[data-testid="excel-link-kind-chart"]').click()
+    await modal.getByRole('radio', { name: 'Chart' }).click()
     await modal.locator('input[type="checkbox"]').uncheck()
     await modal.locator('.dialog-actions .primary').click()
     await modal.waitFor({ state: 'detached' })
