@@ -25,6 +25,7 @@ mod headers;
 mod hide;
 pub mod history;
 mod icons;
+mod landing;
 pub(crate) mod lines;
 mod links;
 pub mod names;

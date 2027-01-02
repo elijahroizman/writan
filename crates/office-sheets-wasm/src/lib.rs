@@ -909,6 +909,18 @@ impl SheetsDoc {
         self.view.paste_as(sheet, cells(r0, c0, r1, c1), text, clipboard, kind)
     }
 
+    /// The last of the `rows` rows that a block pasted from `row` on goes to.
+    #[wasm_bindgen(js_name = pasteEnd)]
+    pub fn paste_end(&self, sheet: usize, row: u32, rows: u32) -> u32 {
+        self.view.paste_end(sheet, row, rows)
+    }
+
+    /// Whether a filter is in the way of the cells cut as `move_id` there.
+    #[wasm_bindgen(js_name = cutMeetsFilter)]
+    pub fn cut_meets_filter(&self, sheet: usize, r0: u32, c0: u32, r1: u32, c1: u32, move_id: &str) -> bool {
+        self.view.cut_meets_filter(sheet, cells(r0, c0, r1, c1), move_id)
+    }
+
     /// What links find each of a sheet's charts by.
     #[wasm_bindgen(js_name = knownCharts)]
     pub fn known_charts(&self, sheet: usize) -> String {

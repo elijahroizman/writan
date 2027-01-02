@@ -17,6 +17,7 @@ use super::collab::Moved;
 use super::fills::picked;
 use super::follow::{within, Place, PLACES};
 use super::grow::filled;
+use super::landing::Landing;
 use super::{CStep, SheetSel, SheetsView};
 use crate::formula::{MovedRange, RefPart, Reference};
 use crate::{format_of, set_format, DateSystem, DefinedName};
@@ -1908,16 +1909,18 @@ impl SheetsView {
         let rows: Vec<Vec<&str>> =
             text.trim_end_matches(['\n', '\r']).split('\n').map(|l| l.trim_end_matches('\r').split('\t').collect()).collect();
         let single = rows.len() == 1 && rows[0].len() == 1;
+        let landing = if single { Landing::default() } else { self.landing(sheet, at.start.row) };
         let cells = if single {
             self.visible(sheet, at, all_cells(at, 20_000))
         } else {
             rows.iter()
                 .enumerate()
-                .flat_map(|(r, row)| (0..row.len()).map(move |c| CellRef::new(at.start.row + r as u32, at.start.col + c as u32)))
+                .map(|(r, row)| (landing.row(at.start.row + r as u32), row))
+                .flat_map(|(r, row)| (0..row.len()).map(move |c| CellRef::new(r, at.start.col + c as u32)))
                 .collect()
         };
         let new = self.change_cells(sheet, &cells, |v, dest| {
-            let (r, c) = if single { (0, 0) } else { (dest.row - at.start.row, dest.col - at.start.col) };
+            let (r, c) = if single { (0, 0) } else { (landing.counted(dest.row) - at.start.row, dest.col - at.start.col) };
             v.put_input(sheet, dest, rows[r as usize][c as usize]);
         });
         if kind == PasteKind::All && self.takes_links(sheet) {
@@ -1952,21 +1955,6 @@ impl SheetsView {
         }
         carried.retain(|(_, on, _)| on.iter().all(|r| within(r, source) == Some(*r)));
         let held = (clipboard.rows.iter().map(|r| r.1.len()).sum::<usize>() + carried.len()).max(1);
-        // How many times the block goes down and across: once, unless the selection is a whole
-        // number of blocks.
-        let times = |cells: u32, block: u32| if cells.is_multiple_of(block) { Some(cells / block) } else { (cells == 1).then_some(1) };
-        let (down, across) = match (times(at.rows(), source.rows()), times(at.cols(), source.cols())) {
-            (Some(d), Some(a)) if !clipboard.cut && u64::from(d) * u64::from(a) * held as u64 <= MAX_TILED => (d, a),
-            _ => (1, 1),
-        };
-        let tiled = Range {
-            start: at.start,
-            end: CellRef::new(
-                end.row.saturating_add((down - 1).saturating_mul(source.rows())).min(crate::MAX_ROWS - 1),
-                end.col.saturating_add((across - 1).saturating_mul(source.cols())).min(crate::MAX_COLS - 1),
-            ),
-        };
-        let destination = Range { start: at.start, end };
         let local_cut = self
             .pending_cut
             .as_ref()
@@ -1974,6 +1962,27 @@ impl SheetsView {
         if local_cut.is_some() && (end.row > 1_048_575 || end.col > 16_383 || sheet >= self.sheets().len()) {
             return None;
         }
+        if local_cut.is_some_and(|cut| self.filter_stops(sheet, at.start, cut)) {
+            return None;
+        }
+        // From here to where the cells are, rows count as if a filter hid none.
+        let landing = if local_cut.is_some() { Landing::default() } else { self.landing(sheet, at.start.row) };
+        let shown = (landing.counted(at.end.row + 1) - at.start.row).max(1);
+        // How many times the block goes down and across: once, unless the selection is a whole
+        // number of blocks.
+        let times = |cells: u32, block: u32| if cells.is_multiple_of(block) { Some(cells / block) } else { (cells == 1).then_some(1) };
+        let (down, across) = match (times(shown, source.rows()), times(at.cols(), source.cols())) {
+            (Some(d), Some(a)) if !clipboard.cut && u64::from(d) * u64::from(a) * held as u64 <= MAX_TILED => (d, a),
+            _ => (1, 1),
+        };
+        let tiled = Range {
+            start: at.start,
+            end: CellRef::new(
+                end.row.saturating_add((down - 1).saturating_mul(source.rows())).min(landing.last()),
+                end.col.saturating_add((across - 1).saturating_mul(source.cols())).min(crate::MAX_COLS - 1),
+            ),
+        };
+        let destination = Range { start: at.start, end };
         let moved = local_cut
             .and_then(|cut| Some(MovedRange { source, from_sheet: &cut.sheet, to: at.start, to_sheet: &self.sheets().get(sheet)?.name }));
         let single = source.start == source.end && moved.is_none();
@@ -1993,7 +2002,7 @@ impl SheetsView {
         // The copied cell that goes to `dest`, and where it was.
         let copied = |dest: CellRef| {
             let src = CellRef::new(
-                source.start.row + (dest.row - at.start.row) % source.rows(),
+                source.start.row + (landing.counted(dest.row) - at.start.row) % source.rows(),
                 source.start.col + (dest.col - at.start.col) % source.cols(),
             );
             let row = clipboard.rows.binary_search_by_key(&src.row, |r| r.0).ok()?;
@@ -2004,12 +2013,14 @@ impl SheetsView {
         let cells = if single {
             self.visible(sheet, at, all_cells(at, 20_000))
         } else {
-            let mut cells = existing_cells(self.sheets().get(sheet), tiled);
+            let there = Range { end: CellRef::new(landing.row(tiled.end.row), tiled.end.col), ..tiled };
+            let mut cells = existing_cells(self.sheets().get(sheet), there);
+            cells.retain(|c| !landing.hides(c.row));
             for (r, c) in (0..down).flat_map(|r| (0..across).map(move |c| (r, c))) {
                 let (row, col) = (at.start.row + r * source.rows(), at.start.col + c * source.cols());
                 let copies = clipboard.rows.iter().flat_map(|(r, entries)| entries.iter().map(move |e| (*r, e.0)));
                 let to = copies.map(|(r, c)| CellRef::new(row + (r - source.start.row), col + (c - source.start.col)));
-                cells.extend(to.filter(|&c| tiled.contains(c)));
+                cells.extend(to.filter(|&c| tiled.contains(c)).map(|c| CellRef::new(landing.row(c.row), c.col)));
             }
             cells.sort_unstable();
             cells.dedup();
@@ -2098,7 +2109,8 @@ impl SheetsView {
             }
         };
         let last = cells.last().map_or(at.start.row, |c| c.row);
-        let parts = if single { self.visible_parts(sheet, Range { end: CellRef::new(last, at.end.col), ..at }) } else { vec![tiled] };
+        let parts =
+            if single { self.visible_parts(sheet, Range { end: CellRef::new(last, at.end.col), ..at }) } else { landing.parts(tiled) };
         let tiles: Vec<(u32, u32)> = (0..down).flat_map(|r| (0..across).map(move |c| (r, c))).collect();
         let there = |on: &Range, &(r, c): &(u32, u32)| {
             let (row, col) = (at.start.row + r * source.rows(), at.start.col + c * source.cols());
@@ -2107,7 +2119,9 @@ impl SheetsView {
             within(&there, tiled).filter(|t| *t == there || !clipboard.merges.contains(on))
         };
         let merges = clipboard.merges.iter().filter(|m| within(m, source) == Some(**m));
-        let merges = merges.flat_map(|m| tiles.iter().filter_map(|tile| there(m, tile))).take(MAX_TILED as usize).collect();
+        // One that hidden rows would split isn't made: it would take in their cells.
+        let merges = merges.flat_map(|m| tiles.iter().filter_map(|tile| landing.whole(there(m, tile)?)));
+        let merges = merges.take(MAX_TILED as usize).collect();
         let merges = if styled { self.can_merge(sheet, merges) } else { Vec::new() };
         let Some(dependents) = dependents else {
             self.begin_group();
@@ -2126,7 +2140,10 @@ impl SheetsView {
                     let on: Vec<Range> = match place {
                         Place::Comment if single => cells.iter().map(|&c| Range { start: c, end: c }).collect(),
                         _ if single => parts.clone(),
-                        _ => tiles.iter().flat_map(|tile| on.iter().filter_map(move |on| there(on, tile))).collect(),
+                        _ => {
+                            let on = tiles.iter().flat_map(|tile| on.iter().filter_map(move |on| there(on, tile)));
+                            on.flat_map(|on| landing.parts(on)).collect()
+                        }
                     };
                     match place {
                         // Each cell has its own, and a rule can be on many at once.
@@ -2146,7 +2163,8 @@ impl SheetsView {
                     if single {
                         cells.clone()
                     } else {
-                        tiles.iter().filter_map(|tile| there(&on, tile)).map(|r| r.start).collect()
+                        let to = tiles.iter().filter_map(|tile| there(&on, tile));
+                        to.map(|r| CellRef::new(landing.row(r.start.row), r.start.col)).collect()
                     }
                 };
                 let (rules, all) = self.sparks_instead(sheet, &parts, &sparks, &to);

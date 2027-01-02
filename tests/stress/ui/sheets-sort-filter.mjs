@@ -47,6 +47,33 @@ try {
   check('shows the rows picked', (await shown()) === 501, String(await shown()))
   await button('Filter column A, filtered').waitFor()
 
+  // A copied block goes on the rows that show. A cut one moves whole, so it can't go there.
+  const key = (k) => page.keyboard.press(`ControlOrMeta+${k}`)
+  const block = async (r0, r1, c) => { await run({ cmd: 'select', anchor: [r0, c], focus: [r1, c] }); await input.focus() }
+  const rows = async (c) => (await column(c, 14)).slice(4).join()
+  const sold = await rows(1)
+  await run({ cmd: 'input', row: 4, col: 5, text: '=E5&"one"' })
+  await run({ cmd: 'input', row: 8, col: 5, text: '=E9&"two"' })
+  await block(4, 8, 5)
+  await key('c')
+  await block(8, 8, 1)
+  await key('v')
+  const pasted = sold.split(',').map((v, i) => ({ 4: 'Westone', 8: 'Westtwo' })[i] ?? v).join()
+  check('a pasted block skips the rows a filter hides', (await settled(() => rows(1), (v) => v === pasted)) === pasted, await rows(1))
+  const landed = await page.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 12, 1)).input)
+  check('its formulas are about the rows they land on', landed === '=A13&"two"', landed)
+  await key('z')
+  check('one undo takes it back', (await settled(() => rows(1), (v) => v === sold)) === sold, await rows(1))
+  await block(4, 8, 5)
+  await key('x')
+  await block(8, 8, 1)
+  await key('v')
+  const refused = page.getByRole('dialog', { name: 'Can’t do that here' })
+  await refused.getByText('A filter hides rows here').waitFor()
+  check('cut cells don’t go over hidden rows', (await rows(1)) === sold, await rows(1))
+  await refused.getByRole('button', { name: 'OK' }).click()
+  for (let i = 0; i < 3; i++) await run({ cmd: 'undo' })
+
   // The arrow keys and Enter go from one row that shows to the next.
   await select(0, 1)
   await input.focus()
